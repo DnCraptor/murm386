@@ -927,7 +927,12 @@ bool settingsui_handle_key(int keycode, bool is_down) {
         case SETTINGS_CONFIRM_SAVE_RESTART:
             // Y = 21, N = 49
             if (keycode == 21) {  // Y
-                config_save_all();
+                if (!config_save_all()) {
+                    settings_state = SETTINGS_MAIN;
+                    draw_settings_menu();
+                    osd_print_center(MENU_Y + MENU_H - 4, "Could not save settings", OSD_ATTR_HIGHLIGHT);
+                    break;
+                }
                 restart_requested = true;
                 settings_state = SETTINGS_CLOSED;
                 osd_hide();

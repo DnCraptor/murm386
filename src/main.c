@@ -1442,24 +1442,43 @@ static void flash_qe_fixup(void) {
         DBG_PRINT("Flash JEDEC %02X: QE %s\n", mfr, r == 0 ? "set" : "not checked");
 }
 
+static uint32_t boot_flash_rxdelay;
+static uint32_t boot_flash_mhz;
+
 // Flash timing configuration for overclocking
 void __no_inline_not_in_flash_func(set_flash_timings)(int cpu_mhz, int cfg_flash) {
-    const int clock_hz = cpu_mhz * 1000000;
-    const int max_flash_freq = cfg_flash * 1000000;
+    if (cfg_flash <= 0 || cfg_flash > cpu_mhz)
+        cfg_flash = FLASH_MAX_FREQ_MHZ;
 
-    int divisor = (clock_hz + max_flash_freq - (max_flash_freq >> 4) - 1) / max_flash_freq;
-    if (divisor == 1 && clock_hz >= 166000000) {
-        divisor = 2;
+    const uint32_t clock_hz = (uint32_t)cpu_mhz * 1000000u;
+    const uint32_t max_flash_freq = (uint32_t)cfg_flash * 1000000u;
+    uint32_t divisor = (clock_hz + max_flash_freq - (max_flash_freq >> 4) - 1) / max_flash_freq;
+    if (divisor <= 1u)
+        divisor = cpu_mhz >= 166 ? 2u : 1u;
+
+    /* CLKDIV encodes 256 with zero. */
+    const uint32_t clkdiv_mask = QMI_M0_TIMING_CLKDIV_BITS >> QMI_M0_TIMING_CLKDIV_LSB;
+    if (divisor > clkdiv_mask)
+        divisor = clkdiv_mask + 1u;
+
+    uint32_t rxdelay = divisor;
+    if (clock_hz / divisor > 100000000u && cpu_mhz >= 166)
+        ++rxdelay;
+
+    /* FRANK DOS 15dc29b: scale the ROM delay when the legacy value
+     * exceeds the three-bit field (e.g. divider 8 at 504/66 MHz). */
+    const uint32_t max_rxdelay = QMI_M0_TIMING_RXDELAY_BITS >> QMI_M0_TIMING_RXDELAY_LSB;
+    if (rxdelay > max_rxdelay) {
+        rxdelay = boot_flash_mhz && boot_flash_rxdelay
+                ? (boot_flash_rxdelay * (uint32_t)cpu_mhz + boot_flash_mhz - 1u) / boot_flash_mhz
+                : max_rxdelay;
+        if (rxdelay > max_rxdelay)
+            rxdelay = max_rxdelay;
     }
 
-    int rxdelay = divisor;
-    if (clock_hz / divisor > 100000000 && clock_hz >= 166000000) {
-        rxdelay += 1;
-    }
-
-    qmi_hw->m[0].timing = 0x60007000 |
-                        rxdelay << QMI_M0_TIMING_RXDELAY_LSB |
-                        divisor << QMI_M0_TIMING_CLKDIV_LSB;
+    qmi_hw->m[0].timing = 0x60007000u |
+                        (rxdelay << QMI_M0_TIMING_RXDELAY_LSB) |
+                        ((divisor & clkdiv_mask) << QMI_M0_TIMING_CLKDIV_LSB);
 }
 
 static void configure_clocks(void) {
@@ -2554,6 +2573,10 @@ int main(void) {
                (size_t)(__ram_4_ext_code_end__ - __ram_4_ext_code_start__));
 #endif
     }
+
+    boot_flash_rxdelay = (qmi_hw->m[0].timing & QMI_M0_TIMING_RXDELAY_BITS) >>
+                         QMI_M0_TIMING_RXDELAY_LSB;
+    boot_flash_mhz = clock_get_hz(clk_sys) / 1000000u;
 
     // Initialize stdio (USB Serial or UART depending on USB HID mode)
     stdio_init_all();
