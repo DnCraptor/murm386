@@ -582,6 +582,7 @@ static int discover(tctx_t *c, uint16_t start, const xlat_image_t *image)
 }
 
 #if XLAT_PRECOMPILE
+#include "xlat_image_switch.h"
 static void image_target(xlat_image_t *image, uint16_t cs, uint16_t ip)
 {
     const uint32_t linear = ((uint32_t)cs << 4) + ip;
@@ -603,6 +604,45 @@ static void image_target(xlat_image_t *image, uint16_t cs, uint16_t ip)
     image->seen[h] = (uint16_t)image->n;
 }
 
+/* Read only inside the loaded image and the current 16-bit CS. Targets are
+ * worklist hints: runtime still loads the actual guest pointer on every JMP.
+ * Neither the table nor the guard becomes a constant in generated code. */
+static void image_switch(const tctx_t *c, xlat_image_t *image, const x86_insn_t *in)
+{
+    const uint32_t linear = c->cs_base + in->ip;
+    if (linear < image->lo || linear >= image->end)
+        return;
+    uint32_t n = image->end - linear;
+    if (n > 0x10000u - in->ip) n = 0x10000u - in->ip;
+    if (n > 24u) n = 24u; /* max supported sequence is 21 bytes */
+    if (!xlat_code_direct(linear, n))
+        return;
+    xlat_image_switch_t sw;
+    if (!image_switch_match(c->rt->mem + linear, n, in->ip, &sw))
+        return;
+    ++image->switch_matches;
+    const uint32_t table = c->cs_base + sw.table, bytes = 2u * sw.count;
+    if (table < image->lo || table >= image->end || bytes > image->end - table ||
+        !xlat_code_direct(table, bytes)) {
+        ++image->switch_rejects;
+        return;
+    }
+    const uint8_t *const data = c->rt->mem + table;
+    /* Validate the complete table before adding any roots. Duplicate targets
+     * are fine; out-of-image targets or targets into table data are not. */
+    for (uint32_t i = 0; i < sw.count; ++i) {
+        const uint32_t at = c->cs_base + image_switch_u16(data + 2u * i);
+        if (at < image->lo || at >= image->end || (at >= table && at - table < bytes)) {
+            ++image->switch_rejects;
+            return;
+        }
+    }
+    const unsigned before = image->n;
+    for (uint32_t i = 0; i < sw.count && !image->full; ++i)
+        image_target(image, c->rt->cs, image_switch_u16(data + 2u * i));
+    image->switch_roots += image->n - before;
+}
+
 /* Continue at direct edges left outside the region. If its entry was
  * rejected, also try the known loop heads and direct callees inside it. */
 static void image_targets(const tctx_t *c, xlat_image_t *image, bool rejected)
@@ -620,6 +660,14 @@ static void image_targets(const tctx_t *c, xlat_image_t *image, bool rejected)
         const uint16_t next = (uint16_t)(in->ip + in->len);
         if ((falls_through(in) || x86_is_call(in)) && find_insn(c, next) < 0)
             image_target(image, cs, next);
+    }
+    /* Prefer ordinary direct edges; switch targets are additional roots. A
+     * bounded lookahead from a decoded CMP also works across region cuts. */
+    for (int i = 0; i < c->n && !image->full; ++i) {
+        const x86_insn_t *in = &c->in[i];
+        if (in->op == XO_ALU && in->sub == ALU_CMP && in->size == 16 &&
+            in->a.kind == OPD_REG && in->b.kind == OPD_IMM)
+            image_switch(c, image, in);
     }
 }
 #endif

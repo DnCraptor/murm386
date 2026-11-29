@@ -3384,6 +3384,10 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)load_deferred, (unsigned long)load_dropped,
                (unsigned long)load_attempted, (unsigned long)load_regions,
                (unsigned long)load_us);
+    log_printf("A3 switch_matches=%lu switch_rejects=%lu switch_roots=%lu\r\n",
+               (unsigned long)st->image.switch_matches,
+               (unsigned long)st->image.switch_rejects,
+               (unsigned long)st->image.switch_roots);
 #endif
 #if XLAT_SRAM_ARENA_SIZE
     log_printf("SR size=%lu tramp=%lu used=%lu copies=%lu evict=%lu promote=%lu fail=%lu us=%lu\r\n",

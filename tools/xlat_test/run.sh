@@ -14,6 +14,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="${TMPDIR:-/tmp}/xlat_test"
+${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
+    tools/xlat_test/switch_test.c -o "$out-switch"
+"$out-switch"
 arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc \
     tools/xlat_test/xlat_test.c tools/xlat_test/fpu_glue.c src/fpu.c src/fdos/xlat/*.c \

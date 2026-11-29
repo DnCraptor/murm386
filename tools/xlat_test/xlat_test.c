@@ -2228,6 +2228,35 @@ static int precompile_check(void)
         return 1;
     }
 
+    /* CMP AX,1; JA default; ADD AX,AX; XCHG AX,BX; JMP CS:[BX+0180].
+     * Both cases are unreachable by direct edges. Verify their cold entry,
+     * and that truncating the table or a target prevents discovery. */
+    static const uint8_t sw[] = {0x3d,1,0,0x77,0x0b,0x03,0xc0,0x93,
+                                 0x2e,0xff,0xa7,0x80,0x01};
+    for (unsigned pass = 0; pass < 3u; ++pass) {
+        xlat_flush();
+        memset(mem + entry, 0xcc, 0x100u);
+        memcpy(mem + entry, sw, sizeof(sw));
+        for (unsigned j = 0; j < 2u; ++j) {
+            const uint32_t at = entry + 0x30u + j * 0x20u;
+            memcpy(mem + at, exec_loop, 6u);
+            mem[at + 6u] = 0xe9;  /* exit outside the image */
+            wr16(at + 7u, (uint16_t)(entry + 0x100u - (at + 9u)));
+        }
+        wr16(entry + 0x80u, 0x130u);
+        wr16(entry + 0x82u, pass == 2u ? 0x300u : 0x150u);
+        prepare_exec_test(cs, ip, entry, pass == 1u ? 0x83u : 0x100u);
+        for (unsigned j = 0; j < 2u; ++j) {
+            R.gpr[0] = 0;
+            rt = exec_test_rt(cs, (uint16_t)(ip + 0x30u + j * 0x20u));
+            const bool ran = xlat_run(&rt);
+            if (ran != (pass == 0u) || (ran && R.gpr[0] != 5u)) {
+                puts("precompile switch target or table bounds mismatch");
+                return 1;
+            }
+        }
+    }
+
     /* A flush from inside a native return frame cannot recycle its arena. */
     xlat_flush();
     memcpy(mem + entry, exec_loop, sizeof(exec_loop) - 2u);

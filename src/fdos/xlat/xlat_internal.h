@@ -537,6 +537,8 @@ typedef struct {
     uint16_t seen[2u * XLAT_IMAGE_ROOTS]; /* key index + 1; zero = empty */
     unsigned n;
     bool full;
+    /* Cumulative startup-only discovery statistics (PSRAM). */
+    uint32_t switch_matches, switch_rejects, switch_roots;
 } xlat_image_t;
 _Static_assert(XLAT_IMAGE_ROOTS <= UINT16_MAX, "startup worklist index");
 /* On DEFER retain the arena window, output and context. On FULL the next
