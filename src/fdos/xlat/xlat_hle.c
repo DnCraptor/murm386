@@ -1,8 +1,8 @@
 #include "xlat_hle.h"
 
 #if XLAT_HLE
-/* Audited code, no assumed program addresses. Only the displacement of
- * the stack-limit operand varies. The overflow path is never replaced. */
+/* Audited code, no assumed program addresses. Admission is decided offline:
+ * only functions with enough work to amortize the bridge belong here. */
 enum { HLE_SHL, HLE_SHR, HLE_SAR };
 static const struct {
     uint8_t sig[XLAT_HLE_MAX_SIGNATURE_BYTES];
@@ -13,28 +13,59 @@ static const struct {
     {{0x32,0xed,0xe3,0x06,0xd1,0xe0,0xd1,0xd2,0xe2,0xfa,0xcb},11,HLE_SHL,1,0,0},
     {{0x32,0xed,0xe3,0x06,0xd1,0xea,0xd1,0xd8,0xe2,0xfa,0xcb},11,HLE_SHR,1,0,0},
     {{0x32,0xed,0xe3,0x06,0xd1,0xfa,0xd1,0xd8,0xe2,0xfa,0xcb},11,HLE_SAR,1,0,0},
-    /* POP CX / MOV BX,SP / SUB BX,AX / JB / CMP BX,[disp16] / JB / MOV SP,BX / JMP CX */
-    {{0x59,0x8b,0xdc,0x2b,0xd8,0x72,0x0a,0x3b,0x1e,0x6e,0x72,0x72,0x04,0x8b,0xe3,0xff,0xe1},17,0,0,9,11},
+    /* ID 5 retired: leave the eight-instruction stack check to ordinary JIT. */
+    {{0},0,0,0,0,0},
     /* Microsoft C near strcmp and strlen; complete bodies including RET. */
     {{0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x8c,0xd8,0x8e,0xc0,0x8b,0x76,0x04,0x8b,0x7e,0x06,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x2b,0xf9,0xf3,0xa6,0x74,0x05,0x1b,0xc0,0x1d,0xff,0xff,0x8b,0xf3,0x8b,0xfa,0x5d,0xc3},43,0,0,0,0},
     {{0x55,0x8b,0xec,0x8b,0xd7,0x8c,0xd8,0x8e,0xc0,0x8b,0x7e,0x04,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x49,0x91,0x8b,0xfa,0x5d,0xc3},27,0,0,0,0},
 };
 _Static_assert(sizeof(catalogue)/sizeof(catalogue[0]) == XLAT_HLE_KINDS, "HLE IDs");
 
+static bool signature_matches(const uint8_t *p, unsigned available, unsigned kind)
+{
+    if (!kind || kind > XLAT_HLE_KINDS)
+        return false;
+    const unsigned i = kind - 1u;
+    const unsigned len = catalogue[i].len;
+    if (!len || len > available)
+        return false;
+    unsigned j = 0;
+    /* Active signatures have no variable bytes. Compare words with
+     * unaligned-safe loads; never read beyond the end of either signature. */
+    if (catalogue[i].variable_lo == catalogue[i].variable_hi) {
+        for (; j + 4u <= len; j += 4u) {
+            uint32_t a, b;
+            __builtin_memcpy(&a, p + j, 4u);
+            __builtin_memcpy(&b, catalogue[i].sig + j, 4u);
+            if (a != b) return false;
+        }
+    }
+    for (; j < len; ++j) {
+        if (j >= catalogue[i].variable_lo && j < catalogue[i].variable_hi)
+            continue;
+        if (p[j] != catalogue[i].sig[j]) return false;
+    }
+    return true;
+}
+
 unsigned xlat_hle_lookup(const uint8_t *p, unsigned available)
 {
-    for (unsigned i = 0; i < sizeof(catalogue)/sizeof(catalogue[0]); ++i) {
-        if (catalogue[i].len > available)
-            continue;
-        unsigned j = 0;
-        while (j < catalogue[i].len &&
-               ((j >= catalogue[i].variable_lo && j < catalogue[i].variable_hi) ||
-                p[j] == catalogue[i].sig[j]))
-            ++j;
-        if (j == catalogue[i].len)
-            return i + 1u;
-    }
+    for (unsigned kind = 1; kind <= XLAT_HLE_KINDS; ++kind)
+        if (signature_matches(p, available, kind))
+            return kind;
     return 0;
+}
+
+bool xlat_hle_matches(const uint8_t *mem, uint32_t size, uint32_t key, unsigned kind)
+{
+    const uint32_t ip = (uint16_t)key;
+    const uint32_t at = ((key >> 16) << 4) + ip;
+    if (!mem || at >= size)
+        return false;
+    uint32_t available = size - at;
+    if (available > 0x10000u - ip)
+        available = 0x10000u - ip;
+    return signature_matches(mem + at, available, kind);
 }
 
 static uint16_t hle_word(const uint8_t *p)
@@ -84,37 +115,6 @@ static void hle_sub_flags(xlat_rt_t *rt, unsigned bits, uint32_t a, uint32_t b)
     rt->lazy_result = (a - b) << sh;
     rt->lazy_cf = a < b;
     rt->lazy_op = (uint8_t)((2u << 5) | sh);
-}
-
-static bool hle_stack(xlat_rt_t *rt)
-{
-    const unsigned cost = 8u;
-    const unsigned sp = (uint16_t)rt->gpr[4], ax = (uint16_t)rt->gpr[0];
-    const uint32_t code = rt->seg_base[1] + (uint16_t)rt->ip;
-    if (!hle_ready(rt, cost) || sp > 0xfffdu ||
-        !hle_direct(rt, rt->seg_base[2], sp, 2u))
-        return false;
-    const unsigned after_pop = sp + 2u;
-    if (ax > after_pop)
-        return false; /* execute the original overflow path, including POP */
-    const unsigned bx = after_pop - ax;
-    const unsigned disp = hle_word(rt->mem + code + 9u);
-    if (!hle_direct(rt, rt->seg_base[3], disp, 2u))
-        return false;
-    const unsigned limit = hle_word(rt->mem + rt->seg_base[3] + disp);
-    if (bx < limit)
-        return false;
-    const uint16_t ret = hle_word(rt->mem + rt->seg_base[2] + sp);
-    if (!hle_ready(rt, cost))
-        return false;
-    hle_put16(rt, 1, ret);
-    hle_put16(rt, 3, (uint16_t)bx);
-    hle_put16(rt, 4, (uint16_t)bx);
-    hle_sub_flags(rt, 16, bx, limit);
-    rt->ip = ret;
-    rt->budget -= cost;
-    rt->exit_kind = XLAT_EXIT_BRANCH;
-    return true;
 }
 
 #define HLE_STRING_MAX 256u
@@ -218,10 +218,8 @@ static bool hle_string(xlat_rt_t *rt, bool compare)
 
 bool xlat_hle_execute(xlat_rt_t *rt, unsigned kind)
 {
-    if (!kind || kind > sizeof(catalogue)/sizeof(catalogue[0]))
+    if (!kind || kind > XLAT_HLE_KINDS || !catalogue[kind-1u].len)
         return false;
-    if (kind == XLAT_HLE_STACK)
-        return hle_stack(rt);
     if (kind == XLAT_HLE_STRCMP || kind == XLAT_HLE_STRLEN)
         return hle_string(rt, kind == XLAT_HLE_STRCMP);
     const unsigned op = catalogue[kind-1u].op;

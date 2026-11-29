@@ -14,6 +14,8 @@ enum { XLAT_HLE_STACK = 5, XLAT_HLE_STRCMP, XLAT_HLE_STRLEN, XLAT_HLE_KINDS = XL
 
 /* IDs are private to the signature catalogue. Zero means no match. */
 unsigned xlat_hle_lookup(const uint8_t *p, unsigned available);
+/* Validate a previously identified ID without a catalogue search. */
+bool xlat_hle_matches(const uint8_t *mem, uint32_t size, uint32_t key, unsigned kind);
 static inline unsigned xlat_hle_kind(const uint8_t *mem, uint32_t size, uint32_t key)
 {
     const uint16_t ip = (uint16_t)key;
@@ -21,7 +23,7 @@ static inline unsigned xlat_hle_kind(const uint8_t *mem, uint32_t size, uint32_t
     if (!mem || ip == 0xffffu || at >= size || size - at < 2u)
         return 0;
     const unsigned first = mem[at];
-    if (first != 0x32u && first != 0x59u && first != 0x55u)
+    if (first != 0x32u && first != 0x55u)
         return 0;
     if (mem[at+1u] != (first == 0x32u ? 0xedu : 0x8bu))
         return 0;
@@ -34,7 +36,6 @@ static inline unsigned xlat_hle_kind(const uint8_t *mem, uint32_t size, uint32_t
         return 0;
     const uint8_t *p = mem + at;
     if (first == 0x32u ? (p[2] != 0xe3u || p[3] != 6u || p[4] != 0xd1u) :
-        first == 0x59u ? (p[2] != 0xdcu || p[3] != 0x2bu || p[4] != 0xd8u) :
                          (p[2] != 0xecu || p[3] != 0x8bu || p[4] != 0xd7u))
         return 0;
     return xlat_hle_lookup(p, available);

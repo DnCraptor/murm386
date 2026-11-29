@@ -1821,16 +1821,18 @@ static int hle_crt_check(void)
     const uint32_t key = 0x10000100u, code = 0x10100u, ss = 0x20000u, ds = 0x30000u;
     const uint16_t ret = 0x3456, sp = 0x1000;
     unsigned cases = 0;
-    for (unsigned k = 0; k < 3; ++k) {
+    for (unsigned k = 1; k < 3; ++k) {
         memcpy(mem + code, sigs[k], lens[k]);
         const unsigned kind = XLAT_HLE_STACK + k;
         if (xlat_hle_kind(mem, 0xa0000u, key) != kind ||
+            !xlat_hle_matches(mem, 0xa0000u, key, kind) ||
+            xlat_hle_matches(mem, code + lens[k]-1u, key, kind) ||
             xlat_hle_kind(mem, code + lens[k]-1u, key))
             return 1;
         for (unsigned j = 0; j < lens[k]; ++j) {
             mem[code+j] ^= 1u;
-            if (xlat_hle_kind(mem, 0xa0000u, key) !=
-                (k == 0 && (j == 9 || j == 10) ? kind : 0u))
+            if (xlat_hle_kind(mem, 0xa0000u, key) ||
+                xlat_hle_matches(mem, 0xa0000u, key, kind))
                 return 1;
             mem[code+j] ^= 1u;
         }
@@ -1843,20 +1845,12 @@ static int hle_crt_check(void)
             R.eflags = 2u | (rnd() & 0xad5u);
             putreg16(4, sp);
             wr16(ss + sp, ret);
-            if (k == 0) {
-                const uint16_t disp = (uint16_t)(rnd() & 0xfffeu);
-                const uint16_t ax = (uint16_t)(rnd() % (sp+3u));
-                putreg16(0, ax);
-                wr16(code+9u, disp);
-                wr16(ds+disp, (uint16_t)(rnd() % (sp+3u-ax)));
-            } else {
-                const unsigned n = rnd() & 127u;
-                for (unsigned i = 0; i < n; ++i)
-                    mem[ds+0x200u+i] = mem[ds+0x400u+i] = (uint8_t)(1u + rnd()%255u);
-                mem[ds+0x200u+n] = mem[ds+0x400u+n] = 0;
-                if ((j & 1u) && n) mem[ds+0x200u+rnd()%n] ^= 0x80u;
-                wr16(ss+sp+2u, 0x200u); wr16(ss+sp+4u, 0x400u);
-            }
+            const unsigned n = rnd() & 127u;
+            for (unsigned i = 0; i < n; ++i)
+                mem[ds+0x200u+i] = mem[ds+0x400u+i] = (uint8_t)(1u + rnd()%255u);
+            mem[ds+0x200u+n] = mem[ds+0x400u+n] = 0;
+            if ((j & 1u) && n) mem[ds+0x200u+rnd()%n] ^= 0x80u;
+            wr16(ss+sp+2u, 0x200u); wr16(ss+sp+4u, 0x400u);
             wr16(ss+sp-2u, 0xface);
             uint32_t regs[8]; memcpy(regs, R.gpr, sizeof(regs));
             xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=R.cs, .ip=R.ip,
@@ -1884,15 +1878,17 @@ static int hle_crt_check(void)
             ++cases;
         }
     }
-    /* A stack allocation underflow is not handled: no partial POP. */
+    /* The retired stack signature must not be admitted even on success. */
     memcpy(mem+code, stack_sig, sizeof(stack_sig));
-    uint32_t regs[8] = {0xffffu, 0x1234u, 0, 0, sp, 0, 0, 0};
+    uint32_t regs[8] = {16u, 0x1234u, 0, 0, sp, 0, 0, 0};
     xlat_rt_t rt = {.mem=mem,.mem_size=0xa0000u,.cs=0x1000,.ip=0x100,
         .seg_base={[1]=0x10000,[2]=ss,[3]=ds},.budget=1024,.gpr=regs,
         .eflags=2,.intr=&zero_byte,.clock=&test_clock};
-    if (xlat_hle_execute(&rt, XLAT_HLE_STACK) || regs[4] != sp || regs[1] != 0x1234u || rt.ip != 0x100u)
+    if (xlat_hle_kind(mem, 0xa0000u, key) ||
+        xlat_hle_matches(mem, 0xa0000u, key, XLAT_HLE_STACK) ||
+        xlat_hle_execute(&rt, XLAT_HLE_STACK) || regs[4] != sp || regs[1] != 0x1234u || rt.ip != 0x100u)
         return 1;
-    printf("HLE CRT: %u differential cases, variable displacement and overflow OK\n", cases);
+    printf("HLE CRT: %u differential cases, stack signature excluded OK\n", cases);
     return 0;
 }
 
@@ -1913,11 +1909,13 @@ static int hle_check(void)
     for (unsigned k = 0; k < 4; ++k) {
         memcpy(mem + at, signatures[k], sizeof(signatures[k]));
         const unsigned kind = xlat_hle_kind(mem, 0xa0000u, key);
-        if (!kind || xlat_hle_kind(mem, at+10u, key))
+        if (!kind || !xlat_hle_matches(mem, 0xa0000u, key, kind) ||
+            xlat_hle_matches(mem, at+10u, key, kind) || xlat_hle_kind(mem, at+10u, key))
             return 1;
         for (unsigned j = 0; j < 11; ++j) {
             mem[at+j] ^= 1u;
-            if (xlat_hle_kind(mem, 0xa0000u, key))
+            if (xlat_hle_kind(mem, 0xa0000u, key) ||
+                xlat_hle_matches(mem, 0xa0000u, key, kind))
                 return 1;
             mem[at+j] ^= 1u;
         }
@@ -1979,8 +1977,38 @@ static int hle_check(void)
     wr8(at+10u, 0x90);
     if (xlat_hle_kind(mem, 0xa0000u, key))
         return 1;
+
+    /* CALL 0100; INC BX; MOV CX,16; CALL 0206; INC BX; JMP 3456.
+     * The two HLE targets have the same link hash. They must both be
+     * reachable from generated code, including the real guest returns. */
+    xlat_flush();
+    static const uint8_t caller[] = {0xe8,0x7d,0x00,0x43,0xb9,0x10,0x00,
+                                     0xe8,0x7c,0x01,0x43,0xe9,0xc8,0x33};
+    const uint32_t base = (uint32_t)cs << 4;
+    const uint32_t key2 = (uint32_t)cs << 16 | 0x206u;
+    if (xlat_link_hash(key) != xlat_link_hash(key2)) return 1;
+    memcpy(mem + base + 0x80u, caller, sizeof(caller));
+    memcpy(mem + at, signatures[0], 11u);
+    memcpy(mem + base + 0x206u, signatures[0], 11u);
+    xlat_precompile_image(mem, 0xa0000u, (uint32_t)cs << 16 | 0x80u,
+                          base + 0x80u, 0x191u, &test_clock);
+    if (!xlat_map_test(at) || !xlat_map_test(base + 0x206u)) return 1;
+    const uint32_t linked = xlat_hle_linked_calls();
+    memset(regs, 0, sizeof(regs));
+    regs[0] = 1; regs[1] = 16; regs[4] = 0x100;
+    rt.ip = 0x80; rt.cs = cs; rt.budget = 256; rt.extra = 0;
+    rt.eflags = 2; rt.lazy_op = 0; rt.fn_key = UINT32_MAX;
+    rt.deadline = test_clock;
+    if (!xlat_run(&rt) || rt.ip != 0x3456 || regs[0] || regs[2] ||
+        (uint16_t)regs[3] != 2 || (uint16_t)regs[4] != 0x100 ||
+        xlat_hle_linked_calls() != linked + 2u)
+        return 1;
+    /* Oversize budget cannot make a tagged link enter normal CUR/LAST. */
+    rt.ip = 0x80; rt.budget = 65536;
+    if (xlat_run(&rt) || rt.ip != 0x80 || rt.budget != 65536)
+        return 1;
 #endif
-    printf("HLE: %u differential cases, bounds, live signature, EXEC root OK\n", cases);
+    printf("HLE: %u differential cases, bounds, live signature, EXEC root and linked calls OK\n", cases);
     return 0;
 }
 #endif

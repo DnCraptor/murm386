@@ -4216,11 +4216,47 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     arm_dp_imm(&e, DP_SUB, 1, A_PC, A_R0, 0);  /* IRQ gate open? */
     const uint32_t refill_stale = arm_branch_slot(&e);
     const uint32_t refill_charge = arm_branch_slot(&e);
+#if XLAT_HLE
+    /* An HLE link carries charge=0xffff: the existing signed budget
+     * miss is its discriminator. xlat_run bounds the budget once at
+     * entry, so successful normal links execute identical instructions.
+     * The region high bit distinguishes a permanent Flash ID from a
+     * normal budget miss. Never write CUR/LAST for a tagged entry. */
+    const uint32_t hle_slow = e.pos;
+    ok &= arm_dp_imm(&e, DP_AND, 1, A_PC, A_LR, 0x80000000u);
+    const uint32_t normal_miss = arm_branch_slot(&e);
+    arm_mov(&e, A_R1, A_R2); /* catalogue ID from link.code */
+    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
+#define STORE(r, off) arm_ls_imm(&e, LS_STR, r, A_R12, off);
+    GPR_LIST(STORE)
+#undef STORE
+    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_SP);
+    arm_ls_imm(&e, LS_STR, A_R0, A_R12, 16);
+    arm_mov(&e, A_R0, A_R11);
+    arm_mov32(&e, A_R12, (uint32_t)(uintptr_t)&xlat_rt_hle_link);
+    arm_blx(&e, A_R12);
+    /* Reload even on STOP: the helper may have completed HLE but found
+     * an IRQ or a guest write requiring a synchronized boundary. */
+    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
+#define LOAD(r, off) arm_ls_imm(&e, LS_LDR, r, A_R12, off);
+    GPR_LIST(LOAD)
+#undef LOAD
+    arm_ls_imm(&e, LS_LDR, A_R1, A_R12, 16);
+    arm_ls_imm(&e, LS_STR, A_R1, A_R11, XLAT_RT_SP);
+    arm_dp_imm(&e, DP_SUB, 1, A_PC, A_R0, 0);
+    const uint32_t hle_stop = arm_branch_slot(&e);
+    const uint32_t hle_continue = arm_branch_slot(&e);
+    ok &= tramp_patch(&e, normal_miss, a->epilogue, C_EQ) &&
+          tramp_patch(&e, hle_stop, a->epilogue, C_EQ) &&
+          tramp_patch(&e, hle_continue, a->dispatch, C_AL);
+#else
+    const uint32_t hle_slow = a->epilogue;
+#endif
 #if !XLAT_EVENT_GATE
     ok &= tramp_patch(&e, miss1, a->epilogue, C_NE);
 #endif
     ok &= tramp_patch(&e, miss2, alt_link, C_NE) &&
-          tramp_patch(&e, miss3, refill, C_NE) && tramp_patch(&e, miss4, a->epilogue, C_LE) &&
+          tramp_patch(&e, miss3, refill, C_NE) && tramp_patch(&e, miss4, hle_slow, C_LE) &&
           tramp_patch(&e, alt_miss, refill, C_NE) && tramp_patch(&e, alt_stale, refill, C_NE) &&
           tramp_patch(&e, alt_charge, link_charge, C_AL) &&
           tramp_patch(&e, refill_miss, a->epilogue, C_EQ) &&

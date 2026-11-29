@@ -114,6 +114,12 @@ typedef struct {
 
 #if XLAT_HLE
 #define HLE_HINTS 32u
+#define HLE_WAYS 4u
+#define HLE_SETS (HLE_HINTS / HLE_WAYS)
+typedef struct {
+    uint32_t key;
+    uint8_t kind;           /* 0: empty; otherwise catalogue ID */
+} hle_binding_t;
 #endif
 
 typedef struct {
@@ -141,10 +147,15 @@ typedef struct {
     xlat_image_t image;
 #endif
 #if XLAT_HLE
-    uint32_t hle_keys[HLE_HINTS]; /* key+1; discovery hints, never executable pointers */
+    hle_binding_t hle_bindings[HLE_HINTS];
+    uint32_t hle_sets_used;  /* conservative bitmap, cleared on cache reset */
+#if XLAT_LOG || defined(XLAT_HOST_TEST)
+    uint32_t hle_linked;
+#endif
 #if XLAT_LOG
     uint32_t hle_registered, hle_prepared, hle_calls, hle_insns, hle_refused, hle_us;
-    uint32_t hle_kind_calls[XLAT_HLE_KINDS];
+    uint32_t hle_kind_calls[XLAT_HLE_KINDS], hle_kind_us[XLAT_HLE_KINDS];
+    uint32_t hle_stale;
 #endif
 #endif
     uint8_t *mem;
@@ -325,27 +336,79 @@ static void hle_mark(uint32_t key)
     xlat_entry_map[m >> 3] |= (uint8_t)(1u << (m & 7u));
 }
 
-static __attribute__((noinline)) void hle_remember(uint32_t key)
+static unsigned hle_set(uint32_t key)
 {
-    const unsigned slot = xlat_link_hash(key) & (HLE_HINTS - 1u);
-    if (st->hle_keys[slot] != key + 1u) {
-        st->hle_keys[slot] = key + 1u;
-#if XLAT_LOG
-        ++st->hle_registered;
-#endif
+    return xlat_link_hash(key) & (HLE_SETS - 1u);
+}
+
+static hle_binding_t *hle_find(uint32_t key)
+{
+    const unsigned set = hle_set(key);
+    if (!(st->hle_sets_used & (1u << set)))
+        return NULL;
+    hle_binding_t *const row = &st->hle_bindings[set * HLE_WAYS];
+    for (unsigned i = 0; i < HLE_WAYS; ++i)
+        if (row[i].kind && row[i].key == key)
+            return &row[i];
+    return NULL;
+}
+
+static void hle_unlink(uint32_t key)
+{
+    const unsigned slot = xlat_link_hash(key);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        xlat_link_t *l = &st->link[slot + bank * XLAT_LINK_SLOTS];
+        if (l->key == key && l->region == XLAT_LINK_HLE_REGION)
+            l->key = UINT32_MAX;
     }
+}
+
+static void hle_remove(hle_binding_t *b)
+{
+    hle_unlink(b->key);
+    b->kind = 0;
+}
+
+static __attribute__((noinline)) void hle_remember(uint32_t key, unsigned kind)
+{
+    const unsigned set = hle_set(key);
+    hle_binding_t *const row = &st->hle_bindings[set * HLE_WAYS];
+    hle_binding_t *free = NULL;
+    for (unsigned i = 0; i < HLE_WAYS; ++i) {
+        if (row[i].kind && row[i].key == key) {
+            if (row[i].kind == kind)
+                return;
+            free = &row[i];
+            break;
+        }
+        if (!row[i].kind && !free)
+            free = &row[i];
+    }
+    /* More than four colliding functions: a replaceable directory entry,
+     * not a region eviction. Always discard its tagged links first. */
+    if (!free)
+        free = &row[(key >> 8) & (HLE_WAYS - 1u)];
+    if (free->kind)
+        hle_remove(free);
+    free->key = key;
+    free->kind = (uint8_t)kind;
+    st->hle_sets_used |= 1u << set;
     hle_mark(key);
+#if XLAT_LOG
+    ++st->hle_registered;
+#endif
 }
 
 static bool hle_forget(uint32_t lo, uint32_t hi)
 {
     bool changed = false;
     for (unsigned i = 0; i < HLE_HINTS; ++i) {
-        if (!st->hle_keys[i])
+        hle_binding_t *b = &st->hle_bindings[i];
+        if (!b->kind)
             continue;
-        const uint32_t at = hle_linear(st->hle_keys[i] - 1u);
+        const uint32_t at = hle_linear(b->key);
         if (at < hi && at + XLAT_HLE_MAX_SIGNATURE_BYTES > lo) {
-            st->hle_keys[i] = 0;
+            hle_remove(b);
             changed = true;
         }
     }
@@ -698,7 +761,8 @@ static void reset_tables(void)
     xlat_memset(st->exit_hot, 0, sizeof(st->exit_hot));
     xlat_memset(st->hot, 0, sizeof(st->hot));
 #if XLAT_HLE
-    xlat_memset(st->hle_keys, 0, sizeof(st->hle_keys));
+    xlat_memset(st->hle_bindings, 0, sizeof(st->hle_bindings));
+    st->hle_sets_used = 0;
 #endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
@@ -1168,13 +1232,13 @@ static void rebuild_maps(void)
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
 #if XLAT_HLE
     for (unsigned i = 0; i < HLE_HINTS; ++i) {
-        if (!st->hle_keys[i])
+        hle_binding_t *b = &st->hle_bindings[i];
+        if (!b->kind)
             continue;
-        const uint32_t key = st->hle_keys[i] - 1u;
-        if (xlat_hle_kind(st->mem, st->mem_size, key))
-            hle_mark(key);
+        if (xlat_hle_matches(st->mem, st->mem_size, b->key, b->kind))
+            hle_mark(b->key);
         else
-            st->hle_keys[i] = 0;
+            hle_remove(b);
     }
 #endif
     for (int j = 0; j < XLAT_ENTRY_SLOTS; ++j) {
@@ -1379,7 +1443,7 @@ static bool evict_range(uint32_t lo, uint32_t hi)
          * for every entry, and avoid O(victims * table size) cleanup. */
         for (unsigned j = 0; j < XLAT_LINK_ENTRIES; ++j) {
             xlat_link_t *l = &st->link[j];
-            if (l->key != UINT32_MAX &&
+            if (l->key != UINT32_MAX && l->region < XLAT_MAX_REGIONS &&
                 (st->free_slots[l->region >> 5] & (1u << (l->region & 31u))))
                 l->key = UINT32_MAX;
         }
@@ -1683,9 +1747,10 @@ bool xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
         rt->ip = (uint16_t)target;
 #if XLAT_HLE
         const uint32_t at = hle_linear(target);
-        if (at >= image->lo && at < image->end &&
-            xlat_hle_kind(mem, mem_size < image->end ? mem_size : image->end, target)) {
-            hle_remember(target);
+        const unsigned kind = at >= image->lo && at < image->end ?
+            xlat_hle_kind(mem, mem_size < image->end ? mem_size : image->end, target) : 0;
+        if (kind) {
+            hle_remember(target, kind);
             ++tried;
 #if XLAT_LOG
             ++st->hle_prepared;
@@ -1936,8 +2001,9 @@ static void start_compile(const xlat_rt_t *rt)
     if (xlat_thunk_kind(rt, req.key))
         return;  /* dynamic thunk may have appeared since enqueue */
 #if XLAT_HLE
-    if (xlat_hle_kind(rt->mem, rt->mem_size, req.key)) {
-        hle_remember(req.key);
+    const unsigned kind = xlat_hle_kind(rt->mem, rt->mem_size, req.key);
+    if (kind) {
+        hle_remember(req.key, kind);
         return;
     }
 #endif
@@ -2035,8 +2101,8 @@ static __attribute__((noinline)) void compile_slice(const xlat_rt_t *rt)
 }
 
 /* Publish a link identically at an ordinary entry or a dispatcher refill. */
-static inline __attribute__((always_inline)) xlat_link_t *install_link(
-    uint32_t key, const entry_t *e, uint32_t charge, uint32_t code)
+static inline __attribute__((always_inline)) xlat_link_t *install_link_raw(
+    uint32_t key, uint32_t region, uint32_t charge, uint32_t code, uint32_t reserved)
 {
     const unsigned slot = xlat_link_hash(key);
     xlat_link_t *l = &st->link[slot];
@@ -2050,15 +2116,91 @@ static inline __attribute__((always_inline)) xlat_link_t *install_link(
     }
     l->key = key;
     l->code = code;
-    l->reserved = e->code_off; /* canonical L2 offset for L1 demotion */
+    l->reserved = reserved;
     l->charge = (uint16_t)charge;
-    l->region = e->region;
+    l->region = (uint16_t)region;
     return l;
 }
 
-/* Resolve only a published live target. Never compile, evict, sample or
- * execute guest/BIOS code with the guest GPRs still in ARM registers.
- * Budget charging and the actual transfer remain in the ARM dispatcher. */
+static inline __attribute__((always_inline)) xlat_link_t *install_link(
+    uint32_t key, const entry_t *e, uint32_t charge, uint32_t code)
+{
+    return install_link_raw(key, e->region, charge, code, e->code_off);
+}
+
+#if XLAT_HLE
+static xlat_link_t *install_hle_link(uint32_t key, unsigned kind)
+{
+    return install_link_raw(key, XLAT_LINK_HLE_REGION, XLAT_LINK_HLE_CHARGE, kind, 0);
+}
+
+static bool hle_invoke(xlat_rt_t *rt, unsigned kind, bool linked)
+{
+#if XLAT_LOG
+    const uint32_t t0 = *rt->clock;
+    const int32_t b0 = rt->budget;
+#endif
+    if (!xlat_hle_execute(rt, kind)) {
+#if XLAT_LOG
+        ++st->hle_refused;
+#endif
+        return false;
+    }
+    cf_mirror(rt);
+#if XLAT_LOG
+    const uint32_t elapsed = *rt->clock - t0;
+    ++st->hle_calls;
+    ++st->hle_kind_calls[kind - 1u];
+    st->hle_insns += (uint32_t)(b0 - rt->budget);
+    st->hle_us += elapsed;
+    st->hle_kind_us[kind - 1u] += elapsed;
+#endif
+#if XLAT_LOG || defined(XLAT_HOST_TEST)
+    st->hle_linked += linked;
+#else
+    (void)linked;
+#endif
+    return true;
+}
+
+/* GPRs including SP have been spilled by the trampoline. No region slot
+ * belongs to HLE: keep rt->cur pointing at the last actual JIT region.
+ * The source bytes remain authoritative even for writes that bypass the
+ * translated-code map. Do not run the original instruction on this stack. */
+bool xlat_rt_hle_link(xlat_rt_t *rt, unsigned kind)
+{
+    if (flush_pending || xlat_write_hi || *rt->intr || rt->budget <= 0 ||
+        (rt->wall_deadline && (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
+        return false;
+    const uint32_t key = (uint32_t)rt->cs << 16 | (uint16_t)rt->ip;
+    if (rt->seg_base[1] != (uint32_t)rt->cs << 4 ||
+        !xlat_hle_matches(rt->mem, rt->mem_size, key, kind)) {
+        hle_binding_t *b = hle_find(key);
+        if (b) hle_remove(b);
+        else hle_unlink(key);
+#if XLAT_LOG
+        ++st->hle_stale;
+#endif
+        return false;
+    }
+    if (stack_free() < XLAT_STACK_NEEDED || !hle_invoke(rt, kind, true)) {
+        rt->exit_kind = XLAT_EXIT_STOP; /* XRIP, not another HLE attempt */
+        return false;
+    }
+    return !flush_pending && !xlat_write_hi && !*rt->intr && rt->budget > 0 &&
+           (!rt->wall_deadline || (int32_t)(*rt->clock - rt->wall_deadline) < 0);
+}
+
+#if defined(XLAT_HOST_TEST)
+uint32_t xlat_hle_linked_calls(void)
+{
+    return st ? st->hle_linked : 0;
+}
+#endif
+#endif
+
+/* Resolve only a published live target or a known HLE binding. Never
+ * execute guest/BIOS code with the guest GPRs still in ARM registers. */
 const xlat_link_t *XLAT_HOT_FN(xlat_rt_link_refill)(xlat_rt_t *rt)
 {
     if (flush_pending || xlat_write_hi || rt->budget <= XLAT_ENTRY_COST ||
@@ -2074,8 +2216,14 @@ const xlat_link_t *XLAT_HOT_FN(xlat_rt_link_refill)(xlat_rt_t *rt)
 #endif
     const uint32_t key = (uint32_t)rt->cs << 16 | (uint16_t)rt->ip;
     const entry_t *e = lookup(key);
-    if (!e)
+    if (!e) {
+#if XLAT_HLE
+        const hle_binding_t *b = hle_find(key);
+        if (b)
+            return install_hle_link(key, b->kind);
+#endif
         return NULL;
+    }
     region_t *r = &st->region[e->region];
     const uint32_t charge = XLAT_ENTRY_COST + r->fn;
     if (!r->live || r->cs_base != rt->seg_base[1] ||
@@ -2094,6 +2242,14 @@ const xlat_link_t *XLAT_HOT_FN(xlat_rt_link_refill)(xlat_rt_t *rt)
 
 bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
 {
+#if XLAT_HLE
+    /* The generated back edges and the outer loop replenish only after
+     * exhausting budget, by at most XLAT_SLICE_CHECK. Thus the HLE charge
+     * sentinel can NEVER pass the normal budget subtraction. Enforce the
+     * invariant once even for non-adapter callers (e.g. host tests). */
+    if (rt->budget > (int32_t)XLAT_LINK_HLE_CHARGE)
+        return false;
+#endif
     if (!st) {
         /* Allocate on a repeated burst start or a hot CALL (leave BIOS
          * POST and other cold paths to XRIP). */
@@ -2134,8 +2290,9 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         const entry_t *e = lookup(rt->fn_key);
         const region_t *r = e ? &st->region[e->region] : NULL;
 #if XLAT_HLE
-        if (!r && xlat_hle_kind(rt->mem, rt->mem_size, rt->fn_key)) {
-            hle_remember(rt->fn_key);
+        const unsigned kind = !r ? xlat_hle_kind(rt->mem, rt->mem_size, rt->fn_key) : 0;
+        if (kind) {
+            hle_remember(rt->fn_key, kind);
             xlat_call_ack(request_linear(rt->fn_key));
         } else
 #endif
@@ -2178,28 +2335,15 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             }
         }
 #if XLAT_HLE
-        /* Like native thunks, enter only with the guest GPRs spilled. The
-         * live signature is authoritative, not the address hint or a link. */
+        /* Cold entry discovery only. Known links use the trampoline's
+         * tagged path and skip this outer dispatcher entirely. */
         if (!live && !cold && !thunk) {
             const unsigned kind = xlat_hle_kind(rt->mem, rt->mem_size, key);
             if (kind) {
-                hle_remember(key);
-#if XLAT_LOG
-                const uint32_t hle_t0 = *rt->clock;
-                const int32_t hle_b0 = rt->budget;
-#endif
-                if (!xlat_hle_execute(rt, kind)) {
-#if XLAT_LOG
-                    ++st->hle_refused;
-#endif
+                hle_remember(key, kind);
+                install_hle_link(key, kind);
+                if (!hle_invoke(rt, kind, false))
                     break; /* XRIP may execute the original function */
-                }
-#if XLAT_LOG
-                ++st->hle_calls;
-                ++st->hle_kind_calls[kind - 1u];
-                st->hle_insns += (uint32_t)(hle_b0 - rt->budget);
-                st->hle_us += *rt->clock - hle_t0;
-#endif
                 ran = resample = true;
                 if (rt->budget <= 0 || *rt->intr)
                     break;
@@ -3555,6 +3699,12 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)st->hle_kind_calls[XLAT_HLE_STACK-1u],
                (unsigned long)st->hle_kind_calls[XLAT_HLE_STRCMP-1u],
                (unsigned long)st->hle_kind_calls[XLAT_HLE_STRLEN-1u]);
+    log_printf("HLE3 linked=%lu stale=%lu shift_us=%lu strcmp_us=%lu strlen_us=%lu\r\n",
+               (unsigned long)st->hle_linked, (unsigned long)st->hle_stale,
+               (unsigned long)(st->hle_kind_us[0] + st->hle_kind_us[1] +
+                               st->hle_kind_us[2] + st->hle_kind_us[3]),
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRCMP-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRLEN-1u]);
 #endif
     log_printf("Y bus_read=%lu bus_write=%lu bus_smc=%lu bus_write_miss=%lu bus_pop=%lu bus_rmw=%lu string_preempt=%lu bios_write_leaf=%lu bios_cursor_local=%lu\r\n",
                (unsigned long)xlat_stats.bus_read, (unsigned long)xlat_stats.bus_write,

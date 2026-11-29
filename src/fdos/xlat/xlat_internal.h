@@ -72,14 +72,25 @@ int dos_api_memcmp(const void *a, const void *b, size_t len);
 #define XLAT_LINK_BITS       8
 #define XLAT_LINK_SLOTS      (1u << XLAT_LINK_BITS)
 #define XLAT_LINK_ENTRIES    (2u * XLAT_LINK_SLOTS) /* primary + secondary banks */
+#define XLAT_LINK_HLE_REGION 0xffffu
+#define XLAT_LINK_HLE_CHARGE 0xffffu
+_Static_assert(XLAT_MAX_REGIONS < 0x8000u && XLAT_SLICE_CHECK <= XLAT_LINK_HLE_CHARGE,
+               "HLE link tag and budget sentinel must not collide with a region");
 typedef struct xlat_link {
     uint32_t key;          /* cs << 16 | ip */
-    uint32_t code;         /* entry label address | 1 */
-    uint32_t reserved;     /* keep the 16-byte dispatcher layout */
-    uint16_t charge;       /* budget charged on entry: XLAT_ENTRY_COST + region fn */
-    uint16_t region;       /* the dispatcher reads it at offset 14 (LDRH) */
+    uint32_t code;         /* entry label address | 1; HLE: catalogue ID */
+    uint32_t reserved;     /* canonical PSRAM offset; zero for HLE */
+    uint16_t charge;       /* region entry cost; HLE: sentinel, not charged */
+    uint16_t region;       /* region index, or XLAT_LINK_HLE_REGION */
 } xlat_link_t;
 const xlat_link_t *xlat_rt_link_refill(xlat_rt_t *rt);
+#if XLAT_HLE
+/* Called by the shared trampoline after spilling all guest GPRs. */
+bool xlat_rt_hle_link(xlat_rt_t *rt, unsigned kind);
+#if defined(XLAT_HOST_TEST)
+uint32_t xlat_hle_linked_calls(void);
+#endif
+#endif
 _Static_assert(__builtin_offsetof(xlat_link_t, charge) == 12 &&
                __builtin_offsetof(xlat_link_t, region) == 14,
                "xlat_link_t layout is used by the dispatcher");
