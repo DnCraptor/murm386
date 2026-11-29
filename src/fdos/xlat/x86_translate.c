@@ -4241,7 +4241,8 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     arm_mov(&e, A_R11, A_R0);
     tramp_load_gprs(&e, A_R0);
     arm_bx(&e, A_R1);
-    arm_e16(&e, 0xbf00u);                      /* align the epilogue */
+    if (e.pos & 2u)
+        arm_e16(&e, 0xbf00u);                      /* align the epilogue */
     a->epilogue = e.pos;
     tramp_store_gprs(&e);
     arm_pop(&e, 0x8ff8u);                      /* r3-r11, pc */

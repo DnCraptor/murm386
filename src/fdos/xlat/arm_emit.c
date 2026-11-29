@@ -1,9 +1,10 @@
 /*
  * murm386 xlat: ARMv8-M Mainline (Cortex-M33) Thumb-2 instruction encoder.
  *
- * Only 32-bit encodings are emitted (except BX/BLX), so every register
- * r0..r12/lr is usable and the sizes are fixed. Encodings follow the ARMv7-M /
- * ARMv8-M ARM; tools/xlat_test checks them by execution under qemu-arm.
+ * Use narrow encodings when they have exactly the same register and APSR
+ * semantics. Branch/BL slots and inline helper payloads retain fixed sizes.
+ * Flag-setting narrow ALU instructions are emitted outside IT blocks (the
+ * translator's only IT guards a BL). Encodings follow ARMv7-M / ARMv8-M.
  */
 #include "xlat_internal.h"
 
@@ -57,6 +58,62 @@ int arm_thumb_imm(uint32_t value)
 
 void arm_dp_reg(arm_emit_t *e, int op, int s, int rd, int rn, int rm, int sh, int amount)
 {
+    /* MOV (register), T1 and ADD (register), T2 do not set flags, even
+     * when both registers are low. Never use their PC/SP special cases. */
+    if (sh == SH_LSL && !amount && !s &&
+        (unsigned)rd < A_SP && (unsigned)rm < A_SP) {
+        if (op == DP_ORR && rn == A_PC) {
+            arm_e16(e, (uint16_t)(0x4600u | (rd & 8) << 4 | rm << 3 | (rd & 7)));
+            return;
+        }
+        if (op == DP_ADD && (rd == rn || (rd == rm && (unsigned)rn < A_SP))) {
+            const int other = rd == rn ? rm : rn;
+            arm_e16(e, (uint16_t)(0x4400u | (rd & 8) << 4 | other << 3 | (rd & 7)));
+            return;
+        }
+    }
+    /* CMP has a narrow high-register form as well. All of these compare
+     * encodings preserve exactly the same flags as the wide instruction. */
+    if (s && sh == SH_LSL && !amount && rd == A_PC &&
+        (unsigned)rn < A_SP && (unsigned)rm < A_SP) {
+        if (op == DP_SUB) {
+            const unsigned hw = (rn | rm) < 8 ? 0x4280u | (unsigned)rm << 3 | (unsigned)rn :
+                0x4500u | (unsigned)(rn & 8) << 4 | (unsigned)rm << 3 | (unsigned)(rn & 7);
+            arm_e16(e, (uint16_t)hw);
+            return;
+        }
+        if ((rn | rm) < 8 && (op == DP_AND || op == DP_ADD)) {
+            arm_e16(e, (uint16_t)((op == DP_AND ? 0x4200u : 0x42c0u) | rm << 3 | rn));
+            return;
+        }
+    }
+    if (s && (unsigned)rd < 8u && (unsigned)rm < 8u) {
+        if (op == DP_ORR && rn == A_PC && sh <= SH_ASR && amount >= 0 && amount <= 31) {
+            arm_e16(e, (uint16_t)(sh << 11 | amount << 6 | rm << 3 | rd));
+            return;
+        }
+        if (sh == SH_LSL && !amount && (unsigned)rn < 8u) {
+            if (op == DP_ADD || op == DP_SUB) {
+                arm_e16(e, (uint16_t)((op == DP_ADD ? 0x1800u : 0x1a00u) | rm << 6 | rn << 3 | rd));
+                return;
+            }
+            if (rd == rn) {
+                unsigned hw = 0;
+                switch (op) {
+                case DP_AND: hw = 0x4000u; break;
+                case DP_EOR: hw = 0x4040u; break;
+                case DP_ADC: hw = 0x4140u; break;
+                case DP_SBC: hw = 0x4180u; break;
+                case DP_ORR: hw = 0x4300u; break;
+                case DP_BIC: hw = 0x4380u; break;
+                }
+                if (hw) {
+                    arm_e16(e, (uint16_t)(hw | rm << 3 | rd));
+                    return;
+                }
+            }
+        }
+    }
     const unsigned imm5 = (unsigned)amount & 31u; /* LSR/ASR #32 would be 0; not used */
     arm_e32(e, (uint16_t)(0xea00u | (unsigned)op << 5 | (unsigned)(s & 1) << 4 | (unsigned)rn),
             (uint16_t)((imm5 >> 2) << 12 | (unsigned)rd << 8 | (imm5 & 3u) << 6 |
@@ -65,6 +122,35 @@ void arm_dp_reg(arm_emit_t *e, int op, int s, int rd, int rn, int rm, int sh, in
 
 bool arm_dp_imm(arm_emit_t *e, int op, int s, int rd, int rn, uint32_t imm)
 {
+    if (s && imm <= 255u) {
+        if (op == DP_SUB && rd == A_PC && (unsigned)rn < 8u) {
+            arm_e16(e, (uint16_t)(0x2800u | rn << 8 | imm));
+            return true;
+        }
+        if ((unsigned)rd < 8u) {
+            if (op == DP_ORR && rn == A_PC) {
+                /* MOVS imm8, just like modified-immediate MOVS: C unchanged. */
+                arm_e16(e, (uint16_t)(0x2000u | rd << 8 | imm));
+                return true;
+            }
+            if ((unsigned)rn < 8u) {
+                if (op == DP_ADD || op == DP_SUB) {
+                    if (rd == rn) {
+                        arm_e16(e, (uint16_t)((op == DP_ADD ? 0x3000u : 0x3800u) | rd << 8 | imm));
+                        return true;
+                    }
+                    if (imm <= 7u) {
+                        arm_e16(e, (uint16_t)((op == DP_ADD ? 0x1c00u : 0x1e00u) | imm << 6 | rn << 3 | rd));
+                        return true;
+                    }
+                }
+                if (op == DP_RSB && !imm) {
+                    arm_e16(e, (uint16_t)(0x4240u | rn << 3 | rd));
+                    return true;
+                }
+            }
+        }
+    }
     const int imm12 = arm_thumb_imm(imm);
     if (imm12 < 0)
         return false;
@@ -195,6 +281,10 @@ void arm_mls(arm_emit_t *e, int rd, int rn, int rm, int ra)
 
 void arm_sbfx(arm_emit_t *e, int rd, int rn, int lsb, int width)
 {
+    if (!lsb && (width == 8 || width == 16) && (unsigned)(rd | rn) < 8u) {
+        arm_e16(e, (uint16_t)((width == 8 ? 0xb240u : 0xb200u) | rn << 3 | rd));
+        return;
+    }
     const unsigned l = (unsigned)lsb;
     arm_e32(e, (uint16_t)(0xf340u | (unsigned)rn),
             (uint16_t)((l >> 2) << 12 | (unsigned)rd << 8 | (l & 3u) << 6 |
@@ -210,6 +300,10 @@ void arm_bfi(arm_emit_t *e, int rd, int rn, int lsb, int width)
 
 void arm_ubfx(arm_emit_t *e, int rd, int rn, int lsb, int width)
 {
+    if (!lsb && (width == 8 || width == 16) && (unsigned)(rd | rn) < 8u) {
+        arm_e16(e, (uint16_t)((width == 8 ? 0xb2c0u : 0xb280u) | rn << 3 | rd));
+        return;
+    }
     const unsigned l = (unsigned)lsb;
     arm_e32(e, (uint16_t)(0xf3c0u | (unsigned)rn),
             (uint16_t)((l >> 2) << 12 | (unsigned)rd << 8 | (l & 3u) << 6 |
@@ -218,6 +312,10 @@ void arm_ubfx(arm_emit_t *e, int rd, int rn, int lsb, int width)
 
 void arm_uxth(arm_emit_t *e, int rd, int rm)
 {
+    if ((unsigned)(rd | rm) < 8u) {
+        arm_e16(e, (uint16_t)(0xb280u | rm << 3 | rd));
+        return;
+    }
     arm_e32(e, 0xfa1fu, (uint16_t)(0xf080u | (unsigned)rd << 8 | (unsigned)rm));
 }
 
@@ -233,12 +331,35 @@ static const uint16_t ls_reg_base[] = {
 
 void arm_ls_imm(arm_emit_t *e, int kind, int rt, int rn, uint32_t imm12)
 {
+    static const uint16_t narrow[] = {
+        [LS_STR] = 0x6000u, [LS_STRB] = 0x7000u, [LS_STRH] = 0x8000u,
+        [LS_LDR] = 0x6800u, [LS_LDRB] = 0x7800u, [LS_LDRH] = 0x8800u,
+    };
+    static const uint8_t scale[] = {2, 0, 1, 2, 0, 1};
+    const unsigned shift = scale[kind];
+    if ((unsigned)(rt | rn) < 8u && !(imm12 & ((1u << shift) - 1u)) && (imm12 >> shift) < 32u) {
+        arm_e16(e, (uint16_t)(narrow[kind] | (imm12 >> shift) << 6 | rn << 3 | rt));
+        return;
+    }
+    if (rn == A_SP && (unsigned)rt < 8u && (kind == LS_LDR || kind == LS_STR) &&
+        imm12 <= 1020u && !(imm12 & 3u)) {
+        arm_e16(e, (uint16_t)((kind == LS_LDR ? 0x9800u : 0x9000u) | rt << 8 | imm12 >> 2));
+        return;
+    }
     arm_e32(e, (uint16_t)(ls_imm_base[kind] | (unsigned)rn),
             (uint16_t)((unsigned)rt << 12 | (imm12 & 0xfffu)));
 }
 
 void arm_ls_reg(arm_emit_t *e, int kind, int rt, int rn, int rm)
 {
+    static const uint16_t narrow[] = {
+        [LS_STR] = 0x5000u, [LS_STRB] = 0x5400u, [LS_STRH] = 0x5200u,
+        [LS_LDR] = 0x5800u, [LS_LDRB] = 0x5c00u, [LS_LDRH] = 0x5a00u,
+    };
+    if ((unsigned)(rt | rn | rm) < 8u) {
+        arm_e16(e, (uint16_t)(narrow[kind] | rm << 6 | rn << 3 | rt));
+        return;
+    }
     arm_e32(e, (uint16_t)(ls_reg_base[kind] | (unsigned)rn),
             (uint16_t)((unsigned)rt << 12 | (unsigned)rm));
 }
@@ -251,11 +372,19 @@ void arm_strd(arm_emit_t *e, int rt, int rt2, int rn, uint32_t imm)
 
 void arm_push(arm_emit_t *e, uint16_t list)
 {
+    if (list && !(list & 0xbf00u) && (list & (list - 1u))) {
+        arm_e16(e, (uint16_t)(0xb400u | (list & 0xffu) | (list >> 6 & 0x100u)));
+        return;
+    }
     arm_e32(e, 0xe92du, list);   /* STMDB SP!, {list} */
 }
 
 void arm_pop(arm_emit_t *e, uint16_t list)
 {
+    if (list && !(list & 0x7f00u) && (list & (list - 1u))) {
+        arm_e16(e, (uint16_t)(0xbc00u | (list & 0xffu) | (list >> 7 & 0x100u)));
+        return;
+    }
     arm_e32(e, 0xe8bdu, list);   /* LDMIA SP!, {list} */
 }
 
