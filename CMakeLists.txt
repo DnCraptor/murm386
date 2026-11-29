@@ -28,6 +28,8 @@ if (NO_PAGING)
 # docs/FDOS-JIT-architecture.md). The arena and tables are allocated from
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
+    option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
+    set(XLAT_PM32_ARENA_KB 256 CACHE STRING "PM32 code and source ring, KiB, in native PSRAM")
     option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
     option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
     option(XLAT_LINK_STAMPS_SRAM "Keep JIT region last-entry stamps in SRAM (1536 bytes by default)" ON)
@@ -43,6 +45,7 @@ if (NO_PAGING)
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
     option(XLAT_LOG "Log translated regions to the SD card" ON)
+    option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" ON)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
 # (docs/FDOS-JIT-architecture.md, 28)
@@ -697,6 +700,18 @@ if(XLAT)
         src/fdos/xlat/x86_translate.c
         src/fdos/xlat/xlat_cache.c
     )
+    if(XLAT_PM32 AND NO_PAGING)
+        math(EXPR XLAT_PM32_ARENA_BYTES "${XLAT_PM32_ARENA_KB} * 1024")
+        if(XLAT_PM32_ARENA_BYTES LESS 32768 OR XLAT_PM32_ARENA_BYTES GREATER 1048576)
+            message(FATAL_ERROR "XLAT_PM32_ARENA_KB must be 32..1024")
+        endif()
+        target_sources(${BUILD_NAME} PRIVATE
+            src/fdos/xlat/pm32_decode.c
+            src/fdos/xlat/pm32_native.c
+            src/fdos/xlat/pm32_cache.c)
+        target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32=1
+            XLAT_PM32_ARENA_SIZE=${XLAT_PM32_ARENA_BYTES}u)
+    endif()
     target_compile_definitions(${BUILD_NAME} PRIVATE XLAT=1 XLAT_ARENA_SIZE=${XLAT_ARENA_BYTES}u
                                XLAT_SLICE_US=${XLAT_SLICE_US}u)
     if(NOT XLAT_LINK_STAMPS_SRAM)
@@ -742,7 +757,6 @@ if(NOT AUTOTYPE STREQUAL "")
     target_compile_definitions(${BUILD_NAME} PRIVATE AUTOTYPE_STR="${AUTOTYPE}")
 endif()
 
-option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" ON)
 option(CORE0_DIRECT_PERIODIC "Dedicated alarm for core-0 TSR0 and audio deadlines" ON)
 if(CORE0_DIRECT_PERIODIC)
     target_compile_definitions(${BUILD_NAME} PRIVATE CORE0_DIRECT_PERIODIC=1)

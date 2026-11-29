@@ -1,0 +1,81 @@
+/* PM32 native ABI. Independent link namespace, shared XRIP flag ABI. */
+#ifndef FDOS_PM32_NATIVE_H
+#define FDOS_PM32_NATIVE_H
+#include "pm32_decode.h"
+#include "xlat.h"
+
+#define PM32_LINK_SLOTS 256u
+#define PM32_PAGE_SHIFT 12u
+#define PM32_BLOCK_INSNS 16u
+#define PM32_EXT_BASE 0x100000u
+
+typedef struct {
+    uint32_t eip, code; /* code=0: absent; otherwise a live Thumb entry */
+} pm32_link_t;
+static inline unsigned pm32_link_slot(uint32_t ip)
+{
+    return (ip ^ (ip >> 8) ^ (ip >> 16)) & (PM32_LINK_SLOTS - 1u);
+}
+
+/* Only the flat, direct, unpaged context may enter. The owner guarantees
+ * that all source pages (both RM16 and PM32) are protected in write_pages,
+ * all links remain live for the duration of the call, and no asynchronous
+ * writer can modify them. Nonzero page byte means native store must exit
+ * BEFORE the instruction; the caller invalidates code before reentry.
+ * mem+linear is valid in [0, x.mem_size) and [1 MiB, ext_end), nowhere else.
+ * x.lazy_op must be resolved or a completed XRIP lazy operation, not pending.
+ * x.lazy_cf must mirror EFLAGS.CF when lazy_op=0. x.wall_deadline is required.
+ * Helpers are ordinary AAPCS calls; they cannot run guest code or change mode.
+ * The caller owns the tables, code buffers, source validation and cache.
+ */
+typedef struct {
+    xlat_rt_t x; /* must be first, for existing flag helper ABI */
+    uint32_t ext_end;
+    const uint8_t *write_pages;
+    uint32_t page_count;
+    const pm32_link_t *links;
+    uint32_t dispatch, leave;
+    uint32_t (*condition)(xlat_rt_t *, uint32_t);
+    uint32_t (*resolve)(xlat_rt_t *);
+    /* Optional: validate a cached target and publish its link. Must NOT
+     * compile, execute guest code, evict live code, or modify guest state. */
+    uint32_t (*link_miss)(void *runtime, uint32_t eip);
+} pm32_runtime_t;
+
+typedef struct { uint32_t entry, dispatch, leave, size; } pm32_trampoline_t;
+typedef struct {
+    uint32_t eip, offset;
+} pm32_native_entry_t;
+typedef struct {
+    uint32_t size;
+    unsigned count;
+    pm32_native_entry_t entries[PM32_REGION_INSNS];
+} pm32_native_region_t;
+
+/* Caller-owned compiler scratch, normally in PSRAM (never on core0's
+ * restricted native stack). Only the compilation owner may use it. */
+typedef struct {
+    uint32_t site;
+    uint16_t node;
+    uint8_t cc;
+} pm32_native_fix_t;
+typedef struct {
+    uint32_t label[PM32_REGION_INSNS];
+    pm32_native_fix_t fixes[PM32_REGION_INSNS*2u];
+    uint8_t preds[PM32_REGION_INSNS], leader[PM32_REGION_INSNS], emitted[PM32_REGION_INSNS];
+    uint16_t block[PM32_BLOCK_INSNS];
+} pm32_native_workspace_t;
+
+/* Caller supplies aligned buffers and synchronizes I-cache before use.
+ * Failed compilation publishes no entry. Offsets exclude the Thumb bit.
+ * All internal branches are relative; external links go through runtime.
+ * Source graph remains owned by the caller until publication validation.
+ */
+bool pm32_emit_trampoline(uint8_t *buf, uint32_t cap, pm32_trampoline_t *out);
+bool pm32_emit_region(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
+                      pm32_native_workspace_t *ws, pm32_native_region_t *out);
+bool pm32_runtime_ready(const pm32_runtime_t *rt);
+/* Helpers for precisely defined flag semantics, no guest memory accesses. */
+uint32_t pm32_shift_value(pm32_runtime_t *rt, uint32_t dst, uint32_t src, uint32_t ctl);
+uint32_t pm32_imul_value(pm32_runtime_t *rt, uint32_t a, uint32_t b, uint32_t width);
+#endif

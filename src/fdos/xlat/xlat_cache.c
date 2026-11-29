@@ -24,6 +24,9 @@
 
 #include "xlat_internal.h"
 #include <limits.h>
+#if XLAT_PM32
+#include "pm32_cache.h"
+#endif
 #include "../../xrip386/click_profile.h"
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
 #include "../../pcsample.h"
@@ -352,6 +355,13 @@ uint32_t xlat_stack_free(void)
 {
     return stack_free();
 }
+
+#if XLAT_PM32
+void *xlat_pm32_alloc(size_t size)
+{
+    return XLAT_ALLOC(size);
+}
+#endif
 
 /* rt->cur when no region runs */
 #define NO_REGION UINT32_MAX
@@ -946,6 +956,9 @@ static __attribute__((noinline)) bool ready(bool optional)
 
 void xlat_release(void)
 {
+#if XLAT_PM32
+    pm32_cache_release();
+#endif
 #if XLAT_PRECOMPILE
     xlat_load_reset();
 #endif
@@ -967,6 +980,9 @@ void xlat_release(void)
 
 void xlat_flush(void)
 {
+#if XLAT_PM32
+    pm32_cache_flush();
+#endif
     if (!st)
         return;
     if (gap_rt) {
@@ -3777,12 +3793,30 @@ void xlat_log_write(uint16_t psp, const char *name)
 #else
     const bool click_samples = false;
 #endif
+#if XLAT_PM32
+    static pm32_stats_t last_pm32;
+    const bool pm32_changed = xlat_memcmp(&last_pm32, &pm32_stats, sizeof(last_pm32)) != 0;
+#else
+    const bool pm32_changed = false;
+#endif
     if (xlat_stats.translations == last_translations && xlat_stats.entries == last_entries &&
-        !st->log_len && !sampled && !click_samples)
+        !st->log_len && !sampled && !click_samples && !pm32_changed)
         return;
     last_translations = xlat_stats.translations;
     last_entries = xlat_stats.entries;
     log_printf("== exit PSP %04X %s ==\r\n", psp, name);
+#if XLAT_PM32
+    last_pm32 = pm32_stats;
+    log_printf("PM32 trans=%lu reject=%lu evict=%lu invalid=%lu checks=%lu bytes=%lu alloc_fail=%lu\r\n",
+               (unsigned long)pm32_stats.translations, (unsigned long)pm32_stats.rejected,
+               (unsigned long)pm32_stats.evicted, (unsigned long)pm32_stats.invalid,
+               (unsigned long)pm32_stats.checks, (unsigned long)pm32_stats.checked_bytes,
+               (unsigned long)pm32_stats.alloc_failed);
+    log_printf("PM32R entries=%lu refill=%lu miss=%lu insns=%lu us=%lu compile_us=%lu\r\n",
+               (unsigned long)pm32_stats.entries, (unsigned long)pm32_stats.refills,
+               (unsigned long)pm32_stats.misses, (unsigned long)pm32_stats.insns,
+               (unsigned long)pm32_stats.us, (unsigned long)pm32_stats.compile_us);
+#endif
     /* in two parts: log_printf() formats at most 255 characters */
     log_printf("S translations=%lu rejects=%lu entries=%lu invalid=%lu flushes=%lu evict=%lu "
                "exit b/bu/s/st=%lu/%lu/%lu/%lu native=%lu code=%lu stack_skips=%lu ",

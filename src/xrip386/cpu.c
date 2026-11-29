@@ -4,6 +4,11 @@
 #include "../guest_video.h"
 #if XLAT
 #include "../config_save.h"
+#if XLAT_PM32
+/* PM32 headers declare fields named reg and ea. Include them before
+ * the XRIP instruction-state aliases below. */
+#include "../fdos/xlat/pm32_cache.h"
+#endif
 #endif
 
 static CPU *active_cpu;

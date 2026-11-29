@@ -658,6 +658,89 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
  * accounted to translated code (0: nothing ran, the state is untouched).
  * DOS programs run in nested bursts (exec_run_process() inside INT 21h), so
  * nested bursts are included; xlat_run() checks the stack before translating. */
+#if XLAT_PM32
+/* PM32 never reloads real-mode selectors. The currently implemented XRIP
+ * ordinary memory semantics use segment bases, not cached access limits. */
+static pm32_runtime_t pm32_state;
+static bool pm32_compile_allowed;
+static bool pm32_mode_ok(const CPU *cpu)
+{
+    return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
+           code32 && stack32 && a20_enabled && !tf && !cpu->native_done &&
+           fast_memory && fast_memory_size && extended_memory_size &&
+           extended_memory_size <= 0xf00000u &&
+           extended_memory == fast_memory + PM32_EXT_BASE &&
+           !segment_base[reges] && !segment_base[regcs] &&
+           !segment_base[regss] && !segment_base[regds];
+}
+static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
+{
+    if (!count || !pm32_mode_ok(cpu) || !xlat_moment_ok(cpu) ||
+        xlat_stack_free() < XLAT_STACK_NEEDED + 512u)
+        return 0;
+    pm32_runtime_t *const p = &pm32_state;
+    xlat_rt_t *const rt = &p->x;
+    rt->mem = fast_memory;
+    rt->mem_size = fast_memory_size;
+    p->ext_end = PM32_EXT_BASE + extended_memory_size;
+    rt->seg_base[0] = rt->seg_base[1] = rt->seg_base[2] = rt->seg_base[3] = 0;
+    /* Unlimited mode runs to the same wall deadline as RM16. Limited
+     * mode cannot consume more than the caller's remaining credit. */
+    const uint32_t initial = config_get_mips_limit() > 0 && count < 0x7fffffffu
+                             ? count : 0x7fffffffu;
+    rt->budget = (int32_t)initial;
+    rt->clock = &timer_hw->timerawl;
+    rt->wall_deadline = (t0 + XLAT_SLICE_US) | 1u;
+    rt->intr = ifl ? (const volatile uint8_t *)&cpu->intr : &xlat_no_irq;
+    rt->gpr = (uint32_t *)cpu->gprx;
+    rt->lazy_result = flags_result;
+    rt->lazy_dst = flags_dst;
+    rt->lazy_src = flags_src;
+    rt->lazy_op = flags_op;
+    rt->eflags = x86_flags.value;
+    rt->lazy_cf = flags_op ? flags_cf : (uint8_t)(rt->eflags & 1u);
+    rt->cs = segregs[regcs];
+    rt->ip = XRIP_IP;
+    p->condition = xlat_rt_cond;
+    p->resolve = xlat_rt_resolve;
+    xlat_armed = false;
+    xlat_cut = false;
+    xlat_busy = true;
+    for (;;) {
+        uint32_t entry = pm32_cache_begin(p, &pm32_compile_allowed);
+        if (!entry)
+            break;
+        uint32_t before = (uint32_t)rt->budget;
+        uint32_t start = timer_hw->timerawl;
+        void (*tramp)(pm32_runtime_t *, uint32_t) =
+            (void (*)(pm32_runtime_t *, uint32_t))(uintptr_t)pm32_cache_entry();
+        tramp(p, entry);
+        pm32_stats.us += timer_hw->timerawl - start;
+        pm32_cache_end();
+        /* A missing external target may now be compiled without first
+         * executing it in XRIP. Never retry an unexecuted or side exit. */
+        if ((uint32_t)rt->budget == before || rt->exit_kind != XLAT_EXIT_BRANCH ||
+            rt->budget <= 0 || *rt->intr ||
+            (int32_t)(timer_hw->timerawl - rt->wall_deadline) >= 0)
+            break;
+    }
+    xlat_busy = false;
+    const uint32_t used = initial - (uint32_t)rt->budget;
+    if (!used)
+        return 0;
+    XRIP_IP = rt->ip;
+    x86_flags.value = rt->eflags;
+    flags_result = rt->lazy_result;
+    flags_dst = rt->lazy_dst;
+    flags_src = rt->lazy_src;
+    flags_op = rt->lazy_op;
+    flags_cf = rt->lazy_cf;
+    retired += used;
+    pm32_stats.insns += used;
+    return used;
+}
+#endif
+
 static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint32_t t0,
                                                   bool at_start)
 {
@@ -668,6 +751,15 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
 #endif
     if (at_start)
         xlat_cut_misses = 0;
+#if XLAT_PM32
+    if (at_start)
+        pm32_compile_allowed = true;
+    if (protected_mode && !xlat_busy) {
+        xlat_armed = false;
+        xlat_fn_key = UINT32_MAX;
+        return pm32_enter(cpu, count, t0);
+    }
+#endif
     if (xlat_busy || !xlat_mode_ok(cpu)) {
         XLAT_ENTER_NOTE(xlat_busy ? XLAT_ENTER_S_BUSY : XLAT_ENTER_S_MODE, XLAT_ENTER_C_MODE);
         xlat_armed = false;
@@ -834,6 +926,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
         uint32_t xrip_ran = 0, xrip_us = 0;
 #endif
         for (;;) {
+#if XLAT_PM32
+            const bool pm32_resume = xlat_used && protected_mode && code32;
+#endif
             left = xlat_used >= left ? 0 : left - xlat_used;
             xlat_used = 0;
             if (!left || (int32_t)(timer_hw->timerawl - t0) >= (int32_t)XLAT_SLICE_US)
@@ -847,7 +942,14 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             const bool pm32 = protected_mode && code32;
             const uint32_t pc_before = pm32 ? CS_BASE + XRIP_IP : 0;
 #endif
-            const uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+            uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+#if XLAT_PM32
+            /* After a native side exit let XRIP execute the refused
+             * instruction, then give PM32 another chance. Cold PM32
+             * runs still use the normal 128-instruction chunk. */
+            if (pm32_resume)
+                chunk = 1;
+#endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
 #if XLAT_LOG
@@ -864,6 +966,14 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
                 (int32_t)(timer_hw->timerawl - t0) >= (int32_t)XLAT_SLICE_US)
                 break;
             if (!xlat_cut) {
+#if XLAT_PM32
+                if (ran && protected_mode && code32 && !xlat_busy) {
+                    xlat_used = xlat_enter(cpu, left, t0, false);
+                    if (xlat_used)
+                        xlat_burst_native = true;
+                    continue;
+                }
+#endif
                 if (!ran)
                     break;
                 continue;

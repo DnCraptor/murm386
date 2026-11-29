@@ -1,0 +1,125 @@
+#include "pm32_decode.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t seed=0x937a5721u;
+static uint32_t rng(void){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return seed;}
+static unsigned cases;
+static pm32_insn_t check(const uint8_t *p,unsigned n,uint32_t ip,unsigned op)
+{
+    pm32_insn_t in;
+    assert(pm32_decode(p,n,ip,&in));
+    assert(in.len==n && in.op==op && in.ip==ip);
+    for(unsigned k=0;k<n;k++){
+        pm32_insn_t out;memset(&out,0xa5,sizeof out);
+        pm32_insn_t old;memcpy(&old,&out,sizeof old);
+        assert(!pm32_decode(p,k,ip,&out));
+        assert(!memcmp(&old,&out,sizeof out));
+    }
+    cases++;
+    return in;
+}
+static void check_ea(void)
+{
+    /* Full ModR/M + SIB enumeration, both address sizes and all 3
+     * operand widths. Use a deliberately negative displacement. */
+    for(unsigned addr=16;addr<=32;addr+=16)for(unsigned w=8;w<=32;w*=2)
+    for(unsigned m=0;m<256;m++){
+        unsigned mod=m>>6,rm=m&7u;
+        unsigned ns=addr==32 && mod!=3 && rm==4?256:1;
+        for(unsigned sib=0;sib<ns;sib++){
+            uint8_t p[15];unsigned n=0;
+            if(addr==16)p[n++]=0x67;
+            if(w==16)p[n++]=0x66;
+            p[n++]=w==8?0x8a:0x8b;p[n++]=(uint8_t)m;
+            if(ns==256)p[n++]=(uint8_t)sib;
+            unsigned base=PM32_NO_REG,index=PM32_NO_REG,scale=0,seg=PM32_DS,nd=0;
+            if(mod!=3){
+                if(addr==32){
+                    unsigned x=rm==4?(sib&7):rm;
+                    if(mod || x!=5){base=x;if(x==4||x==5)seg=PM32_SS;}
+                    else nd=4;
+                    if(rm==4){scale=sib>>6;unsigned y=(sib>>3)&7;if(y!=4)index=y;}
+                    if(mod==1)nd=1;else if(mod==2)nd=4;
+                }else{
+                    if(!mod&&rm==6)nd=2;
+                    else if(rm<4){base=rm<2?3:5;index=rm&1?7:6;}
+                    else base=rm==4?6:rm==5?7:rm==6?5:3;
+                    if(base==5)seg=PM32_SS;
+                    if(mod==1)nd=1;else if(mod==2)nd=2;
+                }
+            }
+            for(unsigned j=0;j<nd;j++)p[n++]=(uint8_t)(0x80+j);
+            pm32_insn_t in=check(p,n,0x12345678,PM32_MOV);
+            assert(in.addr_width==addr && in.a.kind==PM32_REG && in.a.reg==((m>>3)&7) && in.a.width==w && in.b.width==w);
+            if(mod==3)assert(in.b.kind==PM32_REG && in.b.reg==rm);
+            else{
+                uint32_t disp=nd==0?0:nd==1?0xffffff80u:nd==2?0x8180u:0x83828180u;
+                assert(in.b.kind==PM32_MEM && in.ea.base==base && in.ea.index==index && in.ea.scale==scale && in.ea.seg==seg && in.ea.disp==disp);
+            }
+        }
+    }
+}
+#define CHECK(op, ...) check((const uint8_t[]){__VA_ARGS__}, sizeof((const uint8_t[]){__VA_ARGS__}), 0x12345678u, op)
+static void check_ops(void)
+{
+    pm32_insn_t in;
+    in=CHECK(PM32_MOV,0x8a,0xe5);assert(in.a.reg==4&&in.a.width==8&&in.b.reg==5); /* AH,CH */
+    in=CHECK(PM32_MOV,0x64,0x8b,0x44,0x8d,0x80);assert(in.ea.seg==PM32_FS&&in.ea.base==5&&in.ea.index==1&&in.ea.scale==2&&in.ea.disp==0xffffff80u);
+    in=CHECK(PM32_MOV,0x67,0x66,0xa1,0x34,0x12);assert(in.b.kind==PM32_MEM&&in.ea.disp==0x1234&&in.b.width==16);
+    in=CHECK(PM32_MOV,0xa3,0xef,0xcd,0xab,0x89);assert(in.a.kind==PM32_MEM&&in.ea.disp==0x89abcdefu);
+    in=CHECK(PM32_ALU,0x83,0xeb,0xff);assert(in.sub==5&&in.b.imm==UINT32_MAX&&in.a.reg==3);
+    in=CHECK(PM32_ALU,0x66,0x81,0x35,0x78,0x56,0x34,0x12,0xef,0xcd);assert(in.sub==6&&in.ea.disp==0x12345678&&in.b.imm==0xcdef);
+    in=CHECK(PM32_ALU,0xf6,0xc4,0x80);assert(in.sub==8&&in.a.reg==4&&in.a.width==8);
+    in=CHECK(PM32_MOVSX,0x0f,0xbe,0xc7);assert(in.b.reg==7&&in.b.width==8&&in.a.width==32);
+    in=CHECK(PM32_MOVZX,0x0f,0xb7,0x05,0x00,0x00,0x20,0x00);assert(in.b.width==16&&in.ea.disp==0x200000);
+    in=CHECK(PM32_SHLD,0x0f,0xa4,0xd8,0x1f);assert(in.a.reg==0&&in.b.reg==3&&in.c.imm==31);
+    in=CHECK(PM32_SHRD,0x66,0x0f,0xad,0xc8);assert(in.a.width==16&&in.b.reg==1&&in.c.kind==PM32_REG&&in.c.width==8);
+    in=CHECK(PM32_IMUL,0x6b,0xd9,0x80);assert(in.a.reg==3&&in.b.reg==1&&in.c.imm==0xffffff80u);
+    in=CHECK(PM32_CALL,0xe8,0,0,0x10,0);assert(in.target==0x1244567du);
+    in=CHECK(PM32_JCC,0x0f,0x85,0xfa,0xff,0xff,0xff);assert(in.target==in.ip&&in.sub==5);
+    in=CHECK(PM32_JMP,0x66,0xe9,0xfc,0xff);assert(in.target==0x5678);
+    in=CHECK(PM32_CALL_IND,0xff,0x54,0x24,0x08);assert(in.a.kind==PM32_MEM&&in.ea.base==4&&in.ea.seg==PM32_SS);
+    in=CHECK(PM32_RET,0xc2,0x34,0x12);assert(in.a.imm==0x1234&&in.width==32);
+    in=CHECK(PM32_POP,0x8f,0x04,0x24);assert(in.a.kind==PM32_MEM&&in.ea.base==4);
+    in=CHECK(PM32_LOOP,0x67,0xe2,0xfd);assert(in.addr_width==16&&in.target==in.ip);
+    in=CHECK(PM32_STRING,0xf3,0x66,0x67,0xa5);assert(in.rep==0xf3&&in.width==16&&in.addr_width==16&&in.sub==0xa5);
+    in=CHECK(PM32_STRING,0xf2,0xae);assert(in.rep==0xf2&&in.width==8);
+    in=CHECK(PM32_PUSH,0x6a,0x80);assert(in.a.imm==0xffffff80u&&in.a.width==32);
+    in=CHECK(PM32_SETCC,0x0f,0x95,0xc4);assert(in.a.reg==4&&in.a.width==8&&in.sub==5);
+    const uint8_t forbidden[][8]={{0xcd,0x21},{0xcf},{0x8e,0xd8},{0x0f,0x22,0xc0},{0xf0,0x01,0x00},{0x87,0x00},{0xf3,0x90},{0xea},{0xff,0x18},{0x8d,0xc0},{0xc7,0xc8},{0x66,0x66,0x90},{0x0f,0x01,0x10}};
+    for(unsigned i=0;i<sizeof forbidden/sizeof forbidden[0];i++)assert(!pm32_decode(forbidden[i],8,0x100000,&in));
+}
+static void check_graph(void)
+{
+    const uint8_t loop[]={0x31,0xc0,0x40,0x83,0xf8,0x10,0x75,0xfa,0xcd,0x21};
+    pm32_graph_t g;assert(pm32_discover(loop,sizeof loop,0x12340000,0x12340000,&g));
+    assert(g.count==4&&g.nodes[3].taken==1&&g.nodes[3].fall==PM32_NO_EDGE);
+    const uint8_t call[]={0xe8,1,0,0,0,0x90,0xc3};
+    assert(pm32_discover(call,sizeof call,0x200000,0x200000,&g)&&g.count==1);
+    assert(g.nodes[0].insn.target==0x200006&&g.nodes[0].taken==PM32_NO_EDGE&&g.nodes[0].fall==PM32_NO_EDGE);
+    const uint8_t overlap[]={0xb8,0,0,0,0,0xeb,0xfb};
+    assert(pm32_discover(overlap,sizeof overlap,0x200000,0x200000,&g)&&g.count==2&&g.nodes[1].taken==PM32_NO_EDGE);
+    uint8_t nop[200];memset(nop,0x90,sizeof nop);
+    assert(pm32_discover(nop,sizeof nop,0x200000,0x200000,&g)&&g.count==PM32_REGION_INSNS&&g.nodes[g.count-1].fall==PM32_NO_EDGE);
+    assert(!pm32_discover(nop,sizeof nop,0xffffff80u,0xffffff80u,&g));
+    assert(pm32_discover(nop,2,0xfffffffeu,0xfffffffeu,&g)&&g.count==2&&g.nodes[1].fall==PM32_NO_EDGE);
+    assert(!pm32_discover(loop,sizeof loop,0x200000,0x1fffff,&g));
+}
+int main(void)
+{
+    check_ea();check_ops();check_graph();
+    printf("PM32: %u exact decode cases (with all truncated prefixes) OK\n",cases);
+    unsigned admitted=0;
+    for(unsigned i=0;i<1000000;i++){
+        unsigned n=1+rng()%15u;uint8_t *p=malloc(n);assert(p);
+        for(unsigned j=0;j<n;j++)p[j]=(uint8_t)rng();
+        pm32_insn_t in;memset(&in,0xa5,sizeof in);pm32_insn_t old;memcpy(&old,&in,sizeof old);
+        if(pm32_decode(p,n,rng(),&in)){assert(in.len&&in.len<=n);admitted++;}
+        else assert(!memcmp(&in,&old,sizeof in));
+        free(p);
+    }
+    printf("PM32: 1000000 bounded random decodes (%u admitted) OK; CFG cases OK\n",admitted);
+}

@@ -1,0 +1,529 @@
+/* Native PM32 backend; no RM16 cache/layout changes. */
+#include "pm32_native.h"
+#include "xlat_internal.h"
+
+#define XOFF(f) ((uint32_t)offsetof(pm32_runtime_t, x.f))
+#define POFF(f) ((uint32_t)offsetof(pm32_runtime_t, f))
+_Static_assert(offsetof(pm32_runtime_t, x)==0, "shared flag ABI");
+_Static_assert(sizeof(pm32_link_t)==8, "native link table ABI");
+_Static_assert(sizeof(pm32_runtime_t)<=4096, "runtime offsets fit Thumb-2");
+#define NO_LABEL UINT32_MAX
+
+static void load(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_LDR,rd,A_R11,off); }
+static void store(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_STR,rd,A_R11,off); }
+static void dp(arm_emit_t *e,int op,int s,int rd,int a,int b) { arm_dp_reg(e,op,s,rd,a,b,SH_LSL,0); }
+static void cmp(arm_emit_t *e,int a,int b) { dp(e,DP_SUB,1,A_PC,a,b); }
+/* All uses here have an encodable immediate except explicit large offsets. */
+static void imm(arm_emit_t *e,int op,int s,int rd,int rn,uint32_t v)
+{
+    if (!arm_dp_imm(e,op,s,rd,rn,v)) e->full=true;
+}
+static void cmpi(arm_emit_t *e,int r,uint32_t v) { imm(e,DP_SUB,1,A_PC,r,v); }
+static bool patch(arm_emit_t *e,uint32_t slot,uint32_t at,int cc)
+{
+    if (e->full || !arm_patch_branch(e,slot,at,cc)) { e->full=true; return false; }
+    return true;
+}
+static void tail(arm_emit_t *e,uint32_t off)
+{
+    load(e,A_R12,off); arm_bx(e,A_R12);
+}
+static void exit_at(arm_emit_t *e,uint32_t ip,unsigned reason)
+{
+    arm_mov32(e,A_R0,ip); store(e,A_R0,XOFF(ip));
+    arm_mov32(e,A_R0,reason); store(e,A_R0,XOFF(exit_kind));
+    tail(e,reason==XLAT_EXIT_BRANCH?POFF(dispatch):POFF(leave));
+}
+static void refund(arm_emit_t *e,unsigned n)
+{
+    if (!n) return;
+    load(e,A_R0,XOFF(budget)); arm_addw(e,A_R0,A_R0,n); store(e,A_R0,XOFF(budget));
+}
+
+bool pm32_runtime_ready(const pm32_runtime_t *rt)
+{
+    return rt && rt->x.mem && rt->x.mem_size && rt->x.mem_size<=0xa0000u &&
+        rt->ext_end>=PM32_EXT_BASE && rt->ext_end<=UINT32_MAX-3u &&
+        rt->write_pages && rt->page_count>=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u &&
+        rt->links && (rt->dispatch&1u) && (rt->leave&1u) && rt->condition && rt->resolve &&
+        rt->x.gpr && rt->x.intr && rt->x.clock && rt->x.wall_deadline &&
+        rt->x.budget>0 && !(rt->x.lazy_op&XLAT_LAZY_PENDING) &&
+        rt->x.seg_base[0]==0 && rt->x.seg_base[1]==0 &&
+        rt->x.seg_base[2]==0 && rt->x.seg_base[3]==0 &&
+        !(rt->x.eflags&0x20100u) && rt->x.lazy_cf<=1u &&
+        (rt->x.lazy_op || rt->x.lazy_cf==(rt->x.eflags&1u));
+}
+
+bool pm32_emit_trampoline(uint8_t *buf,uint32_t cap,pm32_trampoline_t *out)
+{
+    if (!out) return false;
+    *out=(pm32_trampoline_t){0};
+    if (!buf || ((uintptr_t)buf&3u)) return false;
+    arm_emit_t e={.buf=buf,.cap=cap};
+    /* entry(rt=r0, live Thumb entry=r1). One frame for the whole chain. */
+    arm_push(&e,0x4ff8u); /* r3-r11, LR: 40 B, AAPCS alignment */
+    arm_mov(&e,A_R11,A_R0);
+    load(&e,A_R12,XOFF(gpr));
+    arm_e32(&e,0xe8bcu,0x00f0u); /* LDMIA r12!, {r4-r7} */
+    arm_e32(&e,0xe89cu,0x0701u); /* LDMIA r12, {r0,r8-r10} */
+    store(&e,A_R0,XOFF(sp)); arm_bx(&e,A_R1);
+    const uint32_t leave=e.pos;
+    load(&e,A_R12,XOFF(gpr)); load(&e,A_R0,XOFF(sp));
+    arm_e32(&e,0xe8acu,0x00f0u); arm_e32(&e,0xe88cu,0x0701u);
+    arm_pop(&e,0x8ff8u); /* same frame, return to C */
+    const uint32_t dispatch=e.pos;
+    load(&e,A_R1,XOFF(ip));
+    arm_dp_reg(&e,DP_EOR,0,A_R2,A_R1,A_R1,SH_LSR,8);
+    arm_dp_reg(&e,DP_EOR,0,A_R2,A_R2,A_R1,SH_LSR,16);
+    imm(&e,DP_AND,0,A_R2,A_R2,PM32_LINK_SLOTS-1u);
+    load(&e,A_R3,POFF(links));
+    arm_dp_reg(&e,DP_ADD,0,A_R3,A_R3,A_R2,SH_LSL,3);
+    arm_ls_imm(&e,LS_LDR,A_R0,A_R3,0); cmp(&e,A_R0,A_R1);
+    uint32_t miss=arm_branch_slot(&e);
+    arm_ls_imm(&e,LS_LDR,A_R2,A_R3,4); cmpi(&e,A_R2,0);
+    uint32_t empty=arm_branch_slot(&e);
+    arm_bx(&e,A_R2); /* target checks budget, IRQ and clock before mutation */
+    const uint32_t refill=e.pos;
+    /* r1 still holds full EIP. AAPCS preserves live r4-r11; a cache
+     * lookup/validation on the first edge does not spill guest GPRs. */
+    load(&e,A_R12,POFF(link_miss)); cmpi(&e,A_R12,0);
+    uint32_t no_callback=arm_branch_slot(&e);
+    arm_mov(&e,A_R0,A_R11); arm_blx(&e,A_R12);
+    cmpi(&e,A_R0,0); uint32_t no_entry=arm_branch_slot(&e);
+    arm_bx(&e,A_R0);
+    patch(&e,miss,refill,C_NE); patch(&e,empty,refill,C_EQ);
+    patch(&e,no_callback,leave,C_EQ); patch(&e,no_entry,leave,C_EQ);
+    if(e.full) return false;
+    *out=(pm32_trampoline_t){.entry=0,.dispatch=dispatch,.leave=leave,.size=e.pos};
+    return true;
+}
+
+static int hostreg(unsigned r) { return r<4u?(int)r+4:(int)r+3; } /* ESP handled separately */
+static void getreg(arm_emit_t *e,unsigned reg,unsigned width,int rd)
+{
+    if(width==8) arm_ubfx(e,rd,hostreg(reg&3u),(reg&4u)?8:0,8);
+    else {
+        if(reg==4) load(e,rd,XOFF(sp)); else arm_mov(e,rd,hostreg(reg));
+        if(width==16) arm_uxth(e,rd,rd);
+    }
+}
+static void putreg(arm_emit_t *e,unsigned reg,unsigned width,int src)
+{
+    if(width==8) arm_bfi(e,hostreg(reg&3u),src,(reg&4u)?8:0,8);
+    else if(reg==4) {
+        if(width==16) { load(e,A_R12,XOFF(sp)); arm_bfi(e,A_R12,src,0,16); store(e,A_R12,XOFF(sp)); }
+        else store(e,src,XOFF(sp));
+    } else if(width==16) arm_bfi(e,hostreg(reg),src,0,16);
+    else arm_mov(e,hostreg(reg),src);
+}
+static int memop(bool write,unsigned w) { return (write?LS_STR:LS_LDR)+(w==8?1:w==16?2:0); }
+static void getop(arm_emit_t *e,const pm32_operand_t *o,int rd)
+{
+    if(o->kind==PM32_REG) getreg(e,o->reg,o->width,rd);
+    else if(o->kind==PM32_IMM) arm_mov32(e,rd,o->imm & (o->width==8?0xffu:o->width==16?0xffffu:UINT32_MAX));
+    else arm_ls_imm(e,memop(false,o->width),rd,A_LR,0);
+}
+static void putop(arm_emit_t *e,const pm32_operand_t *o,int src)
+{
+    if(o->kind==PM32_REG) putreg(e,o->reg,o->width,src);
+    else arm_ls_imm(e,memop(true,o->width),src,A_LR,0);
+}
+static void effective(arm_emit_t *e,const pm32_insn_t *in)
+{
+    const pm32_ea_t *a=&in->ea;
+    if(a->base!=PM32_NO_REG) getreg(e,a->base,32,A_R0);
+    else arm_mov32(e,A_R0,0);
+    if(a->index!=PM32_NO_REG) {
+        getreg(e,a->index,32,A_R1);
+        arm_dp_reg(e,DP_ADD,0,A_R0,A_R0,A_R1,SH_LSL,a->scale);
+    }
+    if(a->disp) arm_addw(e,A_R0,A_R0,a->disp);
+    if(in->addr_width==16) arm_uxth(e,A_R0,A_R0);
+}
+/* r0=linear, r3 preserved (e.g. PUSH value). r1/r2/r12/LR scratch.
+ * On success LR=direct pointer. On failure guest state is unchanged.
+ * Check BOTH pages of the entire access, including wrap at UINT32_MAX.
+ */
+static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining)
+{
+    uint32_t bad[8]; int cc[8]; unsigned n=0;
+#define BAD(c) do { bad[n]=arm_branch_slot(e); cc[n++]=(c); } while(0)
+    if(bytes>1) { imm(e,DP_ADD,1,A_R1,A_R0,bytes-1u); BAD(C_CS); }
+    else arm_mov(e,A_R1,A_R0);
+    load(e,A_R2,XOFF(mem_size)); cmp(e,A_R1,A_R2);
+    uint32_t low=arm_branch_slot(e);
+    cmpi(e,A_R0,PM32_EXT_BASE); BAD(C_CC);
+    load(e,A_R2,POFF(ext_end)); cmp(e,A_R1,A_R2); BAD(C_CS);
+    patch(e,low,e->pos,C_CC);
+    if(write) {
+        arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
+        load(e,A_R12,POFF(page_count)); cmp(e,A_R2,A_R12); BAD(C_CS);
+        load(e,A_R12,POFF(write_pages));
+        arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2); cmpi(e,A_R1,0); BAD(C_NE);
+        if(bytes>1) {
+            arm_lsr(e,A_R2,A_R0,PM32_PAGE_SHIFT);
+            arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2); cmpi(e,A_R1,0); BAD(C_NE);
+        }
+    }
+    load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
+    uint32_t pass=arm_branch_slot(e);
+    for(unsigned i=0;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+    refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
+    patch(e,pass,e->pos,C_AL);
+#undef BAD
+}
+
+/* Lazy arithmetic values match XRIP: result,dst,src shifted to bit31,
+ * inverted source for SUB; preserve CF for INC/DEC. No pending flags leave
+ * this backend. The last ALU's ARM NZCV remains available for a fused Jcc. */
+static void lazy(arm_emit_t *e,unsigned kind,unsigned width,bool keep_cf)
+{
+    unsigned sh=32-width, op=(kind<<5)|sh;
+    if(!keep_cf) {
+        if(kind==FK_LOGIC) arm_mov32(e,A_R12,op);
+        else {
+            dp(e,DP_SBC,0,A_R12,A_R12,A_R12); /* C?0:~0 */
+            imm(e,DP_AND,0,A_R12,A_R12,0x100u);
+            if(kind==FK_ADD) imm(e,DP_EOR,0,A_R12,A_R12,0x100u);
+            imm(e,DP_ORR,0,A_R12,A_R12,op);
+        }
+        arm_ls_imm(e,LS_STRH,A_R12,A_R11,XOFF(lazy_op));
+    } else { arm_mov32(e,A_R12,op); arm_ls_imm(e,LS_STRB,A_R12,A_R11,XOFF(lazy_op)); }
+    if(kind==FK_LOGIC) {
+        arm_strd(e,A_R1,A_R1,A_R11,XOFF(lazy_result)); store(e,A_R1,XOFF(lazy_src));
+    } else {
+        arm_strd(e,A_R1,A_R2,A_R11,XOFF(lazy_result));
+        if(kind==FK_SUB) {
+            arm_dp_reg(e,DP_ORN,0,A_R12,A_PC,A_R3,sh?SH_LSR:SH_LSL,sh);
+            if(sh) arm_lsl(e,A_R12,A_R12,sh);
+            store(e,A_R12,XOFF(lazy_src));
+        } else store(e,A_R3,XOFF(lazy_src));
+    }
+}
+/* ADC/SBB with 32-bit operands can use ARM C directly; the XRIP lazy
+ * overflow/AF formula uses original operands and final result. Narrow
+ * carry ops have different placement of the carry bit; leave to XRIP. */
+static unsigned alu(arm_emit_t *e,const pm32_insn_t *in,bool dead)
+{
+    unsigned w=in->a.width, sh=32-w;
+    bool inc=in->op==PM32_INCDEC, neg=in->op==PM32_NEG;
+    unsigned sub=inc?(in->sub?5u:0u):neg?5u:in->sub;
+    bool write=sub!=7u&&sub!=8u;
+    if(neg) { arm_mov32(e,A_R2,0); getop(e,&in->a,A_R3); }
+    else { getop(e,&in->a,A_R2); if(inc) arm_mov32(e,A_R3,1); else getop(e,&in->b,A_R3); }
+    if(sh) { arm_lsl(e,A_R2,A_R2,sh); arm_lsl(e,A_R3,A_R3,sh); }
+    static const uint8_t ops[]={DP_ADD,DP_ORR,DP_ADC,DP_SBC,DP_AND,DP_SUB,DP_EOR,DP_SUB,DP_AND};
+    unsigned kind=sub==0||sub==2?FK_ADD:sub==3||sub==5||sub==7?FK_SUB:FK_LOGIC;
+    if(sub==2||sub==3) {
+        arm_ls_imm(e,LS_LDRB,A_R12,A_R11,XOFF(lazy_cf));
+        if(sub==2) cmpi(e,A_R12,1);
+        else { arm_mov32(e,A_R1,0); cmp(e,A_R1,A_R12); }
+    }
+    if(!write&&dead) return 0;
+    dp(e,ops[sub],!dead,A_R1,A_R2,A_R3);
+    if(!dead) lazy(e,kind,w,inc);
+    if(write) { if(sh) arm_lsr(e,A_R1,A_R1,sh); putop(e,&in->a,A_R1); }
+    return dead?0:inc?4u:kind; /* 4: CF not represented by current ARM C */
+}
+
+static uint32_t szp(uint32_t v,unsigned w)
+{
+    uint32_t p=v&255u; p^=p>>4; p^=p>>2; p^=p>>1;
+    return (!v?0x40u:0u)|((v>>(w-1u))&1u)*0x80u|((~p&1u)<<2);
+}
+/* ctl: count[4:0], op[11:8], width16[12]. op 8=SHLD,9=SHRD.
+ * The 16-bit double-shift window deliberately matches XRIP. */
+uint32_t pm32_shift_value(pm32_runtime_t *rt,uint32_t dst,uint32_t src,uint32_t ctl)
+{
+    unsigned n=ctl&31u, op=(ctl>>8)&15u, w=ctl&0x1000u?16u:32u;
+    uint32_t mask=w==16?0xffffu:UINT32_MAX;
+    dst&=mask; src&=mask;
+    if(!n) return dst;
+    uint32_t f=rt->resolve(&rt->x), c=f&1u, o=(f>>11)&1u, r=dst;
+    bool set=true;
+    if(op==8||op==9) {
+        uint64_t v=op==8?((uint64_t)dst<<32)|(w==16?((uint64_t)src<<16)|src:src):
+                         ((uint64_t)src<<32)|(w==16?((uint64_t)src<<16)|dst:dst);
+        unsigned bits=w==16?48u:64u;
+        if(op==8) { r=(uint32_t)((v<<n)>>(bits-w))&mask; c=(uint32_t)(v>>(bits-n))&1u; }
+        else { r=(uint32_t)(v>>n)&mask; c=(uint32_t)(v>>(n-1u))&1u; }
+        o=((r^dst)>>(w-1u))&1u;
+    } else {
+        /* Only 32-bit ordinary shifts are admitted (n=1..31). */
+        switch(op) {
+        case 0: r=dst<<n|dst>>(32u-n); c=r&1u; o=(r>>31)^c; set=false; break;
+        case 1: r=dst>>n|dst<<(32u-n); c=r>>31; o=((r>>31)^(r>>30))&1u; set=false; break;
+        case 2: { uint64_t v=((uint64_t)dst<<1)|c, m=UINT64_C(0x1ffffffff); v=((v<<n)|(v>>(33u-n)))&m; r=(uint32_t)(v>>1); c=v&1u; o=(r>>31)^c; set=false; break; }
+        case 3: { uint64_t v=((uint64_t)c<<32)|dst, m=UINT64_C(0x1ffffffff); v=((v>>n)|(v<<(33u-n)))&m; r=(uint32_t)v; c=(uint32_t)(v>>32); o=((r>>31)^(r>>30))&1u; set=false; break; }
+        case 4: r=dst<<n; c=(dst>>(32u-n))&1u; o=(r>>31)^c; break;
+        case 5: r=dst>>n; c=(dst>>(n-1u))&1u; o=n==1&&(dst>>31); break;
+        case 7: r=(uint32_t)((int32_t)dst>>n); c=(dst>>(n-1u))&1u; o=0; break;
+        default: return dst; /* never emitted */
+        }
+    }
+    rt->x.eflags=(f&~(set?0x8c5u:0x801u))|c|(o<<11)|(set?szp(r,w):0u);
+    rt->x.lazy_op=0; rt->x.lazy_cf=(uint8_t)c;
+    return r;
+}
+uint32_t pm32_imul_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t width)
+{
+    int64_t p=width==16?(int64_t)(int16_t)a*(int16_t)b:(int64_t)(int32_t)a*(int32_t)b;
+    bool overflow=width==16?p!=(int16_t)p:p!=(int32_t)p;
+    uint32_t f=rt->resolve(&rt->x);
+    rt->x.eflags=(f&~0x801u)|(overflow?0x801u:0u);
+    rt->x.lazy_op=0; rt->x.lazy_cf=overflow;
+    return (uint32_t)p;
+}
+
+static void call_helper(arm_emit_t *e,uintptr_t fn,bool mem)
+{
+    if(mem) arm_push(e,0x4001u); /* preserve direct operand pointer LR, aligned */
+    arm_mov(e,A_R0,A_R11); arm_mov32(e,A_R12,(uint32_t)fn); arm_blx(e,A_R12);
+    if(mem) { arm_mov(e,A_R1,A_R0); arm_pop(e,0x4001u); }
+    else arm_mov(e,A_R1,A_R0);
+}
+static void condition(arm_emit_t *e,unsigned cc)
+{
+    arm_mov(e,A_R0,A_R11); arm_mov32(e,A_R1,cc);
+    load(e,A_R12,POFF(condition)); arm_blx(e,A_R12);
+}
+static bool is_control(unsigned op)
+{
+    return op==PM32_JMP||op==PM32_JCC||op==PM32_LOOP||op==PM32_CALL||op==PM32_CALL_IND||op==PM32_JMP_IND||op==PM32_RET;
+}
+static bool supported(const pm32_insn_t *in)
+{
+    if(in->rep || (in->op!=PM32_LEA && (in->a.kind==PM32_MEM||in->b.kind==PM32_MEM) && in->ea.seg>=PM32_FS)) return false;
+    switch(in->op) {
+    case PM32_XCHG: return in->a.kind==PM32_REG && in->b.kind==PM32_REG;
+    case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX:
+    case PM32_INCDEC: case PM32_NOT: case PM32_NEG: case PM32_NOP:
+    case PM32_JMP: case PM32_JCC: case PM32_LOOP: case PM32_CALL: case PM32_RET:
+    case PM32_JMP_IND: case PM32_CALL_IND: case PM32_PUSH: case PM32_LEAVE:
+    case PM32_SETCC: case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_STD:
+    case PM32_IMUL: case PM32_SHLD: case PM32_SHRD: return true;
+    case PM32_POP: return in->a.kind==PM32_REG; /* post-pop ESP EA deferred */
+    case PM32_ALU: return (in->sub!=2&&in->sub!=3)||in->a.width==32;
+    case PM32_SHIFT: return in->a.width==32;
+    default: return false;
+    }
+}
+
+typedef struct {
+    arm_emit_t e;
+    pm32_native_workspace_t *ws;
+    unsigned nf;
+} compiler_t;
+static void edge(compiler_t *c,uint16_t node,uint32_t ip)
+{
+    if(node==PM32_NO_EDGE) exit_at(&c->e,ip,XLAT_EXIT_BRANCH);
+    else if(c->nf<sizeof(c->ws->fixes)/sizeof(c->ws->fixes[0])) c->ws->fixes[c->nf++]=(pm32_native_fix_t){arm_branch_slot(&c->e),node,C_AL};
+    else c->e.full=true;
+}
+static void dynamic_edge(arm_emit_t *e,int v)
+{
+    store(e,v,XOFF(ip)); arm_mov32(e,A_R0,XLAT_EXIT_BRANCH); store(e,A_R0,XOFF(exit_kind)); tail(e,POFF(dispatch));
+}
+static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
+{
+    load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,cost); uint32_t short_budget=arm_branch_slot(e);
+    load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0); uint32_t irq=arm_branch_slot(e);
+    load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
+    dp(e,DP_SUB,1,A_R1,A_R1,A_R2); uint32_t time=arm_branch_slot(e);
+    arm_subw(e,A_R0,A_R0,cost); store(e,A_R0,XOFF(budget)); uint32_t run=arm_branch_slot(e);
+    patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
+    exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
+}
+static void stack_write(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
+{
+    /* R3=value, including original ESP in PUSH ESP. Guard preserves R3. */
+    load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,width/8u); guard(e,width/8u,true,ip,left);
+    arm_ls_imm(e,memop(true,width),A_R3,A_LR,0); store(e,A_R0,XOFF(sp));
+}
+static void stack_read(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left,bool leave)
+{
+    if(leave) arm_mov(e,A_R0,A_R8); else load(e,A_R0,XOFF(sp));
+    guard(e,width/8u,false,ip,left); arm_ls_imm(e,memop(false,width),A_R3,A_LR,0);
+    arm_addw(e,A_R0,A_R0,width/8u); store(e,A_R0,XOFF(sp));
+}
+/* Direct ARM condition when a preceding producer is in the same basic block.
+ * Any condition not expressible by one NZCV test uses shared XRIP helper. */
+static int fused(unsigned cc,unsigned kind)
+{
+    if(!kind) return -1;
+    if(cc==4||cc==5) return cc==4?C_EQ:C_NE;
+    if(cc==8||cc==9) return cc==8?C_MI:C_PL;
+    if(kind==FK_LOGIC) {
+        if(cc==6||cc==7) return cc==6?C_EQ:C_NE;
+        if(cc==12||cc==13) return cc==12?C_MI:C_PL;
+        return -1;
+    }
+    if(cc<=1) return cc==0?C_VS:C_VC;
+    if(cc==2||cc==3) { if(kind==4) return -1; return (cc==2)==(kind==FK_ADD)?C_CS:C_CC; }
+    if((cc==6||cc==7)&&kind==FK_SUB) return cc==6?C_LS:C_HI;
+    if(cc>=12) return cc==12?C_LT:cc==13?C_GE:cc==14?C_LE:C_GT;
+    return -1;
+}
+
+static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,unsigned prev,bool dead)
+{
+    arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
+    bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
+    if((ma||mb)&&in->op!=PM32_LEA) {
+        bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
+            in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||
+            (in->op==PM32_ALU&&in->sub!=7&&in->sub!=8));
+        effective(e,in); guard(e,(ma?in->a.width:in->b.width)/8u,write,in->ip,left);
+    }
+    switch(in->op) {
+    case PM32_MOV: case PM32_MOVZX: case PM32_MOVSX:
+        getop(e,&in->b,A_R1); if(in->op==PM32_MOVSX) arm_sbfx(e,A_R1,A_R1,0,in->b.width);
+        putop(e,&in->a,A_R1); break;
+    case PM32_LEA: effective(e,in); putop(e,&in->a,A_R0); break;
+    case PM32_XCHG: getop(e,&in->a,A_R1); getop(e,&in->b,A_R3); putop(e,&in->a,A_R3); putop(e,&in->b,A_R1); break;
+    case PM32_ALU: case PM32_INCDEC: case PM32_NEG: return alu(e,in,dead);
+    case PM32_NOT: getop(e,&in->a,A_R1); dp(e,DP_ORN,0,A_R1,A_PC,A_R1); putop(e,&in->a,A_R1); break;
+    case PM32_SHIFT: case PM32_SHLD: case PM32_SHRD: {
+        const bool dbl=in->op!=PM32_SHIFT;
+        const pm32_operand_t *count=dbl?&in->c:&in->b;
+        if(count->kind==PM32_IMM&&!(count->imm&31u)) break;
+        getop(e,&in->a,A_R1);
+        if(dbl) getop(e,&in->b,A_R2); else arm_mov32(e,A_R2,0);
+        getop(e,count,A_R3); imm(e,DP_AND,0,A_R3,A_R3,31u);
+        imm(e,DP_ORR,0,A_R3,A_R3,((dbl?(in->op==PM32_SHLD?8u:9u):in->sub)<<8)|(in->a.width==16?0x1000u:0u));
+        call_helper(e,(uintptr_t)&pm32_shift_value,ma); putop(e,&in->a,A_R1); break;
+    }
+    case PM32_IMUL:
+        if(in->c.kind!=PM32_NONE) { getop(e,&in->b,A_R1); getop(e,&in->c,A_R2); }
+        else { getop(e,&in->a,A_R1); getop(e,&in->b,A_R2); }
+        arm_mov32(e,A_R3,in->a.width); call_helper(e,(uintptr_t)&pm32_imul_value,false); putop(e,&in->a,A_R1); break;
+    case PM32_PUSH: getop(e,&in->a,A_R3); stack_write(e,in->width,in->ip,left); break;
+    case PM32_POP: case PM32_LEAVE:
+        stack_read(e,in->width,in->ip,left,in->op==PM32_LEAVE);
+        if(in->op==PM32_LEAVE) putreg(e,5,in->width,A_R3); else putop(e,&in->a,A_R3);
+        break;
+    case PM32_CALL: case PM32_CALL_IND:
+        /* Indirect target must survive the checked stack write. Store it in
+         * scratch ip (not observable on a refusal: exit_at restores EIP). */
+        if(in->op==PM32_CALL_IND) { getop(e,&in->a,A_R1); store(e,A_R1,XOFF(ip)); }
+        arm_mov32(e,A_R3,in->ip+in->len); stack_write(e,in->width,in->ip,left);
+        if(in->op==PM32_CALL_IND) { load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1); }
+        else edge(c,PM32_NO_EDGE,in->target);
+        break;
+    case PM32_RET:
+        stack_read(e,in->width,in->ip,left,false);
+        if(in->a.imm) { load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,in->a.imm); store(e,A_R0,XOFF(sp)); }
+        dynamic_edge(e,A_R3); break;
+    case PM32_JMP_IND: getop(e,&in->a,A_R3); dynamic_edge(e,A_R3); break;
+    case PM32_JMP: edge(c,node->taken,in->target); break;
+    case PM32_JCC: case PM32_LOOP: {
+        int cc=-1; uint32_t skip=NO_LABEL;
+        if(in->op==PM32_JCC) {
+            cc=fused(in->sub,prev);
+            if(cc<0) { condition(e,in->sub); cmpi(e,A_R0,0); cc=C_NE; }
+        } else {
+            getreg(e,1,in->addr_width,A_R1);
+            if(in->sub!=3) { arm_subw(e,A_R1,A_R1,1); if(in->addr_width==16) arm_uxth(e,A_R1,A_R1); putreg(e,1,in->addr_width,A_R1); }
+            cmpi(e,A_R1,0); cc=in->sub==3?C_EQ:C_NE;
+            if(in->sub<2) { skip=arm_branch_slot(e); condition(e,in->sub==0?5u:4u); cmpi(e,A_R0,0); cc=C_NE; }
+        }
+        uint32_t not_taken=arm_branch_slot(e);
+        edge(c,node->taken,in->target);
+        if(skip!=NO_LABEL) patch(e,skip,e->pos,C_EQ);
+        patch(e,not_taken,e->pos,cc^1);
+        edge(c,node->fall,in->ip+in->len); break;
+    }
+    case PM32_SETCC:
+        if(ma) arm_push(e,0x4001u);
+        condition(e,in->sub); arm_mov(e,A_R1,A_R0);
+        if(ma) arm_pop(e,0x4001u);
+        putop(e,&in->a,A_R1); break;
+    case PM32_CBW: getreg(e,0,in->width==32?16u:8u,A_R1); arm_sbfx(e,A_R1,A_R1,0,in->width==32?16:8); putreg(e,0,in->width,A_R1); break;
+    case PM32_CWD: getreg(e,0,in->width,A_R1); arm_sbfx(e,A_R1,A_R1,in->width-1u,1); putreg(e,2,in->width,A_R1); break;
+    case PM32_CLD: case PM32_STD:
+        load(e,A_R1,XOFF(eflags)); imm(e,in->op==PM32_CLD?DP_BIC:DP_ORR,0,A_R1,A_R1,0x400u); store(e,A_R1,XOFF(eflags)); break;
+    case PM32_NOP: break;
+    default: e->full=true; break;
+    }
+    return 0; /* conservatively discard ARM NZCV provenance */
+}
+
+/* No flag-elision across an operation that can side-exit, a helper,
+ * a control edge, a budget/IRQ check or a flag consumer. A following
+ * register-only full ALU makes the preceding arithmetic flags dead. */
+static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned i,unsigned n)
+{
+    const pm32_insn_t *p=&g->nodes[block[i]].insn;
+    if(p->op!=PM32_ALU&&p->op!=PM32_INCDEC&&p->op!=PM32_NEG) return false;
+    for(unsigned j=i+1;j<n;j++) {
+        p=&g->nodes[block[j]].insn;
+        if(p->op!=PM32_LEA&&(p->a.kind==PM32_MEM||p->b.kind==PM32_MEM)) return false;
+        if(p->op==PM32_NEG) return true;
+        if(p->op==PM32_ALU) return p->sub!=2&&p->sub!=3;
+        switch(p->op) {
+        case PM32_MOV: case PM32_MOVZX: case PM32_MOVSX: case PM32_LEA:
+        case PM32_XCHG: case PM32_NOT: case PM32_NOP: case PM32_CBW: case PM32_CWD: break;
+        default: return false;
+        }
+    }
+    return false;
+}
+
+bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
+                      pm32_native_workspace_t *ws,pm32_native_region_t *out)
+{
+    if(!out) return false;
+    out->count=0; out->size=0;
+    if(!buf||((uintptr_t)buf&3u)||!g||!ws||!g->count||g->count>PM32_REGION_INSNS||!supported(&g->nodes[0].insn)) return false;
+    compiler_t c={.e={.buf=buf,.cap=cap},.ws=ws};
+    for(unsigned i=0;i<g->count;i++) {
+        ws->label[i]=NO_LABEL; ws->preds[i]=ws->leader[i]=ws->emitted[i]=0;
+    }
+    ws->leader[0]=1;
+    for(unsigned i=0;i<g->count;i++) {
+        const pm32_node_t *p=&g->nodes[i];
+        if(!p->insn.len||p->insn.len>15) return false;
+        if(!supported(&p->insn)) ws->leader[i]=1;
+        if(p->fall!=PM32_NO_EDGE) {
+            if(p->fall>=g->count||g->nodes[p->fall].insn.ip!=p->insn.ip+p->insn.len) return false;
+            ws->preds[p->fall]++;
+            if(is_control(p->insn.op)||!supported(&p->insn)) ws->leader[p->fall]=1;
+        }
+        if(p->taken!=PM32_NO_EDGE) {
+            if(p->taken>=g->count||g->nodes[p->taken].insn.ip!=p->insn.target) return false;
+            ws->preds[p->taken]++; ws->leader[p->taken]=1;
+        }
+    }
+    for(unsigned i=0;i<g->count;i++) if(ws->preds[i]!=1) ws->leader[i]=1;
+    unsigned count=0;
+    /* Graph discovery order is not execution order (a branch enqueues both
+     * successors). Follow actual fall edges to form long straight-line
+     * blocks, not neighboring array indices. Emit the root first. */
+    for(unsigned pass=0;pass<2&&!c.e.full;pass++) for(unsigned i=0;i<g->count&&!c.e.full;i++) {
+        if(ws->emitted[i]||(!pass&&!ws->leader[i])) continue;
+        const pm32_node_t *p=&g->nodes[i]; ws->label[i]=c.e.pos;
+        if(!supported(&p->insn)) { exit_at(&c.e,p->insn.ip,XLAT_EXIT_SIDE); ws->emitted[i]=1; continue; }
+        unsigned n=0, j=i;
+        do {
+            ws->block[n++]=(uint16_t)j; ws->emitted[j]=1;
+            p=&g->nodes[j];
+            if(is_control(p->insn.op)||p->fall==PM32_NO_EDGE) break;
+            j=p->fall;
+        } while(n<PM32_BLOCK_INSNS&&!ws->leader[j]&&!ws->emitted[j]&&supported(&g->nodes[j].insn));
+        out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
+        begin_block(&c.e,g->nodes[i].insn.ip,n);
+        unsigned prev=0;
+        for(j=0;j<n&&!c.e.full;j++) prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block,j,n));
+        p=&g->nodes[ws->block[n-1]];
+        if(!is_control(p->insn.op)) {
+            if(p->fall!=PM32_NO_EDGE) ws->leader[p->fall]=1;
+            edge(&c,p->fall,p->insn.ip+p->insn.len);
+        }
+    }
+    for(unsigned i=0;i<c.nf&&!c.e.full;i++) {
+        const pm32_native_fix_t *f=&ws->fixes[i];
+        patch(&c.e,f->site,ws->label[f->node],f->cc);
+    }
+    if(c.e.full) return false;
+    out->size=c.e.pos; out->count=count; return true;
+}

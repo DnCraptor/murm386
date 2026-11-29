@@ -1,0 +1,359 @@
+# FDOS XLAT: 32-bit protected mode (PM32)
+
+Base: `4ef1b20c1150ca7a82cd583ad38d88d73f5a15cc` (`jit`).
+This document separates implemented components from the intended runtime architecture.
+Do not interpret decoding coverage as native execution coverage. Sections 1–5 describe the initial stages; §6 supersedes their statements about enablement, ownership and coherence.
+
+## 1. Scope and boundaries
+
+First execution target: the existing NO_PAGING build (host RAM mapping),
+386 protected mode, CS.D=1, SS.B=1, CR0.PE=1,
+CR0.PG=0, VM=0, A20=1, direct guest RAM; initially flat CS/SS/DS/ES
+(base zero). TF, pending trap, IRQ shadow, HLT and pending enabled IRQ
+must prevent native entry. No system/segment-changing instruction runs inside
+PM32 native code initially. FS/GS overrides need their own checked segment
+context or fall back before the instruction. The existing XRIP does not
+implement segment-limit/write-protection checks on ordinary memory accesses
+(`protected.c.inl`); PM32 must not pretend that merely checking segment bases
+implements full protected-mode semantics. For full x86 protection a later
+implementation needs cached limits, access rights and precise exceptions.
+
+Leave paging, V86, PM16, non-flat segments and indirect memory to XRIP in
+this first execution configuration. The first milestone must run substantial
+32-bit application code, not just a demonstration loop. A separate CMake
+switch is planned for native PM32; no selector is enabled by this patch.
+
+## 2. Why a separate front end and cache
+
+`xlat_internal.h` uses uint16_t IP/target/displacement and entry/run offsets.
+RM16 links use a complete 32-bit CS:IP key. Widening these structures and
+adding mode branches in the existing generated dispatch would change the
+well-tested 16-bit path. PM32 uses full EIP as key in its own namespace,
+valid only for the admitted flat context, with a separate native trampoline.
+Both modes can use `arm_emit.c`, the existing ARM register mapping (EAX..EBX
+in r4..r7, EBP/ESI/EDI in r8..r10, ESP in runtime state) and XRIP lazy flags
+representation. Do not enlarge or reinterpret the RM16 link table.
+
+Planned: share allocation/eviction infrastructure where appropriate, not
+cache identities; keep PM32 and RM16 translations alive across ordinary
+mode transitions. Flush on backing-memory change, process invalidation or
+paging transition as required. Use a PSRAM arena allocated through the
+existing FDOS span allocator, not a permanent new SRAM table. Decide actual
+arena sizes from allocation constraints and MAP, not from assumed free RAM.
+
+## 3. Implemented: PM32 decoder and bounded graph
+
+`pm32_decode.h` and `pm32_decode.c` are a self-contained front end with no
+XRIP or RM16 ABI changes. Each instruction records full EIP, target, length,
+operand and address size, register operands (including AH..BH), immediates,
+base/index/scale/displacement, effective segment and override. Supported
+address forms: all 32-bit ModR/M and SIB forms, 67h 16-bit ModR/M, moffs,
+including base-less SIB and signed disp8. 66h selects 16-bit operand size.
+Repeat and segment prefixes are preserved. LEA's segment is metadata only;
+its effective offset must not include a segment base. `width` is the default
+operand size (or actual string element size); individual operands carry
+their own width. LOOP/JCXZ use `addr_width` for the counter. POP memory
+operands using ESP require the post-pop effective address in the backend.
+
+Decoded families: MOV, MOVZX/SX, LEA, register XCHG, ADD/OR/ADC/SBB/AND/SUB/
+XOR/CMP/TEST, INC/DEC, NOT/NEG, shifts/rotates, SHLD/SHRD, MUL/DIV/IMUL,
+PUSH/POP, near CALL/JMP/RET (including indirect forms), Jcc/SETcc, LOOP,
+MOVS/CMPS/STOS/LODS/SCAS, sign extension, LEAVE, CLD/STD, NOP. These are
+IR forms, not claims of native support. System instructions, segment loads,
+far transfers, INT/IRET, x87, LOCK, implicit locked memory XCHG and unknown
+forms are rejected. Repeated prefixes are conservatively rejected. Decoder
+never reads beyond the provided direct window or 15 bytes, and on refusal
+leaves the output untouched. No guessing lengths of unsupported instructions.
+
+`pm32_discover` builds a reachable graph of up to 96 instructions in caller
+workspace. It follows direct branches and fall-through, including back edges,
+without traversing CALL/RET or indirect transfers. An unsupported instruction,
+out-of-window target, overlapping decode or full graph yields an external
+edge, retaining the guest EIP. No dynamic allocation. A later backend may
+restrict the decoded subset further, and must stop before an unemitted
+instruction. No instruction can be emitted solely because decoding succeeded.
+
+## 4. Required runtime work (not implemented here)
+
+### Memory and invalidation
+
+`xrip_bind_memory` limits `fast_memory_size` to A0000h; `extended_memory`
+starts at HMA_START (1 MiB), with separate `extended_memory_size`. XRIP's
+`extended_memory_at` checks A20. PM32 must preserve both windows, not treat
+[0, phys_mem_size) as one contiguous accessible range: VGA, EMS, UMB and
+other indirect addresses need XRIP. Validate the entire width of an access
+without unsigned overflow; exit before changing registers/flags/ESP/memory
+on an unsupported access. The initial implementation may deliberately accept
+only conventional and extended direct RAM, excluding all upper-memory I/O.
+
+Current `xlat_write.h` is limited to 110000h. `XLAT_NOTE_FAR` in cpu.c
+explicitly ignores higher addresses; `xlat_note_host_write` clips there too.
+PM32 source at or above 110000h cannot be safely cached using these hooks unchanged.
+Add PM32 code-write tracking covering every admitted executable physical
+range, including native stores, interpreter writes, host writes and backing
+changes. Prefer a separate coarse code-presence bitmap with exact live-source
+checks on hits; do not expand the existing RM16 hot bitmap to all PSRAM.
+Before publishing a native region, mark all source intervals, including
+cross-boundary writes; unlink affected entries before any next native edge.
+A write overlapping executing source needs a synchronized instruction exit.
+Do not free executable storage with outstanding native return addresses.
+Until the write/invalidation path is complete, PM32 native entry stays off.
+
+### Native execution
+
+Generate ARM blocks with shared `arm_emit.c` and an independent PM32
+trampoline. Reuse XRIP flags ABI, use explicit flag liveness over the graph,
+and preserve flags at every external exit. Start with general integer
+register and direct memory operations, 8/16-bit partial registers, stack,
+near branches/calls/returns and SHLD/SHRD. Memory exceptions, variable shifts,
+DIV/IDIV and REP require precise semantics, budget/IRQ checks and tests;
+unsupported cases go to XRIP before the instruction. Do not use a C helper
+per ordinary guest instruction. The primary/secondary link design can be
+adapted to full EIP; resolve mode once at the outer entry, not at each link.
+
+`xlat_enter` currently selects only real mode and calls `xlat_segs_to_xrip`
+(real-mode assumptions for ES/DS). PM32 needs a distinct admission/save path:
+never reconstruct protected selectors from bases. Preserve existing burst
+retirement/deadline accounting, IRQ source and gate semantics. Return to XRIP
+for INT, IRET, far transfers, control-register writes and changes in segment
+context. Re-evaluate the mode on the next entry. This patch changes neither
+`xlat_enter` nor `xlat_armed` nor interpreter write hooks. Plan cut/reentry
+for hot PM32 targets without putting PM32 probes in the RM16 link path.
+
+### Qualification
+
+Host tests: independently check decoded instruction lengths, full effective
+addresses, flags, stack semantics, fault/refusal before mutation, source
+invalidation and chained transitions; run emitted Thumb on ARM/QEMU against
+XRIP-equivalent reference with PM32 code at addresses above 64 KiB and 1 MiB.
+Then validate protected-mode entry/exit, DOS/4GW and representative workloads
+including Doom and other 32-bit programs; measure actual FPS and native
+coverage, alongside RM16 control tests. No claimed speedup before the full
+execution backend is available and measured.
+
+## 5. Verification for this patch
+
+`tools/xlat_test/pm32_decode_test.c` builds with the host C compiler; no ARM
+emulator is needed for this front-end test. 19,919 exact decode cases
+(including exhaustive MOV ModR/M/SIB combinations for 8/16/32-bit operands
+and both address sizes); each tests every shorter prefix of the encoding.
+One million random inputs with exact allocated length were checked with
+ASan/UBSan, and graph tests cover back edges, external edges, overlapping
+instructions, capacity and the 32-bit address boundary. This verifies the
+front end only, not native instruction semantics or firmware execution.
+
+## 5.1. Implemented: native Thumb-2 backend (second patch)
+
+The decoder/graph patch applied to `4ef1b20` is the local base of this patch;
+the user's firmware build with the frontend applied succeeded. The existing
+RM16 emitter, cache, ABI, selector and firmware target list are unchanged.
+New `pm32_native.c/.h` use the shared `arm_emit.c`. This backend is now
+capable of producing executable native regions and a shared trampoline, not
+just decoding instructions. It is not yet connected to the firmware's cache
+owner or XRIP entry selector; the firmware still executes PM32 in XRIP.
+
+### Native layout and control flow
+
+- EAX..EBX in r4..r7, EBP/ESI/EDI in r8..r10, ESP in `x.sp`, r11 points to
+  `pm32_runtime_t` whose first field is the existing `xlat_rt_t`. This is a
+  separate ABI extension, not a change to the existing RM16 structure.
+- The compiler forms basic blocks by following the graph's fall edges (not
+  discovery-array adjacency), ending at joins, branch targets, control
+  transfers, unsupported instructions or 16 guest instructions. Only block
+  starts are public entries. Internal branches are patched to native labels;
+  an external branch publishes full EIP and tail-jumps to a common PM32
+  dispatcher. The owner publishes valid Thumb entry addresses in 256 direct-
+  mapped, 8-byte links keyed by full EIP. Hash/key/code tests occur only on
+  external edges. A miss returns to the caller with full EIP; a hit jumps to
+  another region without spilling GPRs. This initial table has no automatic
+  refill/eviction or secondary bank yet. One AAPCS frame covers the whole chain.
+- Each block checks remaining instruction credit, pending IRQ and the signed
+  timer difference against the wall deadline BEFORE charging the block.
+  A memory refusal returns unused credit including the refused instruction.
+  Unsupported decoded instructions exit before executing or charging them.
+  Thus GPRs, flags, EIP, and stack are visible at instruction boundaries.
+  There is no replenishment of budget inside PM32 native execution yet.
+- All integer operations use full completed XRIP lazy arithmetic state (no
+  pending representation). For ADD/SUB/logic/NEG/INC/DEC, the computation
+  and flags use Thumb-2, with no C call. ADC/SBB native only for width=32.
+  Partial registers preserve unaffected bits, including AH..BH. A Jcc directly
+  after a suitable arithmetic producer in the same basic block uses ARM NZCV;
+  other conditions use the supplied existing `xlat_rt_cond` callback. A
+  conservative block-local dead-flags pass removes flag materialization when
+  a later register-only full ALU overwrites the flags before any potential
+  exit/consumer/helper. It never crosses a block boundary or a guarded access.
+
+### Native coverage and limits
+
+Native MOV/MOVZX/MOVSX, LEA (including 67h addressing), register XCHG, ALU
+(except narrow ADC/SBB), INC/DEC, NOT/NEG, PUSH, POP register, near direct and
+indirect CALL/JMP, RET including stack adjustment, Jcc, LOOP/JCXZ, SETcc,
+LEAVE, CBW/CWDE, CWD/CDQ, CLD/STD, NOP. 32-bit shifts/rotates, 16/32-bit
+SHLD/SHRD and two-/three-operand IMUL have native C helpers for their flags
+and value calculation, not an interpreter entry. The shift helper follows
+XRIP's actual undefined-count choices and preserves AF; count zero preserves
+all flags. Deferred: narrow ordinary shifts/rotates, one-operand MUL/IMUL,
+DIV/IDIV, REP/string, POP memory, FS/GS memory, protected-mode system and far
+transfers, x87. An unsupported root is not published; an unsupported interior
+instruction is a synchronized exit. No claims of complete Doom coverage yet.
+
+### Memory and cache publication contract
+
+The caller supplies the conventional and extended direct RAM bounds and a
+byte-per-4-KiB-page map covering both RM16 and PM32 live source. The emitted
+memory checks reject the hole from conventional RAM end to 1 MiB, accesses
+crossing a window end or wrapping UINT32_MAX, and stores touching either
+marked page. All checks precede architectural mutation, including ESP for
+PUSH/CALL/POP/RET/LEAVE. A refused write goes to XRIP, not a native write
+followed by invalidation. This is a conservative initial coherence policy;
+false-positive page hits may reduce speed. It does not yet implement owner
+publication or write notifications. Before any firmware enablement, the owner
+must populate this union map, validate all guest source bytes, handle every
+physical and host write and all RM16 native stores, retire invalidated links,
+and guard code lifetime, memory rebinding, paging and process switches.
+`pm32_runtime_ready` validates the shape of the supplied runtime, not CPU
+mode, segment privileges or that this coherence contract has been fulfilled.
+The future adapter must enforce §1 and ensure no asynchronous mutation of
+cached source during native execution. This backend deliberately is not
+called by `xlat_enter` yet. No extra always-resident SRAM is allocated. Link
+storage (2 KiB), page bytes, code, graph and compiler workspace are owned by
+the caller (planned PSRAM); `pm32_native_workspace_t` is 2240 B, not a native
+stack object. Actual stack use depends on the target compiler and options.
+
+### Verification and remaining work
+
+Host tests `pm32_native_test.c` run alongside the frontend tests in `run.sh`.
+The local build used the exact `arm_emit.c` at `4ef1b20` (17540 bytes,
+FNV1a `9ca88a9e`) and reconstructed matching emitter declarations and
+runtime field layout. GCC ASan/UBSan: 1,345,184 differential helper cases
+(32-bit shifts and rotates, 16/32-bit double shifts, IMUL), 122,205 compiled
+graphs from 200,000 random inputs, entry bounds, undersized-buffer rejection
+and output guard checks; no failures. The native generator also compiles
+with Clang `--target=arm-none-eabi -mcpu=cortex-m33 -mthumb` with warnings as
+errors on this layout. The standalone ARM/Linux test in `run.sh` will run
+actual generated Thumb code for loops, SIB, partial registers, linked near
+CALL/RET across independently compiled regions, memory guard/side-exit/budget
+cases, and 47,104 register-ALU comparisons. It is not run here (no ARM Linux
+compiler/runtime or qemu-arm). The full firmware build with the new backend
+and RP2350 execution are not yet tested. Host fuzzing is not a substitute for
+native execution. Next step: a real cache owner/invalidation and entry path,
+then actual ARM tests and firmware enablement, followed by coverage-driven
+work on Doom rather than optimizing RM16 benchmark percentages.
+
+## 6. Implemented: executable PM32 cache and XRIP entry (third patch)
+
+Base: local application of the first two PM32 patches over `4ef1b20`.
+The user reported successful firmware builds after both earlier patches;
+those did not add the new backend to the firmware target list. This patch
+adds `pm32_decode.c`, `pm32_native.c`, and `pm32_cache.c` to the actual
+firmware build when XLAT + NO_PAGING + XLAT_PM32 are enabled. XLAT_PM32 is
+ON by default for NO_PAGING; `-DXLAT_PM32=OFF` restores the old selector.
+Hardware execution of this integration is still unqualified.
+
+### Admission and scheduling
+
+`xlat_enter` selects the distinct PM32 adapter for protected mode, not
+for VM86 or real mode. Require PE, !PG, CS.D, SS.B, A20, direct conventional
+and extended RAM (up to 16 MiB), ES/CS/SS/DS bases zero, no TF, HLT, pending
+trap, IRQ shadow or pending enabled IRQ. No privileged, far or system
+instruction is translated. FS/GS memory operands remain in XRIP. Segment
+limits and write permission on ordinary accesses are not implemented by
+XRIP either: the adapter matches its existing semantics, not a complete
+386 protection model. Never reload protected selectors from bases.
+
+The native chain keeps its own full EIP namespace and has a separate
+trampoline. The adapter copies the actual XRIP lazy flags and GPR pointer;
+when native execution ends it publishes EIP, FLAGS/lazy operands and retired
+instructions. It uses the existing wall deadline and remaining instruction
+credit when MIPS limiting is enabled; otherwise runs until the deadline.
+Blocks check IRQ and deadline before execution, and side exits refund unused
+credit. No interpreter call or mode change occurs inside a native chain.
+Untranslated instructions run in XRIP; try PM32 again after an XRIP chunk,
+or after one instruction if returning from a native side exit. RM16's
+per-instruction checks and generated hot path are unchanged. Mode changes
+are re-evaluated at the outer boundary. One compile attempt per CPU burst,
+after two samples of an entry; retry unsupported roots after 32 samples.
+A native chain ending at an unknown external target can request compilation
+at the synchronized boundary, not from generated code. Compilation is
+currently synchronous (not stackful/preempted like the RM16 compiler), so
+it may overshoot the wall deadline; execution is not admitted after expiry.
+
+### Ownership, links, source validation and writes
+
+Independent cache in the same native PSRAM allocator: 256 KiB default
+code/source ring (`XLAT_PM32_ARENA_KB`, 32–1024), 64 region slots, 1024
+persistent index entries, 256 transient native links. The index is keyed
+by full EIP and a serial number; serial mismatch means an evicted region.
+A compile operates on a private snapshot of up to two 4 KiB pages and
+publishes only after checking the source against guest RAM. The region's
+contiguous source span (including gaps) is copied beside the code. The
+ring evicts overlapping chunks and reused region slots before publishing.
+An eviction/compile cannot occur inside the running trampoline. The code
+sync barrier is shared with RM16. The 256 KiB default owner is ~322 KiB
+including graph, compiler scratch, snapshot, index, page bytes and staging
+code; all allocated lazily in PSRAM. Allocation failure leaves PM32 in XRIP.
+The small runtime and counters are static; no new RAM_4_EXT allocation.
+
+At the beginning of each native chain clear the 256-entry *native link*
+table and build the union page map from the existing RM16 code map. The
+persistent compiled code and index remain resident across chains and
+RM16/PM32 mode switches. First entry to a region in the chain checks its
+source bytes, marks the source pages, then publishes its native link.
+The generated dispatcher calls an optional AAPCS link-miss resolver to
+validate a cached target without spilling live guest GPRs. It never invokes
+XRIP or compiles code. Subsequent direct link hits incur no source comparison,
+no per-edge mode/epoch test, no GPR spill. A collision or first edge to a
+new cached region uses the resolver; a miss returns to the adapter. On the
+next native chain no stale published links from the previous chain survive.
+The write guard refuses any store touching a validated PM32 source page or
+an existing RM16 code page, before any guest mutation. A store into an
+unvalidated cached source page is allowed: future first-entry validation
+will refuse a stale translation. The union covers HLE source too. External
+writes by XRIP, RM16 or DOS are caught when the target is next validated,
+including writes above 0x110000. No second hot write hook or enlarged RM16
+bitmap. This conservative page protection can side-exit on unrelated data
+on the same page. As for RM16, the owner assumes synchronous core0 guest
+code mutation: no asynchronous code/backing writes while native code runs.
+The existing `xlat_flush` and `xlat_release` hooks reset the owner on paging,
+process/backing changes and pool release; memory base/extent is also compared
+at entry. No source-validation or page-map scan across the entire PM32 cache.
+Memory XCHG is explicitly refused (the prior backend could accept it without
+a store guard); register XCHG remains native. REP and one-operand MUL/DIV,
+x87 and other unimplemented instructions still use XRIP.
+
+### Verification and first hardware qualification
+
+`pm32_cache_test.c`: ASan/UBSan on exact existing emitter + reconstructed
+matching headers, both 32 and 256 KiB ring; each run 207 compilations,
+139 evictions, 2 invalidations, 214 source checks. Tests cover page union,
+cross-page source, cache-link refill, writes between passes and to unchecked
+source inside a pass, stale index, cache/extent reset, IRQ and no compile
+credit. Host tests do not execute generated Thumb. The previous 1,345,184
+shift/IMUL comparisons and 200,000 fuzz inputs (122,205 compiled regions)
+were rerun without error. The new decoder/backend/owner compile for
+Cortex-M33 with Clang using reconstructed header declarations. Real firmware
+build, actual ARM/Linux test and hardware execution not yet performed.
+`run.sh` adds cache tests and an ARM test that executes the real lazy-link
+resolver from the trampoline and checks registers, EIP and budget. No ARM
+Linux runtime is available in this environment.
+
+New cumulative log records: `PM32` translations, rejections, evictions,
+source invalidations/checks/bytes and allocation failures; `PM32R` entries,
+refills, misses, executed guest instructions, native-chain microseconds and
+compile microseconds. Appended to existing XLAT log on DOS program exit;
+requires the existing RM16 log allocation (`XLAT_LOG=ON`). First run:
+Doom 1.9 DOS/4GW timedemo, compare with XLAT_PM32=OFF on same firmware
+configuration, and preserve xlat.log. Also validate RM16 CheckIt and SI as
+compatibility controls. No FPS gain claimed until measured. These are first
+runtime qualification tests, not instructions for a benchmark-specific fix.
+
+### First firmware build: header integration fix
+
+The first RP2350 GCC build (XLAT_PM32=ON, XLAT_LOG=OFF,
+XLAT_TRACES=OFF) failed in cpu.c: XRIP's `reg` and `ea` object-like
+macros expanded PM32 decoder member declarations. Include `pm32_cache.h`
+in cpu.c before these aliases; do not include it for the first time in
+`murm_adapter.inl`. This changes no generated code or configuration.
+The full firmware build still needs qualification. For comparable timedemo
+results, vary only XLAT_PM32: XLAT_TRACES controls RM16 translation of
+acyclic regions, not logging, and PC_SAMPLE controls a separate sampler.

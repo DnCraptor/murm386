@@ -1,0 +1,63 @@
+/* Independent PM32 front end. No real-mode cache or runtime ABI changes. */
+#ifndef FDOS_PM32_DECODE_H
+#define FDOS_PM32_DECODE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Register numbering is the x86 encoding, not the ARM allocation. For
+ * width=8, 4..7 are AH..BH; for width=16/32 they are SP..DI. */
+enum { PM32_NONE, PM32_REG, PM32_MEM, PM32_IMM };
+enum { PM32_ES, PM32_CS, PM32_SS, PM32_DS, PM32_FS, PM32_GS };
+enum { PM32_NO_REG = 0xff, PM32_NO_EDGE = 0xffff };
+enum {
+    PM32_MOV, PM32_LEA, PM32_MOVZX, PM32_MOVSX, PM32_XCHG,
+    PM32_ALU, PM32_INCDEC, PM32_NOT, PM32_NEG, PM32_SHIFT,
+    PM32_SHLD, PM32_SHRD, PM32_MULDIV, PM32_IMUL,
+    PM32_PUSH, PM32_POP, PM32_CALL, PM32_JMP, PM32_JCC,
+    PM32_CALL_IND, PM32_JMP_IND, PM32_RET, PM32_LOOP,
+    PM32_SETCC, PM32_STRING, PM32_NOP, PM32_LEAVE,
+    PM32_CBW, PM32_CWD, PM32_CLD, PM32_STD
+};
+/* ALU sub matches group 1 /reg, plus TEST=8. SHIFT and MULDIV sub
+ * match the original /reg. LOOP sub is opcode E0..E3 minus E0.
+ * STRING sub is its original opcode A4..AF. JCC/SETCC sub is the x86 cc.
+ * Each operand carries its own size; IMUL has up to three operands.
+ * CALL/RET/PUSH/POP width is operand size, independent of address size. */
+typedef struct {
+    uint32_t disp; /* modulo 2^32; 16-bit address wraps before adding segment */
+    uint8_t base, index, scale, seg; /* scale exponent 0..3 */
+} pm32_ea_t;
+typedef struct {
+    uint32_t imm;
+    uint8_t kind, reg, width;
+} pm32_operand_t;
+typedef struct {
+    uint32_t ip, target;
+    pm32_ea_t ea;
+    pm32_operand_t a, b, c;
+    uint8_t op, sub, len, width, addr_width, rep, segment;
+    /* segment: explicit override or PM32_NO_REG. ea.seg: effective segment. */
+} pm32_insn_t;
+
+/* Decode only an explicitly admitted instruction. The caller supplies bytes
+ * from one validated direct code window. Never read beyond available or 15.
+ * False means stop BEFORE this instruction, not skip an unknown length. */
+bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn_t *out);
+
+#define PM32_REGION_INSNS 96u
+typedef struct {
+    pm32_insn_t insn;
+    uint16_t fall, taken; /* indices in nodes, or PM32_NO_EDGE (external) */
+} pm32_node_t;
+typedef struct {
+    uint16_t count;
+    pm32_node_t nodes[PM32_REGION_INSNS];
+} pm32_graph_t;
+/* Reachable instruction graph from entry within a single direct code window.
+ * Follow near direct branches/fall-through, never cross a CALL/RET boundary.
+ * Unsupported, out-of-window, overlapping and capacity-limited edges exit to
+ * their full guest EIP. The caller owns the workspace; no dynamic allocation. */
+bool pm32_discover(const uint8_t *bytes, size_t available, uint32_t base,
+                   uint32_t entry, pm32_graph_t *graph);
+#endif

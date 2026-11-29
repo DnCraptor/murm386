@@ -17,6 +17,29 @@ out="${TMPDIR:-/tmp}/xlat_test"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
     tools/xlat_test/periodic_test.c -o "$out-periodic"
 "$out-periodic"
+${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
+    tools/xlat_test/pm32_decode_test.c src/fdos/xlat/pm32_decode.c -o "$out-pm32-decode"
+"$out-pm32-decode"
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/pm32_native_test.c src/fdos/xlat/pm32_native.c \
+    src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-host"
+for arena in 32768 262144; do
+    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
+        -DXLAT_PM32_ARENA_SIZE=${arena}u -Isrc/fdos/xlat -Isrc \
+        tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
+        src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
+        -o "$out-pm32-cache-host"
+    "$out-pm32-cache-host"
+done
+"$out-pm32-native-host"
+for arena in 32768 262144; do
+    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
+        -DXLAT_PM32_ARENA_SIZE=${arena}u -Isrc/fdos/xlat -Isrc \
+        tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
+        src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
+        -o "$out-pm32-cache-host"
+    "$out-pm32-cache-host"
+done
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
     tools/xlat_test/pcsample_test.c -o "$out-pcsample"
 "$out-pcsample"
@@ -29,6 +52,16 @@ arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     -lm -o "$out"
 run=()
 [[ "$(uname -m)" == arm* || "$(uname -m)" == aarch64 ]] || run=(qemu-arm)
+arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
+    -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc tools/xlat_test/pm32_native_test.c \
+    src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-arm"
+"${run[@]}" "$out-pm32-native-arm"
+arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
+    -DXLAT_HOST_TEST -DXLAT_PM32=1 -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
+    src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
+    -o "$out-pm32-cache-arm"
+"${run[@]}" "$out-pm32-cache-arm"
 "${run[@]}" "$out" --compile-irq
 "${run[@]}" "$out" --compile-resume
 "${run[@]}" "$out" --compile-scheduler
