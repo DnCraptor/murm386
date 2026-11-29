@@ -289,6 +289,12 @@ static bool __time_critical_func(hstx_start_pipeline)(void) {
      * Bound the loop so a bad clock/setup fails instead of hanging boot/IRQ. */
     for (uint attempt = 0; attempt < 1024; ++attempt) {
         if ((hstx_fifo_hw->stat & HSTX_FIFO_STAT_LEVEL_BITS) >= 2u) {
+            // The two primed lines bypass hstx_queue_next_transfer(). In
+            // 800x600@72 the retrace begins on line 1, so replay their state
+            // before starting the serializer (also on recovery/mode switch).
+            extern void hdmi_hstx_line_begin(unsigned line, const hstx_timing_t *timing);
+            hdmi_hstx_line_begin(0, timing);
+            hdmi_hstx_line_begin(1, timing);
             hw_set_bits(&hstx_ctrl_hw->csr, HSTX_CTRL_CSR_EN_BITS);
             hstx_video_recovery_phase = 0;
             return true;

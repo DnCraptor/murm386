@@ -149,6 +149,10 @@ extern volatile uint32_t video_phys_div;
 extern uint16_t svga_line_px, svga_hs_px, svga_active_x;
 extern uint16_t svga_lines_total, svga_vs_begin, svga_vs_end;
 void video_latch_frame(int visible);
+#if defined(M2P2_HSTX_AUDIO)
+void video_latch_start_address(void);
+void video_latch_frame_aux(int visible);
+#endif
 
 //ДМА палитра для конвертации
 //в хвосте этой памяти выделяется dma_data
@@ -1569,14 +1573,24 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
 
 void __time_critical_func(hdmi_hstx_line_begin)(unsigned line, const hstx_timing_t *timing) {
     const unsigned active = hstx_active_start(timing);
+    const unsigned retrace_begin = timing->v_front;
+    const unsigned retrace_end = retrace_begin + timing->v_sync;
+    // Capture the address before publishing the guest-visible retrace edge.
+    // CRTC 0Ch/0Dh writes after this edge apply to the following frame.
+    if (line == retrace_begin)
+        video_latch_start_address();
     if (vga_state) {
         uint8_t status = vga_state->st01 & ~(ST01_V_RETRACE | ST01_DISP_ENABLE);
         if (line < active)
-            status |= ST01_V_RETRACE | ST01_DISP_ENABLE;
+            status |= ST01_DISP_ENABLE;
+        if (line >= retrace_begin && line < retrace_end)
+            status |= ST01_V_RETRACE;
         vga_state->st01 = status;
     }
     if (line == active - 4) {
-        video_latch_frame(timing->height);
+        // Preserve the existing late snapshot of panning and line compare.
+        // Do not re-latch the start address here.
+        video_latch_frame_aux(timing->height);
         if (hstx_video_is_vga())
             hstx_video_set_vga_wide(hstx_render_wide());
     }

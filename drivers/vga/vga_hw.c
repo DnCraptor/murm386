@@ -1168,25 +1168,35 @@ static void video_svga_timing(uint8_t t) {
     }
 }
 
-/* Frame state latched late in vblank (both outputs, all timings). */
-void __not_in_flash_func(video_latch_frame)(int visible) {
+/* VGA latches CRTC Start Address at the beginning of vertical retrace.
+ * HSTX publishes that edge separately from its late-blank geometry update. */
+void __not_in_flash_func(video_latch_start_address)(void) {
     if (!vga_state) return;
-    const uint8_t *cr = vga_state->cr;
-    // Wolf3D writes cr[0x0c] and cr[0x0d] as two separate OUT
-    // instructions. The ISR may land between them and read a
-    // half-updated 16-bit address.  Re-read until both bytes
-    // are stable (usually only one extra read is needed).
+    const volatile uint8_t *cr = vga_state->cr;
+    // Core 0 writes the CRTC registers. Re-read the high byte if it
+    // changed during the sample. Separate guest OUTs are not atomic.
     uint8_t hi, lo;
     do {
         hi = cr[0x0c];
         lo = cr[0x0d];
     } while (hi != cr[0x0c]);
     frame_vram_offset = (uint16_t)((hi << 8) | lo);
+}
+
+void __not_in_flash_func(video_latch_frame_aux)(int visible) {
+    if (!vga_state) return;
+    const uint8_t *cr = vga_state->cr;
     frame_pixel_panning = vga_state->ar[0x13] & 0x07;
     int lc = (int)cr[0x18]
            | (((int)cr[0x07] & 0x10) << 4)
            | (((int)cr[0x09] & 0x40) << 3);
     frame_line_compare = (lc < visible && (lc > 0 || gfx_submode == 5)) ? lc : -1;
+}
+
+/* Keep the existing combined late-blank snapshot for non-HSTX outputs. */
+void __not_in_flash_func(video_latch_frame)(int visible) {
+    video_latch_start_address();
+    video_latch_frame_aux(visible);
 }
 
 /* 640x480: buffer pointers and sync templates (init, and back from 800). */
