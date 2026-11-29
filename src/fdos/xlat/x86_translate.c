@@ -1655,19 +1655,66 @@ static void emit_store_sp(tctx_t *c)
     arm_ls_imm(&c->e, LS_STRH, A_R1, A_R11, XLAT_RT_SP);
 }
 
-/* A transfer to the IP in register ipreg (16 bits, CS unchanged) whose
- * flags are in rt already: when it is the return site of a CALL in this
- * region (a leader), go on there (a back edge charges the budget). RET,
- * RETF into this CS, JMP r/m16 (a stack probe's JMP CX). Uses r12. */
-static void emit_site_dispatch(tctx_t *c, int i, int ipreg)
+/* Return-site hints are a property of the decoded control-flow graph, not
+ * of every CALL in the region. Walk backwards from the transfer. A CALL
+ * target is a possible caller; a CALL's continuation also has a synthetic
+ * predecessor (the call itself), so nested calls do not hide its caller.
+ * Never follow a CALL edge backwards into its caller's body. This is only
+ * an optimization hint: indirect calls, computed jumps, external code and
+ * modified return addresses can take any address through exit_dyn. */
+static uint64_t site_callers(const tctx_t *c, int i)
 {
-    arm_emit_t *e = &c->e;
+    int8_t ret[XLAT_MAX_INSNS];
+    uint64_t calls = 0, result = 0;
     for (int j = 0; j < c->n; ++j) {
         if (!x86_is_call(&c->in[j]))
             continue;
         const int site = find_insn(c, (uint16_t)(c->in[j].ip + c->in[j].len));
-        if (site < 0)
-            continue;
+        if (site >= 0) {
+            ret[j] = (int8_t)site;
+            calls |= 1ull << j;
+        }
+    }
+    if (!calls)
+        return 0;
+    uint64_t todo = 1ull << i, seen = 0;
+    while (todo) {
+        const unsigned p = (unsigned)__builtin_ctzll(todo);
+        const uint64_t bit = 1ull << p;
+        seen |= bit;
+        for (unsigned edge = c->pred_head[p]; edge != 0xffu;
+             edge = c->pred_next[edge]) {
+            const unsigned j = edge >> 1;
+            if (x86_is_call(&c->in[j])) {
+                if (c->tgt_idx[j] == (int)p)
+                    result |= calls & (1ull << j);
+            } else {
+                todo |= 1ull << j;
+            }
+        }
+        /* Include the ordinary continuation of a nested CALL, even if
+         * its target is outside this region or is known only at runtime. */
+        for (uint64_t m = calls; m; m &= m - 1u) {
+            const unsigned j = (unsigned)__builtin_ctzll(m);
+            if (ret[j] == (int)p)
+                todo |= 1ull << j;
+        }
+        todo &= ~seen;
+    }
+    return result;
+}
+
+/* A transfer to the IP in register ipreg (16 bits, CS unchanged) whose
+ * flags are in rt already: when it is the return site of a CALL in this
+ * region that can reach this transfer (a leader), go on there (a back edge
+ * charges the budget). Any other IP uses the ordinary dispatcher. RET,
+ * RETF into this CS, JMP r/m16 (a stack probe's JMP CX). Uses r12. */
+static void emit_site_dispatch(tctx_t *c, int i, int ipreg)
+{
+    arm_emit_t *e = &c->e;
+    for (uint64_t m = site_callers(c, i); m; m &= m - 1u) {
+        const unsigned j = (unsigned)__builtin_ctzll(m);
+        const int site = find_insn(c, (uint16_t)(c->in[j].ip + c->in[j].len));
         arm_mov32(e, A_R12, c->in[site].ip);
         arm_dp_reg(e, DP_SUB, 1, A_PC, ipreg, A_R12, SH_LSL, 0);
         if (site > i) {

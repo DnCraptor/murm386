@@ -2330,9 +2330,16 @@ static int chain_check(void)
          * M's code, is left to XRIP: no second region, M is not rebuilt
          * (add_entry is for region exits only). */
         {0x0700, 6, {0x40, 0x43, 0x49, 0x75, 0xfb, 0xf4}},
+        /* N: alternate two calls. F changes its return address to G's
+         * continuation (080eh), which is not a static caller of F.
+         * That valid dynamic return must use the ordinary dispatcher. */
+        {0x0800, 19, {0x89, 0xc8, 0xa8, 0x01, 0x74, 0x05, 0xe8, 0x17, 0x00,
+                      0x40, 0x90, 0xe8, 0x1a, 0x00, 0x47, 0x49, 0x75, 0xee, 0xf4}},
+        {0x0820, 5, {0x5b, 0x68, 0x0e, 0x08, 0xc3}},
+        {0x0828, 2, {0x46, 0xc3}},
     };
     int bad = 0;
-    for (int test = 0; test < 6; ++test) {
+    for (int test = 0; test < 7; ++test) {
         if (test == 4 && !XLAT_TRACES)
             continue;
         const uint16_t cs = 0x1000;
@@ -2354,9 +2361,10 @@ static int chain_check(void)
         memcpy(mem_init, mem, MEM_BYTES);
         xlat_flush();
         /* make the regions: entries seen at burst starts, run on scratch state */
-        static const uint16_t entries[6][2] = {{0x0900, 0x0200}, {0x0300, 0x0300}, {0x0400, 0x0400},
-                                               {0x0500, 0x0500}, {0x0600, 0x0600}, {0x0700, 0x0701}};
-        static const uint16_t starts[6] = {0x0900, 0x0300, 0x0400, 0x0500, 0x0600, 0x0701};
+        static const uint16_t entries[7][2] = {{0x0900, 0x0200}, {0x0300, 0x0300}, {0x0400, 0x0400},
+                                               {0x0500, 0x0500}, {0x0600, 0x0600}, {0x0700, 0x0701},
+                                               {0x0800, 0x0800}};
+        static const uint16_t starts[7] = {0x0900, 0x0300, 0x0400, 0x0500, 0x0600, 0x0701, 0x0800};
         const unsigned long added0 = xlat_stats.entries_added, tr0 = xlat_stats.translations;
         for (int e = 0; e < 2; ++e)
             for (int k = 0; k < 4; ++k) {
@@ -2445,7 +2453,7 @@ static int chain_check(void)
                    xlat_stats.links - links0);
             bad++;
         }
-        if (translations < (test != 1 && test != 4 ? 2u : 1u) - (test == 2)) {
+        if (translations < (test != 1 && test != 4 && test != 6 ? 2u : 1u) - (test == 2)) {
             printf("  chain test %d: regions not translated\n", test);
             bad++;
         }
