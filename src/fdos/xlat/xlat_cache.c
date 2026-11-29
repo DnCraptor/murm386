@@ -3809,6 +3809,13 @@ void xlat_log_write(uint16_t psp, const char *name)
                                st->hle_kind_us[2] + st->hle_kind_us[3]),
                (unsigned long)st->hle_kind_us[XLAT_HLE_STRCMP-1u],
                (unsigned long)st->hle_kind_us[XLAT_HLE_STRLEN-1u]);
+    log_printf("HLE4 ldiv_near=%lu ldiv_far=%lu lrem_far=%lu ldiv_near_us=%lu ldiv_far_us=%lu lrem_far_us=%lu\r\n",
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_LDIV_NEAR-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_LDIV_FAR-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_LREM_FAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_LDIV_NEAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_LDIV_FAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_LREM_FAR-1u]);
 #endif
     log_printf("Y bus_read=%lu bus_write=%lu bus_smc=%lu bus_write_miss=%lu bus_pop=%lu bus_rmw=%lu string_preempt=%lu bios_write_leaf=%lu bios_cursor_local=%lu\r\n",
                (unsigned long)xlat_stats.bus_read, (unsigned long)xlat_stats.bus_write,

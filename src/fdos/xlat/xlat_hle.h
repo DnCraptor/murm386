@@ -9,8 +9,11 @@
 #endif
 
 #if XLAT_HLE
-#define XLAT_HLE_MAX_SIGNATURE_BYTES 43u
-enum { XLAT_HLE_STACK = 5, XLAT_HLE_STRCMP, XLAT_HLE_STRLEN, XLAT_HLE_KINDS = XLAT_HLE_STRLEN };
+#define XLAT_HLE_MAX_SIGNATURE_BYTES 162u
+enum { XLAT_HLE_STACK = 5, XLAT_HLE_STRCMP, XLAT_HLE_STRLEN,
+       XLAT_HLE_LDIV_NEAR, XLAT_HLE_LDIV_FAR, XLAT_HLE_LREM_FAR,
+       XLAT_HLE_KINDS = XLAT_HLE_LREM_FAR };
+_Static_assert(XLAT_HLE_MAX_SIGNATURE_BYTES <= 255u, "HLE binding length fits uint8_t");
 
 /* IDs are private to the signature catalogue. Zero means no match. */
 unsigned xlat_hle_lookup(const uint8_t *p, unsigned available);
@@ -37,9 +40,14 @@ static inline unsigned xlat_hle_kind(const uint8_t *mem, uint32_t size, uint32_t
     if (available < 5u)
         return 0;
     const uint8_t *p = mem + at;
-    if (first == 0x32u ? (p[2] != 0xe3u || p[3] != 6u || p[4] != 0xd1u) :
-                         (p[2] != 0xecu || p[3] != 0x8bu || p[4] != 0xd7u))
+    if (first == 0x32u) {
+        if (p[2] != 0xe3u || p[3] != 6u || p[4] != 0xd1u)
+            return 0;
+    } else if (p[2] != 0xecu || !((p[3] == 0x8bu && p[4] == 0xd7u) ||
+                                  (p[3] == 0x57u && p[4] == 0x56u) ||
+                                  (p[3] == 0x53u && p[4] == 0x57u))) {
         return 0;
+    }
     return xlat_hle_lookup(p, available);
 }
 
