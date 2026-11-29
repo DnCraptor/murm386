@@ -19,6 +19,9 @@
 #include "hardware/gpio.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
+#include "hardware/irq.h"
+#include "hardware/timer.h"
+#include "core0_periodic.h"
 #include "hardware/watchdog.h"
 #include "hardware/regs/powman.h"
 #include "hardware/structs/powman.h"
@@ -2248,6 +2251,97 @@ static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
     return true;
 }
 
+#if CORE0_DIRECT_PERIODIC
+/* Both callbacks formerly used the default SDK alarm pool (core 0), even
+ * though audio registered from core 1. Keep that execution context: device
+ * state and native IRQ callbacks must not silently migrate to another core.
+ * Claim one otherwise unused hardware alarm; the SDK keeps its own pool. */
+#define TSR0_PERIOD_US (1000000u / 44100u)
+static volatile bool core0_periodic_direct;
+static unsigned core0_periodic_alarm, core0_periodic_irq;
+static uint32_t core0_periodic_mask;
+static uint32_t core0_tsr_deadline, core0_audio_deadline;
+static bool core0_audio_active;
+static repeating_timer_t core0_audio_rt;
+
+/* Writing a compare value already in the past would wait a full 32-bit
+ * wrap. Re-read the raw clock after arming; on that race, disarm and pend
+ * the IRQ in NVIC. The handler always tests deadlines, including on a
+ * spurious pending IRQ, so neither race duplicates a callback. */
+static inline __attribute__((always_inline)) void core0_periodic_arm(uint32_t deadline)
+{
+    timer_hw->alarm[core0_periodic_alarm] = deadline;
+    if (periodic_due(timer_hw->timerawl, deadline)) {
+        timer_hw->armed = core0_periodic_mask;
+        irq_set_pending(core0_periodic_irq);
+    }
+}
+
+static void __not_in_flash_func(core0_periodic_isr)(void)
+{
+    timer_hw->intr = core0_periodic_mask;
+    for (;;) {
+        const bool audio = periodic_audio_first(core0_tsr_deadline,
+                                                core0_audio_deadline,
+                                                core0_audio_active);
+        const uint32_t deadline = audio ? core0_audio_deadline : core0_tsr_deadline;
+        if (!periodic_due(timer_hw->timerawl, deadline)) {
+            core0_periodic_arm(deadline);
+            return;
+        }
+        if (audio) {
+            timer_callback0(&core0_audio_rt);
+            /* The mixer returns a negative delay of 22 or 23 us at
+             * 44.1 kHz. Like the SDK, advance from the old deadline. */
+            core0_audio_deadline += 0u - (uint32_t)core0_audio_rt.delay_us;
+        } else {
+            core0_tsr_deadline += TSR0_PERIOD_US;
+            timer_callback_core0(NULL);
+        }
+        /* Catch up in deadline order; no tick is discarded on IRQ latency.
+         * As with the SDK negative-delay timer, callbacks must keep up. */
+    }
+}
+
+static bool core0_periodic_claim(void)
+{
+    const int alarm = hardware_alarm_claim_unused(false);
+    if (alarm < 0)
+        return false;
+    core0_periodic_alarm = (unsigned)alarm;
+    core0_periodic_mask = 1u << core0_periodic_alarm;
+    core0_periodic_irq = hardware_alarm_get_irq_num(core0_periodic_alarm);
+    irq_set_enabled(core0_periodic_irq, false);
+    timer_hw->armed = core0_periodic_mask;
+    timer_hw->intr = core0_periodic_mask;
+    hw_clear_bits(&timer_hw->intf, core0_periodic_mask);
+    irq_set_exclusive_handler(core0_periodic_irq, core0_periodic_isr);
+    return true;
+}
+
+static void core0_periodic_start(void)
+{
+    const uint32_t save = save_and_disable_interrupts();
+    core0_tsr_deadline = timer_hw->timerawl + TSR0_PERIOD_US;
+    hw_set_bits(&timer_hw->inte, core0_periodic_mask);
+    irq_set_enabled(core0_periodic_irq, true);
+    core0_periodic_arm(core0_tsr_deadline);
+    restore_interrupts(save);
+}
+
+static void core0_periodic_start_audio(void)
+{
+    const uint32_t save = save_and_disable_interrupts();
+    core0_audio_rt.user_data = pc;
+    core0_audio_rt.delay_us = -(1000000 / SOUND_FREQUENCY);
+    core0_audio_deadline = timer_hw->timerawl + 1000000u / SOUND_FREQUENCY;
+    core0_audio_active = true;
+    if (periodic_audio_first(core0_tsr_deadline, core0_audio_deadline, true))
+        core0_periodic_arm(core0_audio_deadline);
+    restore_interrupts(save);
+}
+#endif
+
 void __not_in_flash_func(tsr1_dispatch)(void)
 {
     tsr_callback_t cb = __atomic_load_n(&tsr1_callback, __ATOMIC_ACQUIRE);
@@ -2287,8 +2381,14 @@ static void __not_in_flash_func(core1_entry)(void) {
         sleep_ms(1);
         __dmb();
     }
-    static repeating_timer_t m_timer = { 0 };
-    add_repeating_timer_us(-1000000 / SOUND_FREQUENCY, timer_callback0, pc, &m_timer);
+    __dmb();  /* observe the periodic-source choice published by core 0 */
+#if CORE0_DIRECT_PERIODIC
+    if (!core0_periodic_direct)
+#endif
+    {
+        static repeating_timer_t m_timer = { 0 };
+        add_repeating_timer_us(-1000000 / SOUND_FREQUENCY, timer_callback0, pc, &m_timer);
+    }
 
     __dmb();
     audio_timer_ready = true;
@@ -2605,18 +2705,36 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
     const bool sample_off = f_stat(SD_DATA_DIR_SLASH "pcsample.off", NULL) == FR_OK;
     ps_init(clock_get_hz(clk_sys), sample_off ? 0u : 503u);
 #endif
+#if CORE0_DIRECT_PERIODIC
+    /* Runtime A/B on the same ELF, without an extra hot-path test. */
+    core0_periodic_direct = f_stat(SD_DATA_DIR_SLASH "periodic-sdk.on", NULL) != FR_OK
+                            && core0_periodic_claim();
+    __dmb();
+#endif
     initialized = true;
 
-    /* TSR0 is an OS/native-API source and must execute on core0.  Keep its
-       44.1 kHz source rate independent from the core1 audio timer; clients may
-       cheaply chain the saved callback on ticks they do not need. */
-    static repeating_timer_t tsr0_timer = { 0 };
-    add_repeating_timer_us(-1000000 / 44100, timer_callback_core0, pc, &tsr0_timer);
+    /* TSR0 must stay on core 0 with its legacy 22-us period. The audio
+     * clock has its own independent deadlines, including fractional ticks. */
+#if CORE0_DIRECT_PERIODIC
+    if (core0_periodic_direct)
+        core0_periodic_start();
+    else
+#endif
+    {
+        static repeating_timer_t tsr0_timer = { 0 };
+        add_repeating_timer_us(-1000000 / 44100, timer_callback_core0, pc, &tsr0_timer);
+    }
 
-    /* Native POST ran before core1 could start its audio timer.  Wait until
-     * the mixer is actually servicing samples, then emit the queued POST tone. */
+    /* Wait for core1's audio initialization before enabling the mixer. */
     while (!audio_timer_ready)
         tight_loop_contents();
+#if CORE0_DIRECT_PERIODIC
+    if (core0_periodic_direct) {
+        __dmb();
+        core0_periodic_start_audio();
+    }
+    DBG_PRINT("Core0 periodic sources: %s\n", core0_periodic_direct ? "direct alarm" : "SDK pool");
+#endif
     pc_play_pending_post_beep(pc);
 
     // HDMI DMA starts at normal priority to avoid starving SD/PSRAM during

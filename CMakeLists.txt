@@ -717,6 +717,10 @@ if(NOT AUTOTYPE STREQUAL "")
 endif()
 
 option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" ON)
+option(CORE0_DIRECT_PERIODIC "Dedicated alarm for core-0 TSR0 and audio deadlines" ON)
+if(CORE0_DIRECT_PERIODIC)
+    target_compile_definitions(${BUILD_NAME} PRIVATE CORE0_DIRECT_PERIODIC=1)
+endif()
 
 # Basic-block discovery and reuse profiling. Stage 1 of the JIT.
 # SD block cache in the slave RP2350's PSRAM (C2 only). See src/diskcache.h.
