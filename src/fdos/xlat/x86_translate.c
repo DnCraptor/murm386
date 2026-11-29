@@ -1941,8 +1941,6 @@ static void emit_stack_op(tctx_t *c, int i)
     }
 }
 
-#define GPR_LIST(x) x(A_R4, 0) x(A_R5, 4) x(A_R6, 8) x(A_R7, 12) x(A_R8, 20) x(A_R9, 24) x(A_R10, 28)
-
 /* Run instruction i in XRIP (xlat_interp_one) through the common thunk
  * (xlat_emit_trampoline): registers written back and reloaded there. The
  * thunk leaves the region with rt as it stands if XRIP must take over (stop)
@@ -4116,6 +4114,26 @@ static void tramp_umb(arm_emit_t *e, int tmp)
     arm_dp_reg(e, DP_SUB, 1, A_PC, A_R12, tmp, SH_LSL, 0);   /* CMP: CS = outside */
 }
 
+/* rt->gpr is eight aligned uint32_t words, in x86 register order.
+ * Two transfers cover all eight: EAX..EBX in r4-r7, then ESP in a low
+ * scratch register and EBP..EDI in r8-r10. Preserve all other scratch
+ * registers (notably a target in r1 or a helper result in r0). */
+static void tramp_load_gprs(arm_emit_t *e, int esp_tmp)
+{
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
+    arm_e32(e, 0xe8bcu, 0x00f0u); /* LDMIA.W r12!, {r4-r7} */
+    arm_e32(e, 0xe89cu, (uint16_t)(0x0700u | (1u << esp_tmp)));
+    arm_ls_imm(e, LS_STR, esp_tmp, A_R11, XLAT_RT_SP);
+}
+
+static void tramp_store_gprs(arm_emit_t *e)
+{
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
+    arm_ls_imm(e, LS_LDR, A_R0, A_R11, XLAT_RT_SP);
+    arm_e32(e, 0xe8acu, 0x00f0u); /* STMIA.W r12!, {r4-r7} */
+    arm_e32(e, 0xe88cu, 0x0701u); /* STMIA.W r12, {r0,r8-r10} */
+}
+
 bool xlat_emit_trampoline(xlat_arena_t *a)
 {
     arm_emit_t e = {.buf = a->base, .cap = a->size};
@@ -4123,21 +4141,11 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     /* entry(rt = r0, target | 1 = r1) */
     arm_push(&e, 0x4ff8u);                     /* r3-r11, lr: 8-byte aligned */
     arm_mov(&e, A_R11, A_R0);
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define LOAD(r, off) arm_ls_imm(&e, LS_LDR, r, A_R12, off);
-    GPR_LIST(LOAD)
-#undef LOAD
-    arm_ls_imm(&e, LS_LDR, A_R0, A_R12, 16);   /* ESP -> rt->sp */
-    arm_ls_imm(&e, LS_STR, A_R0, A_R11, XLAT_RT_SP);
+    tramp_load_gprs(&e, A_R0);
     arm_bx(&e, A_R1);
     arm_e16(&e, 0xbf00u);                      /* align the epilogue */
     a->epilogue = e.pos;
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define STORE(r, off) arm_ls_imm(&e, LS_STR, r, A_R12, off);
-    GPR_LIST(STORE)
-#undef STORE
-    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_SP);
-    arm_ls_imm(&e, LS_STR, A_R0, A_R12, 16);
+    tramp_store_gprs(&e);
     arm_pop(&e, 0x8ff8u);                      /* r3-r11, pc */
 
     /* Dispatcher, reached by B from a BRANCH exit stub: rt->ip and
@@ -4164,8 +4172,8 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     arm_dp_reg(&e, DP_ADD, 0, A_R3, A_R3, A_R2, SH_LSL, 4);
     /* The dispatcher is a tail transfer: LR is scratch here (the host LR
      * is saved by the outer trampoline). Fetch the complete aligned link
-     * in one LDM: r0=key, r2=code, r12=reserved, lr=charge | region<<16.
-     * Keep code in r2 until BX; no second metadata load after validation. */
+     * in one LDM: r0=key, r2=code, r12=stamp, lr=charge | region<<16.
+     * Keep code and stamp until the budget/gate checks have succeeded. */
     arm_e32(&e, 0xe893u, 0x5005u);                           /* LDM.W r3,{r0,r2,r12,lr} */
     arm_dp_reg(&e, DP_SUB, 1, A_PC, A_R0, A_R1, SH_LSL, 0);   /* CMP key */
     const uint32_t miss2 = arm_branch_slot(&e);
@@ -4179,13 +4187,15 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     const uint32_t miss4 = arm_branch_slot(&e);
     arm_ls_imm(&e, LS_STR, A_R0, A_R11, XLAT_RT_BUDGET);
     arm_lsr(&e, A_R1, A_LR, 16);                             /* region */
-    arm_ls_imm(&e, LS_STR, A_R1, A_R11, XLAT_RT_CUR);
-    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_LAST);
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_SEQ);
-    arm_e32(&e, 0xf840u, 0xc021u);                           /* STR.W r12,[r0,r1,LSL #2] */
+    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_SEQ);
+    arm_ls_imm(&e, LS_STR, A_R0, A_R12, 0);                  /* *link.stamp = seq */
     arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_LINKS);
     arm_dp_imm(&e, DP_ADD, 0, A_R0, A_R0, 1);
-    arm_ls_imm(&e, LS_STR, A_R0, A_R11, XLAT_RT_LINKS);
+    _Static_assert(XLAT_RT_LINKS == XLAT_RT_CUR + 4 &&
+                   XLAT_RT_CUR % 4 == 0 && XLAT_RT_CUR <= 1020,
+                   "adjacent CUR/LINKS words for STRD");
+    arm_e32(&e, 0xe9cbu, (uint16_t)(0x1000u | (XLAT_RT_CUR / 4u)));
+                                                               /* STRD r1,r0,[r11,#CUR] */
     arm_bx(&e, A_R2);
     /* Secondary bank is consulted only on a primary key collision.
      * Both banks remain contiguous in PSRAM. */
@@ -4226,23 +4236,13 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     ok &= arm_dp_imm(&e, DP_AND, 1, A_PC, A_LR, 0x80000000u);
     const uint32_t normal_miss = arm_branch_slot(&e);
     arm_mov(&e, A_R1, A_R2); /* catalogue ID from link.code */
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define STORE(r, off) arm_ls_imm(&e, LS_STR, r, A_R12, off);
-    GPR_LIST(STORE)
-#undef STORE
-    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_SP);
-    arm_ls_imm(&e, LS_STR, A_R0, A_R12, 16);
+    tramp_store_gprs(&e);
     arm_mov(&e, A_R0, A_R11);
     arm_mov32(&e, A_R12, (uint32_t)(uintptr_t)&xlat_rt_hle_link);
     arm_blx(&e, A_R12);
     /* Reload even on STOP: the helper may have completed HLE but found
      * an IRQ or a guest write requiring a synchronized boundary. */
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define LOAD(r, off) arm_ls_imm(&e, LS_LDR, r, A_R12, off);
-    GPR_LIST(LOAD)
-#undef LOAD
-    arm_ls_imm(&e, LS_LDR, A_R1, A_R12, 16);
-    arm_ls_imm(&e, LS_STR, A_R1, A_R11, XLAT_RT_SP);
+    tramp_load_gprs(&e, A_R1);
     arm_dp_imm(&e, DP_SUB, 1, A_PC, A_R0, 0);
     const uint32_t hle_stop = arm_branch_slot(&e);
     const uint32_t hle_continue = arm_branch_slot(&e);
@@ -4580,21 +4580,11 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     a->interp_thunk = e.pos;
     arm_push(&e, 0x400eu);                     /* r1-r3, lr: 8-byte aligned */
     arm_ls_imm(&e, LS_STR, A_R12, A_R11, XLAT_RT_IP);
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define STORE(r, off) arm_ls_imm(&e, LS_STR, r, A_R12, off);
-    GPR_LIST(STORE)
-#undef STORE
-    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, XLAT_RT_SP);
-    arm_ls_imm(&e, LS_STR, A_R0, A_R12, 16);
+    tramp_store_gprs(&e);
     arm_mov(&e, A_R0, A_R11);
     arm_mov32(&e, A_R12, (uint32_t)(uintptr_t)&xlat_interp_call);
     arm_blx(&e, A_R12);
-    arm_ls_imm(&e, LS_LDR, A_R12, A_R11, XLAT_RT_GPR);
-#define LOAD(r, off) arm_ls_imm(&e, LS_LDR, r, A_R12, off);
-    GPR_LIST(LOAD)
-#undef LOAD
-    arm_ls_imm(&e, LS_LDR, A_R3, A_R12, 16);
-    arm_ls_imm(&e, LS_STR, A_R3, A_R11, XLAT_RT_SP);
+    tramp_load_gprs(&e, A_R3);
     arm_pop(&e, 0x400eu);
     arm_dp_imm(&e, DP_SUB, 1, A_PC, A_R0, 1);
     const uint32_t leave1 = arm_branch_slot(&e);      /* 0: stop, 2: other CS */

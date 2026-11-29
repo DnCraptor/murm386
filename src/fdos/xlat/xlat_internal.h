@@ -72,6 +72,9 @@ int dos_api_memcmp(const void *a, const void *b, size_t len);
 #define XLAT_LINK_BITS       8
 #define XLAT_LINK_SLOTS      (1u << XLAT_LINK_BITS)
 #define XLAT_LINK_ENTRIES    (2u * XLAT_LINK_SLOTS) /* primary + secondary banks */
+#ifndef XLAT_LINK_STAMPS_SRAM
+#define XLAT_LINK_STAMPS_SRAM 1
+#endif
 #define XLAT_LINK_HLE_REGION 0xffffu
 #define XLAT_LINK_HLE_CHARGE 0xffffu
 _Static_assert(XLAT_MAX_REGIONS < 0x8000u && XLAT_SLICE_CHECK <= XLAT_LINK_HLE_CHARGE,
@@ -79,10 +82,18 @@ _Static_assert(XLAT_MAX_REGIONS < 0x8000u && XLAT_SLICE_CHECK <= XLAT_LINK_HLE_C
 typedef struct xlat_link {
     uint32_t key;          /* cs << 16 | ip */
     uint32_t code;         /* entry label address | 1; HLE: catalogue ID */
-    uint32_t reserved;     /* canonical PSRAM offset; zero for HLE */
+    uint32_t stamp;        /* address of last-entry stamp; zero for HLE */
     uint16_t charge;       /* region entry cost; HLE: sentinel, not charged */
     uint16_t region;       /* region index, or XLAT_LINK_HLE_REGION */
 } xlat_link_t;
+/* Both bases are aligned native region bases. Unsigned subtraction works
+ * in either direction, including across the SRAM/PSRAM address ranges.
+ * The low Thumb bit is unchanged. Only live links owned by the moved
+ * region may be retargeted. */
+static inline uint32_t xlat_link_move(uint32_t code, uint32_t old_base, uint32_t new_base)
+{
+    return code + (new_base - old_base);
+}
 const xlat_link_t *xlat_rt_link_refill(xlat_rt_t *rt);
 #if XLAT_HLE
 /* Called by the shared trampoline after spilling all guest GPRs. */
@@ -91,7 +102,8 @@ bool xlat_rt_hle_link(xlat_rt_t *rt, unsigned kind);
 uint32_t xlat_hle_linked_calls(void);
 #endif
 #endif
-_Static_assert(__builtin_offsetof(xlat_link_t, charge) == 12 &&
+_Static_assert(__builtin_offsetof(xlat_link_t, stamp) == 8 &&
+               __builtin_offsetof(xlat_link_t, charge) == 12 &&
                __builtin_offsetof(xlat_link_t, region) == 14,
                "xlat_link_t layout is used by the dispatcher");
 _Static_assert(sizeof(xlat_link_t) == 16, "xlat_link_t is indexed << 4 by generated code");

@@ -130,8 +130,9 @@ typedef struct {
     xlat_arena_t arena;
     region_t region[XLAT_MAX_REGIONS];
     uint32_t page_regions[REGION_PAGE_COUNT][REGION_WORDS];
-    uint32_t last[XLAT_MAX_REGIONS];  /* st->seq at each region's last entry (take_slot);
-                                         written by the dispatcher too (rt->last) */
+#if !XLAT_LINK_STAMPS_SRAM
+    uint32_t last[XLAT_MAX_REGIONS];  /* PSRAM fallback for small SRAM builds */
+#endif
     xlat_link_t link[XLAT_LINK_ENTRIES];  /* entries the dispatcher may make (rt->link) */
     uint32_t seq;           /* xlat_run() region entries so far */
     uint32_t ring_lo;       /* first byte after the trampoline */
@@ -229,6 +230,20 @@ typedef struct {
 
 static state_t *st;
 static bool disabled;
+#if XLAT_LINK_STAMPS_SRAM
+/* One frequently written word per region, shared by direct and linked
+ * entries. Keep it off XIP; the full 32-bit sequence and LRU semantics
+ * are unchanged. This is not part of the RAM_4_EXT code arena. */
+static uint32_t last_sram[XLAT_MAX_REGIONS];
+#endif
+static inline __attribute__((always_inline)) uint32_t *region_last(void)
+{
+#if XLAT_LINK_STAMPS_SRAM
+    return last_sram;
+#else
+    return st->last;
+#endif
+}
 #if XLAT_SRAM_ARENA_SIZE
 #if defined(XLAT_HOST_TEST)
 static uint8_t *sram_arena;  /* executable mapping supplied by host test */
@@ -768,7 +783,7 @@ static void note_startup_use(unsigned idx)
 {
     region_t *r = &st->region[idx];
     /* The existing entry sequence also tracks entries through ARM links. */
-    if (r->precompiled && st->last[idx] != r->startup_seq) {
+    if (r->precompiled && region_last()[idx] != r->startup_seq) {
         r->precompiled = false;
         ++st->startup_used;
     }
@@ -791,7 +806,7 @@ static void reset_tables(void)
 #endif
     xlat_memset(st->region, 0, sizeof(st->region));
     xlat_memset(st->page_regions, 0, sizeof(st->page_regions));
-    xlat_memset(st->last, 0, sizeof(st->last));
+    xlat_memset(region_last(), 0, XLAT_MAX_REGIONS * sizeof(uint32_t));
     for (unsigned k = 0; k < XLAT_LINK_ENTRIES; ++k)
         st->link[k].key = UINT32_MAX;
     xlat_memset(st->entry, 0, sizeof(st->entry));
@@ -1115,8 +1130,10 @@ static inline bool sram_admit(const region_t *r, int32_t credit)
 }
 
 /* Only the two banks for known entry hashes can contain links to k.
- * A hash collision is harmless: check the actual owning region. */
-static void sram_retarget(unsigned k)
+ * A hash collision is harmless: check the actual owning region.
+ * The old code base is captured before changing sram_off. The link's
+ * stamp points to the same region slot in either arena. */
+static void sram_retarget(unsigned k, uint32_t old_base)
 {
     const region_t *r = &st->region[k];
     const uint32_t base = (uint32_t)(uintptr_t)(r->sram_off
@@ -1130,7 +1147,7 @@ static void sram_retarget(unsigned k)
             for (unsigned bank = 0; bank < 2u; ++bank) {
                 xlat_link_t *l = &st->link[slot + bank * XLAT_LINK_SLOTS];
                 if (l->key != UINT32_MAX && l->region == k)
-                    l->code = (base + (l->reserved - r->chunk_lo)) | 1u;
+                    l->code = xlat_link_move(l->code, old_base, base);
             }
             checks += 2u;
         }
@@ -1168,10 +1185,11 @@ static bool sram_mirror(unsigned k, bool startup, bool promote,
                 at < old->sram_off + (uint32_t)ALIGN8(old->code_len)) {
                 if (startup)
                     return false;
+                const uint32_t old_base = (uint32_t)(uintptr_t)(sram_arena + old->sram_off);
                 sram_forget(v);
                 /* Fix the victim's addresses before any bytes are reused. */
                 const uint32_t t = clock ? *clock : 0;
-                sram_retarget(v);
+                sram_retarget(v, old_base);
                 if (clock)
                     link_us += *clock - t;
                 ++st->sram_evictions;
@@ -1199,7 +1217,7 @@ static bool sram_mirror(unsigned k, bool startup, bool promote,
         if (promote) {
             ++st->sram_promotions;
             const uint32_t t = clock ? *clock : 0;
-            sram_retarget(k);
+            sram_retarget(k, (uint32_t)(uintptr_t)(st->arena.base + r->chunk_lo));
             if (clock)
                 link_us += *clock - t;
         }
@@ -1542,7 +1560,7 @@ static int take_slot(bool *evicted)
         const region_t *r = &st->region[k];
         if (!r->held)
             return k;
-        const uint32_t age = st->seq - st->last[k];
+        const uint32_t age = st->seq - region_last()[k];
         const uint32_t d = !r->live && !r->cold ? 0u : UINT32_MAX - age;
         if (best < 0 || d < best_d) {
             best_d = d;
@@ -1675,7 +1693,7 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
     r->span = out->span;
     r->n_runs = out->n_runs;
     r->fn = out->fn;
-    st->last[idx] = st->seq;    /* new: as if entered now */
+    region_last()[idx] = st->seq;    /* new: as if entered now */
     xlat_stats.fn_regions += out->fn != 0;
     /* the copies follow the code (xlat_translate keeps code_top + data
      * below data_bottom) */
@@ -2157,7 +2175,7 @@ static __attribute__((noinline)) void compile_slice(const xlat_rt_t *rt)
 
 /* Publish a link identically at an ordinary entry or a dispatcher refill. */
 static inline __attribute__((always_inline)) xlat_link_t *install_link_raw(
-    uint32_t key, uint32_t region, uint32_t charge, uint32_t code, uint32_t reserved)
+    uint32_t key, uint32_t region, uint32_t charge, uint32_t code, uint32_t stamp)
 {
     const unsigned slot = xlat_link_hash(key);
     xlat_link_t *l = &st->link[slot];
@@ -2171,7 +2189,7 @@ static inline __attribute__((always_inline)) xlat_link_t *install_link_raw(
     }
     l->key = key;
     l->code = code;
-    l->reserved = reserved;
+    l->stamp = stamp;
     l->charge = (uint16_t)charge;
     l->region = (uint16_t)region;
     return l;
@@ -2180,7 +2198,8 @@ static inline __attribute__((always_inline)) xlat_link_t *install_link_raw(
 static inline __attribute__((always_inline)) xlat_link_t *install_link(
     uint32_t key, const entry_t *e, uint32_t charge, uint32_t code)
 {
-    return install_link_raw(key, e->region, charge, code, e->code_off);
+    return install_link_raw(key, e->region, charge, code,
+                            (uint32_t)(uintptr_t)&region_last()[e->region]);
 }
 
 #if XLAT_HLE
@@ -2334,7 +2353,7 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
 #endif
         st->arena.base + 1);
     rt->link = st->link;
-    rt->last = st->last;
+    rt->last = region_last();
     cf_mirror(rt);
     rt->cur = NO_REGION;
     rt->links = 0;
@@ -2475,7 +2494,7 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         const uint32_t links0 = rt->links;
 #endif
         rt->cur = e->region;
-        st->last[e->region] = rt->seq = ++st->seq;
+        region_last()[e->region] = rt->seq = ++st->seq;
 #if XLAT_EVENT_GATE
         /* A delayed producer may have closed either gate separately, e.g.
          * across CLI or a native callback that consumed the request. Repair
