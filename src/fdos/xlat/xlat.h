@@ -368,10 +368,24 @@ void xlat_compile_credit(uint32_t guest_us);
 #if XLAT_PRECOMPILE
 struct CPU;
 void xrip_precompile_exec(struct CPU *cpu, uint32_t linear, uint32_t size);
-/* Compile into a freshly flushed cache. The loaded image and initial
- * real-mode entry (CS:IP in key) must already be in place. */
-void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
+/* False: temporarily unsafe; retry at a later CPU boundary. True: consumed
+ * (including unsupported images / no available arena). */
+bool xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
                            uint32_t linear, uint32_t size, const volatile uint32_t *clock);
+enum { XLAT_LOAD_EXEC, XLAT_LOAD_OVERLAY, XLAT_LOAD_READ };
+void xlat_load_register(uint32_t linear, uint32_t size, unsigned kind);
+void xlat_load_exec(uint32_t linear, uint32_t size, uint32_t key);
+void xlat_load_reset(void);
+void xlat_load_service(uint8_t *mem, uint32_t mem_size, uint32_t key,
+                       const volatile uint32_t *clock);
+extern bool xlat_load_exec_pending;
+extern uint8_t xlat_load_pages[128]; /* one bit per 1 KiB below 1 MiB */
+static inline bool xlat_load_page_test(uint32_t linear)
+{
+    return linear < 0x100000u &&
+           (xlat_load_pages[linear >> 13] & (1u << ((linear >> 10) & 7u)));
+}
+bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 #endif
 
 /* Drop every translation; defer recycling while a trampoline is active. */
@@ -541,7 +555,13 @@ static inline uint32_t xlat_map_index(uint32_t linear)
 static inline bool xlat_map_test(uint32_t linear)
 {
     const uint32_t i = xlat_map_index(linear);
-    return (xlat_entry_map[i >> 3] >> (i & 7u)) & 1u;
+    if ((xlat_entry_map[i >> 3] >> (i & 7u)) & 1u)
+        return true;
+#if XLAT_PRECOMPILE
+    if (xlat_load_page_test(linear))
+        return xlat_load_target(linear);
+#endif
+    return false;
 }
 
 /* XLAT_LOG: histogram bucket of a duration in us (see xlat_stats_t). */

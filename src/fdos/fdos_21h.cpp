@@ -14,6 +14,7 @@ extern "C" {
 #include "guest_ref.hpp"
 #if XLAT
 #include "native_devices.h"
+#include "xlat/xlat.h"
 #endif
 
 using fdos_guest::cpu_regs_ref;
@@ -1466,12 +1467,23 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
            lr.CX, R_FP_DS_DX)), same long_check convention as case 0x3d
            above: CF=0/AX=bytes-read on success, CF=1/AX=-rc on
            error. */
+#if XLAT && XLAT_PRECOMPILE
+        const uint32_t load_linear = ((uint32_t)R_DS << 4) + R_DX;
+        const UWORD load_psp = fdos_idata.cu_psp();
+        const dos_far_ptr load_sft = get_sft(R_BX);
+        const bool load_file = !far_is_end(load_sft) && !far_is_null(load_sft) &&
+                               !(sft_ref(load_sft).flags() & SFT_FDEVICE);
+#endif
         long result = DosRead(R_BX, R_CX, R_FP_DS_DX);
         if (result < SUCCESS)
         {
           rc = (int)result;
           goto error_exit;
         }
+#if XLAT && XLAT_PRECOMPILE
+        if (load_file && result > 0 && load_psp == (UWORD)fdos_idata.cu_psp())
+          xlat_load_register(load_linear, (uint32_t)result, XLAT_LOAD_READ);
+#endif
         R_CF = 0;
         R_AX = (UWORD)result;
       }
@@ -1717,6 +1729,10 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
 
         /* Set PSP                                                      */
       case 0x50:
+#if XLAT && XLAT_PRECOMPILE
+        if ((UWORD)fdos_idata.cu_psp() != R_BX)
+          xlat_load_reset();
+#endif
         fdos_idata.cu_psp() = R_BX;
         break;
 
@@ -2767,6 +2783,9 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
            loaders) */
         fmemcpy(MK_FP(R_DX, 0x80), MK_FP(fdos_idata.cu_psp(), 0x80), 128);
 
+#if XLAT && XLAT_PRECOMPILE
+        xlat_load_reset();
+#endif
         fdos_idata.cu_psp() = R_DX;
         break;
 

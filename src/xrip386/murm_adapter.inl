@@ -636,6 +636,23 @@ uint32_t __time_critical_func(xlat_interp_one)(xlat_rt_t *rt, uint32_t flags)
     return xlat_save_guest(rt, cpu);
 }
 
+#if XLAT_PRECOMPILE
+static void xrip_service_precompile(CPU *cpu, uint32_t ip)
+{
+    const uint32_t linear = segment_base[regcs] + ip;
+    if ((!xlat_load_exec_pending && !xlat_load_page_test(linear)) ||
+        xlat_busy || !xlat_real_mode_ok(cpu, ip) || (cr0 & CR0_PG))
+        return;
+    uint32_t ipsr, primask, basepri;
+    __asm volatile("mrs %0, ipsr\n\tmrs %1, primask\n\tmrs %2, basepri"
+                   : "=r"(ipsr), "=r"(primask), "=r"(basepri));
+    if (ipsr || primask || basepri)
+        return;
+    xlat_load_service(fast_memory, fast_memory_size,
+                      (uint32_t)segregs[regcs] << 16 | ip, &timer_hw->timerawl);
+}
+#endif
+
 /* Translated code is entered only here, at the start of a burst: one lookup
  * per burst, nothing in run_instructions(). Returns the guest instructions
  * accounted to translated code (0: nothing ran, the state is untouched).
@@ -665,6 +682,18 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
         xlat_armed = true;
         return 0;
     }
+#if XLAT_PRECOMPILE
+    if (xlat_load_exec_pending || xlat_load_page_test(segment_base[regcs] + XRIP_IP)) {
+        xrip_service_precompile(cpu, XRIP_IP);
+        /* Preparation is not guest execution. Do not start a native slice
+         * with a deadline already spent by a newly loaded image. */
+        if ((int32_t)(timer_hw->timerawl - t0) >= (int32_t)XLAT_SLICE_US ||
+            !xlat_moment_ok(cpu)) {
+            xlat_armed = true;
+            return 0;
+        }
+    }
+#endif
     xlat_rt_t *const rt = &xlat_state;
     rt->mem = fast_memory;
     rt->mem_size = fast_memory_size;
@@ -742,8 +771,12 @@ static __force_inline void xrip_bind_memory(void)
 #endif
     const uint32_t new_size = direct && phys_mem_size >= 0xa0000u ? 0xa0000u : 0;
 #if XLAT
-    if (fast_memory_size && (fast_memory != PC_RAM || fast_memory_size != new_size))
+    if (fast_memory_size && (fast_memory != PC_RAM || fast_memory_size != new_size)) {
+#if XLAT_PRECOMPILE
+        xlat_load_reset();
+#endif
         xlat_flush();
+    }
 #endif
     fast_memory = PC_RAM;
     fast_memory_size = new_size;
@@ -755,18 +788,13 @@ static __force_inline void xrip_bind_memory(void)
 #if XLAT && XLAT_PRECOMPILE
 void xrip_precompile_exec(CPU *cpu, uint32_t linear, uint32_t size)
 {
-    if (!size || xlat_busy || (cr0 & CR0_PG))
+    if (!size || cpu->next_ip > 0xffffu || (cr0 & CR0_PG))
         return;
-    uint32_t ipsr, primask, basepri;
-    __asm volatile("mrs %0, ipsr\n\tmrs %1, primask\n\tmrs %2, basepri"
-                   : "=r"(ipsr), "=r"(primask), "=r"(basepri));
-    if (ipsr || primask || basepri)
-        return;
-    xrip_bind_memory();
-    if (!xlat_real_mode_ok(cpu, cpu->next_ip))
-        return;
+    if (!xlat_busy)
+        xrip_bind_memory();
     const uint32_t key = (uint32_t)segregs[regcs] << 16 | cpu->next_ip;
-    xlat_precompile_image(fast_memory, fast_memory_size, key, linear, size, &timer_hw->timerawl);
+    xlat_load_exec(linear, size, key);
+    xrip_service_precompile(cpu, cpu->next_ip);
 }
 #endif
 

@@ -210,6 +210,9 @@ static uint8_t sram_arena[XLAT_SRAM_ARENA_SIZE]
 static xlat_rt_t *gap_rt;
 static bool flush_pending;
 static void gap_reset(void);
+#if XLAT_PRECOMPILE
+#include "xlat_load_registry.h"
+#endif
 /* Secondary negative cache. The existing ARM fast path still uses its
  * single hot gap; a miss here need not walk any PSRAM region metadata. */
 #define GAP_RECENT 8u
@@ -716,6 +719,9 @@ static __attribute__((noinline)) bool ready(bool optional)
 
 void xlat_release(void)
 {
+#if XLAT_PRECOMPILE
+    xlat_load_reset();
+#endif
     xlat_preempt_discard();
     gap_reset();
     flush_pending = false;
@@ -1221,6 +1227,9 @@ void xlat_forget_range(uint32_t linear, uint32_t len)
 {
     if (!len)
         return;
+#if XLAT_PRECOMPILE
+    load_forget(linear, len);
+#endif
     const uint32_t end = linear + len;
     for (unsigned k = 0; k < XLAT_CALL_SLOTS; ++k)
         if (xlat_call_key[k] >= linear && xlat_call_key[k] < end)
@@ -1547,21 +1556,25 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
 }
 
 #if XLAT_PRECOMPILE
-void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
+bool xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
                            uint32_t linear, uint32_t size, const volatile uint32_t *clock)
 {
     const uint32_t entry = ((key >> 16) << 4) + (uint16_t)key;
-    if (!size || linear >= 0x100000u || size > 0x100000u - linear ||
-        entry - linear >= size || gap_rt || flush_pending ||
-        (st && (st->job.pending || st->queued)) ||
-        stack_free() < XLAT_STACK_NEEDED || !xlat_code_direct(linear, size))
-        return;
+    if (!load_bounds(linear, size) || entry - linear >= size)
+        return true;
+    /* A queued request has not borrowed compiler scratch yet. An active
+     * job or deferred write must finish before reading / publishing code. */
+    if (gap_rt || flush_pending || xlat_write_hi ||
+        (st && st->job.pending) || stack_free() < XLAT_STACK_NEEDED)
+        return false;
+    if (!mem_size || !xlat_code_direct(linear, size))
+        return true;
 
 #if XLAT_LOG
     const uint32_t t0 = *clock;
 #endif
     if (!ready(true))
-        return;
+        return true;
     if (st->mem && (st->mem != mem || st->mem_size != mem_size))
         xlat_flush();
 
@@ -1625,6 +1638,9 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
     a->code_top = st->head;
     a->data_bottom = window_end();
 #if XLAT_LOG
+    ++load_attempted;
+    load_regions += built;
+    load_us += *clock - t0;
     if (log_dump_room())
         log_printf("A %04X:%04X load=%05lX size=%lu tried=%u regions=%u entry=%u arm=%lu us=%lu\r\n",
                    (unsigned)(key >> 16), (unsigned)(uint16_t)key, (unsigned long)linear,
@@ -1638,6 +1654,34 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
 #else
     (void)tried;
 #endif
+    return true;
+}
+
+void xlat_load_service(uint8_t *mem, uint32_t mem_size, uint32_t key,
+                       const volatile uint32_t *clock)
+{
+    const uint32_t linear = ((key >> 16) << 4) + (uint16_t)key;
+    const bool exec = xlat_load_exec_pending;
+    const int idx = exec ? -1 : load_find(linear);
+    if (!exec && idx < 0)
+        return;
+    const loaded_range_t r = exec ? loaded_exec : loaded[idx];
+    if (!xlat_precompile_image(mem, mem_size, exec ? loaded_key : key,
+                               r.lo, r.hi - r.lo, clock)) {
+#if XLAT_LOG
+        ++load_deferred;
+#endif
+        return;
+    }
+#if XLAT_LOG
+    ++load_consumed[r.kind];
+#endif
+    if (exec)
+        xlat_load_exec_pending = false;
+    else {
+        loaded[idx].hi = 0;
+        load_rebuild_pages();
+    }
 }
 #endif
 
@@ -3333,6 +3377,13 @@ void xlat_log_write(uint16_t psp, const char *name)
     for (unsigned i = 0; i < XLAT_MAX_REGIONS; ++i)
         note_startup_use(i);
     log_printf("A used_total=%lu\r\n", (unsigned long)st->startup_used);
+    log_printf("A2 registered=%lu/%lu/%lu consumed=%lu/%lu/%lu defer=%lu dropped=%lu attempts=%lu regions=%lu us=%lu\r\n",
+               (unsigned long)load_registered[0], (unsigned long)load_registered[1],
+               (unsigned long)load_registered[2], (unsigned long)load_consumed[0],
+               (unsigned long)load_consumed[1], (unsigned long)load_consumed[2],
+               (unsigned long)load_deferred, (unsigned long)load_dropped,
+               (unsigned long)load_attempted, (unsigned long)load_regions,
+               (unsigned long)load_us);
 #endif
 #if XLAT_SRAM_ARENA_SIZE
     log_printf("SR size=%lu tramp=%lu used=%lu copies=%lu evict=%lu promote=%lu fail=%lu us=%lu\r\n",

@@ -4446,6 +4446,9 @@ static void exec_enter_child(uint32_t saved_linear,
           cpu->native_done ? 1u : 0u);
 
 #if XLAT
+#if XLAT_PRECOMPILE
+  xlat_load_reset();
+#endif
   xlat_flush();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), child_psp_seg);
@@ -4527,6 +4530,9 @@ static void exec_leave_child(uint32_t saved_linear,
   exec_release_child(child_psp_seg);
 
 #if XLAT
+#if XLAT_PRECOMPILE
+  xlat_load_reset();
+#endif
   xlat_flush();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), saved_cu_psp);
@@ -4574,6 +4580,9 @@ static bool exec_return_user(void)
 
   exec_release_child(psp_seg);
 #if XLAT
+#if XLAT_PRECOMPILE
+  xlat_load_reset();
+#endif
   xlat_flush();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), parent);
@@ -5258,8 +5267,7 @@ static COUNT exec_run_process(const struct exec_process_start *start)
   else
   {
 #if XLAT && XLAT_PRECOMPILE
-    if (xlat_stack_free() >= XLAT_STACK_NEEDED)
-      xrip_precompile_exec(cpu, start->image_linear, start->image_bytes);
+    xrip_precompile_exec(cpu, start->image_linear, start->image_bytes);
 #endif
     for (;;)
     {
@@ -5382,6 +5390,10 @@ STATIC int load_transfer(UWORD ds, exec_blk * exp, UWORD fcbcode, COUNT mode,
      PSP:0Ah. With the debugger still current, its own EXEC ended
      instead, and the IDE was terminated together with the program. */
 #if XLAT
+#if XLAT_PRECOMPILE
+  xlat_load_reset();
+  xlat_load_register(image_linear, image_bytes, XLAT_LOAD_EXEC);
+#endif
   xlat_flush();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), ds);
@@ -5510,8 +5522,12 @@ COUNT DosComLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     DosCloseSft(fd, FALSE);
   }
 
-  if (mode == EXEC_OVERLAY)
+  if (mode == EXEC_OVERLAY) {
+#if XLAT && XLAT_PRECOMPILE
+    xlat_load_register(task_guest_seg_linear(mem), image_bytes, XLAT_LOAD_OVERLAY);
+#endif
     return SUCCESS;
+  }
 
   {
     UWORD fcbcode;
@@ -5692,8 +5708,12 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 
   DosCloseSft(fd, FALSE);
 
-  if (mode == EXEC_OVERLAY)
+  if (mode == EXEC_OVERLAY) {
+#if XLAT && XLAT_PRECOMPILE
+    xlat_load_register(task_guest_seg_linear(start_seg), image_bytes, XLAT_LOAD_OVERLAY);
+#endif
     return SUCCESS;
+  }
 
   {
     UWORD fcbcode;
