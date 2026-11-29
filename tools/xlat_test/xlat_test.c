@@ -2003,9 +2003,74 @@ static int hle_long_check(void)
     return 0;
 }
 
+static int hle_huffman_check(void)
+{
+    static const uint8_t sig[] = {0x84, 0xcd, 0x75, 0x09, 0x36, 0x8b, 0x17, 0xd0, 0xe1, 0x72, 0x0a, 0x73, 0x0d, 0x36, 0x8b, 0x57, 0x02, 0xd0, 0xe1, 0x73, 0x05, 0x8a, 0x2c, 0x46, 0xb1, 0x01, 0x08, 0xf6, 0x74, 0x04, 0x89, 0xd3, 0xeb, 0xde, 0x26, 0x88, 0x15, 0x47, 0x8b, 0x5e, 0xf4, 0x39, 0xc7, 0x75, 0xd3};
+    const uint32_t code = 0x10100u, ss = 0x20000u, ds = 0x30000u, es = 0x40000u;
+    const uint16_t root = 0x13f8u;
+    memcpy(mem+code, sig, sizeof(sig));
+    if (xlat_hle_kind(mem, 0xa0000u, 0x10000100u) != XLAT_HLE_HUFF ||
+        xlat_hle_length(XLAT_HLE_HUFF) != sizeof(sig)) return 1;
+    for (unsigned i = 0; i < sizeof(sig); ++i) {
+        mem[code+i] ^= 1u;
+        if (xlat_hle_matches(mem, 0xa0000u, 0x10000100u, XLAT_HLE_HUFF)) return 1;
+        mem[code+i] ^= 1u;
+    }
+    unsigned cases = 0;
+    for (unsigned j = 0; j < 4096; ++j) {
+        memset(&R, 0, sizeof(R));
+        for (unsigned i = 0; i < 8; ++i) R.gpr[i] = rnd();
+        R.cs = 0x1000; R.ip = 0x100; R.seg_base[1] = 0x10000u;
+        R.seg_base[0] = es; R.seg_base[2] = ss; R.seg_base[3] = ds;
+        R.eflags = 2u | (rnd() & 0xed5u);
+        /* Heap-shaped tree with randomized leaves and depths, no cycles. */
+        for (unsigned i = 0; i < 255; ++i) {
+            for (unsigned b = 0; b < 2; ++b) {
+                unsigned child = 2u*i+1u+b;
+                wr16(ss+root-4u*i+2u*b, child < 255u && (rnd() & 3u) ?
+                     root-4u*child : rnd() & 255u);
+            }
+        }
+        wr16(ss+0x1ff4u, root);
+        for (unsigned i = 0; i < 128; ++i) mem[ds+0x100u+i] = (uint8_t)rnd();
+        R.gpr[0] = (R.gpr[0] & 0xffff0000u) | (0x100u+1u+(rnd() & 63u));
+        R.gpr[1] = (R.gpr[1] & 0xffff0000u) | ((rnd() & 255u)<<8) | (1u<<(rnd() & 7u));
+        R.gpr[3] = (R.gpr[3] & 0xffff0000u) | (root-4u*(rnd() & 7u));
+        R.gpr[5] = (R.gpr[5] & 0xffff0000u) | 0x2000u;
+        R.gpr[6] = (R.gpr[6] & 0xffff0000u) | 0x100u;
+        R.gpr[7] = (R.gpr[7] & 0xffff0000u) | 0x100u;
+        uint32_t regs[8]; memcpy(regs, R.gpr, sizeof(regs));
+        uint8_t result[64]; memset(mem+es+0x100u, 0xa5, sizeof(result));
+        const int budget = 64 + (rnd() & 511u);
+        xlat_rt_t rt = {.mem=mem,.mem_size=0xa0000u,.cs=R.cs,.ip=R.ip,
+            .gpr=regs,.budget=1,.eflags=R.eflags,.intr=&zero_byte,.clock=&test_clock};
+        memcpy(rt.seg_base, R.seg_base, sizeof(rt.seg_base));
+        if (xlat_hle_execute(&rt, XLAT_HLE_HUFF) || rt.budget != 1 ||
+            memcmp(regs, R.gpr, sizeof(regs))) return 1;
+        rt.budget = budget;
+        if (!xlat_hle_execute(&rt, XLAT_HLE_HUFF)) continue;
+        memcpy(result, mem+es+0x100u, sizeof(result));
+        memset(mem+es+0x100u, 0xa5, sizeof(result));
+        const unsigned steps = (unsigned)(budget-rt.budget);
+        for (unsigned i = 0; i < steps && !R.bad; ++i) ref_step();
+        flags_now();
+        if (R.bad || R.ip != rt.ip || R.cs != rt.cs ||
+            memcmp(regs, R.gpr, sizeof(regs)) ||
+            memcmp(R.seg_base, rt.seg_base, sizeof(rt.seg_base)) ||
+            R.eflags != xlat_rt_resolve(&rt) ||
+            memcmp(result, mem+es+0x100u, sizeof(result))) {
+            printf("Huffman HLE mismatch %u steps=%u\n", j, steps);
+            return 1;
+        }
+        ++cases;
+    }
+    printf("Huffman HLE: %u cases OK\n", cases);
+    return cases < 1000u;
+}
+
 static int hle_check(void)
 {
-    if (hle_crt_check() || hle_long_check())
+    if (hle_crt_check() || hle_long_check() || hle_huffman_check())
         return 1;
     static const uint8_t signatures[][11] = {
         {0x32,0xed,0xe3,6,0xd1,0xe0,0xd1,0xd2,0xe2,0xfa,0xc3},

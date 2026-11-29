@@ -56,6 +56,8 @@ static const struct {
         0x4f,0x79,0x07,0xf7,0xda,0xf7,0xd8,0x83,0xda,0x00,0x5f,0x5b,0x8b,0xe5,0x5d,0xca,
         0x08,0x00
     },162,0,0,0,0},
+    /* Shared Huffman decode loop: no relocation operands. */
+    {{0x84, 0xcd, 0x75, 0x09, 0x36, 0x8b, 0x17, 0xd0, 0xe1, 0x72, 0x0a, 0x73, 0x0d, 0x36, 0x8b, 0x57, 0x02, 0xd0, 0xe1, 0x73, 0x05, 0x8a, 0x2c, 0x46, 0xb1, 0x01, 0x08, 0xf6, 0x74, 0x04, 0x89, 0xd3, 0xeb, 0xde, 0x26, 0x88, 0x15, 0x47, 0x8b, 0x5e, 0xf4, 0x39, 0xc7, 0x75, 0xd3},45,0,0,0,0},
 };
 _Static_assert(sizeof(catalogue)/sizeof(catalogue[0]) == XLAT_HLE_KINDS, "HLE IDs");
 
@@ -406,12 +408,145 @@ static bool hle_long_div(xlat_rt_t *rt, unsigned kind)
     return true;
 }
 
+/* Identical bounded Huffman loop in independently compiled 8086/186
+ * resource decoders. Entry/exit are loop boundaries, not CALL/RET.
+ * Table words are live SS offsets (not original on-disk node indices). */
+#define HLE_HUFF_BYTES 64u
+#define HLE_HUFF_INPUT 128u
+#define HLE_HUFF_TREE 1020u
+
+typedef struct {
+    uint16_t next;
+    uint8_t bits, cost;
+} hle_huff_prefix_t;
+
+static bool hle_overlap(uint32_t a, unsigned n, uint32_t b, unsigned m)
+{
+    return a < b + m && b < a + n;
+}
+
+static bool hle_huff_node(const uint8_t *tree, unsigned low, unsigned root,
+                          unsigned node, unsigned bit, unsigned *next)
+{
+    if (node < low || node > root || ((node-low) & 3u))
+        return false;
+    *next = hle_word(tree + node-low + 2u*bit);
+    return true;
+}
+
+static bool hle_huffman(xlat_rt_t *rt)
+{
+    const unsigned ax = (uint16_t)rt->gpr[0], cx = (uint16_t)rt->gpr[1];
+    const unsigned bp = (uint16_t)rt->gpr[5], si0 = (uint16_t)rt->gpr[6];
+    const unsigned di = (uint16_t)rt->gpr[7], mask = cx & 255u;
+    const uint32_t ss = rt->seg_base[2], ds = rt->seg_base[3], es = rt->seg_base[0];
+    if (!mask || (mask & (mask-1u)) || ax <= di || bp < 12u ||
+        !hle_ready(rt, 12u) || !hle_direct(rt, ss, bp-12u, 2u))
+        return false;
+    const uint32_t root_at = ss + bp-12u;
+    const unsigned root = hle_word(rt->mem + root_at);
+    if (root < HLE_HUFF_TREE-4u || root > 0xfffcu)
+        return false;
+    const unsigned low = root-(HLE_HUFF_TREE-4u);
+    if (!hle_direct(rt, ss, low, HLE_HUFF_TREE))
+        return false;
+    unsigned room = ax-di;
+    if (room > HLE_HUFF_BYTES) room = HLE_HUFF_BYTES;
+    unsigned input = 0xffffu-si0; /* never wrap SI, even on the eager reload */
+    if (input > HLE_HUFF_INPUT) input = HLE_HUFF_INPUT;
+    const uint32_t dst = es+di, src = ds+si0, code = rt->seg_base[1]+(uint16_t)rt->ip;
+    if (!hle_direct(rt, es, di, room) ||
+        (input && !hle_direct(rt, ds, si0, input)) ||
+        hle_overlap(dst, room, ss+low, HLE_HUFF_TREE) ||
+        hle_overlap(dst, room, root_at, 2u) ||
+        (input && hle_overlap(dst, room, src, input)) ||
+        hle_overlap(dst, room, code, xlat_hle_length(XLAT_HLE_HUFF)))
+        return false;
+
+    const uint8_t *tree = rt->mem+ss+low;
+    hle_huff_prefix_t prefix[16] = {{0}};
+    uint8_t out[HLE_HUFF_BYTES];
+    unsigned node = (uint16_t)rt->gpr[3], pos = __builtin_ctz(mask);
+    unsigned byte = cx >> 8, used = 0, cost = 0, count = 0;
+    unsigned saved_cx = cx, saved_used = 0, saved_cost = 0;
+    /* A prefix is built once on demand, from the current live tree, and
+     * never survives this invocation. It consumes at most four bits and
+     * stops at the first leaf. No persistent cache or tree hash. */
+    while (count < room && cost < (unsigned)rt->budget) {
+        unsigned bits = 1, charge, next;
+        const unsigned value = byte >> pos;
+        if (node == root && pos <= 4u) {
+            hle_huff_prefix_t *p = &prefix[value & 15u];
+            if (!p->bits) {
+                unsigned n = root, k = 0, c = 0;
+                do {
+                    const unsigned bit = (value >> k) & 1u;
+                    if (!hle_huff_node(tree, low, root, n, bit, &n))
+                        goto done;
+                    c += 10u-bit + (n < 256u ? 3u : 0u);
+                    ++k;
+                } while (k < 4u && n >= 256u);
+                p->next = (uint16_t)n;
+                p->cost = (uint8_t)c;
+                p->bits = (uint8_t)k;
+            }
+            bits = p->bits; charge = p->cost; next = p->next;
+        } else {
+            const unsigned bit = value & 1u;
+            if (!hle_huff_node(tree, low, root, node, bit, &next))
+                break;
+            charge = 10u-bit + (next < 256u ? 3u : 0u);
+        }
+        if (pos+bits == 8u) {
+            /* The original fetches the next byte before testing DH, even
+             * after the final output byte. Zero/one paths have different cost. */
+            charge += 2u + ((value >> (bits-1u)) & 1u);
+            if (used == input) break;
+            byte = rt->mem[src+used++];
+            pos = 0;
+        } else {
+            pos += bits;
+        }
+        if (charge > (unsigned)rt->budget-cost)
+            break;
+        cost += charge;
+        node = next;
+        if (next < 256u) {
+            out[count++] = (uint8_t)next;
+            node = root;
+            saved_cx = (byte << 8) | (1u << pos);
+            saved_used = used;
+            saved_cost = cost;
+        }
+    }
+done:
+    /* Commit only complete output iterations. Incomplete symbol lookahead
+     * has no architectural effect, and does not charge the guest budget. */
+    if (!count || !hle_ready(rt, saved_cost))
+        return false;
+    __builtin_memcpy(rt->mem+dst, out, count);
+    xlat_note_host_write(dst, count);
+    hle_put16(rt, 1, (uint16_t)saved_cx);
+    hle_put16(rt, 2, out[count-1u]);
+    hle_put16(rt, 3, (uint16_t)root);
+    hle_put16(rt, 6, (uint16_t)(si0+saved_used));
+    hle_put16(rt, 7, (uint16_t)(di+count));
+    hle_sub_flags(rt, 16, di+count, ax); /* final CMP DI,AX */
+    if (di+count == ax)
+        rt->ip = (uint16_t)(rt->ip+xlat_hle_length(XLAT_HLE_HUFF));
+    rt->budget -= (int32_t)saved_cost;
+    rt->exit_kind = XLAT_EXIT_BRANCH;
+    return true;
+}
+
 bool xlat_hle_execute(xlat_rt_t *rt, unsigned kind)
 {
     if (!kind || kind > XLAT_HLE_KINDS || !catalogue[kind-1u].len)
         return false;
     if (kind == XLAT_HLE_STRCMP || kind == XLAT_HLE_STRLEN)
         return hle_string(rt, kind == XLAT_HLE_STRCMP);
+    if (kind == XLAT_HLE_HUFF)
+        return hle_huffman(rt);
     if (kind >= XLAT_HLE_LDIV_NEAR)
         return hle_long_div(rt, kind);
     const unsigned op = catalogue[kind-1u].op;

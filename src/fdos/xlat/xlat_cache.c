@@ -160,6 +160,7 @@ typedef struct {
 #if XLAT_LOG
     uint32_t hle_registered, hle_prepared, hle_calls, hle_insns, hle_refused, hle_us;
     uint32_t hle_kind_calls[XLAT_HLE_KINDS], hle_kind_us[XLAT_HLE_KINDS];
+    uint32_t hle_huff_insns, hle_huff_bytes;
     uint32_t hle_stale;
 #endif
 #endif
@@ -2213,6 +2214,7 @@ static bool hle_invoke(xlat_rt_t *rt, unsigned kind, bool linked)
 #if XLAT_LOG
     const uint32_t t0 = *rt->clock;
     const int32_t b0 = rt->budget;
+    const uint16_t di0 = (uint16_t)rt->gpr[7];
 #endif
     if (!xlat_hle_execute(rt, kind)) {
 #if XLAT_LOG
@@ -2228,6 +2230,10 @@ static bool hle_invoke(xlat_rt_t *rt, unsigned kind, bool linked)
     st->hle_insns += (uint32_t)(b0 - rt->budget);
     st->hle_us += elapsed;
     st->hle_kind_us[kind - 1u] += elapsed;
+    if (kind == XLAT_HLE_HUFF) {
+        st->hle_huff_insns += (uint32_t)(b0 - rt->budget);
+        st->hle_huff_bytes += (uint16_t)((uint16_t)rt->gpr[7] - di0);
+    }
 #endif
 #if XLAT_LOG || defined(XLAT_HOST_TEST)
     st->hle_linked += linked;
@@ -3816,6 +3822,10 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)st->hle_kind_us[XLAT_HLE_LDIV_NEAR-1u],
                (unsigned long)st->hle_kind_us[XLAT_HLE_LDIV_FAR-1u],
                (unsigned long)st->hle_kind_us[XLAT_HLE_LREM_FAR-1u]);
+    log_printf("HLE5 huff=%lu huff_us=%lu insns=%lu bytes=%lu\r\n",
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_HUFF-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_HUFF-1u],
+               (unsigned long)st->hle_huff_insns, (unsigned long)st->hle_huff_bytes);
 #endif
     log_printf("Y bus_read=%lu bus_write=%lu bus_smc=%lu bus_write_miss=%lu bus_pop=%lu bus_rmw=%lu string_preempt=%lu bios_write_leaf=%lu bios_cursor_local=%lu\r\n",
                (unsigned long)xlat_stats.bus_read, (unsigned long)xlat_stats.bus_write,
