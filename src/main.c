@@ -18,6 +18,10 @@
 #include "hardware/vreg.h"
 #include "hardware/gpio.h"
 #include "hardware/flash.h"
+#ifndef NO_PAGING
+#include "pico/flash.h"
+#include "fdos/ez_flash.h"
+#endif
 #include "hardware/sync.h"
 #include "hardware/irq.h"
 #include "hardware/timer.h"
@@ -1375,12 +1379,14 @@ void console_reclock(void) {
 /* Boot-only: lives in CORE0_STACK_EXT (copied from flash at the top of
  * main()), not in .data, so it costs no heap. */
 static int __attribute__((noinline, section(".core0_stack_ext.flash_ensure_qe")))
-flash_ensure_qe(uint8_t *jedec_mfr) {
+flash_ensure_qe(uint8_t jedec[3]) {
     uint8_t tx[4], rx[4];
 
     tx[0] = 0x9F; tx[1] = 0; tx[2] = 0; tx[3] = 0;
     flash_do_cmd(tx, rx, 4);
-    *jedec_mfr = rx[1];
+    jedec[0] = rx[1];
+    jedec[1] = rx[2];
+    jedec[2] = rx[3];
     switch (rx[1]) {
     case 0xEF:  // Winbond
     case 0xC8:  // GigaDevice
@@ -1418,10 +1424,15 @@ flash_ensure_qe(uint8_t *jedec_mfr) {
 }
 
 static void flash_qe_fixup(void) {
-    uint8_t mfr;
+    uint8_t jedec[3];
     uint32_t irq = save_and_disable_interrupts();
-    int r = flash_ensure_qe(&mfr);
+    int r = flash_ensure_qe(jedec);
     restore_interrupts(irq);
+    const uint8_t mfr = jedec[0];
+#ifndef NO_PAGING
+    if (mfr != 0 && mfr != 0xffu)
+        ez_flash_set_jedec_capacity(jedec[2]);
+#endif
 
     if (r == 1)
         printf("Flash (JEDEC %02X): Quad Enable bit was off, now set\n", mfr);
@@ -2351,6 +2362,9 @@ void __not_in_flash_func(tsr1_dispatch)(void)
 // to call DMA wait not from ISR for timer
 void repeat_me_often(void);
 static void __not_in_flash_func(core1_entry)(void) {
+#ifndef NO_PAGING
+    flash_safe_execute_core_init();
+#endif
 
     // Audio comes first so fatal PSRAM errors can signal before video starts.
     DBG_PRINT("Initializing runtime audio output...\n");

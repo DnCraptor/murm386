@@ -245,14 +245,10 @@ static int stay_resident(void)
     bios_intcall(cpu, 0x21, "test.com get PSP");
     psp_seg = cpu->gprx[regbx].r16;
 
-    /* PSP:0002 is the segment of the first paragraph beyond the main
-       process allocation.  In the current native runtime neither startup
-       stack lives in this MCB: the guest DOS stack is a separate DOS block
-       and the native ARM stack comes from the PSRAM stack arena.
-
-       Therefore the whole current process MCB is the resident image.  After
-       AH=31h unwinds, task.c releases both startup-only stacks separately. */
-    end_seg = *(volatile uint16_t *)dos_guest_far_ptr(psp_seg, 2);
+    /* Both startup stacks are outside the main DOS block and the kernel
+       will release them after AH=31h. */
+    uint32_t psp_linear = (uint32_t)psp_seg << 4;
+    end_seg = dos_phys_read16(psp_linear + 2);
     if (end_seg <= psp_seg)
         return 2;
 
@@ -265,9 +261,7 @@ static int stay_resident(void)
      * becoming resident.
      */
     {
-        volatile uint16_t *ps_environ =
-            (volatile uint16_t *)dos_guest_far_ptr(psp_seg, 0x2cu);
-        uint16_t env_seg = *ps_environ;
+        uint16_t env_seg = dos_phys_read16(psp_linear + 0x2cu);
 
         if (env_seg != 0) {
             union REGS regs = {0};
@@ -280,7 +274,7 @@ static int stay_resident(void)
             if (regs.x.cflag)
                 return 3;
 
-            *ps_environ = 0;
+            dos_phys_write16(psp_linear + 0x2cu, 0);
         }
     }
 
@@ -288,10 +282,8 @@ static int stay_resident(void)
         uint16_t main_mcb = (uint16_t)(psp_seg - 1u);
         uint16_t stack_seg = cpu->ext_accessors->get_seg16(cpu, 2);
         uint16_t stack_mcb = (uint16_t)(stack_seg - 1u);
-        uint16_t main_paras =
-            *(volatile uint16_t *)dos_guest_far_ptr(main_mcb, 3u);
-        uint16_t stack_paras =
-            *(volatile uint16_t *)dos_guest_far_ptr(stack_mcb, 3u);
+        uint16_t main_paras = dos_phys_read16(((uint32_t)main_mcb << 4) + 3u);
+        uint16_t stack_paras = dos_phys_read16(((uint32_t)stack_mcb << 4) + 3u);
 
         printf("test.exe: MCB main=%04x size=%u (%lu bytes), "
                "DOS-stack=%04x size=%u (%lu bytes)\n",

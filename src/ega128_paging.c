@@ -19,6 +19,7 @@
 
 static uint16_t cache_page[CACHE_PAGE_COUNT_MAX];
 static uint8_t cache_dirty[CACHE_PAGE_COUNT_MAX];
+static bool cache_pinned[CACHE_PAGE_COUNT_MAX];
 static uint8_t backing_valid[PAGE_COUNT / 8u];
 
 /* Tiny page->slot lookup for the CPU hot path.  Four entries are enough to
@@ -147,8 +148,11 @@ static uint32_t __not_in_flash_func(map_page)(uint32_t page, bool write_access)
         }
     }
 
-    uint32_t slot = victim++;
-    if (victim == cache_page_count) victim = 0;
+    uint32_t slot;
+    do {
+        slot = victim++;
+        if (victim == cache_page_count) victim = 0;
+    } while (cache_pinned[slot]);
 
     if (cache_page[slot] != INVALID_PAGE && cache_dirty[slot]) {
         if (!backing_write(cache_page[slot], ram_pages + slot * EGA128_PAGE_SIZE)) {
@@ -190,6 +194,64 @@ bool ega128_cache_ptr_to_linear(const void *ptr, uint32_t *linear)
     if (linear)
         *linear = (uint32_t)cache_page[slot] * EGA128_PAGE_SIZE + off;
     return true;
+}
+
+/* Shared ARM/DOS buffers occupy whole guest pages in consecutive SRAM slots.
+   Keep at least four slots available for the guest code, stack and DOS data. */
+void *ega128_pin_pages(uint32_t addr, uint32_t bytes)
+{
+    const uint32_t first_page = addr / EGA128_PAGE_SIZE;
+    const uint32_t count = bytes / EGA128_PAGE_SIZE;
+    if (!active || !count || (addr | bytes) % EGA128_PAGE_SIZE ||
+        first_page >= PAGE_COUNT || count > PAGE_COUNT - first_page)
+        return NULL;
+
+    uint32_t pinned = 0, run = 0, start = cache_page_count;
+    for (uint32_t i = 0; i < cache_page_count; ++i) {
+        if (cache_pinned[i]) {
+            if ((uint32_t)cache_page[i] - first_page < count)
+                return NULL;
+            ++pinned;
+            run = 0;
+        } else if (++run == count && start == cache_page_count) {
+            start = i + 1 - count;
+        }
+    }
+    if (start == cache_page_count || pinned + count + HOT_PAGE_COUNT > cache_page_count)
+        return NULL;
+
+    /* Flush displaced pages before changing any mapping. Also remove other
+       cached copies of pages which are about to get a stable address. */
+    for (uint32_t i = 0; i < cache_page_count; ++i) {
+        if ((i - start < count || (uint32_t)cache_page[i] - first_page < count) &&
+            cache_page[i] != INVALID_PAGE && cache_dirty[i] &&
+            !backing_write(cache_page[i], ram_pages + i * EGA128_PAGE_SIZE))
+            return NULL;
+    }
+    for (uint32_t i = 0; i < cache_page_count; ++i)
+        if (i - start < count || (uint32_t)cache_page[i] - first_page < count)
+            cache_page[i] = INVALID_PAGE;
+
+    uint8_t *base = ram_pages + start * EGA128_PAGE_SIZE;
+    for (uint32_t i = 0; i < count; ++i)
+        if (!backing_read(first_page + i, base + i * EGA128_PAGE_SIZE))
+            return NULL;
+    for (uint32_t i = 0; i < count; ++i) {
+        cache_page[start + i] = (uint16_t)(first_page + i);
+        cache_pinned[start + i] = true;
+        cache_dirty[start + i] = 1;
+    }
+    return base;
+}
+
+void ega128_unpin_pages(const void *ptr, uint32_t bytes)
+{
+    const uint32_t slot = ((const uint8_t *)ptr - ram_pages) / EGA128_PAGE_SIZE;
+    const uint32_t count = bytes / EGA128_PAGE_SIZE;
+    for (uint32_t i = slot; i < slot + count; ++i) {
+        cache_pinned[i] = false;
+        cache_dirty[i] = 1;  /* ARM writes bypass the guest dirty-bit path. */
+    }
 }
 
 uint8_t __not_in_flash_func(ega128_pload8)(uint32_t addr)
@@ -341,7 +403,7 @@ bool ega128_paging_flush(void)
     if (!active) return true;
 
     for (uint32_t slot = 0; slot < cache_page_count; ++slot) {
-        if (cache_page[slot] == INVALID_PAGE || !cache_dirty[slot])
+        if (cache_page[slot] == INVALID_PAGE || (!cache_dirty[slot] && !cache_pinned[slot]))
             continue;
         if (!backing_write(cache_page[slot],
                            ram_pages + slot * EGA128_PAGE_SIZE))
@@ -380,6 +442,7 @@ bool ega128_paging_init(void)
         return false;
     nf_memset(cache_page, 0xff, sizeof(cache_page));
     nf_memset(cache_dirty, 0, sizeof(cache_dirty));
+    nf_memset(cache_pinned, 0, sizeof(cache_pinned));
     nf_memset(backing_valid, 0, sizeof(backing_valid));
     nf_memset(hot_page, 0xff, sizeof(hot_page));
     nf_memset(hot_slot, 0xff, sizeof(hot_slot));

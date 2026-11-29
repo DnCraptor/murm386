@@ -1,6 +1,6 @@
 #ifndef __NATIVE_DOS_API_VERSION_H__
 #define __NATIVE_DOS_API_VERSION_H__
 
-#define DOS_API_VERSION (22)
+#define DOS_API_VERSION (23)
 
 #endif /* __NATIVE_DOS_API_VERSION_H__ */

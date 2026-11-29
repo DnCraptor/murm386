@@ -19,32 +19,38 @@ set(BOARD "M2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
 # Enable LTEMM support (performance degradation is expected)
 option(EMM "Enable LTEMM support" OFF)
 option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)
+if (NO_PAGING)
 # Video adapter profile: one mutually exclusive build mode.
-set(VIDEO_MODE "VGA256" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
+    set(VIDEO_MODE "VGA256" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
+# MIDI GM DLS
+    option(MIDI_GM_DLS "Load a General MIDI wavetable bank from SD into PSRAM" OFF)
 # x86 -> Thumb-2 translation of hot real-mode loops (src/fdos/xlat,
 # docs/FDOS-JIT-architecture.md). The arena and tables are allocated from
 # the native PSRAM pool on first use.
-option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
-option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
-option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
-option(XLAT_LINK_STAMPS_SRAM "Keep JIT region last-entry stamps in SRAM (1536 bytes by default)" ON)
-option(XRIP_IRQ_BRIDGE "Core0 NVIC-to-x86 IRQ bridge" ON)
-option(XLAT_IRQ_EVENT_GATE "Fold JIT IRQ polling into link epoch and deadline guards" ON)
-option(XLAT_HW_PREEMPT "Hardware-preempted JIT compiler on Cortex-M33 NO_PAGING builds" ON)
-message(STATUS "XRIP_IRQ_BRIDGE=${XRIP_IRQ_BRIDGE}; XLAT=${XLAT}")
-set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool")
+    option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
+    option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
+    option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
+    option(XLAT_LINK_STAMPS_SRAM "Keep JIT region last-entry stamps in SRAM (1536 bytes by default)" ON)
+    option(XRIP_IRQ_BRIDGE "Core0 NVIC-to-x86 IRQ bridge" ON)
+    option(XLAT_IRQ_EVENT_GATE "Fold JIT IRQ polling into link epoch and deadline guards" ON)
+    option(XLAT_HW_PREEMPT "Hardware-preempted JIT compiler on Cortex-M33 NO_PAGING builds" ON)
+    message(STATUS "XRIP_IRQ_BRIDGE=${XRIP_IRQ_BRIDGE}; XLAT=${XLAT}")
+    set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool")
 # L1 mirror in RAM_4_EXT, outside the heap. Its unused tail extends the
 # emergency core0 stack, so this setting trades stack reserve for JIT code.
-set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
+    set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-option(XLAT_LOG "Log translated regions to the SD card" ON)
+    option(XLAT_LOG "Log translated regions to the SD card" ON)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
 # (docs/FDOS-JIT-architecture.md, 28)
-option(XLAT_TRACES "Translate hot code without loops (traces)" ON)
+    option(XLAT_TRACES "Translate hot code without loops (traces)" ON)
 # Real-time length of a CPU burst with translated code (XRIP: 4096 instructions).
-set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
+    set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
+else()
+    set(VIDEO_MODE "RUNTIME" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
+endif()
 # CPU overclock configuration (252, 378, 504 MHz)
 # 252 - very basic overclock, 378 = stable overclock, 504 = high overclock
 set(CPU_SPEED "504" CACHE STRING "CPU clock in MHz: 378, 504")
@@ -67,8 +73,6 @@ option(CONTROL_STACK "Guard core0 stack: refuse deep EXEC / OSD when stack low" 
 # Coarse per-subsystem cycle accounting on core 0 (docs/C2_SPLIT_PLAN.md).
 # Distinct from PROFILE_ENABLED, which profiles instructions.
 option(SUBSYS_PROFILE "Enable core-0 subsystem cycle profiling" OFF)
-# MIDI GM DLS
-option(MIDI_GM_DLS "Load a General MIDI wavetable bank from SD into PSRAM" OFF)
 # Ignore cpu_freq/psram_freq from the SD card's config.ini. Needed for any
 # clock-scaling measurement, since config.ini otherwise pins this board to
 # 504 MHz regardless of what the build asked for.
@@ -511,6 +515,15 @@ if(MIDI_GM_DLS)
 endif()
 
 target_sources(${BUILD_NAME} PRIVATE src/ega128_paging.c)
+if(NO_PAGING)
+    # The direct build only uses the Flash command path during the QE fixup.
+    set(BOOT_FLASH_SECTIONS "*hardware_flash/flash.c.o*(.time_critical.* .bss.*)")
+else()
+    target_sources(${BUILD_NAME} PRIVATE src/fdos/ez_flash.c)
+    target_link_libraries(${BUILD_NAME} pico_flash)
+    # A native EZ that exceeds the available SRAM must return DOS error 8.
+    target_compile_definitions(${BUILD_NAME} PRIVATE PICO_MALLOC_PANIC=0)
+endif()
 if(BOARD STREQUAL "M1")
     target_include_directories(${BUILD_NAME} PRIVATE drivers/psram_spi)
     target_sources(${BUILD_NAME} PRIVATE drivers/psram_spi/psram_spi.c)

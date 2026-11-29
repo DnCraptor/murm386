@@ -30,6 +30,8 @@ void ega128_select_direct_backend(void);
 
 bool ega128_paging_init(void);
 bool ega128_paging_active(void);
+void *ega128_pin_pages(uint32_t addr, uint32_t bytes);
+void ega128_unpin_pages(const void *ptr, uint32_t bytes);
 const char *ega128_paging_post_label(void);
 uint8_t  ega128_pload8(uint32_t addr);
 uint16_t ega128_pload16(uint32_t addr);

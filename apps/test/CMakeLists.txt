@@ -27,10 +27,12 @@ set(CMAKE_CXX_STANDARD 17)
 
 set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../../bin/${CMAKE_BUILD_TYPE}")
 set(COMPILED_DIR "${CMAKE_SOURCE_DIR}/../../apps/compiled")
-if(WIN32)
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez.exe")
-else()
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez")
+if(NOT DEFINED ELF2EZ_TOOL)
+    if(CMAKE_HOST_WIN32)
+        set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez.exe")
+    else()
+        set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez")
+    endif()
 endif()
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
@@ -99,7 +101,13 @@ set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 pico_enable_stdio_usb(${PROJECT_NAME} 0)
 
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+if(NATIVE_DOS_EZ_XIP)
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${ELF2EZ_TOOL} /y --xip -o
+            ${CMAKE_CURRENT_BINARY_DIR}/TESTXIP.EXE $<TARGET_FILE:${PROJECT_NAME}>
+        VERBATIM)
+else()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     # Convert the relocatable ARM ELF with the repository host tool.
     # elf2ez derives the .exe name from its input, so stage the ET_REL
     # temporarily in apps/compiled and remove it after conversion.
@@ -110,4 +118,5 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         /y ${COMPILED_DIR}/${BUILD_NAME}.crt
     COMMAND ${CMAKE_COMMAND} -E rm -f
         ${COMPILED_DIR}/${BUILD_NAME}.crt
-)
+    )
+endif()

@@ -30,7 +30,7 @@ int win_ez_load(const char *path, win_ez_image *img)
     int rc = -2;
     uint8_t *raw = NULL;
     if (fread(&h, 1, sizeof(h), f) != sizeof(h) || h.magic != EZ_MAGIC || h.version != EZ_FORMAT_VERSION ||
-        (h.flags & ~EZ_FLAG_KNOWN_MASK) || !(h.flags & EZ_FLAG_THUMB) ||
+        (h.flags & (~EZ_FLAG_KNOWN_MASK | EZ_FLAG_XIP)) || !(h.flags & EZ_FLAG_THUMB) ||
         !(h.flags & EZ_FLAG_SOFT_FLOAT) ||
         ((h.flags & EZ_FLAG_ARMV6M) && (h.flags & EZ_FLAG_THUMB2)) ||
 #if defined(__arm__)

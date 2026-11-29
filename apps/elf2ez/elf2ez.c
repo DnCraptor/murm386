@@ -41,7 +41,9 @@ const native_ez_process_requirements __native_ez_process_requirements = {
 #define SHT_INIT_ARRAY          14u
 #define SHT_FINI_ARRAY          15u
 #define SHT_PREINIT_ARRAY       16u
+#define SHF_WRITE               0x1u
 #define SHF_ALLOC               0x2u
+#define SHF_EXECINSTR           0x4u
 #define STB_GLOBAL              1u
 #define STB_WEAK                2u
 #define STT_OBJECT              1u
@@ -144,6 +146,8 @@ typedef struct {
     uint8_t thumb2;
     uint32_t reloc_store_addr;
     uint32_t ez_reloc_count;
+    uint32_t flash_size;
+    uint32_t ram_alignment;
     uint16_t shnum;
     uint16_t symtab_index;
 } elf_load_meta;
@@ -151,6 +155,7 @@ typedef struct {
 typedef struct {
     uint32_t value;
     uint8_t rebase;
+    uint8_t ram;
 } elf_symbol_ref;
 #pragma pack(pop)
 
@@ -332,7 +337,8 @@ static int ensure_capacity(const elf_load_meta *meta, uint32_t end_off)
     return image_end <= meta->reloc_store_addr ? 0 : -1;
 }
 
-static int emit_ez_reloc_ex(elf_load_meta *meta, uint32_t rva, uint8_t type, uint16_t low)
+static int emit_ez_reloc_ex(elf_load_meta *meta, uint32_t rva, uint8_t type,
+                            uint16_t extra, uint8_t flags)
 {
     uint32_t image_end;
     uint32_t reloc_addr;
@@ -356,15 +362,15 @@ static int emit_ez_reloc_ex(elf_load_meta *meta, uint32_t rva, uint8_t type, uin
     ++meta->ez_reloc_count;
     rel->rva = rva;
     rel->type = type;
-    rel->reserved[0] = (uint8_t)low;
-    rel->reserved[1] = (uint8_t)(low >> 8);
-    rel->reserved[2] = 0;
+    rel->reserved[0] = (uint8_t)extra;
+    rel->reserved[1] = (uint8_t)(extra >> 8);
+    rel->reserved[2] = flags;
     return 0;
 }
 
 static int emit_ez_reloc(elf_load_meta *meta, uint32_t rva, uint8_t type)
 {
-    return emit_ez_reloc_ex(meta, rva, type, 0);
+    return emit_ez_reloc_ex(meta, rva, type, 0, 0);
 }
 
 static int read_section(int fd, uint8_t *base, uint32_t dst_off,
@@ -723,6 +729,7 @@ static int symbol_ref(int fd, uint8_t *base, elf_load_meta *meta,
 
     if (read_symbol(fd, meta, sym_index, &sym) != 0)
         return -1;
+    ref->ram = 0;
     bind = sym.info >> 4;
 
     if (sym.shndx == SHN_UNDEF) {
@@ -758,6 +765,7 @@ static int symbol_ref(int fd, uint8_t *base, elf_load_meta *meta,
 
     ref->value = sec_rva + sym.value;
     ref->rebase = 1;
+    ref->ram = meta->flash_size && (sec.type == SHT_NOBITS || (sec.flags & SHF_WRITE));
     return 0;
 }
 
@@ -842,7 +850,8 @@ static int apply_section_relocations(int fd, uint8_t *base,
                 case R_ARM_TARGET1:
                     ez_write32(place, ez_read32(place) + sym.value);
                     if (sym.rebase &&
-                        emit_ez_reloc(meta, place_rva, EZ_RELOC_ABS32) != 0)
+                        emit_ez_reloc_ex(meta, place_rva, EZ_RELOC_ABS32, 0,
+                            sym.ram ? EZ_XIP_RELOC_RAM : 0) != 0)
                         return -1;
                     break;
 
@@ -851,6 +860,20 @@ static int apply_section_relocations(int fd, uint8_t *base,
                     const uint32_t word = ez_read32(place);
                     if (!sym.rebase)
                         goto bad_relocation;
+                    if (meta->flash_size &&
+                        (place_rva - EZ_IMAGE_RVA >= meta->flash_size) != sym.ram) {
+                        const int32_t addend = type == R_ARM_PREL31
+                                             ? (int32_t)(word << 1) >> 1 : (int32_t)word;
+                        uint8_t flags = sym.ram ? EZ_XIP_RELOC_RAM : 0;
+                        if (type == R_ARM_PREL31 && (word >> 31))
+                            flags |= EZ_XIP_RELOC_BIT31;
+                        ez_write32(place, sym.value + (uint32_t)addend);
+                        if (emit_ez_reloc_ex(meta, place_rva,
+                                type == R_ARM_REL32 ? EZ_RELOC_REL32 : EZ_RELOC_PREL31,
+                                0, flags) != 0)
+                            return -1;
+                        break;
+                    }
                     if (type == R_ARM_REL32) {
                         ez_write32(place, word + sym.value - place_rva);
                     } else {
@@ -865,7 +888,7 @@ static int apply_section_relocations(int fd, uint8_t *base,
 
                 case R_ARM_THM_PC22:
                 case R_ARM_THM_JUMP24:
-                    if (!sym.rebase || (place_rva & 1u) ||
+                    if (!sym.rebase || sym.ram || (place_rva & 1u) ||
                         resolve_thm_branch(place, place_rva, sym.value,
                                            type == R_ARM_THM_JUMP24) != 0)
                         goto bad_relocation;
@@ -877,7 +900,7 @@ static int apply_section_relocations(int fd, uint8_t *base,
                     const uint16_t op = ez_read16(place);
                     const int32_t addend = (int32_t)((uint32_t)(op & 0x07ffu) << 21) >> 20;
                     const int64_t delta = (int64_t)(sym.value & ~1u) + addend - place_rva;
-                    if (!sym.rebase || (place_rva & 1u) || (op & 0xf800u) != 0xe000u ||
+                    if (!sym.rebase || sym.ram || (place_rva & 1u) || (op & 0xf800u) != 0xe000u ||
                         delta < -2048 || delta > 2046)
                         goto bad_relocation;
                     ez_write16(place, (uint16_t)(0xe000u | (((uint32_t)delta >> 1) & 0x07ffu)));
@@ -895,7 +918,8 @@ static int apply_section_relocations(int fd, uint8_t *base,
                     ez_thumb_mov_set(place, (uint16_t)(high ? value >> 16 : value));
                     if (sym.rebase && emit_ez_reloc_ex(meta, place_rva,
                             high ? EZ_RELOC_THM_MOVT_ABS : EZ_RELOC_THM_MOVW_ABS_NC,
-                            high ? (uint16_t)value : 0) != 0)
+                            high ? (uint16_t)value : 0,
+                            sym.ram ? EZ_XIP_RELOC_RAM : 0) != 0)
                         return -1;
                     meta->thumb2 = 1;
                     break;
@@ -993,6 +1017,9 @@ static int startup_layout_from_states(elf_load_meta *meta, uint32_t off,
     if (total < pre_count || total > UINT32_MAX - fini_count)
         return -1;
     total += fini_count;
+    if (off > UINT32_MAX - EZ_IMAGE_RVA ||
+        total > (UINT32_MAX - EZ_IMAGE_RVA - off) / sizeof(uint32_t))
+        return -1;
     if (total > UINT32_MAX / sizeof(uint32_t))
         return -1;
 
@@ -1071,22 +1098,60 @@ static int emit_final_startup_arrays(int fd, uint8_t *base,
  *   synthesized preinit/init/fini arrays
  *   SHT_NOBITS sections
  *
- * All section relocations are then re-applied using the final RVAs.  The
- * converter still keeps the full memory image in its work block; only the
- * zero-only tail is omitted from the output file.
+ * XIP places the read-only file-backed sections and synthesized arrays before
+ * the writable sections. Both layouts then reapply all relocations using the
+ * final RVAs and omit the zero-only tail from the file.
  */
+static int layout_xip_prefix(elf_load_meta *meta, uint32_t *off)
+{
+    elf_sec_state *states = elf_states(meta);
+    uint32_t ram_alignment = 4;
+    for (uint16_t i = 0; i < meta->shnum; ++i) {
+        elf32_shdr sh;
+        if (states[i].state != ELF_SEC_LOADED)
+            continue;
+        if (read_shdr(meta, i, &sh) != 0 || sh.addralign > EZ_XIP_MAX_ALIGNMENT ||
+            (sh.addralign & (sh.addralign - 1u)) != 0)
+            return -1;
+        if (sh.type == SHT_NOBITS || (sh.flags & SHF_WRITE)) {
+            if (sh.flags & SHF_EXECINSTR) {
+                printf("\nELF: XIP cannot place a writable executable section\n");
+                return -1;
+            }
+            if (sh.addralign > ram_alignment)
+                ram_alignment = sh.addralign;
+            continue;
+        }
+        *off = align_up(*off, sh.addralign);
+        if (*off == UINT32_MAX || *off > UINT32_MAX - sh.size)
+            return -1;
+        states[i].offset = *off;
+        *off += sh.size;
+    }
+    if (startup_layout_from_states(meta, *off, off) != 0)
+        return -1;
+    *off = align_up(*off, ram_alignment);
+    if (*off == 0 || *off == UINT32_MAX)
+        return -1;
+    meta->flash_size = *off;
+    meta->ram_alignment = ram_alignment;
+    return 0;
+}
+
 static int finalize_image_layout(int fd, uint8_t *base, elf_load_meta *meta,
                                  uint32_t reloc_store_top,
-                                 uint32_t *file_size, uint32_t *mem_size)
+                                 uint32_t *file_size, uint32_t *mem_size, int xip)
 {
     elf_sec_state *states = elf_states(meta);
     uint32_t off = 0;
-    uint32_t startup_end;
     uint32_t file_end;
     uint32_t memory_end;
     uint32_t i;
 
-    /* First assign every reachable file-backed ELF section. */
+    if (xip && layout_xip_prefix(meta, &off) != 0)
+        return -1;
+
+    /* XIP already placed the read-only sections and startup arrays. */
     for (i = 0; i < meta->eh.shnum; ++i) {
         elf32_shdr sh;
 
@@ -1094,7 +1159,7 @@ static int finalize_image_layout(int fd, uint8_t *base, elf_load_meta *meta,
             continue;
         if (read_shdr(meta, (uint16_t)i, &sh) != 0)
             return -1;
-        if (sh.type == SHT_NOBITS)
+        if (sh.type == SHT_NOBITS || (xip && !(sh.flags & SHF_WRITE)))
             continue;
 
         off = align_up(off, sh.addralign);
@@ -1109,9 +1174,9 @@ static int finalize_image_layout(int fd, uint8_t *base, elf_load_meta *meta,
      * Reserve the synthesized startup arrays inside the initialized prefix.
      * Their concrete RVAs must be known before crt0 relocations are re-applied.
      */
-    if (startup_layout_from_states(meta, off, &startup_end) != 0)
+    if (!xip && startup_layout_from_states(meta, off, &off) != 0)
         return -1;
-    file_end = align_up(startup_end, 4u);
+    file_end = align_up(off, 4u);
     if (file_end == UINT32_MAX)
         return -1;
 
@@ -1289,7 +1354,25 @@ static int write_exact(int fd, const void *src, uint32_t size)
     return 0;
 }
 
-static int convert_elf_to_ez(int input, int output, int thumb2)
+/* Order by fixup site so the loader can stream one Flash sector at a time. */
+static int sort_xip_relocs(struct ez_reloc *relocs, uint32_t count)
+{
+    for (uint32_t gap = count / 2; gap; gap /= 2) {
+        for (uint32_t i = gap; i < count; ++i) {
+            struct ez_reloc record = relocs[i];
+            uint32_t j = i;
+            for (; j >= gap && relocs[j - gap].rva > record.rva; j -= gap)
+                relocs[j] = relocs[j - gap];
+            relocs[j] = record;
+        }
+    }
+    for (uint32_t i = 1; i < count; ++i)
+        if (relocs[i].rva - relocs[i - 1].rva < 4)
+            return -1;
+    return 0;
+}
+
+static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
 {
     dos_block block;
     elf32_ehdr eh;
@@ -1304,6 +1387,7 @@ static int convert_elf_to_ez(int input, int output, int thumb2)
     uint32_t image_mem_size;
     uint32_t reloc_store_top;
     uint32_t entry_idx;
+    uint32_t paged_api = 0;
     elf_symbol_ref entry;
     int rc = -1;
 
@@ -1373,6 +1457,13 @@ static int convert_elf_to_ez(int input, int output, int thumb2)
         goto out;
     }
 
+    if (read_named_data_symbol(input, meta, "__ez_paged_dos_api",
+                               &paged_api, sizeof(paged_api)) < 0 ||
+        (xip && paged_api != EZ_XIP_DOS_API_VERSION)) {
+        printf("ELF: --xip requires the native DOS runtime built with NATIVE_DOS_EZ_XIP=ON\n");
+        goto out;
+    }
+
     memset(&requirements, 0, sizeof(requirements));
     {
         int req_rc = read_named_data_symbol(input, meta,
@@ -1406,7 +1497,7 @@ static int convert_elf_to_ez(int input, int output, int thumb2)
     }
 
     if (finalize_image_layout(input, image, meta, reloc_store_top,
-                              &image_file_size, &image_mem_size) != 0) {
+                              &image_file_size, &image_mem_size, xip) != 0) {
         printf("\nBad ELF: cannot finalize compact EZ image layout\n");
         goto out;
     }
@@ -1416,7 +1507,7 @@ static int convert_elf_to_ez(int input, int output, int thumb2)
      * Resolve it again against the final state table before writing the header.
      */
     if (symbol_ref(input, image, meta, entry_idx, &entry) != 0 ||
-        !entry.rebase) {
+        !entry.rebase || entry.ram) {
         printf("\nBad ELF: cannot resolve final EZ entry\n");
         goto out;
     }
@@ -1437,11 +1528,23 @@ static int convert_elf_to_ez(int input, int output, int thumb2)
     header.reloc_offset = sizeof(header) + image_file_size;
     header.reloc_count = meta->ez_reloc_count;
     header.reloc_entry_size = sizeof(struct ez_reloc);
+    if (paged_api > header.required_dos_api_version)
+        header.required_dos_api_version = paged_api;
+    if (xip) {
+        header.flags |= EZ_FLAG_XIP;
+        header.reserved[0] = meta->flash_size;
+        header.reserved[1] = meta->ram_alignment;
+    }
 #ifdef ELF2EZ_HOST
     relocs = (struct ez_reloc *)((uint8_t *)meta + meta->reloc_store_addr);
 #else
     relocs = (struct ez_reloc *)(uintptr_t)meta->reloc_store_addr;
 #endif
+
+    if (xip && sort_xip_relocs(relocs, meta->ez_reloc_count) != 0) {
+        printf("ELF: overlapping XIP relocations\n");
+        goto out;
+    }
 
     if (write_exact(output, &header, sizeof(header)) != 0 ||
         write_exact(output, image, image_file_size) != 0 ||
@@ -1483,6 +1586,7 @@ int main(int argc, char **argv)
     const char *input_name = NULL;
     int overwrite = 0;
     int thumb2 = 0;
+    int xip = 0;
     const char *explicit_output = NULL;
     int input;
     int output;
@@ -1493,6 +1597,8 @@ int main(int argc, char **argv)
             overwrite = 1;
         } else if (strcmp(argv[i], "--thumb2") == 0) {
             thumb2 = 1;
+        } else if (strcmp(argv[i], "--xip") == 0) {
+            xip = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && !explicit_output) {
             explicit_output = argv[++i];
         } else if (input_name == NULL && argv[i][0] != '-') {
@@ -1504,7 +1610,7 @@ int main(int argc, char **argv)
     }
 
     if (input_name == NULL) {
-        printf("Usage: elf2ez [/y] [--thumb2] [-o output] <input-file>\n");
+        printf("Usage: elf2ez [/y] [--thumb2] [--xip] [-o output] <input-file>\n");
         return 1;
     }
 
@@ -1540,7 +1646,7 @@ int main(int argc, char **argv)
     }
 
     {
-        int convert_result = convert_elf_to_ez(input, output, thumb2);
+        int convert_result = convert_elf_to_ez(input, output, thumb2, xip);
         if (convert_result != 0) {
             close(input);
             close(output);

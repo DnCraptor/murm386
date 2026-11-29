@@ -21,11 +21,17 @@
 
 #include "hdrs.h"
 #include <ctype.h>
+#ifndef NO_PAGING
+#include <stdlib.h>
+#include "hardware/flash.h"
+#include "ez_flash.h"
+#endif
 #include "fcom/fcom.h"
 #include "../diag.h"
 #include "../core0_stack.h"
 #include "../../apps/api/ez.h"
 #include "../../apps/api/ez_reloc.h"
+#include "../../apps/api/dos_api_version.h"
 #include "../mem.h"
 #include "mcb_proxy.h"
 #include "kernel_guest_proxy.h"
@@ -332,7 +338,6 @@ static dos_far_ptr task_guest_is_device(dos_far_ptr name)
 #define R_ARM_THM_PC22          10u
 #define R_ARM_THM_JUMP24        30u
 #define R_ARM_THM_ALU_ABS_G0_NC 102u
-#define DOS_API_VERSION         22
 #define ARM_ELF_DEFAULT_NATIVE_STACK_SIZE 4096u
 #define ARM_ELF_MIN_DOS_STACK_SIZE        4096u
 #define ARM_ELF_DEFAULT_DOS_STACK_SIZE    ARM_ELF_MIN_DOS_STACK_SIZE
@@ -805,9 +810,217 @@ static void *arm_app_dos_malloc(size_t size)
   return arm_native_guest_ptr(MK_FP((UWORD)(mcb_seg + 1), 0));
 }
 
+#ifndef NO_PAGING
+typedef struct arm_ez_sram_block {
+  struct arm_ez_sram_block *next;
+  void *raw;
+  size_t size;
+  UWORD owner;
+} arm_ez_sram_block;
+
+typedef struct arm_ez_shared_block {
+  struct arm_ez_shared_block *next;
+  void *ptr;
+  uint32_t linear;
+  uint32_t bytes;
+  UWORD mcb;
+  UWORD owner;
+} arm_ez_shared_block;
+
+typedef struct arm_ez_xip_process {
+  struct arm_ez_xip_process *next;
+  UWORD owner;
+  ez_flash_span flash;
+  arm_ez_load_meta meta;
+  void *ram;
+  ULONG argv_storage[ARM_ELF_ARG_AREA_SIZE / sizeof(ULONG)];
+} arm_ez_xip_process;
+
+static arm_ez_sram_block *ez_sram_blocks;
+static arm_ez_shared_block *ez_shared_blocks;
+static arm_ez_xip_process *ez_xip_processes;
+
+static void *arm_ez_sram_malloc(size_t size)
+{
+  const size_t extra = sizeof(arm_ez_sram_block) + ARM_APP_HEAP_ALIGN - 1;
+  if (!arm_app_heap_owner || size > SIZE_MAX - extra)
+    return NULL;
+  void *raw = malloc((size ? size : 1) + extra);
+  if (!raw)
+    return NULL;
+  uintptr_t ptr = ((uintptr_t)raw + extra) & ~(uintptr_t)(ARM_APP_HEAP_ALIGN - 1);
+  arm_ez_sram_block *block = (arm_ez_sram_block *)ptr - 1;
+  *block = (arm_ez_sram_block){ez_sram_blocks, raw, size, arm_app_heap_owner};
+  ez_sram_blocks = block;
+  return (void *)ptr;
+}
+
+static arm_ez_sram_block **arm_ez_sram_find(const void *ptr)
+{
+  arm_ez_sram_block **link = &ez_sram_blocks;
+  while (*link && (ptr != *link + 1 || (*link)->owner != arm_app_heap_owner))
+    link = &(*link)->next;
+  return link;
+}
+
+static void arm_ez_sram_free(arm_ez_sram_block **link)
+{
+  arm_ez_sram_block *block = *link;
+  *link = block->next;
+  free(block->raw);
+}
+
+static size_t arm_ez_sram_largest(void)
+{
+  extern char __end__[], __HeapLimit[];
+  if (!arm_app_heap_owner)
+    return 0;
+  size_t lo = 0, hi = (uintptr_t)__HeapLimit - (uintptr_t)__end__;
+  while (hi > lo) {
+    size_t size = lo + (hi - lo + 1) / 2;
+    void *p = arm_ez_sram_malloc(size);
+    if (p) {
+      arm_ez_sram_free(&ez_sram_blocks);
+      lo = size;
+    } else {
+      hi = size - 1;
+    }
+  }
+  return lo;
+}
+
+static void arm_ez_shared_release(arm_ez_shared_block **link)
+{
+  arm_ez_shared_block *block = *link;
+  *link = block->next;
+  ega128_unpin_pages(block->ptr, block->bytes);
+  free(block);
+}
+
+static void arm_ez_xip_dispose(arm_ez_xip_process *process)
+{
+  ez_flash_release(&process->flash);
+  free((void *)(uintptr_t)process->meta.native_stack_addr);
+  free(process->ram);
+  free(process);
+}
+
+static void arm_ez_xip_release_owner(UWORD owner)
+{
+  arm_ez_sram_block **heap = &ez_sram_blocks;
+  while (*heap) {
+    if ((*heap)->owner == owner)
+      arm_ez_sram_free(heap);
+    else
+      heap = &(*heap)->next;
+  }
+  arm_ez_shared_block **shared = &ez_shared_blocks;
+  while (*shared) {
+    if ((*shared)->owner == owner)
+      arm_ez_shared_release(shared);
+    else
+      shared = &(*shared)->next;
+  }
+  arm_ez_xip_process **process = &ez_xip_processes;
+  while (*process && (*process)->owner != owner)
+    process = &(*process)->next;
+  if (*process) {
+    arm_ez_xip_process *dead = *process;
+    *process = dead->next;
+    arm_ez_xip_dispose(dead);
+  }
+}
+
+static int arm_native_alloc_low_exact(UWORD paras, UWORD *mcb_seg, UWORD *actual);
+#endif
+
+void *arm_native_dos_alloc_low(size_t size)
+{
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    const uint32_t page = EGA128_PAGE_SIZE;
+    if (!arm_app_heap_owner || size > 0xffff0u - 2 * page)
+      return NULL;
+    uint32_t bytes = ((size ? size : 1) + page - 1) & ~(page - 1);
+    arm_ez_shared_block *block = malloc(sizeof(*block));
+    if (!block)
+      return NULL;
+    UWORD mcb, actual;
+    if (arm_native_alloc_low_exact((UWORD)((bytes + page - 16) >> 4),
+                                   &mcb, &actual) != SUCCESS) {
+      free(block);
+      return NULL;
+    }
+    uint32_t linear = (((uint32_t)(mcb + 1) << 4) + page - 1) & ~(page - 1);
+    void *ptr = ega128_pin_pages(linear, bytes);
+    if (!ptr) {
+      DosMemFree(mcb);
+      free(block);
+      return NULL;
+    }
+    *block = (arm_ez_shared_block){ez_shared_blocks, ptr, linear, bytes, mcb,
+                                 fdos_dos_cu_psp()};
+    ez_shared_blocks = block;
+    return ptr;
+  }
+#endif
+  return arm_native_runtime_available() ? arm_app_dos_malloc(size) : NULL;
+}
+
+void arm_native_dos_free_low(void *ptr)
+{
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    arm_ez_shared_block **link = &ez_shared_blocks;
+    while (*link && ((*link)->ptr != ptr || (*link)->owner != fdos_dos_cu_psp()))
+      link = &(*link)->next;
+    if (*link && DosMemFree((*link)->mcb) == SUCCESS)
+      arm_ez_shared_release(link);
+    return;
+  }
+#endif
+  UWORD seg = arm_app_dos_segment(ptr);
+  if (arm_app_dos_block_size(seg))
+    DosMemFree((UWORD)(seg - 1));
+}
+
+void *arm_native_dos_guest_ptr(uint32_t linear)
+{
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    for (arm_ez_shared_block *block = ez_shared_blocks; block; block = block->next)
+      if (linear - block->linear < block->bytes)
+        return (BYTE *)block->ptr + (linear - block->linear);
+    return NULL;
+  }
+#endif
+  if (arm_native_runtime_available() && linear < psram_usable_size())
+    return (void *)((uintptr_t)X86_RAM_BASE + linear);
+  return NULL;
+}
+
+uint32_t arm_native_dos_guest_linear(const void *ptr)
+{
+  uintptr_t addr = (uintptr_t)ptr;
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    for (arm_ez_shared_block *block = ez_shared_blocks; block; block = block->next)
+      if (addr - (uintptr_t)block->ptr < block->bytes)
+        return block->linear + (addr - (uintptr_t)block->ptr);
+    return UINT32_MAX;
+  }
+#endif
+  uintptr_t linear = addr - (uintptr_t)X86_RAM_BASE;
+  return linear < 0x100000u ? (uint32_t)linear : UINT32_MAX;
+}
+
 void *arm_native_app_malloc(size_t size)
 {
   void *ptr;
+#ifndef NO_PAGING
+  if (ega128_paging_active())
+    return arm_ez_sram_malloc(size);
+#endif
   if (!arm_native_runtime_available())
     return NULL;
   ptr = arm_app_psram_malloc_for(arm_app_heap_owner, size);
@@ -818,6 +1031,14 @@ void arm_native_app_free(void *ptr)
 {
   UWORD segment;
 
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    arm_ez_sram_block **link = arm_ez_sram_find(ptr);
+    if (*link)
+      arm_ez_sram_free(link);
+    return;
+  }
+#endif
   if (!arm_native_runtime_available())
     return;
   if (ptr == NULL)
@@ -850,6 +1071,26 @@ void *arm_native_app_calloc(size_t count, size_t size)
 void *arm_native_app_realloc(void *ptr, size_t size)
 {
   UWORD segment;
+#ifndef NO_PAGING
+  if (ega128_paging_active()) {
+    if (!ptr)
+      return arm_ez_sram_malloc(size);
+    arm_ez_sram_block **link = arm_ez_sram_find(ptr);
+    if (!*link)
+      return NULL;
+    if (!size) {
+      arm_ez_sram_free(link);
+      return NULL;
+    }
+    size_t old = (*link)->size;
+    void *p = arm_ez_sram_malloc(size);
+    if (p) {
+      dos_api_memcpy(p, ptr, old < size ? old : size);
+      arm_ez_sram_free(arm_ez_sram_find(ptr));
+    }
+    return p;
+  }
+#endif
   if (!arm_native_runtime_available())
     return NULL;
   ULONG old_size;
@@ -915,6 +1156,10 @@ void *arm_native_app_realloc(void *ptr, size_t size)
 size_t arm_native_app_malloc_largest(void)
 {
   UWORD paragraphs = 0;
+#ifndef NO_PAGING
+  if (ega128_paging_active())
+    return arm_ez_sram_largest();
+#endif
   if (!arm_native_runtime_available())
     return 0;
   size_t psram_largest = arm_app_psram_largest();
@@ -942,7 +1187,7 @@ static int arm_elf_read_meta(COUNT fd, ULONG file_off, void *dst, UWORD len)
                  ELF_SCRATCH_FAR, XFR_READ);
   if (got != len)
     return DE_INVLDFMT;
-  dos_api_memcpy(dst, ElfScratch, len);
+  guest_read_block(task_guest_linear(ELF_SCRATCH_FAR), dst, len);
   return SUCCESS;
 }
 
@@ -3155,49 +3400,34 @@ static int arm_elf_build_argv(UWORD base_seg, arm_elf_load_meta *meta,
   return SUCCESS;
 }
 
-static int arm_ez_build_argv(UWORD base_seg, arm_ez_load_meta *meta,
-                             ULONG *cursor, ULONG allocation_end,
-                             exec_blk *exp, const BYTE *namep)
+static int arm_ez_build_argv(arm_ez_load_meta *meta, void *storage,
+                             const exec_blk *exp, dos_far_ptr namep)
 {
-  ULONG argv_off = arm_elf_align_up(*cursor, 4u);
-  ULONG text_off;
-  ULONG argv_end;
-  ULONG *argv;
-  BYTE *text;
+  ULONG *argv = storage;
+  BYTE *text = (BYTE *)(argv + ARM_ELF_ARGV_SLOTS);
   ULONG text_used = 0;
   ULONG i;
   UWORD argc = 0;
-  const CommandTail *tail = NULL;
+  CommandTail tail;
   UWORD tail_len = 0;
 
-  if (argv_off == 0xfffffffful ||
-      argv_off > 0xfffffffful - ARM_ELF_ARG_AREA_SIZE)
-    return DE_NOMEM;
-  argv_end = argv_off + ARM_ELF_ARG_AREA_SIZE;
-  if (argv_end > allocation_end)
-    return DE_NOMEM;
-
-  text_off = argv_off + ARM_ELF_ARGV_SLOTS * sizeof(ULONG);
-  argv = (ULONG *)arm_native_guest_ptr(arm_elf_guest_ptr(base_seg, argv_off));
-  text = (BYTE *)arm_native_guest_ptr(arm_elf_guest_ptr(base_seg, text_off));
-  nf_memset(argv, 0, ARM_ELF_ARGV_SLOTS * sizeof(ULONG));
-  nf_memset(text, 0, ARM_ELF_ARG_TEXT_SIZE);
-
-  if (namep != NULL && *namep != '\0') {
-    ULONG start = text_used;
-    while (namep[text_used] != '\0' && text_used + 1 < NAMEMAX) {
-      text[text_used] = namep[text_used];
+  nf_memset(storage, 0, ARM_ELF_ARG_AREA_SIZE);
+  const uint32_t name = task_guest_linear(namep);
+  if (!far_is_null(namep) && pload8(name) != 0) {
+    while (text_used + 1 < NAMEMAX) {
+      BYTE ch = (BYTE)pload8(name + text_used);
+      if (!ch)
+        break;
+      text[text_used] = ch;
       ++text_used;
     }
     text[text_used++] = '\0';
-    argv[argc++] = (ULONG)(uintptr_t)(text + start);
+    argv[argc++] = (ULONG)(uintptr_t)text;
   }
 
   if (!far_is_null(exp->exec.cmd_line) && !far_is_end(exp->exec.cmd_line)) {
-    tail = (const CommandTail *)arm_native_guest_ptr(exp->exec.cmd_line);
-    tail_len = tail->ctCount;
-    if (tail_len > sizeof(tail->ctBuffer))
-      tail_len = sizeof(tail->ctBuffer);
+    guest_read_block(task_guest_linear(exp->exec.cmd_line), &tail, sizeof(tail));
+    tail_len = min(tail.ctCount, sizeof(tail.ctBuffer));
   }
 
   i = 0;
@@ -3205,8 +3435,7 @@ static int arm_ez_build_argv(UWORD base_seg, arm_ez_load_meta *meta,
     ULONG start;
     bool quoted = false;
 
-    while (i < tail_len && (tail->ctBuffer[i] == ' ' ||
-                            tail->ctBuffer[i] == '\t'))
+    while (i < tail_len && (tail.ctBuffer[i] == ' ' || tail.ctBuffer[i] == '\t'))
       ++i;
     if (i >= tail_len)
       break;
@@ -3217,7 +3446,7 @@ static int arm_ez_build_argv(UWORD base_seg, arm_ez_load_meta *meta,
 
     start = text_used;
     while (i < tail_len) {
-      BYTE ch = tail->ctBuffer[i++];
+      BYTE ch = tail.ctBuffer[i++];
       if (ch == '"') {
         quoted = !quoted;
         continue;
@@ -3235,7 +3464,6 @@ static int arm_ez_build_argv(UWORD base_seg, arm_ez_load_meta *meta,
   argv[argc] = 0;
   meta->argc = argc;
   meta->argv_addr = (ULONG)(uintptr_t)argv;
-  *cursor = text_off + ARM_ELF_ARG_TEXT_SIZE;
   return SUCCESS;
 }
 
@@ -3304,93 +3532,310 @@ static int arm_ez_read_native_image(COUNT fd, BYTE *dst,
   return SUCCESS;
 }
 
-static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
+#ifndef NO_PAGING
+/* The Flash staging buffer includes the first three bytes of the next
+   sector, so even a 32-bit relocation crossing an erase boundary is atomic
+   from the loader's point of view. */
+#define EZ_FLASH_STAGE_BYTES (FLASH_SECTOR_SIZE + 3u)
+
+typedef struct ez_xip_reloc_reader {
+  struct ez_reloc batch[16];  /* Fits the 128-byte DOS path scratch. */
+  struct ez_reloc current;
+  uint32_t next;
+  uint32_t previous_end;
+} ez_xip_reloc_reader;
+
+static int arm_ez_xip_next_reloc(COUNT fd, const struct ez_file_header *header,
+                                ez_xip_reloc_reader *rel)
+{
+  if (rel->next == header->reloc_count) {
+    rel->current.rva = UINT32_MAX;
+    return SUCCESS;
+  }
+  unsigned index = rel->next % count_of(rel->batch);
+  if (!index) {
+    unsigned count = min(header->reloc_count - rel->next, count_of(rel->batch));
+    int rc = arm_elf_read_meta(fd,
+        header->reloc_offset + rel->next * sizeof(struct ez_reloc),
+        rel->batch, count * sizeof(struct ez_reloc));
+    if (rc != SUCCESS)
+      return rc;
+  }
+  rel->current = rel->batch[index];
+  ++rel->next;
+  const uint32_t end = EZ_IMAGE_RVA + header->image_file_size;
+  if (rel->current.rva < rel->previous_end || rel->current.rva > end ||
+      end - rel->current.rva < 4)
+    return DE_INVLDFMT;
+  rel->previous_end = rel->current.rva + 4;
+  return SUCCESS;
+}
+
+static int arm_ez_read_xip_stage(COUNT fd, dos_far_ptr stage, uint32_t file_off,
+                                void *dst, UWORD size)
+{
+  if (!size)
+    return SUCCESS;
+  if (SftSeek(fd, (LONG)file_off, SEEK_SET) < 0 ||
+      DosRWSft(fd, size, stage, XFR_READ) != size)
+    return DE_INVLDFMT;
+  guest_read_block(task_guest_linear(stage), dst, size);
+  return SUCCESS;
+}
+
+static int arm_ez_load_xip_image(COUNT fd, const struct ez_file_header *header,
+                                arm_ez_xip_process *process, uint8_t *ram,
+                                uint8_t *sector, dos_far_ptr stage)
+{
+  const uint32_t flash_size = header->reserved[0];
+  const uint32_t ram_file_size = header->image_file_size - flash_size;
+  const uint32_t flash_bias = process->flash.start - EZ_IMAGE_RVA;
+  const uint32_t ram_bias = (uintptr_t)ram - EZ_IMAGE_RVA - flash_size;
+  ez_xip_reloc_reader rel = {.previous_end = EZ_IMAGE_RVA};
+  int rc;
+
+  for (uint32_t off = 0; off < ram_file_size;) {
+    UWORD size = (UWORD)min(FLASH_SECTOR_SIZE, ram_file_size - off);
+    rc = arm_ez_read_xip_stage(fd, stage, header->header_size + flash_size + off,
+                              ram + off, size);
+    if (rc != SUCCESS)
+      return rc;
+    off += size;
+  }
+  if (header->image_mem_size > header->image_file_size)
+    nf_memset(ram + ram_file_size, 0, header->image_mem_size - header->image_file_size);
+
+  rc = arm_ez_xip_next_reloc(fd, header, &rel);
+  if (rc != SUCCESS)
+    return rc;
+
+  unsigned carry = 0;
+  for (uint32_t off = 0; off < flash_size; off += FLASH_SECTOR_SIZE) {
+    const uint32_t rva = EZ_IMAGE_RVA + off;
+    const unsigned size = min(FLASH_SECTOR_SIZE, flash_size - off);
+    const unsigned extra = min(3u, flash_size - off - size);
+    rc = arm_ez_read_xip_stage(fd, stage, header->header_size + off + carry,
+                              sector + carry, size + extra - carry);
+    if (rc != SUCCESS)
+      return rc;
+
+    while (rel.current.rva < rva + size) {
+      if (rel.current.rva + 4 > rva + size + extra ||
+          ez_apply_xip_reloc(sector + (rel.current.rva - rva),
+                             flash_bias + rel.current.rva,
+                             flash_bias, ram_bias, &rel.current) != 0)
+        return DE_INVLDFMT;
+      rc = arm_ez_xip_next_reloc(fd, header, &rel);
+      if (rc != SUCCESS)
+        return rc;
+    }
+
+    if (size < FLASH_SECTOR_SIZE)
+      nf_memset(sector + size, 0xff, FLASH_SECTOR_SIZE - size);
+    if (!ez_flash_store_sector(&process->flash, off, sector))
+      return DE_ACCESS;
+    dos_api_memcpy(sector, sector + FLASH_SECTOR_SIZE, extra);
+    carry = extra;
+  }
+
+  while (rel.current.rva != UINT32_MAX) {
+    if (ez_apply_xip_reloc(ram + (rel.current.rva - EZ_IMAGE_RVA - flash_size),
+                           ram_bias + rel.current.rva,
+                           flash_bias, ram_bias, &rel.current) != 0)
+      return DE_INVLDFMT;
+    rc = arm_ez_xip_next_reloc(fd, header, &rel);
+    if (rc != SUCCESS)
+      return rc;
+  }
+
+  process->meta.entry_addr = flash_bias + header->entry_rva;
+  return SUCCESS;
+}
+
+static int arm_ez_load_xip(COUNT fd, const struct ez_file_header *header,
+                          arm_ez_xip_process *process, ULONG stack_size)
+{
+  const size_t ram_size = header->image_mem_size - header->reserved[0];
+  const uint32_t align = header->reserved[1];
+  if (!ez_flash_reserve(&process->flash, header->reserved[0])) {
+    dos_printf("ARM EZ: no Flash arena space for %lu bytes\r\n", header->reserved[0]);
+    return DE_NOMEM;
+  }
+
+  if (ram_size)
+    process->ram = malloc(ram_size + align - 1);
+  void *stack = malloc(stack_size);
+  process->meta.native_stack_addr = (ULONG)(uintptr_t)stack;
+  uint8_t *sector = malloc(EZ_FLASH_STAGE_BYTES);
+  int rc = DE_NOMEM;
+  if (stack && sector && (!ram_size || process->ram)) {
+    nf_memset(stack, 0, stack_size);
+    nf_memset(stack, DOOM_STACK_CANARY, DOOM_NATIVE_STACK_GUARD);
+    UWORD stage_mcb, actual;
+    rc = arm_ez_alloc_low((EZ_FLASH_STAGE_BYTES + 15u) >> 4, &stage_mcb, &actual);
+    if (rc == SUCCESS) {
+      uintptr_t ram = ((uintptr_t)process->ram + align - 1) & ~(uintptr_t)(align - 1);
+      rc = arm_ez_load_xip_image(fd, header, process, (uint8_t *)ram, sector,
+                                 MK_FP(stage_mcb + 1, 0));
+      DosMemFree(stage_mcb);
+    }
+  } else {
+    dos_printf("ARM EZ: SRAM exhausted (data=%lu stack=%lu)\r\n",
+               (ULONG)ram_size, stack_size);
+  }
+  free(sector);
+  return rc;
+}
+#endif
+
+static COUNT arm_ez_reject_file(COUNT fd, COUNT rc, const char *reason)
+{
+  DosCloseSft(fd, FALSE);
+  return arm_ez_reject(rc, reason);
+}
+
+static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
+                            const struct ez_file_header *header, BYTE **base)
+{
+  int rc;
+  if (image_in_low) {
+    *base = arm_native_guest_ptr(MK_FP(load_seg, 0));
+    rc = arm_elf_read_section(fd, load_seg, EZ_IMAGE_RVA,
+                              header->header_size, header->image_file_size);
+  } else {
+    *base = arm_app_psram_malloc_for(load_seg, EZ_IMAGE_RVA + header->image_mem_size);
+    if (!*base)
+      return DE_NOMEM;
+    rc = arm_ez_read_native_image(fd, *base + EZ_IMAGE_RVA,
+                                  header->header_size, header->image_file_size);
+  }
+  if (rc != SUCCESS)
+    return rc;
+  if (header->image_mem_size > header->image_file_size)
+    nf_memset(*base + EZ_IMAGE_RVA + header->image_file_size, 0,
+              header->image_mem_size - header->image_file_size);
+
+  for (ULONG i = 0; i < header->reloc_count; ++i) {
+    struct ez_reloc rel;
+    rc = arm_elf_read_meta(fd, header->reloc_offset + i * header->reloc_entry_size,
+                           &rel, sizeof(rel));
+    if (rc == SUCCESS)
+      rc = arm_ez_apply_reloc(*base, header, &rel);
+    if (rc != SUCCESS) {
+      dos_printf("ARM EZ: relocation %lu failed, rc=%d\r\n", i, rc);
+      return rc;
+    }
+  }
+  return SUCCESS;
+}
+
+static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr namep)
 {
   struct ez_file_header header;
-  arm_ez_load_meta *meta = NULL;
+  arm_ez_load_meta *meta;
+#ifndef NO_PAGING
+  arm_ez_xip_process *xip = NULL;
+#endif
+  void *argv_storage;
+  ULONG image_addr;
   ULONG image_end;
-  ULONG meta_off;
-  ULONG cursor;
-  ULONG final_end;
   ULONG file_size;
   ULONG image_file_end;
   ULONG reloc_bytes;
   ULONG reloc_end;
   ULONG native_stack_size;
   ULONG dos_stack_size;
-  ULONG low_meta_off;
-  ULONG low_final_end;
   UWORD low_required_paras = 0;
   UWORD low_largest = 0;
-  int image_in_low = FALSE;
-  BYTE *image_base;
-  BYTE *image_data;
+  bool image_in_low = false;
   UWORD final_paras;
-  UWORD alloc_mcb = 0, asize = 0, load_seg;
+  UWORD alloc_mcb = 0, asize = 0, load_seg = 0;
   UWORD env_mcb = 0;
   UWORD reserved_stack_mcb = 0, reserved_stack_seg = 0;
   const char *fail_stage = "preflight";
-  UWORD fcbcode;
   UBYTE umb_state;
   UBYTE orig_mem_access;
-  ULONG i;
   int rc;
 
   if ((mode & 0x7f) == EXEC_OVERLAY)
-    return arm_ez_reject(DE_INVLDFMT, "EZ overlay mode is not supported");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ overlay mode is not supported");
   if ((mode & 0x7f) == EXEC_LOAD)
-    return arm_ez_reject(DE_INVLDFMT, "EZ load-only mode is not supported");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ load-only mode is not supported");
 
   rc = arm_elf_read_meta(fd, 0, &header, sizeof(header));
   if (rc != SUCCESS)
-    return arm_ez_reject((COUNT)rc, "cannot read EZ header");
+    return arm_ez_reject_file(fd, (COUNT)rc, "cannot read EZ header");
 
   if (header.magic != EZ_MAGIC || header.version != EZ_FORMAT_VERSION)
-    return arm_ez_reject(DE_INVLDFMT, "unsupported EZ header");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "unsupported EZ header");
   if (header.header_size < sizeof(header))
-    return arm_ez_reject(DE_INVLDFMT, "EZ header is too small");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ header is too small");
   if ((header.flags & ~EZ_FLAG_KNOWN_MASK) != 0 ||
       (header.flags & EZ_FLAG_THUMB) == 0 ||
       (header.flags & EZ_FLAG_SOFT_FLOAT) == 0 ||
       ((header.flags & EZ_FLAG_ARMV6M) && (header.flags & EZ_FLAG_THUMB2)))
-    return arm_ez_reject(DE_INVLDFMT, "unsupported EZ CPU/ABI flags");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "unsupported EZ CPU/ABI flags");
 #if defined(PICO_RP2040) && PICO_RP2040
   if (header.flags & EZ_FLAG_THUMB2)
-    return arm_ez_reject(DE_INVLDFMT, "EZ image requires Thumb-2");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ image requires Thumb-2");
 #endif
   if (header.required_dos_api_version > DOS_API_VERSION) {
     dos_printf("ARM EZ: application requires DOS-API version %lu; provided %u\r\n",
                header.required_dos_api_version, (unsigned)DOS_API_VERSION);
+    DosCloseSft(fd, FALSE);
     return DE_INVLDFMT;
   }
   if (header.image_mem_size < header.image_file_size)
-    return arm_ez_reject(DE_INVLDFMT, "invalid EZ image size");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ image size");
 
   image_end = EZ_IMAGE_RVA + header.image_mem_size;
   if (image_end < EZ_IMAGE_RVA)
-    return arm_ez_reject(DE_INVLDFMT, "EZ image size overflows RVA space");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ image size overflows RVA space");
   if ((header.entry_rva & 1u) == 0 ||
       (header.entry_rva & ~1ul) < EZ_IMAGE_RVA ||
       (header.entry_rva & ~1ul) >= image_end)
-    return arm_ez_reject(DE_INVLDFMT, "invalid EZ entry RVA");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ entry RVA");
+
+  const bool image_in_flash = (header.flags & EZ_FLAG_XIP) != 0;
+  if (image_in_flash) {
+#ifdef NO_PAGING
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ XIP requires the paging firmware");
+#else
+    const ULONG flash_size = header.reserved[0];
+    const ULONG alignment = header.reserved[1];
+    const ULONG entry_off = (header.entry_rva & ~1u) - EZ_IMAGE_RVA;
+    if (alignment < 4 || alignment > EZ_XIP_MAX_ALIGNMENT ||
+        (alignment & (alignment - 1)) || (flash_size & (alignment - 1)) ||
+        flash_size < 2 || flash_size > header.image_file_size ||
+        entry_off > flash_size - 2 || header.reserved0 ||
+        header.reserved[2] || header.reserved[3] || header.reserved[4] ||
+        header.required_dos_api_version < EZ_XIP_DOS_API_VERSION ||
+        header.reloc_entry_size != sizeof(struct ez_reloc))
+      return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ XIP layout");
+#endif
+  } else if (!arm_native_runtime_available()) {
+    return arm_ez_reject_file(fd, DE_INVLDFMT,
+                              "use an elf2ez --xip image without QSPI PSRAM");
+  }
 
   if (header.reloc_entry_size < sizeof(struct ez_reloc) ||
       (header.reloc_count != 0 &&
        header.reloc_count > 0xfffffffful / header.reloc_entry_size))
-    return arm_ez_reject(DE_INVLDFMT, "invalid EZ relocation table");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ relocation table");
   reloc_bytes = header.reloc_count * header.reloc_entry_size;
   if (header.image_file_size > 0xfffffffful - (ULONG)header.header_size)
-    return arm_ez_reject(DE_INVLDFMT, "EZ image file range overflows");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "EZ image file range overflows");
   image_file_end = (ULONG)header.header_size + header.image_file_size;
   if (header.reloc_offset < image_file_end ||
       header.reloc_offset > 0xfffffffful - reloc_bytes)
-    return arm_ez_reject(DE_INVLDFMT, "invalid EZ relocation offset");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ relocation offset");
   reloc_end = header.reloc_offset + reloc_bytes;
 
   file_size = SftGetFsize(fd);
   if ((LONG)file_size < 0) {
     dos_printf("ARM EZ: cannot determine file size, DOS error %ld\r\n",
                (LONG)file_size);
+    DosCloseSft(fd, FALSE);
     return (COUNT)file_size;
   }
   if (image_file_end > file_size) {
@@ -3398,6 +3843,7 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
                "(header=%u image=%lu)\r\n",
                file_size, image_file_end, (unsigned)header.header_size,
                header.image_file_size);
+    DosCloseSft(fd, FALSE);
     return DE_INVLDFMT;
   }
   if (reloc_end > file_size) {
@@ -3405,6 +3851,7 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
                "(offset=%lu count=%lu entry=%u)\r\n",
                file_size, reloc_end, header.reloc_offset, header.reloc_count,
                (unsigned)header.reloc_entry_size);
+    DosCloseSft(fd, FALSE);
     return DE_INVLDFMT;
   }
 
@@ -3421,20 +3868,16 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
     dos_stack_size = ARM_ELF_MIN_DOS_STACK_SIZE;
   if (native_stack_size == 0xfffffffful || dos_stack_size == 0xfffffffful ||
       native_stack_size == 0 || dos_stack_size == 0 ||
+      (image_in_flash && native_stack_size <= DOOM_NATIVE_STACK_GUARD) ||
       dos_stack_size > 0x10000ul)
-    return arm_ez_reject(DE_INVLDFMT, "invalid EZ stack requirements");
+    return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ stack requirements");
 
   /* First calculate the historical all-in-DOS layout as a candidate. */
-  low_meta_off = arm_elf_align_up(image_end, 4u);
-  if (low_meta_off != 0xfffffffful &&
-      low_meta_off <= 0xfffffffful - sizeof(*meta)) {
-    ULONG low_cursor = arm_elf_align_up(low_meta_off + sizeof(*meta), 4u);
-    if (low_cursor != 0xfffffffful &&
-        low_cursor <= 0xfffffffful - ARM_ELF_ARG_AREA_SIZE) {
-      low_final_end = arm_elf_align_up(low_cursor + ARM_ELF_ARG_AREA_SIZE, 16u);
-      if (low_final_end != 0xfffffffful && low_final_end <= 0xffff0ul)
-        low_required_paras = (UWORD)((low_final_end + 15u) >> 4);
-    }
+  const ULONG legacy_meta_size = arm_elf_align_up(sizeof(*meta), 4u);
+  if (!image_in_flash && image_end <= 0xffff0u) {
+    ULONG end = arm_elf_align_up(image_end, 4u) + legacy_meta_size + ARM_ELF_ARG_AREA_SIZE;
+    if (end <= 0xffff0u)
+      low_required_paras = (UWORD)((end + 15u) >> 4);
   }
 
   /*
@@ -3455,56 +3898,35 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
    * whenever it fits.  PSRAM is a fallback, never the preferred placement.
    */
   fail_stage = "environment allocation";
-  rc = ChildEnvGuest(exp, &env_mcb, linear_to_far((const BYTE *)namep));
-  if (rc == SUCCESS) {
+  rc = ChildEnvGuest(exp, &env_mcb, namep);
+  if (rc == SUCCESS && low_required_paras) {
     int low_rc;
     fail_stage = "guest largest-block query";
     low_rc = ExecMemLargest(&low_largest, low_required_paras);
     if (low_rc != SUCCESS && low_rc != DE_NOMEM)
       rc = low_rc;
-    else if (low_rc == SUCCESS && low_required_paras != 0 && low_largest >= low_required_paras)
-      image_in_low = TRUE;
+    else if (low_rc == SUCCESS && low_largest >= low_required_paras)
+      image_in_low = true;
   }
 #if DIAG
   dos_printf("ARM EZ: file=%lu mem=%lu stack=%lu LOW need=%u largest=%u -> %s\r\n",
              header.image_file_size, header.image_mem_size, dos_stack_size,
              (unsigned)low_required_paras, (unsigned)low_largest,
-             image_in_low ? "LOW" : "PSRAM");
+             image_in_flash ? "FLASH" : image_in_low ? "LOW" : "PSRAM");
 #endif
-  if (rc == SUCCESS && image_in_low) {
-    meta_off = low_meta_off;
-    cursor = arm_elf_align_up(meta_off + sizeof(*meta), 4u);
-    final_end = low_final_end;
-    final_paras = low_required_paras;
+  const ULONG meta_off = image_in_low ? arm_elf_align_up(image_end, 4u) : EZ_IMAGE_RVA;
+  if (image_in_flash)
+    final_paras = EZ_IMAGE_RVA >> 4;
+  else
+    final_paras = (UWORD)((meta_off + legacy_meta_size + ARM_ELF_ARG_AREA_SIZE + 15u) >> 4);
+  if (rc == SUCCESS) {
     fail_stage = "guest process-block allocation";
     rc = ExecMemAlloc(final_paras, &alloc_mcb, &asize);
-  } else if (rc == SUCCESS) {
-    /* Only PSP/metadata/argv consume DOS memory when the image is in PSRAM. */
-    meta_off = arm_elf_align_up(EZ_IMAGE_RVA, 4u);
-    if (meta_off == 0xfffffffful || meta_off > 0xfffffffful - sizeof(*meta))
-      rc = DE_NOMEM;
-    if (rc == SUCCESS) {
-      cursor = arm_elf_align_up(meta_off + sizeof(*meta), 4u);
-      if (cursor == 0xfffffffful ||
-          cursor > 0xfffffffful - ARM_ELF_ARG_AREA_SIZE)
-        rc = DE_NOMEM;
-    }
-    if (rc == SUCCESS) {
-      final_end = arm_elf_align_up(cursor + ARM_ELF_ARG_AREA_SIZE, 16u);
-      if (final_end == 0xfffffffful || final_end > 0xffff0ul)
-        rc = DE_NOMEM;
-    }
-    if (rc == SUCCESS) {
-      final_paras = (UWORD)((final_end + 15u) >> 4);
-      fail_stage = "PSRAM-fallback process-block allocation";
-      rc = ExecMemAlloc(final_paras, &alloc_mcb, &asize);
-    }
   }
 
   if (mode & LOAD_HIGH) {
     DosUmbLink(umb_state);
     fdos_dos_set_mem_access_mode(orig_mem_access);
-    mode &= 0x7f;
   }
 
   if (rc == SUCCESS) {
@@ -3514,80 +3936,48 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
                                       &reserved_stack_seg);
   }
 
-  if (rc != SUCCESS) {
-    dos_printf("ARM EZ: load failed at %s, rc=%d\r\n", fail_stage, rc);
-    if (reserved_stack_mcb != 0)
-      DosMemFree(reserved_stack_mcb);
-    if (alloc_mcb != 0)
-      DosMemFree(alloc_mcb);
-    if (env_mcb != 0)
-      DosMemFree(env_mcb);
-    DosCloseSft(fd, FALSE);
-    return (COUNT)rc;
-  }
+  if (rc != SUCCESS)
+    goto fail;
   load_seg = alloc_mcb + 1;
 
-  if (image_in_low) {
-    image_base = (BYTE *)arm_native_guest_ptr(MK_FP(load_seg, 0));
-    image_data = image_base + EZ_IMAGE_RVA;
-    if (arm_elf_read_section(fd, load_seg, EZ_IMAGE_RVA,
-                             header.header_size,
-                             header.image_file_size) != SUCCESS) {
-      rc = DE_INVLDFMT;
-      goto fail;
-    }
-  } else {
-    fail_stage = "PSRAM image allocation";
-    image_base = arm_app_psram_malloc_for(load_seg, image_end);
-    if (!image_base) {
+#ifndef NO_PAGING
+  if (image_in_flash) {
+    fail_stage = "Flash/SRAM image load";
+    xip = calloc(1, sizeof(*xip));
+    if (!xip) {
       rc = DE_NOMEM;
       goto fail;
     }
-    image_data = image_base + EZ_IMAGE_RVA;
-    fail_stage = "PSRAM image read/staging";
-    rc = arm_ez_read_native_image(fd, image_data, header.header_size,
-                                  header.image_file_size);
+    rc = arm_ez_load_xip(fd, &header, xip, native_stack_size);
     if (rc != SUCCESS)
       goto fail;
+    image_addr = xip->flash.start;
+    meta = &xip->meta;
+    argv_storage = xip->argv_storage;
+  } else
+#endif
+  {
+    BYTE *image_base;
+    fail_stage = "RAM image load";
+    rc = arm_ez_load_flat(fd, load_seg, image_in_low, &header, &image_base);
+    if (rc != SUCCESS)
+      goto fail;
+    image_addr = (ULONG)(uintptr_t)(image_base + EZ_IMAGE_RVA);
+    meta = arm_native_guest_ptr(arm_elf_guest_ptr(load_seg, meta_off));
+    nf_memset(meta, 0, sizeof(*meta));
+    meta->entry_addr = (ULONG)(uintptr_t)(image_base + header.entry_rva);
+    argv_storage = (BYTE *)meta + legacy_meta_size;
   }
 
-  if (header.image_mem_size > header.image_file_size)
-    nf_memset(image_data + header.image_file_size, 0,
-           header.image_mem_size - header.image_file_size);
-
-  for (i = 0; i < header.reloc_count; ++i) {
-    struct ez_reloc rel;
-    fail_stage = "relocation-table read";
-    rc = arm_elf_read_meta(fd,
-        header.reloc_offset + i * header.reloc_entry_size,
-        &rel, sizeof(rel));
-    if (rc != SUCCESS) {
-      dos_printf("ARM EZ: relocation %lu read failed, rc=%d\r\n", i, rc);
-      goto fail;
-    }
-    fail_stage = "relocation apply";
-    rc = arm_ez_apply_reloc(image_base, &header, &rel);
-    if (rc != SUCCESS) {
-      dos_printf("ARM EZ: relocation %lu apply failed, rc=%d\r\n", i, rc);
-      goto fail;
-    }
-  }
-
-  meta = (arm_ez_load_meta *)arm_native_guest_ptr(arm_elf_guest_ptr(load_seg, meta_off));
-  nf_memset(meta, 0, sizeof(*meta));
-  meta->entry_addr = (ULONG)(uintptr_t)(image_base + header.entry_rva);
   meta->native_stack_size = native_stack_size;
   meta->dos_stack_size = dos_stack_size;
   meta->dos_stack_mcb = reserved_stack_mcb;
   meta->dos_stack_seg = reserved_stack_seg;
-  reserved_stack_mcb = 0;
-  reserved_stack_seg = 0;
   meta->process_info.native_stack_size = native_stack_size;
   meta->process_info.dos_stack_size = dos_stack_size;
 
   fail_stage = "argv construction";
-  rc = arm_ez_build_argv(load_seg, meta, &cursor, (ULONG)asize << 4,
-                         exp, namep);
+  rc = arm_ez_build_argv(meta, argv_storage, exp, namep);
   if (rc != SUCCESS)
     goto fail;
 
@@ -3602,31 +3992,43 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   DosCloseSft(fd, FALSE);
   setvec(0x22, exec_caller_return_addr());
   child_psp(load_seg, fdos_dos_cu_psp(), load_seg + final_paras);
-  fcbcode = patchPSPGuest(alloc_mcb, env_mcb, exp, linear_to_far(namep));
-  (void)fcbcode;
+  patchPSPGuest(alloc_mcb, env_mcb, exp, namep);
 
   arm_native_assign_dos_stack_owner(meta->dos_stack_mcb, load_seg);
+#ifndef NO_PAGING
+  if (xip) {
+    xip->owner = load_seg;
+    xip->next = ez_xip_processes;
+    ez_xip_processes = xip;
+  }
+#endif
 
   CfgDbgPrintf(("ARM EZ loaded: psp=%04x image=%s:%08lx+%lu entry=%08lx argc=%u "
                 "DOS-stack=%04x:0000 reloc=%lu\n",
-                load_seg, image_in_low ? "LOW" : "PSRAM",
-                (ULONG)(uintptr_t)image_data, header.image_mem_size,
+                load_seg, image_in_flash ? "FLASH" : image_in_low ? "LOW" : "PSRAM",
+                image_addr, header.image_mem_size,
                 meta->entry_addr,
                 (unsigned)meta->argc, meta->dos_stack_seg,
                 header.reloc_count));
+  (void)image_addr;
   return exec_run_arm_ez(load_seg, meta);
 
 fail:
   dos_printf("ARM EZ: load failed at %s, rc=%d\r\n", fail_stage, rc);
   DosCloseSft(fd, FALSE);
 
-  fdos_native_span_release_owner(load_seg);
-  if (meta != NULL && meta->dos_stack_mcb != 0)
-    DosMemFree(meta->dos_stack_mcb);
-  else if (reserved_stack_mcb != 0)
+#ifndef NO_PAGING
+  if (xip)
+    arm_ez_xip_dispose(xip);
+#endif
+  if (load_seg)
+    fdos_native_span_release_owner(load_seg);
+  if (reserved_stack_mcb != 0)
     DosMemFree(reserved_stack_mcb);
-  DosMemFree(alloc_mcb);
-  DosMemFree(env_mcb);
+  if (alloc_mcb)
+    DosMemFree(alloc_mcb);
+  if (env_mcb)
+    DosMemFree(env_mcb);
   return (COUNT)rc;
 }
 
@@ -4475,6 +4877,9 @@ static void exec_release_child(UWORD child_psp_seg)
     UWORD maxfiles = fdos_psp_max_files(child_psp_seg);
     for(i=0;i<maxfiles;i++) DosClose(i);
     FcbCloseAll();
+#ifndef NO_PAGING
+    arm_ez_xip_release_owner(child_psp_seg);
+#endif
     fdos_native_span_release_owner(child_psp_seg);
     FreeProcessMem(child_psp_seg);
   }
@@ -5157,14 +5562,17 @@ static COUNT exec_run_process(const struct exec_process_start *start)
                                     : &ez_meta->dos_stack_mcb;
     uintptr_t stack_bottom;
     uintptr_t stack_top;
-    uintptr_t previous_stack_cursor;
+    uintptr_t previous_stack_cursor = 0;
+    const bool stack_in_sram = ez_meta && ez_meta->native_stack_addr != 0;
     int exit_code;
     const native_ez_process_info *saved_ez_process_info =
         arm_ez_active_process_info;
     UWORD saved_heap_owner = arm_app_heap_owner;
 
-    if (arm_elf_native_stack_acquire(native_stack_size, &stack_bottom,
-                                     &previous_stack_cursor) != SUCCESS) {
+    if (stack_in_sram) {
+      stack_bottom = ez_meta->native_stack_addr;
+    } else if (arm_elf_native_stack_acquire(native_stack_size, &stack_bottom,
+                                            &previous_stack_cursor) != SUCCESS) {
       dos_printf("ARM native: PSRAM stack arena exhausted (%lu bytes)\r\n",
                  native_stack_size);
       term_exit_type = 0;  /* no child code ran or stayed resident */
@@ -5212,7 +5620,12 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     arm_ez_active_process_info = saved_ez_process_info;
     arm_app_heap_owner = saved_heap_owner;
 
-    arm_elf_native_stack_release(stack_bottom, previous_stack_cursor);
+#ifndef NO_PAGING
+    if (stack_in_sram)
+      free((void *)stack_bottom);
+    else
+#endif
+      arm_elf_native_stack_release(stack_bottom, previous_stack_cursor);
     if (elf_meta)
       elf_meta->native_stack_addr = 0;
     else
@@ -5871,17 +6284,7 @@ static COUNT DosExecFar(COUNT mode, exec_blk *ep, dos_far_ptr x86_lp)
   else if (rc >= 2 &&
            task_sec_read8(0) == 'E' &&
            task_sec_read8(1) == 'Z')
-  {
-    if (!arm_native_runtime_available())
-    {
-      DosCloseSft(fd, FALSE);
-      rc = arm_ez_reject(DE_INVLDFMT,
-                         "native ARM executables require QSPI PSRAM");
-    }
-    else
-      rc = DosArmEzLoader(&TempExeBlock, mode, fd,
-                          (BYTE *)arm_native_guest_ptr(x86_lp));
-  }
+    rc = DosArmEzLoader(&TempExeBlock, mode, fd, x86_lp);
   else if (rc >= 4 &&
            task_sec_read8(0) == 0x7f &&
            task_sec_read8(1) == 'E' &&

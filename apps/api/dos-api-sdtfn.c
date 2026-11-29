@@ -7,6 +7,7 @@
 #include "io.h"
 #include "direct.h"
 #include "dos_mem.h"
+#include "dos_phys.h"
 #include "dos_process.h"
 #include "ez.h"
 #include "dos_vect.h"
@@ -20,6 +21,9 @@
 #include "native_process.h"
 #include <stdarg.h>
 
+#ifdef NATIVE_DOS_EZ_XIP
+const uint32_t __attribute__((used)) __ez_paged_dos_api = EZ_XIP_DOS_API_VERSION;
+#endif
 
 const native_ez_process_info *native_ez_get_process_info(void)
 {
@@ -434,13 +438,14 @@ int int386x(int intnum, const union REGS *inregs, union REGS *outregs,
 
 uint16_t dos_ptr_segment(const void *ptr)
 {
+#ifdef NATIVE_DOS_EZ_XIP
+    const uint32_t linear = dos_guest_memory()->linear(ptr);
+#else
     uintptr_t address = (uintptr_t)ptr;
-    uint32_t linear;
-
     if (address < (uintptr_t)DOS_GUEST_RAM_BASE)
         return 0;
-
-    linear = (uint32_t)(address - (uintptr_t)DOS_GUEST_RAM_BASE);
+    const uint32_t linear = (uint32_t)(address - (uintptr_t)DOS_GUEST_RAM_BASE);
+#endif
 
     /* A DOS segment identifies a paragraph and must fit into 16 bits. */
     if ((linear & 15u) != 0 || linear > 0x000ffff0u)
@@ -451,6 +456,9 @@ uint16_t dos_ptr_segment(const void *ptr)
 
 uint32_t dos_ptr_linear(const void *ptr)
 {
+#ifdef NATIVE_DOS_EZ_XIP
+    return dos_guest_memory()->linear(ptr);
+#else
     uintptr_t address = (uintptr_t)ptr;
     uint32_t linear;
 
@@ -462,10 +470,14 @@ uint32_t dos_ptr_linear(const void *ptr)
         return UINT32_MAX;
 
     return linear;
+#endif
 }
 
 void *dos_alloc_low(size_t size)
 {
+#ifdef NATIVE_DOS_EZ_XIP
+    return dos_guest_memory()->alloc_low(size);
+#else
     union REGS regs = {0};
     uint32_t paragraphs;
 
@@ -483,10 +495,14 @@ void *dos_alloc_low(size_t size)
         return NULL;
 
     return dos_guest_far_ptr(regs.w.ax, 0);
+#endif
 }
 
 void dos_free_low(void *ptr)
 {
+#ifdef NATIVE_DOS_EZ_XIP
+    dos_guest_memory()->free_low(ptr);
+#else
     union REGS regs = {0};
     struct SREGS sregs = {0};
     uint16_t segment;
@@ -502,6 +518,7 @@ void dos_free_low(void *ptr)
     regs.h.ah = 0x49;
     sregs.es = segment;
     int386x(0x21, &regs, &regs, &sregs);
+#endif
 }
 
 static dos_malloc_policy_t native_dos_malloc_policy =
@@ -1085,8 +1102,25 @@ enum
 };
 
 static uint16_t native_io_segment;
-static unsigned char *native_io_buffer;
 static unsigned int native_io_buffer_size = NATIVE_IO_BUFFER_DEFAULT_SIZE;
+
+static void native_guest_read(void *dst, uint16_t segment, uint16_t off, size_t size)
+{
+#ifdef NATIVE_DOS_EZ_XIP
+    dos_guest_memory()->read(((uint32_t)segment << 4) + off, dst, size);
+#else
+    memcpy(dst, dos_guest_far_ptr(segment, off), size);
+#endif
+}
+
+static void native_guest_write(uint16_t segment, uint16_t off, const void *src, size_t size)
+{
+#ifdef NATIVE_DOS_EZ_XIP
+    dos_guest_memory()->write(((uint32_t)segment << 4) + off, src, size);
+#else
+    memcpy(dos_guest_far_ptr(segment, off), src, size);
+#endif
+}
 
 static int native_int21_with_ds(uint16_t ds, union REGS *regs)
 {
@@ -1104,7 +1138,7 @@ static int native_io_ensure_buffer(void)
 {
     union REGS regs = {0};
 
-    if (native_io_buffer)
+    if (native_io_segment)
         return 0;
 
     regs.h.ah = 0x48;
@@ -1114,8 +1148,6 @@ static int native_io_ensure_buffer(void)
         return -1;
 
     native_io_segment = regs.w.ax;
-    native_io_buffer =
-        (unsigned char *)dos_guest_far_ptr(native_io_segment, 0);
     return 0;
 }
 
@@ -1124,7 +1156,6 @@ int dos_set_io_buffer_size(unsigned int size)
     union REGS regs = {0};
     unsigned int aligned_size;
     uint16_t new_segment;
-    unsigned char *new_buffer;
 
     if (size == 0 || size > NATIVE_IO_BUFFER_MAX_SIZE)
         return -1;
@@ -1136,7 +1167,7 @@ int dos_set_io_buffer_size(unsigned int size)
     if (aligned_size == native_io_buffer_size)
         return 0;
 
-    if (!native_io_buffer)
+    if (!native_io_segment)
     {
         native_io_buffer_size = aligned_size;
         return 0;
@@ -1149,7 +1180,6 @@ int dos_set_io_buffer_size(unsigned int size)
         return -1;
 
     new_segment = regs.w.ax;
-    new_buffer = (unsigned char *)dos_guest_far_ptr(new_segment, 0);
 
     regs.x.eax = 0;
     regs.h.ah = 0x49;
@@ -1163,7 +1193,6 @@ int dos_set_io_buffer_size(unsigned int size)
     }
 
     native_io_segment = new_segment;
-    native_io_buffer = new_buffer;
     native_io_buffer_size = aligned_size;
     return 0;
 }
@@ -1179,7 +1208,7 @@ static int native_io_copy_path(const char *path)
     if (length > native_io_buffer_size)
         return -1;
 
-    memcpy(native_io_buffer, path, length);
+    native_guest_write(native_io_segment, 0, path, length);
     return 0;
 }
 
@@ -1315,7 +1344,7 @@ int read(int handle, void *buffer, unsigned int count)
             break;
         }
 
-        memcpy(dst + total, native_io_buffer, regs.w.ax);
+        native_guest_read(dst + total, native_io_segment, 0, regs.w.ax);
         total += regs.w.ax;
 
         /*
@@ -1354,7 +1383,7 @@ int write(int handle, const void *buffer, unsigned int count)
                 ? native_io_buffer_size
                 : remain);
 
-        memcpy(native_io_buffer, src + total, chunk);
+        native_guest_write(native_io_segment, 0, src + total, chunk);
 
         if (!native_term_locked)
             dos_term_point();
@@ -2027,12 +2056,6 @@ int fscanf(FILE *stream, const char *format, ...)
 #define DOS_OS_API_SYS_TABLE_BASE ((void *)(0x10100000ul))
 #endif
 
-static volatile uint16_t *dos_vector_ivt_word(unsigned intno)
-{
-    return (volatile uint16_t *)(uintptr_t)
-        (0x11000000ul + ((uint32_t)(intno & 0xffu) << 2));
-}
-
 static dos_native_vector_handler_t *dos_vector_handler_table(void)
 {
     const unsigned long *table =
@@ -2044,32 +2067,29 @@ bool dos_native_setvect(dos_native_vector_t *state,
                         unsigned intno,
                         dos_native_vector_handler_t handler)
 {
-    volatile uint16_t *ivt;
     dos_native_vector_handler_t *handlers;
 
     if (!state || !handler || intno > 0xffu || state->installed)
         return false;
 
-    ivt = dos_vector_ivt_word(intno);
     handlers = dos_vector_handler_table();
     if (!handlers)
         return false;
 
     state->intno = (uint16_t)intno;
-    state->old_off = ivt[0];
-    state->old_seg = ivt[1];
+    const uint32_t vector = dos_phys_read32((uint32_t)intno << 2);
+    state->old_off = (uint16_t)vector;
+    state->old_seg = (uint16_t)(vector >> 16);
     state->old_handler = handlers[intno];
 
     handlers[intno] = handler;
-    ivt[0] = (uint16_t)intno;
-    ivt[1] = 0xFFE0u;
+    dos_phys_write32((uint32_t)intno << 2, 0xffe00000u | intno);
     state->installed = true;
     return true;
 }
 
 void dos_native_restorevect(dos_native_vector_t *state)
 {
-    volatile uint16_t *ivt;
     dos_native_vector_handler_t *handlers;
     unsigned intno;
 
@@ -2077,11 +2097,10 @@ void dos_native_restorevect(dos_native_vector_t *state)
         return;
 
     intno = state->intno;
-    ivt = dos_vector_ivt_word(intno);
     handlers = dos_vector_handler_table();
 
-    ivt[0] = state->old_off;
-    ivt[1] = state->old_seg;
+    dos_phys_write32((uint32_t)intno << 2,
+                     ((uint32_t)state->old_seg << 16) | state->old_off);
     if (handlers)
         handlers[intno] = state->old_handler;
 
@@ -2142,13 +2161,12 @@ void _enable(void)
 #define DOS_FIND_SIZE     256u
 
 static uint16_t dos_find_segment;
-static unsigned char *dos_find_mem;
 
 static int dos_find_ensure(void)
 {
     union REGS regs = {0};
 
-    if (dos_find_mem)
+    if (dos_find_segment)
         return 0;
     regs.h.ah = 0x48;
     regs.w.bx = (uint16_t)(DOS_FIND_SIZE / 16u);
@@ -2156,7 +2174,6 @@ static int dos_find_ensure(void)
     if (regs.x.cflag)
         return -1;
     dos_find_segment = regs.w.ax;
-    dos_find_mem = (unsigned char *)dos_guest_far_ptr(dos_find_segment, 0);
     return 0;
 }
 
@@ -2174,9 +2191,10 @@ static int dos_set_find_dta(void)
 
 static void dos_copy_find_result(struct find_t *info)
 {
-    const unsigned char *dta = dos_find_mem + DOS_FIND_DTA;
+    unsigned char dta[43];
     unsigned int i;
 
+    native_guest_read(dta, dos_find_segment, DOS_FIND_DTA, sizeof(dta));
     info->attrib = dta[21];
     for (i = 0; i < 13 && dta[30 + i] != 0; ++i)
         info->name[i] = (char)dta[30 + i];
@@ -2197,7 +2215,7 @@ int _dos_findfirst(const char *pattern, unsigned attrib, struct find_t *info)
     length = strlen(pattern) + 1;
     if (length > DOS_FIND_SIZE - DOS_FIND_PATTERN)
         return -1;
-    memcpy(dos_find_mem + DOS_FIND_PATTERN, pattern, length);
+    native_guest_write(dos_find_segment, DOS_FIND_PATTERN, pattern, length);
 
     regs.h.ah = 0x4e;
     regs.w.cx = (uint16_t)attrib;

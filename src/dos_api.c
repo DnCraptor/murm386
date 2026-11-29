@@ -7,6 +7,7 @@
 #include "psram_init.h"
 #include "tsr_callback.h"
 #include "ps2kbd_wrapper.h"
+#include "../apps/api/dos_guest_ptr.h"
 #include <math.h>
 
 #define __in_systable(group) __attribute__((section(".dos_api" group)))
@@ -23,6 +24,31 @@ extern void *arm_native_app_calloc(size_t count, size_t size);
 extern void *arm_native_app_realloc(void *ptr, size_t size);
 extern void arm_native_app_free(void *ptr);
 extern size_t arm_native_app_malloc_largest(void);
+extern void *arm_native_dos_guest_ptr(uint32_t linear);
+extern uint32_t arm_native_dos_guest_linear(const void *ptr);
+extern void *arm_native_dos_alloc_low(size_t size);
+extern void arm_native_dos_free_low(void *ptr);
+
+static void dos_guest_read_memory(uint32_t linear, void *dst, size_t size)
+{
+    if (linear <= phys_mem_size && size <= phys_mem_size - linear)
+        guest_read_block(linear, dst, size);
+}
+
+static void dos_guest_write_memory(uint32_t linear, const void *src, size_t size)
+{
+    if (linear <= phys_mem_size && size <= phys_mem_size - linear)
+        guest_write_block(linear, src, size);
+}
+
+static const dos_guest_memory_api guest_memory_api = {
+    arm_native_dos_guest_ptr,
+    arm_native_dos_guest_linear,
+    arm_native_dos_alloc_low,
+    arm_native_dos_free_low,
+    dos_guest_read_memory,
+    dos_guest_write_memory,
+};
 
 int dos_keyboard_get_event_raw(uint32_t flags, int *is_down, int *keycode)
 {
@@ -521,5 +547,6 @@ unsigned long __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
     (unsigned long)set_tsr1_callback, /* 118: core1 VGA scanline callback chain */
     (unsigned long)dos_keyboard_get_event_raw, /* 119: native keyboard event queue */
     (unsigned long)dos_jit_note_write, /* 120: raw guest-memory write notification */
+    (unsigned long)&guest_memory_api, /* 121: stable aliases and guest block copies */
     0
 };

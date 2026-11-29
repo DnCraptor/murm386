@@ -19,22 +19,20 @@
  *   | struct ez_reloc[]           |
  *   +-----------------------------+
  *
- * The image is already laid out by elf2ez.  All references which depend only
- * on relative positions inside that image must already have been resolved.
- * The relocation table contains only fixups which still depend on the actual
- * address chosen by DOS when the process is loaded.
+ * elf2ez resolves references which depend only on relative positions within
+ * a segment. The relocation table fixes addresses that depend on placement
+ * by DOS.
  *
  * Runtime address convention
  * --------------------------
  *
- * DOS owns the first 0x100 bytes of the process block as the PSP.  EZ RVAs are
- * therefore measured from the beginning of the process/PSP block, not from the
- * first byte stored in the EZ image:
+ * DOS owns the first 0x100 bytes of the process block as the PSP. EZ image
+ * RVAs start at EZ_IMAGE_RVA (0x100). For a flat image:
  *
  *     runtime_address = process_base + rva
  *
- * where process_base is ARM_PTR(MK_FP(psp_segment, 0)).  The first byte of the
- * loaded EZ image is always at EZ_IMAGE_RVA (0x100).
+ * where process_base is the base of the flat allocation. With EZ_FLAG_XIP,
+ * RVAs are interpreted relative to the Flash and RAM segments separately.
  */
 
 #define EZ_MAGIC              0x5a45u /* "EZ" in little-endian byte order. */
@@ -62,12 +60,25 @@
  * EZ_FLAG_SOFT_FLOAT
  *     The executable follows the soft-float procedure-call ABI used by the
  *     native DOS API.  Hard-float EZ v1 images are not supported.
+ * EZ_FLAG_XIP
+ *     Split image for the paging firmware. The relocation table is sorted
+ *     by RVA, and reserved[2] in each fixup selects its target segment and
+ *     any PREL31 flag. The header records the Flash prefix and RAM alignment.
  */
 #define EZ_FLAG_THUMB         0x0001u
 #define EZ_FLAG_ARMV6M        0x0002u
 #define EZ_FLAG_THUMB2        0x0004u
 #define EZ_FLAG_SOFT_FLOAT    0x0008u
-#define EZ_FLAG_KNOWN_MASK    0x000fu
+#define EZ_FLAG_XIP           0x0010u
+#define EZ_FLAG_KNOWN_MASK    0x001fu
+
+/* XIP images use reserved[0] for the size of the read-only prefix and
+ * reserved[1] for the alignment of the writable image. RVAs in the prefix
+ * are mapped into Flash, the remaining RVAs into native RAM. */
+#define EZ_XIP_DOS_API_VERSION 23u
+#define EZ_XIP_MAX_ALIGNMENT  4096u
+#define EZ_XIP_RELOC_RAM      1u  /* target is relative to the RAM image */
+#define EZ_XIP_RELOC_BIT31    2u  /* keep the original bit 31 of PREL31 */
 
 /*
  * Runtime relocation kinds.
@@ -106,7 +117,11 @@ enum ez_reloc_type {
      * (little endian) so adding the load base also propagates the carry.
      */
     EZ_RELOC_THM_MOVW_ABS_NC = 6,
-    EZ_RELOC_THM_MOVT_ABS    = 7
+    EZ_RELOC_THM_MOVT_ABS    = 7,
+
+    /* XIP only: the original word is the target RVA plus addend. */
+    EZ_RELOC_REL32           = 8,
+    EZ_RELOC_PREL31          = 9
 };
 
 /*
@@ -301,9 +316,8 @@ struct ez_file_header {
     uint16_t reserved0;
 
     /*
-     * Reserved for future file/kernel ABI fields (for example checksums or a
-     * build identifier).  EZ v1 producers must write zeros and v1 loaders must
-     * ignore these words after validating the known part of the header.
+     * For EZ_FLAG_XIP, the first two words hold the read-only prefix size
+     * and writable image alignment. Other words are reserved.
      */
     uint32_t reserved[5];
 };
@@ -325,7 +339,7 @@ struct ez_file {
 
 /* Shared EZ process ABI structures also have fixed layouts. */
 #ifdef __cplusplus
-static_assert(sizeof(native_ez_process_requirements) == 8,
+static_assert(sizeof(native_ez_process_requirements) == 12,
               "EZ process requirements size");
 static_assert(sizeof(native_ez_process_info) == 8,
               "EZ process info size");

@@ -8,6 +8,8 @@
 #   include(${CMAKE_CURRENT_SOURCE_DIR}/../api/native-dos-runtime.cmake)
 #   native_dos_runtime_attach(my_target)
 
+option(NATIVE_DOS_EZ_XIP "Build native DOS runtime for EZ XIP and pageable guest RAM" OFF)
+
 function(native_dos_runtime_attach target)
     if(NOT TARGET ${target})
         message(FATAL_ERROR
@@ -25,6 +27,9 @@ function(native_dos_runtime_attach target)
     target_include_directories(${target} PRIVATE
         "${runtime_dir}"
     )
+    if(NATIVE_DOS_EZ_XIP)
+        target_compile_definitions(${target} PUBLIC NATIVE_DOS_EZ_XIP=1)
+    endif()
 
     # These files intentionally provide libc/compiler-runtime entry points.
     # Prevent GCC from recognizing their bodies as calls back into the same

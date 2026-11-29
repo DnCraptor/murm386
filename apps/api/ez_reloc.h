@@ -76,4 +76,51 @@ static inline int ez_apply_reloc(uint8_t *base, uint32_t end,
     }
 }
 
+static inline int ez_apply_xip_reloc(uint8_t *p, uint32_t site,
+                                     uint32_t flash_bias, uint32_t ram_bias,
+                                     const struct ez_reloc *r)
+{
+    const uint8_t flags = r->reserved[2];
+    const uint32_t bias = (flags & EZ_XIP_RELOC_RAM) ? ram_bias : flash_bias;
+    const uint8_t allowed = EZ_XIP_RELOC_RAM |
+        (r->type == EZ_RELOC_PREL31 ? EZ_XIP_RELOC_BIT31 : 0);
+
+    if ((flags & ~allowed) ||
+        (r->type != EZ_RELOC_THM_MOVT_ABS && (r->reserved[0] || r->reserved[1])))
+        return -1;
+
+    switch (r->type) {
+    case EZ_RELOC_ABS32:
+        ez_write32(p, ez_read32(p) + bias);
+        return 0;
+    case EZ_RELOC_REL32:
+        ez_write32(p, ez_read32(p) + bias - site);
+        return 0;
+    case EZ_RELOC_PREL31: {
+        const uint32_t target = ez_read32(p) + bias;
+        const int64_t delta = (int64_t)target - site;
+        if (delta < -(1ll << 30) || delta >= (1ll << 30))
+            return -1;
+        ez_write32(p, ((uint32_t)delta & 0x7fffffffu) |
+                      ((flags & EZ_XIP_RELOC_BIT31) ? 0x80000000u : 0));
+        return 0;
+    }
+    case EZ_RELOC_THM_MOVW_ABS_NC:
+        if ((site & 1u) || (ez_read16(p) & 0xfbf0u) != 0xf240u)
+            return -1;
+        ez_thumb_mov_set(p, (uint16_t)(ez_thumb_mov_get(p) + bias));
+        return 0;
+    case EZ_RELOC_THM_MOVT_ABS: {
+        if ((site & 1u) || (ez_read16(p) & 0xfbf0u) != 0xf2c0u)
+            return -1;
+        const uint32_t target = ((uint32_t)ez_thumb_mov_get(p) << 16) |
+                                ((uint32_t)r->reserved[1] << 8) | r->reserved[0];
+        ez_thumb_mov_set(p, (uint16_t)((target + bias) >> 16));
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
 #endif

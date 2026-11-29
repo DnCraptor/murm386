@@ -4,7 +4,7 @@ This document describes the public native-application interface exported by
 murm386/FDOS. It intentionally does not document application-specific
 compatibility layers, build tutorials, `elf2ez`, or third-party libraries.
 
-Current ABI version: **21** (`DOS_API_VERSION`).
+Current ABI version: **23** (`DOS_API_VERSION`).
 
 ## 1. ABI and system table
 
@@ -39,6 +39,8 @@ Important public slots:
 | 117 | `set_tsr0_callback()` | `tsr_callback.h` |
 | 118 | `set_tsr1_callback()` | `tsr_callback.h` |
 | 119 | `dos_keyboard_get_event()` | `dos_keyboard.h` |
+| 120 | notification of raw writes to guest code | `dos_phys.h` |
+| 121 | shared guest buffers and block copies | `dos_guest_ptr.h` |
 
 Slots 13..100 are compiler-runtime/math backends used by the native runtime;
 applications normally reach them through C operators and `math.h`.
@@ -70,6 +72,11 @@ void dos_phys_write32(uint32_t addr, uint32_t value);
 
 Use these for guest physical addresses. Do not create a native pointer from a
 guest address unless the relevant API explicitly returns one.
+
+With paged guest RAM, `dos_guest_linear_ptr()` and `dos_guest_far_ptr()` return
+stable aliases for buffers allocated by `dos_alloc_low()`. Use `dos_phys_*` for
+other guest addresses. Keep a shared buffer allocated for as long as it is used
+by DOS or a device, then release it with `dos_free_low()`.
 
 ## 3. Cooperative platform service point
 

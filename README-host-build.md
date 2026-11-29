@@ -218,6 +218,31 @@ On Windows the same `-D` options are used; only shell quoting differs.
 
 `NO_PAGING` still defaults to `ON` at the raw CMake level, but the normal wrapper scripts pass `NO_PAGING=OFF`. Use `--no-paging` only for the separate `VGA256` direct-QSPI build.
 
+### Native EZ applications without QSPI PSRAM
+
+The `NO_PAGING=OFF` firmware can execute EZ XIP images with paged guest RAM.
+Build with `XLAT=OFF` for a board without QSPI PSRAM.
+The loader programs the image's code and read-only data into spare Flash after
+the firmware and places writable data, BSS and the ARM stack in SRAM. A normal
+exit releases the Flash reservation. Identical sectors are reused on the next
+load, and resident programs keep their allocations.
+
+Build the host converter and the example `TESTXIP.EXE` with the Pico SDK
+configured for app builds.
+
+```sh
+cmake -S apps/elf2ez -B build-elf2ez -DELF2EZ_HOST=ON
+cmake --build build-elf2ez --config Release
+cmake -S apps/test -B build-test-xip -DNATIVE_DOS_EZ_XIP=ON
+cmake --build build-test-xip --config Release
+```
+
+For other apps, enable `NATIVE_DOS_EZ_XIP`, build the relocatable ARM ELF and
+pass it to the rebuilt `elf2ez --xip -o APP.EXE`. Use `dos_phys_*` for pageable
+DOS structures. `dos_alloc_low()` provides stable shared DOS buffers when the
+page cache has room. Writable image data, the ARM stack and native `malloc()`
+still need to fit in the available SRAM.
+
 The project also contains developer/profiling switches such as `PROFILE_ENABLED`, `SUBSYS_PROFILE`, `PIN_CLOCKS`, `CODE_PROFILE`, `PC_SAMPLE`, `BB_PROFILE`, `FAST_FETCH`, `DISK_CACHE`, `AUTOTYPE` and `CONTROL_STACK`.
 
 They are intentionally not part of the normal build-script interface. Use direct CMake options for development experiments so production build scripts stay deterministic.
