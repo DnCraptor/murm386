@@ -71,18 +71,28 @@ static const int vol_option_count = 17;
 /* Guest-speed calibration targets, not cycle-accurate CPU models. */
 static const struct {
     const char *name, *cpu;
-    int milli;
+    int milli; // KIPS (MIPS * 1000)
 } cpu_speed_modes[] = {
-    {"XT",       "8088 4.77 MHz",   330},
-    {"TURBO8",   "8088 8 MHz",      550},
-    {"TURBO10",  "8088 10 MHz",     700},
-    {"AT",       "80286 6 MHz",     900},
-    {"MODEL 50", "80286 10 MHz",   1500},
-    {"AT 16",    "80286 16 MHz",   2500},
-    {"386SX",    "80386SX 16 MHz", 3000},
-    {"386DX",    "80386DX 33 MHz", 6000},
-    {"386DX40",  "80386DX 40 MHz", 8000},
-    {"UNLIM",    "Unlimited",        -1},
+    {"XT",       "8088 4.77 MHz",    330}, // 0.33 MIPS
+    {"TURBO8",   "8088 8 MHz",       750}, // 0.75 MIPS (было 550)
+    {"AT",       "80286 6 MHz",      900}, // 0.90 MIPS
+    {"TURBO10",  "8088 10 MHz",      950}, // ~0.95 MIPS (оценка по масштабированию 8088)
+    {"MODEL 50", "80286 10 MHz",    1500}, // 1.50 MIPS
+    {"386SX",    "80386SX 16 MHz",  2500}, // 2.50 MIPS (было 3000)
+//    {"AT 16",    "80286 16 MHz",    3400}, // ~3.40 MIPS (от 2.66 MIPS на 12.5 МГц)
+    {"386SX25",  "80386SX 25 MHz",  3900}, // 3.90 MIPS
+//    {"386DX16",  "80386DX 16 MHz",  5000}, // 5.00 MIPS
+    {"386DX25",  "80386DX 25 MHz",  7500}, // 7.50 MIPS
+    {"386DX",    "80386DX 33 MHz",  9900}, // 9.90 MIPS (было 6000)
+    {"386DX40",  "Am386DX 40 MHz", 12000}, // ~12.0 MIPS (масштабирование с 33 МГц)
+//    {"486SX16",  "80486SX 16 MHz", 13000}, // 13.0 MIPS
+    {"486DX25",  "80486DX 25 MHz", 20000}, // 20.0 MIPS (также 486SX 25 MHz)
+//    {"486DX33",  "80486DX 33 MHz", 27000}, // 27.0 MIPS (также 486SX 33 MHz)
+    {"486DX50",  "80486DX 50 MHz", 41000}, // 41.0 MIPS (также 486DX2 50 MHz)
+    {"486DX2",   "80486DX2 66 MHz",54000}, // 54.0 MIPS
+//    {"DX4-75",   "IntelDX4 75 MHz",53000}, // 53.0 MIPS (чуть ниже DX2-66 из-за шины 25 МГц)
+    {"DX4-100",  "IntelDX4 100 MHz",70700},// 70.7 MIPS
+    {"UNLIM",    "Unlimited",         -1},
 };
 #define CPU_SPEED_COUNT ((int)(sizeof(cpu_speed_modes) / sizeof(cpu_speed_modes[0])))
 static int cpu_speed_selected, cpu_speed_custom;

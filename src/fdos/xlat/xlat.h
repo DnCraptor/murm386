@@ -38,6 +38,10 @@ uint32_t xlat_preempt_time(const volatile uint32_t *clock);
 static inline void xlat_preempt_discard(void) {}
 #endif
 
+#ifndef XLAT_LINK_PRIMARY_SRAM
+#define XLAT_LINK_PRIMARY_SRAM 1
+#endif
+
 #ifndef XLAT_IRQ_EVENT_GATE
 #define XLAT_IRQ_EVENT_GATE 1
 #endif
@@ -108,6 +112,9 @@ typedef struct xlat_rt {
 #if XLAT_EVENT_GATE
     uint32_t dispatch_gate;      /* zero or XLAT_IRQ_BLOCKED */
     uint32_t back_deadline;       /* actual deadline or a timestamp already due */
+#endif
+#if XLAT_LINK_PRIMARY_SRAM
+    uint32_t link_secondary_delta; /* secondary base minus primary base, modulo 2^32 */
 #endif
 } xlat_rt_t;
 

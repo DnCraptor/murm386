@@ -133,7 +133,11 @@ typedef struct {
 #if !XLAT_LINK_STAMPS_SRAM
     uint32_t last[XLAT_MAX_REGIONS];  /* PSRAM fallback for small SRAM builds */
 #endif
-    xlat_link_t link[XLAT_LINK_ENTRIES];  /* entries the dispatcher may make (rt->link) */
+#if XLAT_LINK_PRIMARY_SRAM
+    xlat_link_t link[XLAT_LINK_SLOTS];    /* secondary bank only */
+#else
+    xlat_link_t link[XLAT_LINK_ENTRIES];  /* both banks, contiguous */
+#endif
     uint32_t seq;           /* xlat_run() region entries so far */
     uint32_t ring_lo;       /* first byte after the trampoline */
     uint32_t head;          /* where the next chunk goes */
@@ -231,6 +235,28 @@ typedef struct {
 
 static state_t *st;
 static bool disabled;
+#if XLAT_LINK_PRIMARY_SRAM
+/* Authoritative primary bank, not a copy of the PSRAM table. Main SRAM
+ * (ordinary BSS), deliberately outside RAM_4_EXT and its stack reserve. */
+static xlat_link_t primary_sram[XLAT_LINK_SLOTS] __attribute__((aligned(16)));
+#endif
+static inline __attribute__((always_inline)) xlat_link_t *link_bank(unsigned bank)
+{
+#if XLAT_LINK_PRIMARY_SRAM
+    return bank ? st->link : primary_sram;
+#else
+    return st->link + bank * XLAT_LINK_SLOTS;
+#endif
+}
+
+static void clear_links(void)
+{
+    for (unsigned bank = 0; bank < 2u; ++bank) {
+        xlat_link_t *l = link_bank(bank);
+        for (unsigned slot = 0; slot < XLAT_LINK_SLOTS; ++slot)
+            l[slot].key = UINT32_MAX;
+    }
+}
 #if XLAT_LINK_STAMPS_SRAM
 /* One frequently written word per region, shared by direct and linked
  * entries. Keep it off XIP; the full 32-bit sequence and LRU semantics
@@ -389,7 +415,7 @@ static void hle_unlink(uint32_t key)
 {
     const unsigned slot = xlat_link_hash(key);
     for (unsigned bank = 0; bank < 2; ++bank) {
-        xlat_link_t *l = &st->link[slot + bank * XLAT_LINK_SLOTS];
+        xlat_link_t *l = &link_bank(bank)[slot];
         if (l->key == key && l->region == XLAT_LINK_HLE_REGION)
             l->key = UINT32_MAX;
     }
@@ -808,8 +834,7 @@ static void reset_tables(void)
     xlat_memset(st->region, 0, sizeof(st->region));
     xlat_memset(st->page_regions, 0, sizeof(st->page_regions));
     xlat_memset(region_last(), 0, XLAT_MAX_REGIONS * sizeof(uint32_t));
-    for (unsigned k = 0; k < XLAT_LINK_ENTRIES; ++k)
-        st->link[k].key = UINT32_MAX;
+    clear_links();
     xlat_memset(st->entry, 0, sizeof(st->entry));
     xlat_memset(st->exit_hot, 0, sizeof(st->exit_hot));
     xlat_memset(st->hot, 0, sizeof(st->hot));
@@ -885,6 +910,9 @@ static __attribute__((noinline)) bool ready(bool optional)
     }
     st = (state_t *)block;
     xlat_memset(st, 0, sizeof(*st));
+#if XLAT_LINK_PRIMARY_SRAM
+    xlat_memset(primary_sram, 0, sizeof(primary_sram));
+#endif
     st->ctx = block + ctx_off;
     st->arena.base = block + arena_off;
 #if XLAT_SRAM_ARENA_SIZE && defined(XLAT_HOST_TEST)
@@ -931,8 +959,7 @@ void xlat_flush(void)
         flush_pending = true;
         for (int k = 0; k < XLAT_MAX_REGIONS; ++k)
             st->region[k].live = st->region[k].cold = 0;
-        for (unsigned k = 0; k < XLAT_LINK_ENTRIES; ++k)
-            st->link[k].key = UINT32_MAX;
+        clear_links();
         xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
         gap_reset();
         return;
@@ -1146,7 +1173,7 @@ static void sram_retarget(unsigned k, uint32_t old_base)
             const unsigned slot = w * 32u + (unsigned)__builtin_ctz(bits);
             bits &= bits - 1u;
             for (unsigned bank = 0; bank < 2u; ++bank) {
-                xlat_link_t *l = &st->link[slot + bank * XLAT_LINK_SLOTS];
+                xlat_link_t *l = &link_bank(bank)[slot];
                 if (l->key != UINT32_MAX && l->region == k)
                     l->code = xlat_link_move(l->code, old_base, base);
             }
@@ -1253,9 +1280,12 @@ static inline __attribute__((always_inline)) uint32_t entry_code(const entry_t *
 /* The dispatcher no longer enters region k (dropped, cold or evicted). */
 static void unlink_region(int k)
 {
-    for (unsigned j = 0; j < XLAT_LINK_ENTRIES; ++j)
-        if (st->link[j].region == k)
-            st->link[j].key = UINT32_MAX;   /* no IP is 0xffff with CS 0xffff here */
+    for (unsigned bank = 0; bank < 2u; ++bank) {
+        xlat_link_t *l = link_bank(bank);
+        for (unsigned j = 0; j < XLAT_LINK_SLOTS; ++j)
+            if (l[j].region == k)
+                l[j].key = UINT32_MAX;
+    }
 }
 
 /* Drop region k: its entries go (the chunk is reused when the head comes
@@ -1515,11 +1545,14 @@ static bool evict_range(uint32_t lo, uint32_t hi)
         /* No guest execution between storage release and table cleanup.
          * Free-slot bits are dense; avoid touching PSRAM region descriptors
          * for every entry, and avoid O(victims * table size) cleanup. */
-        for (unsigned j = 0; j < XLAT_LINK_ENTRIES; ++j) {
-            xlat_link_t *l = &st->link[j];
-            if (l->key != UINT32_MAX && l->region < XLAT_MAX_REGIONS &&
-                (st->free_slots[l->region >> 5] & (1u << (l->region & 31u))))
-                l->key = UINT32_MAX;
+        for (unsigned bank = 0; bank < 2u; ++bank) {
+            xlat_link_t *base = link_bank(bank);
+            for (unsigned j = 0; j < XLAT_LINK_SLOTS; ++j) {
+                xlat_link_t *l = &base[j];
+                if (l->key != UINT32_MAX && l->region < XLAT_MAX_REGIONS &&
+                    (st->free_slots[l->region >> 5] & (1u << (l->region & 31u))))
+                    l->key = UINT32_MAX;
+            }
         }
         for (int j = 0; j < XLAT_ENTRY_SLOTS; ++j) {
             entry_t *e = &st->entry[j];
@@ -2179,8 +2212,8 @@ static inline __attribute__((always_inline)) xlat_link_t *install_link_raw(
     uint32_t key, uint32_t region, uint32_t charge, uint32_t code, uint32_t stamp)
 {
     const unsigned slot = xlat_link_hash(key);
-    xlat_link_t *l = &st->link[slot];
-    xlat_link_t *alt = &st->link[slot + XLAT_LINK_SLOTS];
+    xlat_link_t *l = &link_bank(0)[slot];
+    xlat_link_t *alt = &link_bank(1)[slot];
     /* Keep a colliding current entry in the secondary bank. */
     if (l->key != key) {
         if (l->key != UINT32_MAX)
@@ -2358,7 +2391,12 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         st->sram_start ? sram_arena + 1 :
 #endif
         st->arena.base + 1);
-    rt->link = st->link;
+    rt->link = link_bank(0);
+#if XLAT_LINK_PRIMARY_SRAM
+    /* Integer subtraction: banks are in different allocations. The ARM
+     * dispatcher adds the same modulo-2^32 delta to the primary slot. */
+    rt->link_secondary_delta = (uint32_t)((uintptr_t)link_bank(1) - (uintptr_t)rt->link);
+#endif
     rt->last = region_last();
     cf_mirror(rt);
     rt->cur = NO_REGION;

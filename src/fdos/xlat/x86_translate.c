@@ -4415,10 +4415,14 @@ bool xlat_emit_trampoline(xlat_arena_t *a)
     arm_e32(&e, 0xe9cbu, (uint16_t)(0x1000u | (XLAT_RT_CUR / 4u)));
                                                                /* STRD r1,r0,[r11,#CUR] */
     arm_bx(&e, A_R2);
-    /* Secondary bank is consulted only on a primary key collision.
-     * Both banks remain contiguous in PSRAM. */
+    /* Secondary bank is consulted only on a primary key collision. */
     const uint32_t alt_link = e.pos;
+#if XLAT_LINK_PRIMARY_SRAM
+    arm_ls_imm(&e, LS_LDR, A_R0, A_R11, __builtin_offsetof(xlat_rt_t, link_secondary_delta));
+    arm_dp_reg(&e, DP_ADD, 0, A_R3, A_R3, A_R0, SH_LSL, 0);
+#else
     ok &= arm_dp_imm(&e, DP_ADD, 0, A_R3, A_R3, XLAT_LINK_SLOTS * sizeof(xlat_link_t));
+#endif
     arm_e32(&e, 0xe893u, 0x5005u);                           /* LDM.W r3,{r0,r2,r12,lr} */
     arm_dp_reg(&e, DP_SUB, 1, A_PC, A_R0, A_R1, SH_LSL, 0);
     const uint32_t alt_miss = arm_branch_slot(&e);
