@@ -58,6 +58,11 @@ static const struct {
     },162,0,0,0,0},
     /* Shared Huffman decode loop: no relocation operands. */
     {{0x84, 0xcd, 0x75, 0x09, 0x36, 0x8b, 0x17, 0xd0, 0xe1, 0x72, 0x0a, 0x73, 0x0d, 0x36, 0x8b, 0x57, 0x02, 0xd0, 0xe1, 0x73, 0x05, 0x8a, 0x2c, 0x46, 0xb1, 0x01, 0x08, 0xf6, 0x74, 0x04, 0x89, 0xd3, 0xeb, 0xde, 0x26, 0x88, 0x15, 0x47, 0x8b, 0x5e, 0xf4, 0x39, 0xc7, 0x75, 0xd3},45,0,0,0,0},
+    /* Microsoft C near/far strcpy, far strcmp and far strlen. */
+    {{0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x8b,0x76,0x06,0x8b,0xfe,0x8c,0xd8,0x8e,0xc0,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x8b,0x7e,0x04,0x8b,0xc7,0xa8,0x01,0x74,0x02,0xa4,0x49,0xd1,0xe9,0xf3,0xa5,0x13,0xc9,0xf3,0xa4,0x8b,0xf3,0x8b,0xfa,0x5d,0xc3},50,0,0,0,0},
+    {{0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x1e,0xc5,0x76,0x0a,0x8b,0xfe,0x8c,0xd8,0x8e,0xc0,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0xc4,0x7e,0x06,0x8b,0xc7,0xa8,0x01,0x74,0x02,0xa4,0x49,0xd1,0xe9,0xf3,0xa5,0x13,0xc9,0xf3,0xa4,0x8b,0xf3,0x8b,0xfa,0x1f,0x8c,0xc2,0x5d,0xcb},54,0,1,0,0},
+    {{0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x1e,0xc5,0x76,0x06,0xc4,0x7e,0x0a,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x2b,0xf9,0xf3,0xa6,0x74,0x05,0x1b,0xc0,0x1d,0xff,0xff,0x1f,0x8b,0xf3,0x8b,0xfa,0x5d,0xcb},41,0,1,0,0},
+    {{0x55,0x8b,0xec,0x8b,0xd7,0xc4,0x7e,0x06,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x49,0x91,0x8b,0xfa,0x5d,0xcb},23,0,1,0,0},
 };
 _Static_assert(sizeof(catalogue)/sizeof(catalogue[0]) == XLAT_HLE_KINDS, "HLE IDs");
 
@@ -425,6 +430,144 @@ static bool hle_overlap(uint32_t a, unsigned n, uint32_t b, unsigned m)
     return a < b + m && b < a + n;
 }
 
+/* Bound reads before inspecting any string. Saved BP/DS must not alias
+ * input: the original PUSH instructions precede the scan. */
+static unsigned hle_string_window(const xlat_rt_t *rt, uint32_t base,
+                                  unsigned off, uint32_t saved_at, unsigned saved)
+{
+    const uint32_t at = base + off;
+    if (at >= rt->mem_size || at >= 0xa0000u ||
+        (at >= saved_at && at < saved_at + saved))
+        return 0;
+    unsigned n = 0x10000u - off;
+    if (n > HLE_STRING_MAX) n = HLE_STRING_MAX;
+    if (n > rt->mem_size - at) n = rt->mem_size - at;
+    if (n > 0xa0000u - at) n = 0xa0000u - at;
+    if (at < saved_at && n > saved_at - at) n = saved_at - at;
+    return hle_direct(rt, base, off, n) ? n : 0;
+}
+
+/* Complete identified CRT bodies. The near and far ABIs share the scan,
+ * copy/compare and commit paths, not the caller's address or application.
+ * Reject overlap rather than changing the semantics of forward MOVS. */
+static bool hle_string_extended(xlat_rt_t *rt, unsigned kind)
+{
+    const bool far = kind != XLAT_HLE_STRCPY_NEAR;
+    const bool copy = kind == XLAT_HLE_STRCPY_NEAR || kind == XLAT_HLE_STRCPY_FAR;
+    const bool compare = kind == XLAT_HLE_STRCMP_FAR;
+    const bool save_ds = far && (copy || compare);
+    const unsigned saved = save_ds ? 4u : 2u, retbytes = far ? 4u : 2u;
+    const unsigned args = far ? (copy || compare ? 8u : 4u) : 4u;
+    const unsigned sp = (uint16_t)rt->gpr[4];
+    const uint32_t ss = rt->seg_base[2], ds = rt->seg_base[3];
+    const unsigned frame = saved + retbytes + args;
+    const unsigned base_cost = copy ? (far ? 27u : 24u) : compare ? 19u : 13u;
+    if ((rt->eflags & 0x400u) || !hle_ready(rt, base_cost) || sp < saved ||
+        !hle_direct(rt, ss, sp - saved, frame))
+        return false;
+    const uint32_t saved_at = ss + sp - saved, arg = ss + sp + retbytes;
+    const uint32_t code = rt->seg_base[1] + (uint16_t)rt->ip;
+    const unsigned code_len = xlat_hle_length(kind);
+    if (hle_overlap(saved_at, saved, code, code_len))
+        return false;
+    const unsigned first = hle_word(rt->mem + arg);
+    const uint32_t first_base = far ? (uint32_t)hle_word(rt->mem + arg + 2u) << 4 : ds;
+    const unsigned second = copy || compare ? hle_word(rt->mem + arg + (far ? 4u : 2u)) : first;
+    const uint32_t second_base = far && (copy || compare) ?
+        (uint32_t)hle_word(rt->mem + arg + 6u) << 4 : first_base;
+    const uint32_t first_at = first_base + first, second_at = second_base + second;
+    const unsigned room = hle_string_window(rt, second_base, second, saved_at, saved);
+    unsigned scan = 0;
+    if (!room)
+        return false;
+    const uint8_t *s = rt->mem + second_at;
+    while (scan < room && s[scan]) {
+        ++scan;
+        if ((scan & 31u) == 0 && !hle_ready(rt, base_cost + scan))
+            return false;
+    }
+    if (scan == room)
+        return false;
+    ++scan;
+    unsigned compared = 0, a = 0, b = 0, tail = 0;
+    unsigned cost = base_cost + scan;
+    if (copy) {
+        if (!hle_direct(rt, first_base, first, scan) ||
+            hle_overlap(first_at, scan, saved_at, frame) ||
+            hle_overlap(first_at, scan, second_at, scan) ||
+            hle_overlap(first_at, scan, code, code_len))
+            return false;
+        const unsigned odd = first & 1u, remain = scan - odd;
+        tail = remain & 1u;
+        cost += 2u * odd + remain / 2u + tail;
+    } else if (compare) {
+        const unsigned left_room = hle_string_window(rt, first_base, first, saved_at, saved);
+        if (!left_room)
+            return false;
+        const uint8_t *left = rt->mem + first_at;
+        do {
+            if (compared == left_room)
+                return false;
+            a = left[compared]; b = s[compared];
+            ++compared;
+            if ((compared & 31u) == 0 && !hle_ready(rt, base_cost + scan + compared))
+                return false;
+        } while (a == b && compared < scan);
+        cost += compared + (a != b ? 2u : 0u);
+    }
+    if (!hle_ready(rt, cost))
+        return false;
+
+    /* No refusal after this point. Retain the memory effects of PUSH BP
+     * and (for the far two-pointer routines) PUSH DS. */
+    const uint16_t ret = hle_word(rt->mem + ss + sp);
+    const uint16_t retcs = far ? hle_word(rt->mem + ss + sp + 2u) : rt->cs;
+    hle_write16(rt, ss + sp - 2u, (uint16_t)rt->gpr[5]);
+    if (save_ds)
+        hle_write16(rt, saved_at, (uint16_t)(ds >> 4));
+    xlat_note_host_write(saved_at, saved);
+    hle_put16(rt, 2, (uint16_t)rt->gpr[7]);
+    if (copy || compare)
+        hle_put16(rt, 3, (uint16_t)rt->gpr[6]);
+    if (copy) {
+        __builtin_memcpy(rt->mem + first_at, s, scan);
+        xlat_note_host_write(first_at, scan);
+        hle_put16(rt, 0, (uint16_t)first);
+        hle_put16(rt, 1, 0u);
+        if (far)
+            hle_put16(rt, 2, (uint16_t)(first_base >> 4));
+        /* SHR CX,1; REP MOVSW leaves CX=0 and CF=tail; ADC CX,CX
+         * produces 0 or 1, REP MOVSB then leaves those flags intact. */
+        rt->lazy_op = 0;
+        rt->lazy_cf = 0;
+        rt->eflags = (rt->eflags & ~0x8d5u) | (tail ? 0u : 0x44u);
+        rt->seg_base[0] = first_base;
+    } else if (compare) {
+        hle_put16(rt, 1, (uint16_t)(scan - compared));
+        hle_put16(rt, 0, a == b ? 0u : a < b ? 0xffffu : 1u);
+        if (a == b)
+            hle_sub_flags(rt, 8, a, b);
+        else {
+            rt->lazy_op = 0;
+            rt->lazy_cf = 1;
+            rt->eflags = (rt->eflags & ~0x8d5u) | 0x11u | (a < b ? 0x84u : 0u);
+        }
+        rt->seg_base[0] = second_base;
+    } else {
+        hle_put16(rt, 0, (uint16_t)(scan - 1u));
+        hle_put16(rt, 1, 0u);
+        hle_sub_flags(rt, 16, scan, 1u);
+        rt->seg_base[0] = first_base;
+    }
+    hle_put16(rt, 4, (uint16_t)(sp + retbytes));
+    rt->ip = ret;
+    rt->cs = retcs;
+    rt->seg_base[1] = (uint32_t)retcs << 4;
+    rt->budget -= (int32_t)cost;
+    rt->exit_kind = XLAT_EXIT_BRANCH;
+    return true;
+}
+
 static bool hle_huff_node(const uint8_t *tree, unsigned low, unsigned root,
                           unsigned node, unsigned bit, unsigned *next)
 {
@@ -547,6 +690,8 @@ bool xlat_hle_execute(xlat_rt_t *rt, unsigned kind)
         return hle_string(rt, kind == XLAT_HLE_STRCMP);
     if (kind == XLAT_HLE_HUFF)
         return hle_huffman(rt);
+    if (kind >= XLAT_HLE_STRCPY_NEAR)
+        return hle_string_extended(rt, kind);
     if (kind >= XLAT_HLE_LDIV_NEAR)
         return hle_long_div(rt, kind);
     const unsigned op = catalogue[kind-1u].op;

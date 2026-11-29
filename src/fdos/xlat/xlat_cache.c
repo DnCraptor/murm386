@@ -3863,6 +3863,16 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)st->hle_kind_calls[XLAT_HLE_HUFF-1u],
                (unsigned long)st->hle_kind_us[XLAT_HLE_HUFF-1u],
                (unsigned long)st->hle_huff_insns, (unsigned long)st->hle_huff_bytes);
+    log_printf("HLE6 strcpy_near=%lu strcpy_far=%lu strcmp_far=%lu strlen_far=%lu "
+               "strcpy_near_us=%lu strcpy_far_us=%lu strcmp_far_us=%lu strlen_far_us=%lu\r\n",
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRCPY_NEAR-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRCPY_FAR-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRCMP_FAR-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRLEN_FAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRCPY_NEAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRCPY_FAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRCMP_FAR-1u],
+               (unsigned long)st->hle_kind_us[XLAT_HLE_STRLEN_FAR-1u]);
 #endif
     log_printf("Y bus_read=%lu bus_write=%lu bus_smc=%lu bus_write_miss=%lu bus_pop=%lu bus_rmw=%lu string_preempt=%lu bios_write_leaf=%lu bios_cursor_local=%lu\r\n",
                (unsigned long)xlat_stats.bus_read, (unsigned long)xlat_stats.bus_write,

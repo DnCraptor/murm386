@@ -2068,9 +2068,89 @@ static int hle_huffman_check(void)
     return cases < 1000u;
 }
 
+static int hle_string_extended_check(void)
+{
+    static const uint8_t sigs[][54] = {
+        {0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x8b,0x76,0x06,0x8b,0xfe,0x8c,0xd8,0x8e,0xc0,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x8b,0x7e,0x04,0x8b,0xc7,0xa8,0x01,0x74,0x02,0xa4,0x49,0xd1,0xe9,0xf3,0xa5,0x13,0xc9,0xf3,0xa4,0x8b,0xf3,0x8b,0xfa,0x5d,0xc3},
+        {0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x1e,0xc5,0x76,0x0a,0x8b,0xfe,0x8c,0xd8,0x8e,0xc0,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0xc4,0x7e,0x06,0x8b,0xc7,0xa8,0x01,0x74,0x02,0xa4,0x49,0xd1,0xe9,0xf3,0xa5,0x13,0xc9,0xf3,0xa4,0x8b,0xf3,0x8b,0xfa,0x1f,0x8c,0xc2,0x5d,0xcb},
+        {0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x1e,0xc5,0x76,0x06,0xc4,0x7e,0x0a,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x2b,0xf9,0xf3,0xa6,0x74,0x05,0x1b,0xc0,0x1d,0xff,0xff,0x1f,0x8b,0xf3,0x8b,0xfa,0x5d,0xcb},
+        {0x55,0x8b,0xec,0x8b,0xd7,0xc4,0x7e,0x06,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x49,0x91,0x8b,0xfa,0x5d,0xcb},
+    };
+    static const unsigned lens[] = {50,54,41,23};
+    const uint32_t code = 0x10100u, ss = 0x20000u, ds = 0x30000u;
+    const uint16_t sp = 0x1000, ret = 0x3456;
+    unsigned cases = 0;
+    for (unsigned k = 0; k < 4; ++k) {
+        const unsigned kind = XLAT_HLE_STRCPY_NEAR + k;
+        const bool far = k != 0, copy = k < 2, compare = k == 2;
+        const unsigned saved = far && (copy || compare) ? 4u : 2u;
+        memcpy(mem + code, sigs[k], lens[k]);
+        if (xlat_hle_kind(mem, 0xa0000u, 0x10000100u) != kind ||
+            xlat_hle_length(kind) != lens[k]) return 1;
+        for (unsigned i = 0; i < lens[k]; ++i) {
+            mem[code+i] ^= 1u;
+            if (xlat_hle_matches(mem, 0xa0000u, 0x10000100u, kind)) return 1;
+            mem[code+i] ^= 1u;
+        }
+        for (unsigned j = 0; j < 4096; ++j) {
+            memset(&R, 0, sizeof(R));
+            for (unsigned i = 0; i < 8; ++i) R.gpr[i] = rnd();
+            R.cs = 0x1000; R.ip = 0x100;
+            R.seg_base[0] = 0x40000; R.seg_base[1] = 0x10000;
+            R.seg_base[2] = ss; R.seg_base[3] = ds;
+            R.eflags = 2u | (rnd() & 0xad5u);
+            putreg16(4, sp);
+            const uint32_t arg = ss + sp + (far ? 4u : 2u);
+            const uint16_t first = 0x200u + (j & 3u), second = 0x400u + ((j >> 2) & 3u);
+            const uint32_t fb = far ? 0x50000u : ds, sb = far ? 0x60000u : ds;
+            const unsigned n = (j >> 4) & 255u;
+            wr16(ss+sp, ret); if (far) wr16(ss+sp+2u, 0x7000);
+            wr16(arg, first);
+            if (far) wr16(arg+2u, (uint16_t)(fb>>4));
+            if (copy || compare) {
+                wr16(arg+(far?4u:2u), second);
+                if (far) wr16(arg+6u, (uint16_t)(sb>>4));
+            }
+            for (unsigned i = 0; i < n; ++i)
+                mem[fb+first+i] = mem[sb+second+i] = (uint8_t)(1u+rnd()%255u);
+            mem[fb+first+n] = mem[sb+second+n] = 0;
+            if (copy) memset(mem+fb+first, 0xcc, 257);
+            if (compare && (j&1u) && n) mem[fb+first+rnd()%n] ^= 0x80u;
+            memset(mem+ss+sp-saved, 0xca, saved);
+            uint8_t before[257], after[257], pushed[4];
+            memcpy(before, mem+fb+first, sizeof(before));
+            uint32_t regs[8]; memcpy(regs, R.gpr, sizeof(regs));
+            xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=R.cs, .ip=R.ip,
+                .budget=0, .gpr=regs, .eflags=R.eflags, .intr=&zero_byte, .clock=&test_clock};
+            memcpy(rt.seg_base, R.seg_base, sizeof(rt.seg_base));
+            if (xlat_hle_execute(&rt, kind) || rt.ip != R.ip || rt.eflags != R.eflags ||
+                memcmp(regs,R.gpr,sizeof(regs)) || memcmp(before,mem+fb+first,sizeof(before)) ||
+                rd16(ss+sp-2u) != 0xcacau) return 1;
+            rt.budget = 1024;
+            if (!xlat_hle_execute(&rt, kind)) return 1;
+            memcpy(after,mem+fb+first,sizeof(after));
+            memcpy(pushed,mem+ss+sp-saved,saved);
+            memcpy(mem+fb+first,before,sizeof(before));
+            memset(mem+ss+sp-saved,0xca,saved);
+            for (unsigned steps = 0; R.ip != ret && steps < 64u && !R.bad; ++steps) ref_step();
+            flags_now();
+            if (R.bad || R.ip != ret || R.ip != rt.ip || R.cs != rt.cs ||
+                memcmp(R.gpr,regs,sizeof(regs)) || memcmp(R.seg_base,rt.seg_base,sizeof(rt.seg_base)) ||
+                R.eflags != xlat_rt_resolve(&rt) || memcmp(pushed,mem+ss+sp-saved,saved) ||
+                memcmp(after,mem+fb+first,sizeof(after))) {
+                printf("extended string HLE mismatch kind %u case %u\n",kind,j);
+                return 1;
+            }
+            ++cases;
+        }
+    }
+    printf("extended string HLE: %u differential cases OK\n",cases);
+    return 0;
+}
+
 static int hle_check(void)
 {
-    if (hle_crt_check() || hle_long_check() || hle_huffman_check())
+    if (hle_crt_check() || hle_long_check() || hle_huffman_check() || hle_string_extended_check())
         return 1;
     static const uint8_t signatures[][11] = {
         {0x32,0xed,0xe3,6,0xd1,0xe0,0xd1,0xd2,0xe2,0xfa,0xc3},
