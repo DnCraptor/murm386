@@ -357,3 +357,16 @@ in cpu.c before these aliases; do not include it for the first time in
 The full firmware build still needs qualification. For comparable timedemo
 results, vary only XLAT_PM32: XLAT_TRACES controls RM16 translation of
 acyclic regions, not logging, and PC_SAMPLE controls a separate sampler.
+
+### Diagnostic build SRAM headroom (jit32, 2b07d42)
+
+The v1.29 and v1.30 diagnostic linker maps show 20,720 and 20,148 bytes
+between `__end__` and `__HeapLimit`, respectively, before runtime allocations.
+The 572-byte loss is not proof of runtime heap exhaustion. The v1.30 map
+uses 528 of 4096 bytes in SCRATCH_Y, with neither core stack in this bank.
+For direct-QSPI VGA256 HSTX builds only, place the 1536-byte PC sampling
+histogram in a NOLOAD section in SCRATCH_Y. `ps_restart()` clears the
+histogram before starting SysTick. Other configurations retain the original
+placement. This does not change the number of buckets or the JIT arenas.
+Expected main heap recovery: approximately 1536 bytes (alignment and linker
+stubs may affect the final map). Runtime boot recovery is not yet verified.

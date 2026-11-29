@@ -319,6 +319,14 @@ SECTIONS
     } > SCRATCH_Y AT > FLASH
     __scratch_y_source__ = LOADADDR(.scratch_y);
 
+    /* Explicitly initialized by the owner before use; not part of crt0's
+       scratch_y copy and no FLASH load image. */
+    .scratch_y_noinit (NOLOAD) : {
+        . = ALIGN(4);
+        *(.scratch_y_noinit.*)
+        . = ALIGN(4);
+    } > SCRATCH_Y
+
     /* .stack*_dummy section doesn't contains any symbols. It is only
      * used for linker to calculate size of stack sections, and assign
      * values to stack symbols later

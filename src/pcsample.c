@@ -14,7 +14,14 @@
 #include "hardware/structs/scb.h"
 #include "hardware/structs/systick.h"
 
+/* On direct-QSPI VGA256 HSTX builds, SRAM9 is not a core stack. Keep the
+ * histogram there rather than consuming the main SRAM heap. ps_restart()
+ * clears it before enabling SysTick, so no flash load image is needed. */
+#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO)
+ps_bucket_t ps_hist[PS_BUCKETS] __attribute__((section(".scratch_y_noinit.ps_hist")));
+#else
 ps_bucket_t ps_hist[PS_BUCKETS];
+#endif
 volatile uint32_t ps_total __attribute__((used));
 uint32_t ps_classes[PS_CLASSES];
 uint32_t ps_thread_psp;
