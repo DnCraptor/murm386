@@ -3747,9 +3747,8 @@ uint64_t XLAT_HOT_FN(xlat_rt_muldiv)(xlat_rt_t *rt, uint32_t ctl, uint32_t opera
 void xlat_log_write(uint16_t psp, const char *name)
 {
     static FIL lf;
-    static int state;      /* 0 unopened, 1 open, 2 failed */
     static uint32_t last_translations, last_entries;
-    if (!st || state == 2)
+    if (!st)
         return;
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
     const bool sampled = ps_pause();
@@ -3956,10 +3955,11 @@ void xlat_log_write(uint16_t psp, const char *name)
     memset(xlat_stats.svc_hist, 0, sizeof(xlat_stats.svc_hist));
     xlat_stats.svc_n = xlat_stats.svc_max = 0;
     xlat_stats.svc_us = 0;
-    if (state == 0)
-        state = f_open(&lf, SD_DATA_DIR_SLASH "xlat.log",
-                       FA_WRITE | FA_OPEN_APPEND | FA_OPEN_ALWAYS) == FR_OK ? 1 : 2;
-    if (state == 1) {
+    /* The DOS guest may delete or replace the log between program exits.
+     * Never retain its directory entry or a failed-open state across calls. */
+    const FRESULT open = f_open(&lf, SD_DATA_DIR_SLASH "xlat.log",
+                               FA_WRITE | FA_OPEN_APPEND | FA_OPEN_ALWAYS);
+    if (open == FR_OK) {
         UINT bw = 0;
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
         /* Always include status, even if SysTick was never started or
@@ -3967,10 +3967,12 @@ void xlat_log_write(uint16_t psp, const char *name)
         ps_dump(log_profile_printf);
 #endif
         const FRESULT wr = f_write(&lf, st->log, st->log_len, &bw);
-        const FRESULT sync = f_sync(&lf);
-        if (wr != FR_OK || bw != st->log_len || sync != FR_OK)
-            printf("xlat.log write=%d bytes=%lu/%lu sync=%d\n", (int)wr,
-                   (unsigned long)bw, (unsigned long)st->log_len, (int)sync);
+        const FRESULT close = f_close(&lf); /* FatFs closes and syncs */
+        if (wr != FR_OK || bw != st->log_len || close != FR_OK)
+            printf("xlat.log write=%d bytes=%lu/%lu close=%d\n", (int)wr,
+                   (unsigned long)bw, (unsigned long)st->log_len, (int)close);
+    } else {
+        printf("xlat.log open=%d\n", (int)open);
     }
     st->log_len = 0;
     st->log_lost = 0;
