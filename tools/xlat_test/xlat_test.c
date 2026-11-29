@@ -1845,12 +1845,13 @@ static int hle_crt_check(void)
             R.eflags = 2u | (rnd() & 0xad5u);
             putreg16(4, sp);
             wr16(ss + sp, ret);
-            const unsigned n = rnd() & 127u;
+            const unsigned n = rnd() & 255u;
+            const unsigned first = 0x200u + (j & 3u), second = 0x400u + ((j >> 2) & 3u);
             for (unsigned i = 0; i < n; ++i)
-                mem[ds+0x200u+i] = mem[ds+0x400u+i] = (uint8_t)(1u + rnd()%255u);
-            mem[ds+0x200u+n] = mem[ds+0x400u+n] = 0;
-            if ((j & 1u) && n) mem[ds+0x200u+rnd()%n] ^= 0x80u;
-            wr16(ss+sp+2u, 0x200u); wr16(ss+sp+4u, 0x400u);
+                mem[ds+first+i] = mem[ds+second+i] = (uint8_t)(1u + rnd()%255u);
+            mem[ds+first+n] = mem[ds+second+n] = 0;
+            if ((j & 1u) && n) mem[ds+first+rnd()%n] ^= 0x80u;
+            wr16(ss+sp+2u, first); wr16(ss+sp+4u, second);
             wr16(ss+sp-2u, 0xface);
             uint32_t regs[8]; memcpy(regs, R.gpr, sizeof(regs));
             xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=R.cs, .ip=R.ip,
@@ -2003,6 +2004,18 @@ static int hle_check(void)
         (uint16_t)regs[3] != 2 || (uint16_t)regs[4] != 0x100 ||
         xlat_hle_linked_calls() != linked + 2u)
         return 1;
+    /* A source write retires the HLE binding but leaves its colliding
+     * neighbour alive. A cached gap may not hide the signature. */
+    rt.ip = ip; rt.budget = 256;
+    if (xlat_rt_gap(at, at, &rt) != 1u ||
+        xlat_rt_gap(at+10u, at+10u, &rt) != 1u)
+        return 1;
+    wr8(at+10u, 0x90);
+    if (!xlat_write_hi || !xlat_region_still_valid(&rt) ||
+        xlat_rt_link_refill(&rt))
+        return 1;
+    rt.ip = 0x206u;
+    if (!xlat_rt_link_refill(&rt)) return 1;
     /* Oversize budget cannot make a tagged link enter normal CUR/LAST. */
     rt.ip = 0x80; rt.budget = 65536;
     if (xlat_run(&rt) || rt.ip != 0x80 || rt.budget != 65536)

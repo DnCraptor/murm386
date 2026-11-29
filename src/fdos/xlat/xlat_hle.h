@@ -14,6 +14,8 @@ enum { XLAT_HLE_STACK = 5, XLAT_HLE_STRCMP, XLAT_HLE_STRLEN, XLAT_HLE_KINDS = XL
 
 /* IDs are private to the signature catalogue. Zero means no match. */
 unsigned xlat_hle_lookup(const uint8_t *p, unsigned available);
+/* Exact length of an active signature, zero for a retired/invalid ID. */
+unsigned xlat_hle_length(unsigned kind);
 /* Validate a previously identified ID without a catalogue search. */
 bool xlat_hle_matches(const uint8_t *mem, uint32_t size, uint32_t key, unsigned kind);
 static inline unsigned xlat_hle_kind(const uint8_t *mem, uint32_t size, uint32_t key)

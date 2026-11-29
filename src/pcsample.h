@@ -1,34 +1,29 @@
-/**
- * murm-286 — statistical PC sampling profiler for core 0. See pcsample.c.
- */
+/** Statistical PC sampling profiler for core0. See pcsample.c. */
 #ifndef PCSAMPLE_H
 #define PCSAMPLE_H
-
 #include <stdint.h>
+#include <stdbool.h>
 
 #if PC_SAMPLE
-
-/* RAM text window. cpu_exec1 sits at ~0x20002c5c and spans 119 KB. */
-#define PS_BASE    0x20000000u
-#define PS_SPAN    0x00040000u          /* 256 KB */
-#define PS_SHIFT   7                    /* 128-byte buckets = 8 KB histogram.
-                                        * 64-byte buckets (16 KB) push RAM
-                                        * near the point where pc_new() can no
-                                        * longer allocate. */
-#define PS_BUCKETS (PS_SPAN >> PS_SHIFT)
-
-extern uint32_t ps_hist[PS_BUCKETS];
+#include "pcsample_hist.h"
+extern ps_bucket_t ps_hist[PS_BUCKETS];
 extern volatile uint32_t ps_total;
-extern volatile uint32_t ps_outside;
+extern uint32_t ps_classes[PS_CLASSES];
+extern uint32_t ps_thread_psp;
 
 void ps_init(uint32_t sys_hz, uint32_t sample_hz);
 void ps_stop(void);
-
+/* Publish real allocated ranges; size=0 disables a range. */
+void ps_set_arenas(uint32_t l1, uint32_t l1_size, uint32_t l1_tramp,
+                   uint32_t l2, uint32_t l2_size, uint32_t l2_tramp);
+/* Core0 only. Pause at a safe point, dump, then start a fresh interval.
+ * Return value means an initialized interval, not the hardware ENABLE bit.
+ * The SD write itself is excluded from the next measurement. */
+bool ps_pause(void);
+void ps_dump(void (*emit)(const char *, ...));
+void ps_restart(void);
 #else
-
 static inline void ps_init(uint32_t a, uint32_t b) { (void)a; (void)b; }
 static inline void ps_stop(void) {}
-
-#endif /* PC_SAMPLE */
-
-#endif /* PCSAMPLE_H */
+#endif
+#endif

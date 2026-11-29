@@ -14,6 +14,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out="${TMPDIR:-/tmp}/xlat_test"
+${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
+    tools/xlat_test/pcsample_test.c -o "$out-pcsample"
+"$out-pcsample"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/switch_test.c -o "$out-switch"
 "$out-switch"

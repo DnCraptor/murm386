@@ -24,6 +24,9 @@
 
 #include "xlat_internal.h"
 #include <limits.h>
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+#include "../../pcsample.h"
+#endif
 
 xlat_stats_t xlat_stats;
 
@@ -119,6 +122,7 @@ typedef struct {
 typedef struct {
     uint32_t key;
     uint8_t kind;           /* 0: empty; otherwise catalogue ID */
+    uint8_t len;            /* exact protected byte count, existing padding */
 } hle_binding_t;
 #endif
 
@@ -208,6 +212,11 @@ typedef struct {
 #define XLAT_LOG 0
 #endif
 #define XLAT_LOG_SIZE (XLAT_LOG ? 32768u : 0u)
+#if XLAT_LOG && PC_SAMPLE && !defined(XLAT_HOST_TEST)
+#define XLAT_PC_LOG_EXTRA 8192u
+#else
+#define XLAT_PC_LOG_EXTRA 0u
+#endif
 /* The region dumps (T lines, C lines of evicted regions) stop this far
  * from the end: the summary at the program's exit always fits. */
 #define XLAT_LOG_RESERVE (8192u + XLAT_MAX_INSNS * 112u)
@@ -330,10 +339,17 @@ static uint32_t hle_linear(uint32_t key)
     return ((key >> 16) << 4) + (uint16_t)key;
 }
 
-static void hle_mark(uint32_t key)
+static void hle_mark(const hle_binding_t *binding)
 {
-    const uint32_t m = xlat_map_index(hle_linear(key));
+    const uint32_t at = hle_linear(binding->key);
+    const uint32_t m = xlat_map_index(at);
     xlat_entry_map[m >> 3] |= (uint8_t)(1u << (m & 7u));
+    /* As for translated source, mark starts of writes up to 16 bytes. */
+    const uint32_t from = at >= 15u ? at - 15u : 0u;
+    for (uint32_t b = from >> XLAT_CODE_BLOCK_SHIFT;
+         b <= (at + binding->len - 1u) >> XLAT_CODE_BLOCK_SHIFT && b < XLAT_CODE_MAP_BYTES * 8u;
+         ++b)
+        xlat_code_map[b >> 3] |= (uint8_t)(1u << (b & 7u));
 }
 
 static unsigned hle_set(uint32_t key)
@@ -392,8 +408,10 @@ static __attribute__((noinline)) void hle_remember(uint32_t key, unsigned kind)
         hle_remove(free);
     free->key = key;
     free->kind = (uint8_t)kind;
+    free->len = (uint8_t)xlat_hle_length(kind);
     st->hle_sets_used |= 1u << set;
-    hle_mark(key);
+    hle_mark(free);
+    gap_reset(); /* previously cached negative ranges may cover this code */
 #if XLAT_LOG
     ++st->hle_registered;
 #endif
@@ -402,14 +420,18 @@ static __attribute__((noinline)) void hle_remember(uint32_t key, unsigned kind)
 static bool hle_forget(uint32_t lo, uint32_t hi)
 {
     bool changed = false;
-    for (unsigned i = 0; i < HLE_HINTS; ++i) {
-        hle_binding_t *b = &st->hle_bindings[i];
-        if (!b->kind)
-            continue;
-        const uint32_t at = hle_linear(b->key);
-        if (at < hi && at + XLAT_HLE_MAX_SIGNATURE_BYTES > lo) {
-            hle_remove(b);
-            changed = true;
+    uint32_t sets = st->hle_sets_used;
+    while (sets) {
+        const unsigned set = (unsigned)__builtin_ctz(sets);
+        sets &= sets - 1u;
+        for (unsigned i = 0; i < HLE_WAYS; ++i) {
+            hle_binding_t *b = &st->hle_bindings[set * HLE_WAYS + i];
+            if (!b->kind) continue;
+            const uint32_t at = hle_linear(b->key);
+            if (at < hi && at + b->len > lo) {
+                hle_remove(b);
+                changed = true;
+            }
         }
     }
     return changed;
@@ -420,24 +442,39 @@ static bool hle_forget(uint32_t lo, uint32_t hi)
 #include <stdarg.h>
 #include <stdio.h>
 
-static void log_printf(const char *fmt, ...)
+static void log_vprintf(uint32_t limit, const char *fmt, va_list ap)
 {
     char line[256];
-    va_list ap;
-    va_start(ap, fmt);
     int n = vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
     if (n < 0)
         return;
     if (n > (int)sizeof(line) - 1)
         n = (int)sizeof(line) - 1;
-    if (st->log_len + (uint32_t)n > XLAT_LOG_SIZE) {
+    if (st->log_len + (uint32_t)n > limit) {
         st->log_lost += (uint32_t)n;
         return;
     }
     memcpy(st->log + st->log_len, line, (size_t)n);
     st->log_len += (uint32_t)n;
 }
+
+static void log_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf(XLAT_LOG_SIZE, fmt, ap);
+    va_end(ap);
+}
+
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+static void log_profile_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf(XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA, fmt, ap);
+    va_end(ap);
+}
+#endif
 
 /* x86 bytes of a region, as the translator saw them: replayable offline. */
 /* Room for one more region dump, keeping XLAT_LOG_RESERVE. */
@@ -787,6 +824,17 @@ static void reset_tables(void)
         st->sram_start = st->sram_head = st->ring_lo;
     }
 #endif
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    /* Only actual allocated executable arenas; no per-region hot hooks. */
+    ps_set_arenas(
+#if XLAT_SRAM_ARENA_SIZE
+        (uint32_t)(uintptr_t)sram_arena, st->sram_start ? XLAT_SRAM_ARENA_SIZE : 0,
+        st->sram_start,
+#else
+        0, 0, 0,
+#endif
+        (uint32_t)(uintptr_t)st->arena.base, st->arena.size, st->ring_lo);
+#endif
     st->free_end = st->arena.size;
     st->held_bytes = 0;
     xlat_memset(st->free_slots, 0xff, sizeof(st->free_slots));
@@ -809,7 +857,7 @@ static __attribute__((noinline)) bool ready(bool optional)
     size_t log_off;
     for (;;) {
         log_off = arena_off + arena_size;
-        block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE);
+        block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA);
         if (block || arena_size <= 32768u)
             break;
         arena_size /= 2u;
@@ -849,6 +897,9 @@ void xlat_release(void)
     xlat_memset(xlat_call_count, 0, sizeof(xlat_call_count));
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    ps_set_arenas(0, 0, 0, 0, 0, 0);
+#endif
     st = NULL;
     disabled = false;
 }
@@ -1236,7 +1287,7 @@ static void rebuild_maps(void)
         if (!b->kind)
             continue;
         if (xlat_hle_matches(st->mem, st->mem_size, b->key, b->kind))
-            hle_mark(b->key);
+            hle_mark(b);
         else
             hle_remove(b);
     }
@@ -1304,7 +1355,11 @@ static void validate_local_writes(const xlat_rt_t *rt)
     const uint32_t lo = xlat_write_lo;
     xlat_write_hi = 0;
     xlat_stats.local_checks++;
+#if XLAT_HLE
+    bool changed = hle_forget(lo, hi);
+#else
     bool changed = false;
+#endif
     region_iter_t it = regions_in(lo, hi);
     for (int k; (k = region_next(&it)) >= 0;) {
         region_t *r = &st->region[k];
@@ -2689,6 +2744,31 @@ static bool code_meets(uint32_t addr, uint32_t last, uint32_t *lo, uint32_t *hi,
                        uint32_t *run_lo, uint32_t *run_hi)
 {
     const uint32_t wlo = lo ? *lo : addr, whi = hi ? *hi : last + 1u;
+#if XLAT_HLE
+    /* Include protected HLE source in the same positive/negative ranges.
+     * No additional map lookup on the ordinary generated write path. */
+    uint32_t sets = st->hle_sets_used;
+    while (sets) {
+        const unsigned set = (unsigned)__builtin_ctz(sets);
+        sets &= sets - 1u;
+        for (unsigned i = 0; i < HLE_WAYS; ++i) {
+            const hle_binding_t *b = &st->hle_bindings[set * HLE_WAYS + i];
+            if (!b->kind) continue;
+            const uint32_t at = hle_linear(b->key), end = at + b->len;
+            if (at >= whi || end <= wlo) continue;
+            if (at <= last && end > addr) {
+                *run_lo = at;
+                *run_hi = end;
+                return true;
+            }
+            if (end <= addr) {
+                if (lo && end > *lo) *lo = end;
+            } else if (hi && at < *hi) {
+                *hi = at;
+            }
+        }
+    }
+#endif
     region_iter_t it = regions_in(wlo, whi);
     for (int k; (k = region_next(&it)) >= 0;) {
         const region_t *r = &st->region[k];
@@ -3608,8 +3688,13 @@ void xlat_log_write(uint16_t psp, const char *name)
     static uint32_t last_translations, last_entries;
     if (!st || state == 2)
         return;
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    const bool sampled = ps_pause();
+#else
+    const bool sampled = false;
+#endif
     if (xlat_stats.translations == last_translations && xlat_stats.entries == last_entries &&
-        !st->log_len)
+        !st->log_len && !sampled)
         return;
     last_translations = xlat_stats.translations;
     last_entries = xlat_stats.entries;
@@ -3802,12 +3887,24 @@ void xlat_log_write(uint16_t psp, const char *name)
                        FA_WRITE | FA_OPEN_APPEND | FA_OPEN_ALWAYS) == FR_OK ? 1 : 2;
     if (state == 1) {
         UINT bw = 0;
-        f_write(&lf, st->log, st->log_len, &bw);
-        f_sync(&lf);
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+        /* Always include status, even if SysTick was never started or
+         * stopped unexpectedly. Separate reserved tail, one disk write. */
+        ps_dump(log_profile_printf);
+#endif
+        const FRESULT wr = f_write(&lf, st->log, st->log_len, &bw);
+        const FRESULT sync = f_sync(&lf);
+        if (wr != FR_OK || bw != st->log_len || sync != FR_OK)
+            printf("xlat.log write=%d bytes=%lu/%lu sync=%d\n", (int)wr,
+                   (unsigned long)bw, (unsigned long)st->log_len, (int)sync);
     }
     st->log_len = 0;
     st->log_lost = 0;
     st->log_skipped = 0;
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    if (sampled)
+        ps_restart();
+#endif
 }
 #endif
 

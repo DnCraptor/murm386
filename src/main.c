@@ -2592,7 +2592,6 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
 
     // Start the core-0 cycle counter before emulation begins.
     prof_init();
-    ps_init(clock_get_hz(clk_sys), 10000u);   /* 10 kHz PC sampling */
     prof_mem_bench();
 #if defined(SUBSYS_PROFILE) && defined(BOARD_C2) && !REMOTE_MEM
     /* Skipped when REMOTE_MEM is on: init_emulator() has already brought
@@ -2600,6 +2599,12 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
     prof_link_bench();
 #endif
 
+#if PC_SAMPLE
+    /* Same ELF for A/B: the marker is checked once, not during emulation.
+     * No SysTick interrupts in the control run. */
+    const bool sample_off = f_stat(SD_DATA_DIR_SLASH "pcsample.off", NULL) == FR_OK;
+    ps_init(clock_get_hz(clk_sys), sample_off ? 0u : 503u);
+#endif
     initialized = true;
 
     /* TSR0 is an OS/native-API source and must execute on core0.  Keep its

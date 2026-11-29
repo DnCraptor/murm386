@@ -21,6 +21,11 @@ static const struct {
 };
 _Static_assert(sizeof(catalogue)/sizeof(catalogue[0]) == XLAT_HLE_KINDS, "HLE IDs");
 
+unsigned xlat_hle_length(unsigned kind)
+{
+    return kind && kind <= XLAT_HLE_KINDS ? catalogue[kind-1u].len : 0u;
+}
+
 static bool signature_matches(const uint8_t *p, unsigned available, unsigned kind)
 {
     if (!kind || kind > XLAT_HLE_KINDS)

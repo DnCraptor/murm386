@@ -716,7 +716,7 @@ if(NOT AUTOTYPE STREQUAL "")
     target_compile_definitions(${BUILD_NAME} PRIVATE AUTOTYPE_STR="${AUTOTYPE}")
 endif()
 
-option(PC_SAMPLE "Sample core-0 PC to find interpreter hot spots" OFF)
+option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" ON)
 
 # Basic-block discovery and reuse profiling. Stage 1 of the JIT.
 # SD block cache in the slave RP2350's PSRAM (C2 only). See src/diskcache.h.
