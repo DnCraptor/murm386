@@ -1814,6 +1814,19 @@ void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
     }
 }
 
+#ifndef NO_PAGING
+uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
+{
+    /* Plain writes in the 64 KiB A000 aperture with every plane enabled. */
+    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
+        (s->sr[VGA_SEQ_PLANE_WRITE] & 0x0f) != 0x0f ||
+        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 || s->bank_offset ||
+        addr >= 0x10000u || len > 0x10000u - addr)
+        return NULL;
+    return (uint8_t *)s->vga_ram + addr;
+}
+#endif
+
 bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
 {
     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {

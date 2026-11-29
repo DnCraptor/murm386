@@ -1,5 +1,6 @@
 /* Derived from xrip/pico-286, 572890a. See LICENSE.pico-286. */
 #include "platform.h"
+#include "../guest_video.h"
 #if XLAT
 #include "../config_save.h"
 #endif
@@ -210,6 +211,9 @@ static __time_critical_func() inline void mem_write32(uint32_t address, uint32_t
 #define CR0_ET 0x00000010u // a 387 is present
 #define CR0_PG 0x80000000u
 static uint32_t cr0 = CR0_ET;
+#ifndef NO_PAGING
+dos_guest_video_copy_t xrip_guest_video_copy;
+#endif
 uint16_t oldsp;
 
 
@@ -1275,7 +1279,19 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
         register uint8_t res8;
         register uint8_t oper1b;
         register uint8_t oper2b;
+#ifndef NO_PAGING
+        uint32_t steps386 = 0;
+        if (unlikely(opsize32 | addrsize32)) {
+            steps386 = exec386(opcode, execloops - loopcount);
+            if (steps386 > 1) {
+                loopcount += steps386 - 1;
+                retired += steps386 - 1;
+            }
+        }
+        if (!steps386)
+#else
         if (likely(!(opsize32 | addrsize32)) || !exec386(opcode))
+#endif
         switch (opcode) {
             case 0x0: /* 00 ADD Eb Gb */
                 modregrm();

@@ -3706,12 +3706,110 @@ static bool emit_value_run(tctx_t *c, int i)
     return true;
 }
 
+/* Several adjacent MOVS are a fixed-length copy, not REP (CX stays live).
+ * Preflight the whole forward RAM span once, then keep the original element
+ * width and read/write order: dst=src+1 with MOVSW must not become memcpy.
+ * Any refusal runs the unchanged individual instructions below this path. */
+static bool movs_member(const x86_insn_t *in, int size, int seg)
+{
+    return in->op == XO_STR && in->sub == STR_MOVS && !in->rep &&
+           !in->pad && in->size == size && in->mem_seg == seg;
+}
+
+static void emit_movs_run(tctx_t *c, int i)
+{
+    const x86_insn_t *in = &c->in[i];
+    const int size = in->size, seg = in->mem_seg;
+    if ((size != 8 && size != 16 && size != 32) || seg > 3 ||
+        !movs_member(in, size, seg) ||
+        (i && !c->leader[i] && c->fall_idx[i - 1] == i &&
+         movs_member(&c->in[i - 1], size, seg)))
+        return;
+    int end = i;
+    while (end + 1 < c->n && end < i + 8 &&
+           (end == i || !c->leader[end]) &&
+           c->fall_idx[end] == end + 1 &&
+           movs_member(&c->in[end], size, seg))
+        ++end;
+    if (end - i < 4)
+        return;
+
+    arm_emit_t *e = &c->e;
+    const unsigned bytes = (unsigned)size / 8u;
+    const unsigned len = (unsigned)(end - i) * bytes, last = len - 1u;
+    const uint32_t limit = c->rt->mem_size < XLAT_CODE_LIMIT ? c->rt->mem_size : XLAT_CODE_LIMIT;
+    uint32_t slow[6];
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_EFLAGS);
+    arm_dp_imm(e, DP_AND, 1, A_PC, A_R12, 0x400u);
+    slow[0] = arm_branch_slot(e);                         /* backward: original path */
+    arm_uxth(e, A_R2, A_R9);                             /* SI */
+    arm_uxth(e, A_R0, A_R10);                            /* DI */
+    arm_addw(e, A_R1, A_R2, last);
+    arm_addw(e, A_R3, A_R0, last);
+    arm_dp_reg(e, DP_ORR, 0, A_R1, A_R1, A_R3, SH_LSL, 0);
+    arm_dp_reg(e, DP_ORR, 1, A_R12, A_PC, A_R1, SH_LSR, 16);
+    slow[1] = arm_branch_slot(e);                         /* either offset wraps */
+
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_SEG_BASE + 4u * (unsigned)seg);
+    arm_dp_reg(e, DP_ADD, 0, A_R2, A_R2, A_R12, SH_LSL, 0);
+    arm_addw(e, A_R1, A_R2, last);
+    if (!arm_dp_imm(e, DP_SUB, 1, A_PC, A_R1, limit)) {
+        arm_mov32(e, A_R12, limit);
+        arm_dp_reg(e, DP_SUB, 1, A_PC, A_R1, A_R12, SH_LSL, 0);
+    }
+    slow[2] = arm_branch_slot(e);                         /* source not direct RAM */
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_SEG_BASE);
+    arm_dp_reg(e, DP_ADD, 0, A_R0, A_R0, A_R12, SH_LSL, 0);
+    arm_addw(e, A_R1, A_R0, last);
+    if (!arm_dp_imm(e, DP_SUB, 1, A_PC, A_R1, limit)) {
+        arm_mov32(e, A_R12, limit);
+        arm_dp_reg(e, DP_SUB, 1, A_PC, A_R1, A_R12, SH_LSL, 0);
+    }
+    slow[3] = arm_branch_slot(e);                         /* destination not direct RAM */
+
+    /* Same conservative guard as emit_frame_run: one completely clear
+     * code-map byte covers the entire destination, including its last byte.
+     * Never assume that a clear bit for the first element covers the run. */
+    arm_dp_reg(e, DP_EOR, 0, A_R3, A_R0, A_R1, SH_LSL, 0);
+    arm_dp_reg(e, DP_ORR, 1, A_R3, A_PC, A_R3, SH_LSR, XLAT_CODE_BLOCK_SHIFT + 3);
+    slow[4] = arm_branch_slot(e);
+    arm_lsr(e, A_R3, A_R0, XLAT_CODE_BLOCK_SHIFT + 3);
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_CODE_MAP);
+    arm_ls_reg(e, LS_LDRB, A_R3, A_R12, A_R3);
+    arm_dp_imm(e, DP_SUB, 1, A_PC, A_R3, 0);
+    slow[5] = arm_branch_slot(e);
+
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_MEM);
+    arm_dp_reg(e, DP_ADD, 0, A_R2, A_R2, A_R12, SH_LSL, 0);
+    arm_dp_reg(e, DP_ADD, 0, A_R0, A_R0, A_R12, SH_LSL, 0);
+    for (unsigned off = 0; off < len; off += bytes) {
+        arm_ls_imm(e, ls_load(size), A_R1, A_R2, off);
+        arm_ls_imm(e, ls_store(size), A_R1, A_R0, off);
+    }
+    arm_addw(e, A_R12, A_R9, len);
+    arm_bfi(e, A_R9, A_R12, 0, 16);
+    arm_addw(e, A_R12, A_R10, len);
+    arm_bfi(e, A_R10, A_R12, 0, 16);
+    /* Retain every original IP, fallback instruction and graph edge. As
+     * with emit_frame_run, the existing budget accounts for this forward
+     * edge; the original back edge remains the IRQ/deadline checkpoint. */
+    emit_branch(c, (dest_t){D_INSN, (int16_t)end}, C_AL);
+    local_patch(c, slow[0], C_NE);
+    local_patch(c, slow[1], C_NE);
+    local_patch(c, slow[2], C_CS);
+    local_patch(c, slow[3], C_CS);
+    local_patch(c, slow[4], C_NE);
+    local_patch(c, slow[5], C_NE);
+}
+
 static void emit_insn(tctx_t *c, int i)
 {
     arm_emit_t *e = &c->e;
     const x86_insn_t *in = &c->in[i];
     c->label[i] = e->pos;
     emit_frame_run(c, i);
+    if (in->op == XO_STR && in->sub == STR_MOVS)
+        emit_movs_run(c, i);
     if (in->op == XO_ALU && c->leader[i])
         emit_reg_loop(c, i);
     if (emit_value_run(c, i))

@@ -1,5 +1,6 @@
 #include "pc.h"
 #include "video_profile.h"
+#include "guest_video.h"
 #include "mem.h"
 #include "ide.h"
 #include "dss.h"
@@ -1474,6 +1475,30 @@ bool __not_in_flash_func(iomem_write_string)(void *iomem, uint32_t addr, uint32_
 #endif
     return iomem_write_string_ptr(iomem, addr, PC_RAM + buf, len);
 }
+
+#ifndef NO_PAGING
+bool __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+{
+    if (src >= phys_mem_size || len > phys_mem_size - src ||
+        (src < 0xc0000u && src + len > 0xa0000u))
+        return false;
+
+    PC *pc = g_pc;
+    if (dst >= pc->pci_vga_ram_addr)
+        return false;
+    uint8_t *vram = vga_chain4_write_span(pc->vga, dst - 0xa0000u, len);
+    if (!vram)
+        return false;
+
+    uint32_t span;
+    const uint8_t *data = guest_span_ptr_read(src, &span);
+    if (span < len)
+        return false;
+
+    xrip_guest_video_copy(vram, data, len);
+    return true;
+}
+#endif
 
 static void pc_reset_request(void *p)
 {

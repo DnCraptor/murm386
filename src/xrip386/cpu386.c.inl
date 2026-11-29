@@ -471,11 +471,64 @@ static __time_critical_func() __attribute__((noinline)) bool op_0f_386(uint8_t o
     return false;
 }
 
+#ifndef NO_PAGING
+/* Limit a native callback to one cache span so the usual instruction
+ * boundary can service IRQs between slices of a long REP. */
+static __time_critical_func() uint32_t rep_movsd_to_video(uint32_t budget) {
+    if (!protected_mode || tf || df ||
+        (cr0 & CR0_PG) || !a20_enabled)
+        return 0;
+
+    const uint32_t si = dwordregs[regsi];
+    const uint32_t di = dwordregs[regdi];
+    const uint32_t src = useseg + si;
+    const uint32_t dst = ES_BASE + di;
+    if (src < useseg || dst < ES_BASE || ((src | dst) & 3u) ||
+        dst - 0xa0000u >= 0x10000u || !ega128_paging_active())
+        return 0;
+
+    uint32_t count = dwordregs[regcx];
+    if (count > budget)
+        count = budget;
+    const uint32_t source_words = (EGA128_PAGE_SIZE - (src & (EGA128_PAGE_SIZE - 1u))) / 4u;
+    if (count > source_words)
+        count = source_words;
+    const uint32_t video_words = (0xb0000u - dst) / 4u;
+    if (count > video_words)
+        count = video_words;
+    if (count < 2u || count > (UINT32_MAX - si) / 4u || count > (UINT32_MAX - di) / 4u)
+        return 0;
+
+    const uint32_t bytes = count * 4u;
+    if (!pc_guest_video_copy(src, dst, bytes))
+        return 0;
+
+    dwordregs[regsi] = si + bytes;
+    dwordregs[regdi] = di + bytes;
+    dwordregs[regcx] -= count;
+    /* Match string_step(): the final iteration restarts the instruction
+     * with ECX=0. The next step advances EIP without touching memory. */
+    xrip_ip = firstip;
+    return count;
+}
+#endif
+
+#ifndef NO_PAGING
+static __time_critical_func() uint32_t exec386(uint8_t opcode, uint32_t budget) {
+#else
 static __time_critical_func() bool exec386(uint8_t opcode) {
+#endif
     const uint8_t size = opsize32 ? 4 : 2; // operand size of a word instruction
 
     // String instructions use both prefixes
     if ((opcode >= 0x6C && opcode <= 0x6F) || (opcode >= 0xA4 && opcode <= 0xA7) || (opcode >= 0xAA && opcode <= 0xAF)) {
+#ifndef NO_PAGING
+        if (opcode == 0xa5 && reptype == 1 && opsize32 && addrsize32 && xrip_guest_video_copy) {
+            const uint32_t copied = rep_movsd_to_video(budget);
+            if (copied)
+                return copied;
+        }
+#endif
         string_step(opcode, opcode & 1 ? size : 1);
         return true;
     }

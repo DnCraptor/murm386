@@ -7,6 +7,7 @@
 #include "psram_init.h"
 #include "tsr_callback.h"
 #include "ps2kbd_wrapper.h"
+#include "guest_video.h"
 #include "../apps/api/dos_guest_ptr.h"
 #include <math.h>
 
@@ -548,5 +549,6 @@ unsigned long __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
     (unsigned long)dos_keyboard_get_event_raw, /* 119: native keyboard event queue */
     (unsigned long)dos_jit_note_write, /* 120: raw guest-memory write notification */
     (unsigned long)&guest_memory_api, /* 121: stable aliases and guest block copies */
+    (unsigned long)fdos_set_guest_video_copy, /* 122: scoped guest video copy */
     0
 };

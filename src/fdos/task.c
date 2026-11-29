@@ -33,6 +33,7 @@
 #include "../../apps/api/ez_reloc.h"
 #include "../../apps/api/dos_api_version.h"
 #include "../mem.h"
+#include "../guest_video.h"
 #include "mcb_proxy.h"
 #include "kernel_guest_proxy.h"
 
@@ -488,6 +489,28 @@ typedef struct arm_ez_load_meta {
 
 static const native_ez_process_info *arm_ez_active_process_info;
 static UWORD arm_app_heap_owner;
+
+#ifndef NO_PAGING
+static UWORD guest_video_copy_owner;
+#endif
+
+bool fdos_set_guest_video_copy(dos_guest_video_copy_t copy)
+{
+#ifdef NO_PAGING
+  (void)copy;
+  return false;
+#else
+  uint32_t ipsr;
+  __asm volatile ("mrs %0, ipsr" : "=r"(ipsr));
+  if (ipsr || get_core_num() != 0 || !arm_app_heap_owner ||
+      (guest_video_copy_owner && guest_video_copy_owner != arm_app_heap_owner) ||
+      (copy && !ega128_paging_active()))
+    return false;
+  xrip_guest_video_copy = copy;
+  guest_video_copy_owner = copy ? arm_app_heap_owner : 0;
+  return true;
+#endif
+}
 
 const native_ez_process_info *arm_ez_get_process_info(void)
 {
@@ -5617,6 +5640,12 @@ static COUNT exec_run_process(const struct exec_process_start *start)
       doom_diag_dos_stack_size = saved_diag_dos_size;
     }
 
+#ifndef NO_PAGING
+    if (guest_video_copy_owner == start->child_psp) {
+      xrip_guest_video_copy = NULL;
+      guest_video_copy_owner = 0;
+    }
+#endif
     arm_ez_active_process_info = saved_ez_process_info;
     arm_app_heap_owner = saved_heap_owner;
 
