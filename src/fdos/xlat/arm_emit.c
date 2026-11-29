@@ -278,6 +278,8 @@ uint32_t arm_branch_slot(arm_emit_t *e)
 
 bool arm_patch_branch(arm_emit_t *e, uint32_t at, uint32_t target, int cond)
 {
+    if (target == UINT32_MAX) /* no label: an interior instruction was folded */
+        return false;
     const int32_t off = (int32_t)target - (int32_t)(at + 4u);
     uint16_t hw1, hw2;
     if (at + 4u > e->cap)
@@ -304,6 +306,15 @@ bool arm_patch_branch(arm_emit_t *e, uint32_t at, uint32_t target, int cond)
     e->buf[at + 1] = (uint8_t)(hw1 >> 8);
     e->buf[at + 2] = (uint8_t)hw2;
     e->buf[at + 3] = (uint8_t)(hw2 >> 8);
+#if XLAT_SRAM_ARENA_SIZE
+    if (e->reloc && at >= e->origin && target < e->origin) {
+        const uint32_t site = at - e->origin;
+        if (site > UINT16_MAX || target > UINT16_MAX || e->n_reloc >= XLAT_RELOC_MAX)
+            e->reloc_overflow = true;
+        else
+            e->reloc[e->n_reloc++] = (target << 16) | site;
+    }
+#endif
     return true;
 }
 
@@ -316,3 +327,32 @@ bool arm_bl(arm_emit_t *e, uint32_t target)
     e->buf[at + 3] |= 0x40u;
     return true;
 }
+
+#if XLAT_SRAM_ARENA_SIZE
+/* Identical trampoline layout in both tiers. Only recorded external
+ * branches are patched; local branches and inline payloads stay intact. */
+bool arm_relocate_region(uint8_t *dst, uint32_t at, const uint8_t *src,
+                         uint32_t len, const uint32_t *reloc, unsigned n,
+                         uint32_t trampoline_end)
+{
+    xlat_memcpy(dst + at, src, len);
+    arm_emit_t e = {.buf = dst, .cap = at + len};
+    for (unsigned i = 0; i < n; ++i) {
+        const uint32_t rec = reloc[i], site = rec & 0xffffu, target = rec >> 16;
+        if ((site & 1u) || site + 4u > len || (target & 1u) || target >= trampoline_end)
+            return false;
+        const uint32_t off = at + site;
+        const uint16_t hw1 = dst[off] | (uint16_t)dst[off + 1] << 8;
+        const uint16_t hw2 = dst[off + 2] | (uint16_t)dst[off + 3] << 8;
+        if ((hw1 & 0xf800u) != 0xf000u || !(hw2 & 0x8000u))
+            return false;
+        const int cond = hw2 & 0x1000u ? C_AL : (hw1 >> 6) & 15u;
+        const bool link = (hw2 & 0xd000u) == 0xd000u;
+        if (!arm_patch_branch(&e, off, target, cond))
+            return false;
+        if (link)
+            dst[off + 3] |= 0x40u;
+    }
+    return true;
+}
+#endif

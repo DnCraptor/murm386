@@ -31,11 +31,9 @@ option(XLAT_IRQ_EVENT_GATE "Fold JIT IRQ polling into link epoch and deadline gu
 option(XLAT_HW_PREEMPT "Hardware-preempted JIT compiler on Cortex-M33 NO_PAGING builds" ON)
 message(STATUS "XRIP_IRQ_BRIDGE=${XRIP_IRQ_BRIDGE}; XLAT=${XLAT}")
 set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool")
-# Experiment: code arena in a static SRAM buffer of XLAT_SRAM_ARENA_KB instead
-# of the PSRAM span, to measure the XIP-cache contention. The buffer comes out
-# of the heap, which the emulator needs at run time: keep it small.
-option(XLAT_ARENA_SRAM "Translator code arena in SRAM (experiment)" OFF)
-set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "SRAM code arena with XLAT_ARENA_SRAM, KiB")
+# L1 mirror in RAM_4_EXT, outside the heap. Its unused tail extends the
+# emergency core0 stack, so this setting trades stack reserve for JIT code.
+set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
 option(XLAT_LOG "Log translated regions to the SD card" ON)
@@ -669,10 +667,13 @@ if(XRIP_IRQ_BRIDGE)
 endif()
 
 if(XLAT)
-    if(XLAT_ARENA_SRAM)
-        math(EXPR XLAT_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
-    else()
-        math(EXPR XLAT_ARENA_BYTES "${XLAT_ARENA_KB} * 1024")
+    math(EXPR XLAT_ARENA_BYTES "${XLAT_ARENA_KB} * 1024")
+    set(XLAT_SRAM_ARENA_BYTES 0)
+    if(NO_PAGING)
+        math(EXPR XLAT_SRAM_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
+        if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
+            message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for RAM_4_EXT")
+        endif()
     endif()
     target_sources(${BUILD_NAME} PRIVATE
         src/fdos/xlat/arm_emit.c
@@ -694,9 +695,7 @@ if(XLAT)
     if(XLAT_LOG)
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_LOG=1)
     endif()
-    if(XLAT_ARENA_SRAM)
-        target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_ARENA_SRAM=1)
-    endif()
+    target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_SRAM_ARENA_SIZE=${XLAT_SRAM_ARENA_BYTES}u)
     if(XLAT_TRACES)
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_TRACES=1)
     else()

@@ -29,8 +29,15 @@ xlat_stats_t xlat_stats;
 
 typedef struct {
     uint32_t cs_base;
-    uint32_t chunk_lo, chunk_hi;   /* arena bytes held: code, then data_off.. */
+    uint32_t chunk_lo, chunk_hi;   /* L2 code, source copies, relocation records */
     uint32_t data_off;
+#if XLAT_SRAM_ARENA_SIZE
+    uint32_t code_len, sram_off, sram_heat, sram_cost;
+    /* Hash buckets of this region's published entries. Both link banks
+     * use the same hash; no reverse index maintenance on the hot path. */
+    uint32_t sram_link_mask[XLAT_LINK_SLOTS / 32u];
+    uint16_t n_reloc;
+#endif
     uint32_t lo, span;
     uint16_t cs;
     uint16_t n_runs;
@@ -51,6 +58,7 @@ typedef struct {
     uint16_t extra[XLAT_EXTRA_MAX];
 #if XLAT_PRECOMPILE && XLAT_LOG
     bool precompiled;
+    uint32_t startup_seq;
 #endif
 } region_t;
 
@@ -117,6 +125,17 @@ typedef struct {
     uint32_t free_end;      /* cached window_end(), zero means recompute */
     uint32_t held_bytes;    /* sum of all held chunks, including invalidated */
     uint32_t free_slots[REGION_WORDS];
+#if XLAT_SRAM_ARENA_SIZE
+    uint32_t sram_slots[REGION_WORDS];
+    uint32_t sram_start, sram_head, sram_used;
+    uint32_t sram_copies, sram_evictions, sram_promotions, sram_fail, sram_copy_us;
+    int32_t sram_credit;
+    uint32_t sram_promote_us, sram_scan_us, sram_reloc_us, sram_link_us;
+    uint32_t sram_link_checks;
+#endif
+#if XLAT_PRECOMPILE
+    xlat_image_t image;
+#endif
     uint8_t *mem;
     uint32_t mem_size;      /* guest memory of the last xlat_run() */
     entry_t entry[XLAT_ENTRY_SLOTS];
@@ -146,7 +165,7 @@ typedef struct {
     } job;
 #if XLAT_LOG
 #if XLAT_PRECOMPILE
-    uint32_t startup_seq, startup_used;
+    uint32_t startup_used;
 #endif
     /* Per-length counts for successful runtime publications, including ones without T dumps.
      * state_t is allocated in PSRAM; no new resident SRAM tables. */
@@ -179,6 +198,14 @@ typedef struct {
 
 static state_t *st;
 static bool disabled;
+#if XLAT_SRAM_ARENA_SIZE
+#if defined(XLAT_HOST_TEST)
+static uint8_t *sram_arena;  /* executable mapping supplied by host test */
+#else
+static uint8_t sram_arena[XLAT_SRAM_ARENA_SIZE]
+    __attribute__((section(".bss.ram_4_ext.xlat_arena"), aligned(8)));
+#endif
+#endif
 /* Non-NULL only while xlat_run owns this runtime state. */
 static xlat_rt_t *gap_rt;
 static bool flush_pending;
@@ -587,7 +614,7 @@ static void note_startup_use(unsigned idx)
 {
     region_t *r = &st->region[idx];
     /* The existing entry sequence also tracks entries through ARM links. */
-    if (r->precompiled && st->last[idx] != st->startup_seq) {
+    if (r->precompiled && st->last[idx] != r->startup_seq) {
         r->precompiled = false;
         ++st->startup_used;
     }
@@ -621,6 +648,24 @@ static void reset_tables(void)
     xlat_emit_trampoline(&st->arena);
     xlat_sync_code(st->arena.base, st->arena.code_top);
     st->ring_lo = st->head = (st->arena.code_top + 7u) & ~7u;
+#if XLAT_SRAM_ARENA_SIZE
+    xlat_memset(st->sram_slots, 0, sizeof(st->sram_slots));
+    st->sram_used = st->sram_start = st->sram_head = 0;
+    /* A flush drops positive credit but must not forgive a promotion debt. */
+    if (st->sram_credit > 0)
+        st->sram_credit = 0;
+    if (st->ring_lo && st->ring_lo < XLAT_SRAM_ARENA_SIZE
+#if defined(XLAT_HOST_TEST)
+        && sram_arena
+#endif
+    ) {
+        /* No absolute self-references in the trampoline; internal offsets
+         * and absolute firmware helper addresses are identical in L1/L2. */
+        xlat_memcpy(sram_arena, st->arena.base, st->arena.code_top);
+        xlat_sync_code(sram_arena, st->arena.code_top);
+        st->sram_start = st->sram_head = st->ring_lo;
+    }
+#endif
     st->free_end = st->arena.size;
     st->held_bytes = 0;
     xlat_memset(st->free_slots, 0xff, sizeof(st->free_slots));
@@ -635,17 +680,8 @@ static __attribute__((noinline)) bool ready(bool optional)
     if (disabled)
         return false;
     const size_t ctx_off = ALIGN8(sizeof(state_t));
-#if XLAT_ARENA_SRAM
-    /* Experiment: code in SRAM, out of the XIP cache shared with guest RAM
-     * and core 1's flash code. Tables and context stay in the PSRAM span. */
-    static uint32_t sram_arena[XLAT_ARENA_SIZE / 4];
-    const size_t arena_off = ALIGN8(ctx_off + xlat_translate_ctx_size());
-    const size_t log_off = arena_off;
-    uint8_t *block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE);
-    const uint32_t arena_size = XLAT_ARENA_SIZE;
-#else
-    /* The arena as configured, else as large as the pool still gives
-     * (down to 32 KiB) */
+    /* L2 is always in PSRAM: the arena as configured, or as large as
+     * the native pool still gives (down to 32 KiB). */
     const size_t arena_off = ALIGN8(ctx_off + xlat_translate_ctx_size());
     uint32_t arena_size = XLAT_ARENA_SIZE;
     uint8_t *block;
@@ -657,7 +693,6 @@ static __attribute__((noinline)) bool ready(bool optional)
             break;
         arena_size /= 2u;
     }
-#endif
     if (!block) {
         disabled = !optional;
         xlat_stats.alloc_failed = 1;
@@ -666,10 +701,10 @@ static __attribute__((noinline)) bool ready(bool optional)
     st = (state_t *)block;
     xlat_memset(st, 0, sizeof(*st));
     st->ctx = block + ctx_off;
-#if XLAT_ARENA_SRAM
-    st->arena.base = (uint8_t *)sram_arena;
-#else
     st->arena.base = block + arena_off;
+#if XLAT_SRAM_ARENA_SIZE && defined(XLAT_HOST_TEST)
+    if (!sram_arena)
+        sram_arena = xlat_test_calloc(XLAT_SRAM_ARENA_SIZE);
 #endif
     st->arena.size = arena_size;
 #if XLAT_LOG
@@ -839,6 +874,188 @@ static inline int region_next(region_iter_t *it)
     return (int)((it->word - 1u) * 32u + bit);
 }
 
+#if XLAT_SRAM_ARENA_SIZE
+/* Only at an outer dispatch / publication boundary: no generated return
+ * address may be outstanding. L2 owns every logical region and source run. */
+static void sram_forget(unsigned k)
+{
+    region_t *r = &st->region[k];
+    if (!r->sram_off)
+        return;
+    st->sram_used -= (uint32_t)ALIGN8(r->code_len);
+    st->sram_slots[k >> 5] &= ~(1u << (k & 31u));
+    r->sram_off = 0;
+    r->sram_heat = 0;
+}
+
+/* Admission is paid for by actual native execution, not by dispatch count.
+ * Units of credit are guest execution us: each promotion us costs 32.
+ * Keep at most 1 ms of accumulated promotion credit. New translations
+ * still get an L1 copy without this gate. */
+#define SRAM_PROMOTE_RATIO 32u
+#define SRAM_CREDIT_MAX (32 * 1024)
+#define SRAM_HEAT_MIN 512u
+#define SRAM_HEAT_MAX (1024u * 1024u)
+_Static_assert(XLAT_LINK_SLOTS % 32u == 0, "SRAM link mask layout");
+
+static inline int32_t sram_credit_add(int32_t credit, uint32_t elapsed)
+{
+    /* Saturation without signed overflow, even after a very long burst. */
+    const int32_t add = elapsed > INT32_MAX ? INT32_MAX : (int32_t)elapsed;
+    return credit >= SRAM_CREDIT_MAX - add ? SRAM_CREDIT_MAX : credit + add;
+}
+
+static inline int32_t sram_credit_debit(int32_t credit, uint32_t spent)
+{
+    /* Admission starts with positive credit. Clamp only unrepresentable
+     * debt; an ordinary measured overrun is carried to subsequent bursts. */
+    const uint32_t cap = (uint32_t)INT32_MAX / SRAM_PROMOTE_RATIO;
+    if (spent > cap)
+        return -INT32_MAX;
+    return credit - (int32_t)(spent * SRAM_PROMOTE_RATIO);
+}
+
+static inline uint32_t sram_heat_add(uint32_t heat, uint32_t elapsed, bool linked)
+{
+    /* The outer timer covers a whole native chain. Do not charge all of
+     * that time to its first region. A linked chain gives only weak
+     * evidence (one unit per observed outer entry, not measured us). */
+    const uint32_t add = linked && elapsed ? 1u : elapsed;
+    return add >= SRAM_HEAT_MAX - heat ? SRAM_HEAT_MAX : heat + add;
+}
+
+static inline uint32_t sram_estimate(const region_t *r)
+{
+    const uint32_t estimate = r->sram_cost ? r->sram_cost : 32u + r->code_len / 16u;
+    return estimate < 32u ? 32u : estimate;
+}
+
+static inline bool sram_admit(const region_t *r, int32_t credit)
+{
+    const uint32_t cost = sram_estimate(r);
+    /* 8x measured/estimated copy cost in PSRAM execution evidence, plus
+     * a minimum threshold. Never accumulate an unlimited promotion debt. */
+    return credit > 0 && cost <= (uint32_t)credit / SRAM_PROMOTE_RATIO &&
+           r->sram_heat >= SRAM_HEAT_MIN && r->sram_heat / 8u >= cost;
+}
+
+/* Only the two banks for known entry hashes can contain links to k.
+ * A hash collision is harmless: check the actual owning region. */
+static void sram_retarget(unsigned k)
+{
+    const region_t *r = &st->region[k];
+    const uint32_t base = (uint32_t)(uintptr_t)(r->sram_off
+        ? sram_arena + r->sram_off : st->arena.base + r->chunk_lo);
+    uint32_t checks = 0;
+    for (unsigned w = 0; w < XLAT_LINK_SLOTS / 32u; ++w) {
+        uint32_t bits = r->sram_link_mask[w];
+        while (bits) {
+            const unsigned slot = w * 32u + (unsigned)__builtin_ctz(bits);
+            bits &= bits - 1u;
+            for (unsigned bank = 0; bank < 2u; ++bank) {
+                xlat_link_t *l = &st->link[slot + bank * XLAT_LINK_SLOTS];
+                if (l->key != UINT32_MAX && l->region == k)
+                    l->code = (base + (l->reserved - r->chunk_lo)) | 1u;
+            }
+            checks += 2u;
+        }
+    }
+    st->sram_link_checks += checks;
+}
+
+/* FIFO ring for L1. Startup never overwrites a prepared L1 copy;
+ * subsequent new translations still displace old L1 copies directly. */
+static bool sram_mirror(unsigned k, bool startup, bool promote,
+                        const volatile uint32_t *clock)
+{
+    region_t *r = &st->region[k];
+    const uint32_t len = (uint32_t)ALIGN8(r->code_len);
+    if (!st->sram_start || !r->live || r->sram_off || r->n_reloc == UINT16_MAX ||
+        !len || len > XLAT_SRAM_ARENA_SIZE - st->sram_start)
+        return false;
+    if (gap_rt && gap_rt->cur != NO_REGION)
+        return false;
+    uint32_t at = st->sram_head;
+    if (len > XLAT_SRAM_ARENA_SIZE - at) {
+        if (startup)
+            return false;
+        at = st->sram_start;
+    }
+    const uint32_t t0 = clock ? *clock : 0;
+    uint32_t link_us = 0;
+    for (unsigned w = 0; w < REGION_WORDS; ++w) {
+        uint32_t bits = st->sram_slots[w];
+        while (bits) {
+            const unsigned b = (unsigned)__builtin_ctz(bits), v = 32u * w + b;
+            bits &= bits - 1u;
+            region_t *old = &st->region[v];
+            if (old->sram_off < at + len &&
+                at < old->sram_off + (uint32_t)ALIGN8(old->code_len)) {
+                if (startup)
+                    return false;
+                sram_forget(v);
+                /* Fix the victim's addresses before any bytes are reused. */
+                const uint32_t t = clock ? *clock : 0;
+                sram_retarget(v);
+                if (clock)
+                    link_us += *clock - t;
+                ++st->sram_evictions;
+            }
+        }
+    }
+    const uint32_t copy_t0 = clock ? *clock : 0;
+    const uint32_t victim_link_us = link_us;
+    const uint32_t *reloc = (const uint32_t *)(st->arena.base + r->chunk_hi - 4u * r->n_reloc);
+    const bool ok = arm_relocate_region(sram_arena, at, st->arena.base + r->chunk_lo,
+                                       r->code_len, reloc, r->n_reloc, st->sram_start);
+    if (ok)
+        xlat_sync_code(sram_arena + at, r->code_len);
+    const uint32_t copy_us = clock ? *clock - copy_t0 : 0;
+    if (!ok) {
+        r->n_reloc = UINT16_MAX;
+        ++st->sram_fail;
+    } else {
+        st->sram_head = at + len;
+        st->sram_used += len;
+        st->sram_slots[k >> 5] |= 1u << (k & 31u);
+        r->sram_off = at;
+        r->sram_heat = 0;
+        ++st->sram_copies;
+        if (promote) {
+            ++st->sram_promotions;
+            const uint32_t t = clock ? *clock : 0;
+            sram_retarget(k);
+            if (clock)
+                link_us += *clock - t;
+        }
+    }
+    if (clock) {
+        const uint32_t spent = *clock - t0;
+        st->sram_copy_us += spent;
+        st->sram_scan_us += copy_t0 - t0 - victim_link_us;
+        st->sram_reloc_us += copy_us;
+        st->sram_link_us += link_us;
+        if (promote)
+            st->sram_promote_us += spent;
+        if (ok)
+            r->sram_cost = spent;
+    }
+    return ok;
+}
+#endif
+
+static inline __attribute__((always_inline)) uint32_t entry_code(const entry_t *e,
+                                                                 const region_t *r)
+{
+#if XLAT_SRAM_ARENA_SIZE
+    if (r->sram_off)
+        return (uint32_t)(uintptr_t)(sram_arena + r->sram_off + (e->code_off - r->chunk_lo)) | 1u;
+#else
+    (void)r;
+#endif
+    return (uint32_t)(uintptr_t)(st->arena.base + e->code_off) | 1u;
+}
+
 /* The dispatcher no longer enters region k (dropped, cold or evicted). */
 static void unlink_region(int k)
 {
@@ -858,6 +1075,9 @@ static void evict_storage(int k)
     if (log_dump_room())
         log_region_count(r);
     index_region((unsigned)k, false);
+#if XLAT_SRAM_ARENA_SIZE
+    sram_forget((unsigned)k);
+#endif
     if (r->held) {
         st->held_bytes -= r->chunk_hi - r->chunk_lo;
         xlat_stats.code_bytes = st->ring_lo + st->held_bytes;
@@ -1147,7 +1367,7 @@ void xlat_compile_credit(uint32_t guest_us)
 }
 
 static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
-                          const uint16_t *extra, int n_extra);
+                          const uint16_t *extra, int n_extra, bool startup);
 
 #if XLAT_STACKFUL
 /* Only private compilation executes on PSP. The window is reserved and
@@ -1234,11 +1454,11 @@ static int translate_at(const xlat_rt_t *rt, uint16_t ip, int trace_min, const u
 
 built:
     st->job.pending = false;
-    return publish_region(rt, ip, trace_min, extra, n_extra);
+    return publish_region(rt, ip, trace_min, extra, n_extra, false);
 }
 
 static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
-                          const uint16_t *extra, int n_extra)
+                          const uint16_t *extra, int n_extra, bool startup)
 {
     xlat_region_out_t *const out = &st->out;
     xlat_arena_t *const a = &st->arena;
@@ -1265,6 +1485,15 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
     r->chunk_lo = out->code_off;
     r->data_off = a->code_top;
     r->chunk_hi = r->data_off + out->data_size;
+#if XLAT_SRAM_ARENA_SIZE
+    r->code_len = out->code_len;
+    r->n_reloc = out->n_reloc;
+    if (r->n_reloc != UINT16_MAX) {
+        const uint32_t bytes = 4u * r->n_reloc;
+        xlat_memcpy(a->base + r->chunk_hi, out->reloc, bytes);
+        r->chunk_hi += bytes;
+    }
+#endif
     st->head = (r->chunk_hi + 7u) & ~7u;
     r->held = 1;
     st->free_slots[(unsigned)idx >> 5] &= ~(1u << ((unsigned)idx & 31u));
@@ -1291,14 +1520,23 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
     if (evicted)
         rebuild_maps();    /* before the new marks: they are set below */
     for (unsigned k = 0; k < out->n_entries; ++k) {
-        insert((uint32_t)rt->cs << 16 | out->entries[k].ip, (uint16_t)idx,
-               out->entries[k].code_off, out->entries[k].mark);
+        const uint32_t key = (uint32_t)rt->cs << 16 | out->entries[k].ip;
+        insert(key, (uint16_t)idx, out->entries[k].code_off, out->entries[k].mark);
+#if XLAT_SRAM_ARENA_SIZE
+        const unsigned h = xlat_link_hash(key);
+        r->sram_link_mask[h >> 5] |= 1u << (h & 31u);
+#endif
         if (out->entries[k].mark) {
             const uint32_t m = xlat_map_index(r->cs_base + out->entries[k].ip);
             xlat_entry_map[m >> 3] |= (uint8_t)(1u << (m & 7u));
         }
     }
     xlat_sync_code(st->arena.base + out->code_off, out->code_len);
+#if XLAT_SRAM_ARENA_SIZE
+    sram_mirror((unsigned)idx, startup, false, rt->clock);
+#else
+    (void)startup;
+#endif
     xlat_stats.translations++;
     xlat_stats.compiled_code_bytes += out->code_len;
     xlat_stats.compiled_source_bytes += out->data_size;
@@ -1315,7 +1553,7 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
     const uint32_t entry = ((key >> 16) << 4) + (uint16_t)key;
     if (!size || linear >= 0x100000u || size > 0x100000u - linear ||
         entry - linear >= size || gap_rt || flush_pending ||
-        (st && (st->held_bytes || st->job.pending || st->queued)) ||
+        (st && (st->job.pending || st->queued)) ||
         stack_free() < XLAT_STACK_NEEDED || !xlat_code_direct(linear, size))
         return;
 
@@ -1328,14 +1566,21 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
         xlat_flush();
 
     xlat_arena_t *const a = &st->arena;
-    const uint32_t room = (a->size - st->head) / 8u;
-    const uint32_t limit = (st->head + (room < 32768u ? room : 32768u)) & ~7u;
-    xlat_image_t image = {.lo = linear, .end = linear + size, .keys = {key}, .n = 1};
-    const int trace_min = XLAT_TRACES ? XLAT_TRACE_MIN : 0;
-    unsigned tried = 0, built = 0;
+    const uint32_t limit = window_end() & ~7u;
+    xlat_image_t *const image = &st->image;
+    image->lo = linear;
+    image->end = linear + size;
+    image->n = 1;
+    image->full = false;
+    image->keys[0] = key;
+    xlat_memset(image->seen, 0, sizeof(image->seen));
+    image->seen[(key ^ (key >> 11) ^ (key >> 22)) & (2u * XLAT_IMAGE_ROOTS - 1u)] = 1;
+    const int trace_min = XLAT_TRACES ? XLAT_LINK_MIN : 0;
+    unsigned tried = 0, built = 0, slots = 0;
+    for (unsigned w = 0; w < REGION_WORDS; ++w)
+        slots += (unsigned)__builtin_popcount(st->free_slots[w]);
 #if XLAT_LOG
     const uint32_t arm0 = xlat_stats.compiled_code_bytes;
-    st->startup_seq = st->seq;
 #endif
     /* Borrow the idle compiler's PSRAM scratch. No burst budget or guest
      * IRQ pointer. Pending guest IRQs are serviced at regular burst entry. */
@@ -1346,9 +1591,10 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
     rt->clock = clock;
     st->mem = mem;
     st->mem_size = mem_size;
-    for (unsigned i = 0; i < image.n && st->head < limit && built < (XLAT_MAX_REGIONS + 1u) / 2u; ++i) {
-        const uint32_t target = image.keys[i];
-        if (lookup(target))
+    for (unsigned i = 0; i < image->n && st->head < limit && built < slots; ++i) {
+        const uint32_t target = image->keys[i];
+        const entry_t *existing = lookup(target);
+        if (existing && (st->region[existing->region].live || st->region[existing->region].cold))
             continue;
         rt->cs = (uint16_t)(target >> 16);
         rt->seg_base[1] = (uint32_t)rt->cs << 4;
@@ -1358,15 +1604,19 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
         bool full;
         ++tried;
         if (!xlat_translate_step(a, rt, (uint16_t)rt->ip, trace_min, NULL, 0,
-                                 &st->out, &full, st->ctx, false, &image))
+                                 &st->out, &full, st->ctx, false, image)) {
+            if (full)
+                break;
             continue;
+        }
 #if XLAT_STACKFUL
         if (!xlat_translate_validate(rt, st->ctx))
             continue;
 #endif
-        const int idx = publish_region(rt, (uint16_t)rt->ip, trace_min, NULL, 0);
+        const int idx = publish_region(rt, (uint16_t)rt->ip, trace_min, NULL, 0, true);
 #if XLAT_LOG
         st->region[idx].precompiled = true;
+        st->region[idx].startup_seq = st->seq;
 #else
         (void)idx;
 #endif
@@ -1381,6 +1631,10 @@ void xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
                    (unsigned long)size, tried, built, (unsigned)(lookup(key) != NULL),
                    (unsigned long)(xlat_stats.compiled_code_bytes - arm0),
                    (unsigned long)(*clock - t0));
+    if (log_dump_room())
+        log_printf("A roots=%u root_full=%u free_slots=%u window=%lu\r\n",
+                   image->n, (unsigned)image->full, slots - built,
+                   (unsigned long)(st->head < limit ? limit - st->head : 0));
 #else
     (void)tried;
 #endif
@@ -1665,7 +1919,7 @@ static inline __attribute__((always_inline)) xlat_link_t *install_link(
     }
     l->key = key;
     l->code = code;
-    l->reserved = 0;
+    l->reserved = e->code_off; /* canonical L2 offset for L1 demotion */
     l->charge = (uint16_t)charge;
     l->region = e->region;
     return l;
@@ -1700,7 +1954,7 @@ const xlat_link_t *XLAT_HOT_FN(xlat_rt_link_refill)(xlat_rt_t *rt)
         (rt->wall_deadline &&
          (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
         return NULL;
-    const uint32_t code = (uint32_t)(uintptr_t)(st->arena.base + e->code_off) | 1u;
+    const uint32_t code = entry_code(e, r);
 #if XLAT_LOG
     ++xlat_stats.link_refill;
 #endif
@@ -1732,7 +1986,11 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
     gap_rt = rt;
     rt->code_map = xlat_code_map;
     validate_local_writes(rt);
-    const xlat_tramp_fn tramp = (xlat_tramp_fn)(uintptr_t)(st->arena.base + 1);
+    const xlat_tramp_fn tramp = (xlat_tramp_fn)(uintptr_t)(
+#if XLAT_SRAM_ARENA_SIZE
+        st->sram_start ? sram_arena + 1 :
+#endif
+        st->arena.base + 1);
     rt->link = st->link;
     rt->last = st->last;
     cf_mirror(rt);
@@ -1750,6 +2008,10 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             xlat_call_ack(request_linear(rt->fn_key));
     }
     bool ran = false, serviced = false, resample = true;
+#if XLAT_SRAM_ARENA_SIZE
+    bool promoted = false;
+    int32_t sram_credit = st->sram_credit;
+#endif
     for (;;) {
         if (flush_pending)
             break;
@@ -1819,11 +2081,33 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         /* A region without a loop has no back edge charging the budget:
          * at least r->fn instructions run. */
         const uint32_t charge = XLAT_ENTRY_COST + r->fn;
-        const uint32_t code = (uint32_t)(uintptr_t)(st->arena.base + e->code_off) | 1u;
+#if XLAT_SRAM_ARENA_SIZE
+        /* Never move code from the generated link-refill helper: there may
+         * still be an outstanding ARM return address in an L1 victim. */
+        if (!promoted && sram_credit >= (int32_t)(32u * SRAM_PROMOTE_RATIO) &&
+            !r->sram_off && r->sram_heat >= SRAM_HEAT_MIN &&
+            r->n_reloc != UINT16_MAX && st->sram_start &&
+            r->code_len <= XLAT_SRAM_ARENA_SIZE - st->sram_start &&
+            sram_admit(r, sram_credit) && !*rt->intr &&
+            (!rt->wall_deadline ||
+             (int32_t)(rt->wall_deadline - *rt->clock) > (int32_t)(sram_estimate(r) + 16u))) {
+            const uint32_t before = st->sram_promote_us;
+            promoted = true; /* at most one attempt per outer burst */
+            sram_mirror(e->region, false, true, rt->clock);
+            sram_credit = sram_credit_debit(sram_credit, st->sram_promote_us - before);
+            if (flush_pending || *rt->intr || (rt->wall_deadline &&
+                (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
+                break;
+        }
+#endif
+        const uint32_t code = entry_code(e, r);
         install_link(key, e, charge, code);
         rt->budget -= (int32_t)charge;
         const int32_t b0 = rt->budget, x0 = (int32_t)rt->extra;
         const uint32_t t0 = *rt->clock;
+#if XLAT_SRAM_ARENA_SIZE
+        const uint32_t links0 = rt->links;
+#endif
         rt->cur = e->region;
         st->last[e->region] = rt->seq = ++st->seq;
 #if XLAT_EVENT_GATE
@@ -1838,7 +2122,13 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         /* the region it left from (entered through the link table, maybe) */
         region_t *const x = &st->region[rt->cur];
         rt->cur = NO_REGION;
-        r->us += *rt->clock - t0;
+        const uint32_t elapsed = *rt->clock - t0;
+        r->us += elapsed;
+#if XLAT_SRAM_ARENA_SIZE
+        sram_credit = sram_credit_add(sram_credit, elapsed);
+        if (!flush_pending && r->live && !r->sram_off && r->n_reloc != UINT16_MAX)
+            r->sram_heat = sram_heat_add(r->sram_heat, elapsed, rt->links != links0);
+#endif
         ran = true;
         resample = true;
         xlat_stats.entries++;
@@ -1888,6 +2178,9 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
     xlat_stats.links += rt->links;
     xlat_stats.link_alt += rt->link_alt;
     xlat_stats.entries += rt->links;
+#if XLAT_SRAM_ARENA_SIZE
+    st->sram_credit = sram_credit;
+#endif
     gap_rt = NULL;
     if (flush_pending)
         xlat_flush();
@@ -3040,6 +3333,17 @@ void xlat_log_write(uint16_t psp, const char *name)
     for (unsigned i = 0; i < XLAT_MAX_REGIONS; ++i)
         note_startup_use(i);
     log_printf("A used_total=%lu\r\n", (unsigned long)st->startup_used);
+#endif
+#if XLAT_SRAM_ARENA_SIZE
+    log_printf("SR size=%lu tramp=%lu used=%lu copies=%lu evict=%lu promote=%lu fail=%lu us=%lu\r\n",
+               (unsigned long)XLAT_SRAM_ARENA_SIZE, (unsigned long)st->sram_start,
+               (unsigned long)st->sram_used, (unsigned long)st->sram_copies,
+               (unsigned long)st->sram_evictions, (unsigned long)st->sram_promotions,
+               (unsigned long)st->sram_fail, (unsigned long)st->sram_copy_us);
+    log_printf("SR2 promote_us=%lu scan_us=%lu reloc_us=%lu link_us=%lu checks=%lu credit=%ld\r\n",
+               (unsigned long)st->sram_promote_us, (unsigned long)st->sram_scan_us,
+               (unsigned long)st->sram_reloc_us, (unsigned long)st->sram_link_us,
+               (unsigned long)st->sram_link_checks, (long)st->sram_credit);
 #endif
 #if XLAT_STACKFUL
     log_printf("HW psp_done=%lu psp_irq=%lu psp_other=%lu psp_start_cancel=%lu\r\n",

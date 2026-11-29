@@ -41,3 +41,14 @@ arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     tools/xlat_test/xlat_test.c tools/xlat_test/fpu_glue.c src/fpu.c src/fdos/xlat/*.c \
     -lm -o "$out-ring2"
 XLAT_KEEP=1 "${run[@]}" "$out-ring2" "${1:-5000}" "${2:-1}"
+# Hybrid cache: exercise a small executable L1, L2 fallback, relocations,
+# self-modifying code, and the expanded EXEC worklist.
+arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
+    -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=65536 -DXLAT_SRAM_ARENA_SIZE=4096 \
+    -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/xlat_test.c tools/xlat_test/fpu_glue.c src/fpu.c src/fdos/xlat/*.c \
+    -lm -o "$out-hybrid"
+"${run[@]}" "$out-hybrid" --precompile
+"${run[@]}" "$out-hybrid" --compile-resume
+"${run[@]}" "$out-hybrid" --shift
+XLAT_KEEP=1 XLAT_SMC=1 "${run[@]}" "$out-hybrid" "${1:-5000}" "${2:-1}"

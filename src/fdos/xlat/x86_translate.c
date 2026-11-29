@@ -585,13 +585,22 @@ static int discover(tctx_t *c, uint16_t start, const xlat_image_t *image)
 static void image_target(xlat_image_t *image, uint16_t cs, uint16_t ip)
 {
     const uint32_t linear = ((uint32_t)cs << 4) + ip;
-    if (linear < image->lo || linear >= image->end || image->n == XLAT_IMAGE_ROOTS)
+    if (linear < image->lo || linear >= image->end)
         return;
     const uint32_t key = (uint32_t)cs << 16 | ip;
-    for (unsigned i = 0; i < image->n; ++i)
-        if (image->keys[i] == key)
+    const unsigned mask = 2u * XLAT_IMAGE_ROOTS - 1u;
+    unsigned h = (key ^ (key >> 11) ^ (key >> 22)) & mask;
+    while (image->seen[h]) {
+        if (image->keys[image->seen[h] - 1u] == key)
             return;
+        h = (h + 1u) & mask;
+    }
+    if (image->n == XLAT_IMAGE_ROOTS) {
+        image->full = true;
+        return;
+    }
     image->keys[image->n++] = key;
+    image->seen[h] = (uint16_t)image->n;
 }
 
 /* Continue at direct edges left outside the region. If its entry was
@@ -599,7 +608,7 @@ static void image_target(xlat_image_t *image, uint16_t cs, uint16_t ip)
 static void image_targets(const tctx_t *c, xlat_image_t *image, bool rejected)
 {
     const uint16_t cs = c->rt->cs;
-    for (int i = 0; i < c->n && image->n < XLAT_IMAGE_ROOTS; ++i) {
+    for (int i = 0; i < c->n; ++i) {
         const x86_insn_t *in = &c->in[i];
         if (in->op == XO_FAR && !in->local && (in->sub == FAR_CALL || in->sub == FAR_JMP))
             image_target(image, (uint16_t)in->a.imm, in->target);
@@ -3389,6 +3398,256 @@ static void emit_reg_loop(tctx_t *c, int i)
     local_patch(c, short_budget, C_LE);
 }
 
+/* Local value propagation. A value is an input register plus a modular
+ * displacement, or a constant. No guest instruction/edge is removed from
+ * the decoded graph: only the native lowering of a straight-line span is
+ * replaced. Keep the last observable flags producer in the old emitter. */
+enum { VALUE_CONST = 8, VALUE_SAVED = 9, VALUE_WINDOW = 16 };
+typedef struct {
+    uint32_t delta;
+    uint8_t origin;
+} reg_value_t;
+
+static bool value_reg(const x86_opd_t *o)
+{
+    return o->kind == OPD_REG && o->reg < 8 && o->reg != REG16_SP;
+}
+
+static bool value_equal(reg_value_t a, reg_value_t b)
+{
+    return a.origin == b.origin && a.delta == b.delta;
+}
+
+/* Evaluate one instruction in the abstract domain, without changing v on
+ * failure. Mixed widths and uncached SP are boundaries, not assumptions. */
+static bool value_step(reg_value_t v[8], const x86_insn_t *in, uint32_t mask,
+                       unsigned *cost)
+{
+    if (!value_reg(&in->a))
+        return false;
+    const unsigned d = in->a.reg;
+    reg_value_t a = v[d], b;
+    if (in->op == XO_INCDEC) {
+        a.delta += in->sub ? UINT32_MAX : 1u;
+        *cost += 4;
+    } else {
+        if (in->op != XO_MOV && in->op != XO_XCHG && in->op != XO_ALU)
+            return false;
+        if (in->op == XO_ALU && in->sub == ALU_NEG) {
+            if (a.origin != VALUE_CONST)
+                return false;
+            a.delta = 0u - a.delta;
+            *cost += 4;
+        } else {
+            if (value_reg(&in->b))
+                b = v[in->b.reg];
+            else if (in->b.kind == OPD_IMM)
+                b = (reg_value_t){in->b.imm & mask, VALUE_CONST};
+            else
+                return false;
+            if (in->op == XO_MOV) {
+                a = b;
+                /* Lower bound on the old MOV's native instruction count. */
+                *cost += in->size == 16 || in->b.kind != OPD_REG || d != in->b.reg;
+            } else if (in->op == XO_XCHG) {
+                if (!value_reg(&in->b))
+                    return false;
+                v[in->b.reg] = a;
+                a = b;
+                *cost += 1;
+            } else {
+                switch (in->sub) {
+                case ALU_ADD:
+                    if (b.origin != VALUE_CONST) {
+                        if (a.origin != VALUE_CONST)
+                            return false;
+                        const reg_value_t t = a; a = b; b = t;
+                    }
+                    a.delta += b.delta;
+                    break;
+                case ALU_SUB:
+                    if (b.origin == VALUE_CONST)
+                        a.delta -= b.delta;
+                    else if (a.origin == b.origin)
+                        a = (reg_value_t){a.delta - b.delta, VALUE_CONST};
+                    else
+                        return false;
+                    break;
+                case ALU_AND: case ALU_OR: case ALU_XOR:
+                    if (a.origin == VALUE_CONST && b.origin != VALUE_CONST) {
+                        const reg_value_t t = a; a = b; b = t;
+                    }
+                    if (a.origin == VALUE_CONST && b.origin == VALUE_CONST) {
+                        a.delta = in->sub == ALU_AND ? a.delta & b.delta :
+                                  in->sub == ALU_OR ? a.delta | b.delta : a.delta ^ b.delta;
+                    } else if (value_equal(a, b)) {
+                        if (in->sub == ALU_XOR)
+                            a = (reg_value_t){0, VALUE_CONST};
+                    } else if (b.origin == VALUE_CONST &&
+                               ((in->sub == ALU_AND && b.delta == 0) ||
+                                (in->sub == ALU_OR && b.delta == mask))) {
+                        a = b;
+                    } else if (!(b.origin == VALUE_CONST &&
+                                 ((in->sub == ALU_AND && b.delta == mask) ||
+                                  (in->sub != ALU_AND && b.delta == 0)))) {
+                        return false;
+                    }
+                    break;
+                case ALU_CMP: case ALU_TEST:
+                    *cost += 1;
+                    return true; /* flags only; caller proves they are dead */
+                default: return false;
+                }
+                *cost += 4; /* shifted operand, operation, shift back, write */
+            }
+        }
+    }
+    a.delta &= mask;
+    v[d] = a;
+    return true;
+}
+
+/* Parallel assignment: schedule destinations whose original value is no
+ * longer needed by another output. Break cycles with one scratch register.
+ * A step >= 8 means save that original register in r2. */
+static unsigned value_schedule(reg_value_t v[8], uint8_t order[16])
+{
+    unsigned pending = 0, n = 0;
+    for (unsigned k = 0; k < 8; ++k)
+        if (v[k].origin != k || v[k].delta)
+            pending |= 1u << k;
+    while (pending) {
+        unsigned used = 0;
+        bool saved_live = false;
+        for (unsigned k = 0; k < 8; ++k) {
+            if (!(pending & (1u << k)))
+                continue;
+            const unsigned src = v[k].origin;
+            if (src < 8 && src != k)
+                used |= 1u << src;
+            saved_live |= src == VALUE_SAVED;
+        }
+        const unsigned ready = pending & ~used;
+        if (ready) {
+            const unsigned k = (unsigned)__builtin_ctz(ready);
+            order[n++] = (uint8_t)k;
+            pending &= ~(1u << k);
+        } else {
+            if (saved_live)
+                return UINT_MAX; /* defensive: one scratch must be enough */
+            const unsigned k = (unsigned)__builtin_ctz(pending);
+            order[n++] = (uint8_t)(8 + k);
+            for (unsigned d = 0; d < 8; ++d)
+                if ((pending & (1u << d)) && v[d].origin == k)
+                    v[d].origin = VALUE_SAVED;
+        }
+    }
+    return n;
+}
+
+/* Cost-only mode (e == NULL) uses conservative upper bounds on the real
+ * encodings. All instructions below preserve APSR, including carry. */
+static unsigned value_lower(arm_emit_t *e, const reg_value_t v[8],
+                            const uint8_t order[16], unsigned n, int size)
+{
+    unsigned cost = 0;
+    const uint32_t mask = size == 16 ? 0xffffu : UINT32_MAX;
+    for (unsigned j = 0; j < n; ++j) {
+        const unsigned k = order[j];
+        if (k >= 8) {
+            if (e) arm_mov(e, A_R2, arm_reg16[k - 8]);
+            ++cost;
+            continue;
+        }
+        const reg_value_t x = v[k];
+        const int dst = arm_reg16[k], tmp = size == 16 ? A_R12 : dst;
+        int src;
+        if (x.origin == VALUE_CONST) {
+            if (e) arm_mov32(e, tmp, x.delta);
+            cost += size == 16 || x.delta <= 0xffffu ? 1 : 2;
+            src = tmp;
+        } else {
+            src = x.origin == VALUE_SAVED ? A_R2 : arm_reg16[x.origin];
+            if (x.delta) {
+                const bool sub = (x.delta & (1u << (size - 1))) != 0;
+                const uint32_t imm = sub ? (0u - x.delta) & mask : x.delta;
+                if (e) {
+                    if (sub) arm_subw(e, tmp, src, imm);
+                    else arm_addw(e, tmp, src, imm);
+                }
+                cost += imm <= 0xfffu ? 1 : size == 16 ? 2 : 4;
+                src = tmp;
+            }
+        }
+        if (size == 16) {
+            if (e) arm_bfi(e, dst, src, 0, 16);
+            ++cost;
+        } else if (src != dst) {
+            if (e) arm_mov(e, dst, src);
+            ++cost;
+        }
+    }
+    return cost;
+}
+
+static bool emit_value_run(tctx_t *c, int i)
+{
+    const int size = c->in[i].size;
+    if (i + 2 >= c->n || c->fall_idx[i] != i + 1 || c->leader[i + 1] ||
+        (size != 16 && size != 32) || !value_reg(&c->in[i].a) ||
+        (c->in[i].op != XO_MOV && c->in[i].op != XO_XCHG &&
+         c->in[i].op != XO_ALU && c->in[i].op != XO_INCDEC))
+        return false;
+    const uint32_t mask = size == 16 ? 0xffffu : UINT32_MAX;
+    reg_value_t v[8], best[8];
+    for (unsigned k = 0; k < 8; ++k)
+        v[k] = (reg_value_t){0, (uint8_t)k};
+    int end = i;
+    unsigned old_cost = 0, best_cost = 0;
+    bool flags = false, full = false;
+    for (int j = i; j < c->n && j <= i + VALUE_WINDOW; ++j) {
+        const x86_insn_t *in = &c->in[j];
+        /* A following ALU kills all arithmetic flags, INC/DEC all except
+         * CF. Never drop a full producer before only INC/DEC. A pure copy
+         * span is safe regardless of the following instruction. */
+        const bool kill = !in->pad && !x86_has_mem(in) &&
+            ((in->op == XO_ALU && !x86_is_carry_op(in)) ||
+             (in->op == XO_INCDEC && !full));
+        if (j >= i + 2 && (!flags || kill)) {
+            end = j;
+            best_cost = old_cost;
+            for (unsigned k = 0; k < 8; ++k) best[k] = v[k];
+        }
+        if (j == i + VALUE_WINDOW || (j != i && c->leader[j]) ||
+            in->size != size || in->pad || c->fall_idx[j] != j + 1 ||
+            c->mat[j] || !value_step(v, in, mask, &old_cost))
+            break;
+        flags |= in->op == XO_ALU || in->op == XO_INCDEC;
+        full |= in->op == XO_ALU;
+    }
+    if (end == i)
+        return false;
+    /* Synthetic forward edges (frame and MUL/DIV fast paths, etc.) may
+     * name non-leaders. Do not fuse across any such already emitted edge. */
+    for (int j = 0; j < c->n_fix; ++j)
+        if (c->fix[j].insn > i && c->fix[j].insn < end)
+            return false;
+    for (int j = 0; j < c->n_dfix; ++j)
+        if (c->dfix[j].insn > i && c->dfix[j].insn < end)
+            return false;
+    uint8_t order[16];
+    const unsigned n = value_schedule(best, order);
+    if (n == UINT_MAX || value_lower(NULL, best, order, n, size) >= best_cost)
+        return false;
+    value_lower(&c->e, best, order, n, size);
+    /* None of the interior IPs is an entry or a helper continuation. Keep
+     * the original graph/source ranges and budget length, not fake NOPs. */
+    for (int j = i + 1; j < end; ++j)
+        c->label[j] = UINT32_MAX;
+    c->emit_i = end - 1;
+    return true;
+}
+
 static void emit_insn(tctx_t *c, int i)
 {
     arm_emit_t *e = &c->e;
@@ -3397,6 +3656,8 @@ static void emit_insn(tctx_t *c, int i)
     emit_frame_run(c, i);
     if (in->op == XO_ALU && c->leader[i])
         emit_reg_loop(c, i);
+    if (emit_value_run(c, i))
+        return;
     switch (in->op) {
     case XO_ALU:
     case XO_INCDEC:
@@ -3797,7 +4058,7 @@ static void tramp_umb(arm_emit_t *e, int tmp)
 
 bool xlat_emit_trampoline(xlat_arena_t *a)
 {
-    arm_emit_t e = {a->base, 0, a->size, false, 0};
+    arm_emit_t e = {.buf = a->base, .cap = a->size};
     bool ok = true;
     /* entry(rt = r0, target | 1 = r1) */
     arm_push(&e, 0x4ff8u);                     /* r3-r11, lr: 8-byte aligned */
@@ -4532,7 +4793,11 @@ emit_init_phase:
      * bytes), so the cache learns the size the region needs. */
     const uint32_t cap = a->data_bottom > a->code_top + c->data_bytes
                        ? a->data_bottom - c->data_bytes : a->code_top;
-    c->e = (arm_emit_t){a->base, a->code_top, cap, false, 0};
+    c->e = (arm_emit_t){.buf = a->base, .pos = a->code_top, .cap = cap};
+#if XLAT_SRAM_ARENA_SIZE
+    c->e.origin = a->code_top;
+    c->e.reloc = out->reloc;
+#endif
     for (int i = 0; i < c->n; ++i)
         c->side_stub[i][0] = c->side_stub[i][1] = -1;
     c->emit_i = 0;
@@ -4612,6 +4877,23 @@ emit_init_phase:
     if (!xlat_translate_validate(rt, c)) {
         out->reject = XLAT_RJ_CHANGED;
         goto done;
+    }
+#endif
+#if XLAT_SRAM_ARENA_SIZE
+    out->n_reloc = UINT16_MAX;
+    /* The caller stores the relocation records after the x86 source runs. */
+    if (!c->e.reloc_overflow &&
+        c->e.pos - a->code_top <= XLAT_SRAM_ARENA_SIZE) {
+        const uint32_t need = ((c->e.pos + 3u) & ~3u) - a->code_top +
+                              c->data_bytes + 4u * c->e.n_reloc;
+        if (need > a->data_bottom - a->code_top) {
+            *full = true;
+            out->reject = XLAT_RJ_FULL;
+            out->need = need;
+            COMPILER_PHASE(c, PH_EMIT_INIT);
+            goto done;
+        }
+        out->n_reloc = (uint16_t)c->e.n_reloc;
     }
 #endif
     out->code_off = a->code_top;

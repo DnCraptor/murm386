@@ -102,8 +102,12 @@ static inline uint32_t xlat_link_hash(uint32_t key)
 #define XLAT_SPAN_WINDOW     2048u           /* code within +-1 KiB of the entry or of a called function */
 #define XLAT_COLD_ENTRIES    512             /* entries before a region is judged */
 #define XLAT_COLD_SIDE_RATIO 4               /* cold too: more than 1 in this many instructions side */
-#ifndef XLAT_ARENA_SRAM
-#define XLAT_ARENA_SRAM      0
+#ifndef XLAT_SRAM_ARENA_SIZE
+#define XLAT_SRAM_ARENA_SIZE 0u
+#endif
+#if XLAT_SRAM_ARENA_SIZE
+/* Bounded relocation scratch in PSRAM; unusually large regions stay in L2. */
+#define XLAT_RELOC_MAX       512u
 #endif
 
 /* ---------------------------------------------------------------------- */
@@ -129,6 +133,12 @@ typedef struct arm_emit {
     uint32_t cap;      /* bytes available */
     bool full;
     uint32_t over;     /* bytes that did not fit (pos stays): the size still needed */
+#if XLAT_SRAM_ARENA_SIZE
+    uint32_t origin;   /* region start, external branches target below it */
+    uint32_t *reloc;   /* (trampoline offset << 16) | site relative to origin */
+    unsigned n_reloc;
+    bool reloc_overflow;
+#endif
 } arm_emit_t;
 
 void arm_e16(arm_emit_t *e, uint16_t hw);
@@ -169,6 +179,11 @@ bool arm_bl(arm_emit_t *e, uint32_t target);
 /* Placeholder for B / B<cond>.W, patched by arm_patch_branch(). */
 uint32_t arm_branch_slot(arm_emit_t *e);
 bool arm_patch_branch(arm_emit_t *e, uint32_t at, uint32_t target, int cond);
+#if XLAT_SRAM_ARENA_SIZE
+bool arm_relocate_region(uint8_t *dst, uint32_t at, const uint8_t *src,
+                         uint32_t len, const uint32_t *reloc, unsigned n,
+                         uint32_t trampoline_end);
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* x86 decoder (x86_decode.c): 16-bit real-mode subset                    */
@@ -395,6 +410,10 @@ typedef struct xlat_region_out {
     uint8_t reject;                    /* XLAT_RJ_* when no region was built */
     uint8_t n_insns, n_interp;         /* what discovery found (for the log) */
     uint32_t final_us;                 /* actual active time after closing discovery */
+#if XLAT_SRAM_ARENA_SIZE
+    uint16_t n_reloc;                  /* UINT16_MAX: PSRAM only */
+    uint32_t reloc[XLAT_RELOC_MAX];
+#endif
     uint8_t fn;                        /* a function region (no loop): the fewest native
                                           instructions an entry runs, else 0 */
 } xlat_region_out_t;
@@ -510,12 +529,16 @@ bool xlat_emit_trampoline(xlat_arena_t *arena);
  * working memory, word aligned (kept off the small core-0 stack and heap). */
 size_t xlat_translate_ctx_size(void);
 bool xlat_translate_validate(const xlat_rt_t *rt, const void *ctx_mem);
-#define XLAT_IMAGE_ROOTS 8u
+/* Worklist sized by the cache's entry capacity, stored in PSRAM. */
+#define XLAT_IMAGE_ROOTS XLAT_ENTRY_SLOTS
 typedef struct {
     uint32_t lo, end;
     uint32_t keys[XLAT_IMAGE_ROOTS];  /* CS:IP, assigned in discovery order */
+    uint16_t seen[2u * XLAT_IMAGE_ROOTS]; /* key index + 1; zero = empty */
     unsigned n;
+    bool full;
 } xlat_image_t;
+_Static_assert(XLAT_IMAGE_ROOTS <= UINT16_MAX, "startup worklist index");
 /* On DEFER retain the arena window, output and context. On FULL the next
  * step may use a new arena offset (only emission is restarted). */
 bool xlat_translate_step(xlat_arena_t *arena, const xlat_rt_t *rt, uint16_t ip,

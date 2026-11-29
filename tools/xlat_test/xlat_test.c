@@ -2181,14 +2181,15 @@ static int precompile_check(void)
     tfpu_mem = mem;
     memcpy(mem + entry, exec_loop, sizeof(exec_loop));
 
-    /* The LOOP displacement is outside the image, even though it is in RAM. */
-    prepare_exec_test(cs, ip, entry, sizeof(exec_loop) - 3u);
+    /* The first MOV is incomplete. A valid straight-line prefix is now
+     * allowed, so truncating the later LOOP is no longer a rejection test. */
+    prepare_exec_test(cs, ip, entry, 2u);
     if (xlat_stats.translations != built0) {
         puts("precompile read an incomplete instruction beyond the image");
         return 1;
     }
     prepare_exec_test(cs, ip, entry, sizeof(exec_loop));
-    if (xlat_stats.translations != built0 + 1u || xlat_stats.entries != runs0 ||
+    if (xlat_stats.translations <= built0 || xlat_stats.entries != runs0 ||
         R.gpr[0] || xlat_stats.translate_us != time0) {
         puts("precompile did not only publish the initial region");
         return 1;
@@ -2211,14 +2212,18 @@ static int precompile_check(void)
     wr16(entry + 1u, 0);
     wr16(entry + 3u, EXEC_FAR_CS);  /* post-relocation segment */
     prepare_exec_test(cs, ip, entry, 5);
-    if (xlat_stats.translations != built0 + 1u) {
+    R.gpr[0] = 0;
+    rt = exec_test_rt(EXEC_FAR_CS, 0);
+    if (xlat_run(&rt) || R.gpr[0]) {
         puts("precompile followed a direct edge outside the image");
         return 1;
     }
+    xlat_flush();
+    const uint32_t far_built = xlat_stats.translations;
     prepare_exec_test(cs, ip, entry, EXEC_FAR_ENTRY - entry + sizeof(exec_loop));
     R.gpr[0] = 0;
     rt = exec_test_rt(EXEC_FAR_CS, 0);
-    if (xlat_stats.translations != built0 + 2u || !xlat_run(&rt) || R.gpr[0] != 5) {
+    if (xlat_stats.translations <= far_built || !xlat_run(&rt) || R.gpr[0] != 5) {
         puts("precompile missed the direct target in the relocated segment");
         return 1;
     }
@@ -2239,7 +2244,7 @@ static int precompile_check(void)
 
     xlat_flush();
     const uint32_t chain_built0 = xlat_stats.translations, ring0 = xlat_stats.code_bytes;
-    const unsigned chain = XLAT_IMAGE_ROOTS + 2u;
+    const unsigned chain = 48u;
     for (unsigned i = 0; i < chain; ++i) {
         const uint32_t linear = EXEC_FAR_ENTRY + 16u * i;
         memcpy(mem + linear, exec_loop, sizeof(exec_loop) - 2u);
@@ -2250,12 +2255,13 @@ static int precompile_check(void)
     prepare_exec_test(EXEC_FAR_CS, 0, EXEC_FAR_ENTRY, 16u * chain);
     const unsigned built = xlat_stats.translations - chain_built0;
     const uint32_t bytes = xlat_stats.code_bytes - ring0;
-    if (!built || built > XLAT_IMAGE_ROOTS || bytes > XLAT_ARENA_SIZE / 8u || bytes > 32768u ||
-        xlat_stats.evictions != evict0 || xlat_stats.ring_retries != retry0) {
-        puts("precompile exceeded its root or arena budget");
+    if (!built || built > XLAT_MAX_REGIONS || bytes > XLAT_ARENA_SIZE - ring0 ||
+        xlat_stats.evictions != evict0 || xlat_stats.ring_retries != retry0 ||
+        (XLAT_ARENA_SIZE >= 16384u && XLAT_MAX_REGIONS > 8u && built <= 8u)) {
+        puts("precompile stopped at the old quota or evicted a region");
         return 1;
     }
-    printf("EXEC precompile: cold entry, bounds, far target, invalidation, deferred flush, budget (%u roots) OK\n", built);
+    printf("EXEC precompile: cold entry, bounds, far target, invalidation, deferred flush, capacity (%u regions) OK\n", built);
     return 0;
 }
 #endif
