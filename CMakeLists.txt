@@ -42,11 +42,11 @@ if (NO_PAGING)
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-    option(XLAT_LOG "Log translated regions to the SD card" OFF)
+    option(XLAT_LOG "Log translated regions to the SD card" ON)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
 # (docs/FDOS-JIT-architecture.md, 28)
-    option(XLAT_TRACES "Translate hot code without loops (traces)" OFF)
+    option(XLAT_TRACES "Translate hot code without loops (traces)" ON)
 # Real-time length of a CPU burst with translated code (XRIP: 4096 instructions).
     set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
 else()
