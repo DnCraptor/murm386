@@ -52,6 +52,7 @@ arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     tools/xlat_test/xlat_test.c tools/xlat_test/fpu_glue.c src/fpu.c src/fdos/xlat/*.c \
     -lm -o "$out-hybrid"
 "${run[@]}" "$out-hybrid" --precompile
+"${run[@]}" "$out-hybrid" --hle
 "${run[@]}" "$out-hybrid" --compile-resume
 "${run[@]}" "$out-hybrid" --shift
 XLAT_KEEP=1 XLAT_SMC=1 "${run[@]}" "$out-hybrid" "${1:-5000}" "${2:-1}"

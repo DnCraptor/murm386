@@ -433,6 +433,18 @@ static int discover(tctx_t *c, uint16_t start, const xlat_image_t *image)
 #endif
         if (!xlat_code_direct(linear, bytes))
             continue;
+#if XLAT_HLE
+        /* Leave complete audited functions outside dynamically emitted regions.
+         * The ordinary CALL/JMP/return-site machinery still discovers edges. */
+        uint32_t hle_end = c->rt->mem_size;
+#if XLAT_PRECOMPILE
+        if (image && hle_end > image->end)
+            hle_end = image->end;
+#endif
+        if (xlat_hle_kind(c->rt->mem, hle_end,
+                          (uint32_t)c->rt->cs << 16 | ip))
+            continue;
+#endif
         x86_insn_t in;
         const int s = c->n_source;
         uint8_t *const snapshot = c->source[s].b;

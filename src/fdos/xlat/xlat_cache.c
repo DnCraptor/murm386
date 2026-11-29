@@ -112,6 +112,10 @@ typedef struct {
 #define REGION_PAGE_COUNT (0x110000u >> REGION_PAGE_SHIFT)
 #define REGION_WORDS ((XLAT_MAX_REGIONS + 31u) / 32u)
 
+#if XLAT_HLE
+#define HLE_HINTS 32u
+#endif
+
 typedef struct {
     xlat_arena_t arena;
     region_t region[XLAT_MAX_REGIONS];
@@ -135,6 +139,13 @@ typedef struct {
 #endif
 #if XLAT_PRECOMPILE
     xlat_image_t image;
+#endif
+#if XLAT_HLE
+    uint32_t hle_keys[HLE_HINTS]; /* key+1; discovery hints, never executable pointers */
+#if XLAT_LOG
+    uint32_t hle_registered, hle_prepared, hle_calls, hle_insns, hle_refused, hle_us;
+    uint32_t hle_kind_calls[XLAT_HLE_KINDS];
+#endif
 #endif
     uint8_t *mem;
     uint32_t mem_size;      /* guest memory of the last xlat_run() */
@@ -301,6 +312,46 @@ static uint32_t hash32(uint32_t key)
 {
     return key * 0x9e3779b1u;
 }
+
+#if XLAT_HLE
+static uint32_t hle_linear(uint32_t key)
+{
+    return ((key >> 16) << 4) + (uint16_t)key;
+}
+
+static void hle_mark(uint32_t key)
+{
+    const uint32_t m = xlat_map_index(hle_linear(key));
+    xlat_entry_map[m >> 3] |= (uint8_t)(1u << (m & 7u));
+}
+
+static __attribute__((noinline)) void hle_remember(uint32_t key)
+{
+    const unsigned slot = xlat_link_hash(key) & (HLE_HINTS - 1u);
+    if (st->hle_keys[slot] != key + 1u) {
+        st->hle_keys[slot] = key + 1u;
+#if XLAT_LOG
+        ++st->hle_registered;
+#endif
+    }
+    hle_mark(key);
+}
+
+static bool hle_forget(uint32_t lo, uint32_t hi)
+{
+    bool changed = false;
+    for (unsigned i = 0; i < HLE_HINTS; ++i) {
+        if (!st->hle_keys[i])
+            continue;
+        const uint32_t at = hle_linear(st->hle_keys[i] - 1u);
+        if (at < hi && at + XLAT_HLE_MAX_SIGNATURE_BYTES > lo) {
+            st->hle_keys[i] = 0;
+            changed = true;
+        }
+    }
+    return changed;
+}
+#endif
 
 #if XLAT_LOG
 #include <stdarg.h>
@@ -646,6 +697,9 @@ static void reset_tables(void)
     xlat_memset(st->entry, 0, sizeof(st->entry));
     xlat_memset(st->exit_hot, 0, sizeof(st->exit_hot));
     xlat_memset(st->hot, 0, sizeof(st->hot));
+#if XLAT_HLE
+    xlat_memset(st->hle_keys, 0, sizeof(st->hle_keys));
+#endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
     xlat_emit_trampoline(&st->arena);
@@ -1112,6 +1166,17 @@ static void rebuild_maps(void)
 {
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if XLAT_HLE
+    for (unsigned i = 0; i < HLE_HINTS; ++i) {
+        if (!st->hle_keys[i])
+            continue;
+        const uint32_t key = st->hle_keys[i] - 1u;
+        if (xlat_hle_kind(st->mem, st->mem_size, key))
+            hle_mark(key);
+        else
+            st->hle_keys[i] = 0;
+    }
+#endif
     for (int j = 0; j < XLAT_ENTRY_SLOTS; ++j) {
         const entry_t *e = &st->entry[j];
         if ((e->used & (E_LIVE | E_MARK)) == (E_LIVE | E_MARK) &&
@@ -1255,7 +1320,11 @@ void xlat_forget_range(uint32_t linear, uint32_t len)
                 xlat_memset(h[j], 0, sizeof(*h[j]));
         }
     }
+#if XLAT_HLE
+    bool changed = hle_forget(linear, end);
+#else
     bool changed = false;
+#endif
     region_iter_t it = regions_in(linear, end);
     for (int k; (k = region_next(&it)) >= 0;) {
         region_t *r = &st->region[k];
@@ -1612,6 +1681,18 @@ bool xlat_precompile_image(uint8_t *mem, uint32_t mem_size, uint32_t key,
         rt->cs = (uint16_t)(target >> 16);
         rt->seg_base[1] = (uint32_t)rt->cs << 4;
         rt->ip = (uint16_t)target;
+#if XLAT_HLE
+        const uint32_t at = hle_linear(target);
+        if (at >= image->lo && at < image->end &&
+            xlat_hle_kind(mem, mem_size < image->end ? mem_size : image->end, target)) {
+            hle_remember(target);
+            ++tried;
+#if XLAT_LOG
+            ++st->hle_prepared;
+#endif
+            continue;
+        }
+#endif
         a->code_top = st->head;
         a->data_bottom = limit;
         bool full;
@@ -1854,6 +1935,12 @@ static void start_compile(const xlat_rt_t *rt)
     st->job.request = req;
     if (xlat_thunk_kind(rt, req.key))
         return;  /* dynamic thunk may have appeared since enqueue */
+#if XLAT_HLE
+    if (xlat_hle_kind(rt->mem, rt->mem_size, req.key)) {
+        hle_remember(req.key);
+        return;
+    }
+#endif
     if (e) {
         region_t *r = &st->region[e->region];
         if (r->live || r->cold)
@@ -2046,6 +2133,12 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
     if (rt->fn_key != UINT32_MAX) {
         const entry_t *e = lookup(rt->fn_key);
         const region_t *r = e ? &st->region[e->region] : NULL;
+#if XLAT_HLE
+        if (!r && xlat_hle_kind(rt->mem, rt->mem_size, rt->fn_key)) {
+            hle_remember(rt->fn_key);
+            xlat_call_ack(request_linear(rt->fn_key));
+        } else
+#endif
         if (xlat_thunk_kind(rt, rt->fn_key) ||
             (r && (r->live || r->cold)) ||
             queue_compile(rt->fn_key, COMPILE_CALL, XLAT_RJ_NONE))
@@ -2084,6 +2177,36 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
                 continue;
             }
         }
+#if XLAT_HLE
+        /* Like native thunks, enter only with the guest GPRs spilled. The
+         * live signature is authoritative, not the address hint or a link. */
+        if (!live && !cold && !thunk) {
+            const unsigned kind = xlat_hle_kind(rt->mem, rt->mem_size, key);
+            if (kind) {
+                hle_remember(key);
+#if XLAT_LOG
+                const uint32_t hle_t0 = *rt->clock;
+                const int32_t hle_b0 = rt->budget;
+#endif
+                if (!xlat_hle_execute(rt, kind)) {
+#if XLAT_LOG
+                    ++st->hle_refused;
+#endif
+                    break; /* XRIP may execute the original function */
+                }
+#if XLAT_LOG
+                ++st->hle_calls;
+                ++st->hle_kind_calls[kind - 1u];
+                st->hle_insns += (uint32_t)(hle_b0 - rt->budget);
+                st->hle_us += *rt->clock - hle_t0;
+#endif
+                ran = resample = true;
+                if (rt->budget <= 0 || *rt->intr)
+                    break;
+                continue;
+            }
+        }
+#endif
         if (resample && !live && !cold && !thunk) {
             const bool call = ran && rt->exit_kind == XLAT_EXIT_FAR_CALL;
             const uint32_t linear = request_linear(key);
@@ -3421,6 +3544,18 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)xlat_stats.shadow_mem_miss, (unsigned long)xlat_stats.shadow_irq_miss,
                (unsigned long)xlat_stats.thunk_int, (unsigned long)xlat_stats.thunk_retf,
                (unsigned long)xlat_stats.link_alt, (unsigned long)xlat_stats.bios_flags_umb);
+#if XLAT_HLE
+    log_printf("HLE registered=%lu prepared=%lu calls=%lu insns=%lu refused=%lu us=%lu\r\n",
+               (unsigned long)st->hle_registered, (unsigned long)st->hle_prepared,
+               (unsigned long)st->hle_calls, (unsigned long)st->hle_insns,
+               (unsigned long)st->hle_refused, (unsigned long)st->hle_us);
+    log_printf("HLE2 shift=%lu stack=%lu strcmp=%lu strlen=%lu\r\n",
+               (unsigned long)(st->hle_kind_calls[0] + st->hle_kind_calls[1] +
+                               st->hle_kind_calls[2] + st->hle_kind_calls[3]),
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STACK-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRCMP-1u],
+               (unsigned long)st->hle_kind_calls[XLAT_HLE_STRLEN-1u]);
+#endif
     log_printf("Y bus_read=%lu bus_write=%lu bus_smc=%lu bus_write_miss=%lu bus_pop=%lu bus_rmw=%lu string_preempt=%lu bios_write_leaf=%lu bios_cursor_local=%lu\r\n",
                (unsigned long)xlat_stats.bus_read, (unsigned long)xlat_stats.bus_write,
                (unsigned long)xlat_stats.bus_smc, (unsigned long)xlat_stats.bus_write_miss,

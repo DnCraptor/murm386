@@ -1810,6 +1810,181 @@ static int replay(const char *path, int states)
     return bad ? 1 : 0;
 }
 
+#if XLAT_HLE
+static int hle_crt_check(void)
+{
+    static const uint8_t stack_sig[] = {0x59,0x8b,0xdc,0x2b,0xd8,0x72,0x0a,0x3b,0x1e,0x6e,0x72,0x72,0x04,0x8b,0xe3,0xff,0xe1};
+    static const uint8_t cmp_sig[] = {0x55,0x8b,0xec,0x8b,0xd7,0x8b,0xde,0x8c,0xd8,0x8e,0xc0,0x8b,0x76,0x04,0x8b,0x7e,0x06,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x2b,0xf9,0xf3,0xa6,0x74,0x05,0x1b,0xc0,0x1d,0xff,0xff,0x8b,0xf3,0x8b,0xfa,0x5d,0xc3};
+    static const uint8_t len_sig[] = {0x55,0x8b,0xec,0x8b,0xd7,0x8c,0xd8,0x8e,0xc0,0x8b,0x7e,0x04,0x33,0xc0,0xb9,0xff,0xff,0xf2,0xae,0xf7,0xd1,0x49,0x91,0x8b,0xfa,0x5d,0xc3};
+    const uint8_t *const sigs[] = {stack_sig, cmp_sig, len_sig};
+    const unsigned lens[] = {sizeof(stack_sig), sizeof(cmp_sig), sizeof(len_sig)};
+    const uint32_t key = 0x10000100u, code = 0x10100u, ss = 0x20000u, ds = 0x30000u;
+    const uint16_t ret = 0x3456, sp = 0x1000;
+    unsigned cases = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        memcpy(mem + code, sigs[k], lens[k]);
+        const unsigned kind = XLAT_HLE_STACK + k;
+        if (xlat_hle_kind(mem, 0xa0000u, key) != kind ||
+            xlat_hle_kind(mem, code + lens[k]-1u, key))
+            return 1;
+        for (unsigned j = 0; j < lens[k]; ++j) {
+            mem[code+j] ^= 1u;
+            if (xlat_hle_kind(mem, 0xa0000u, key) !=
+                (k == 0 && (j == 9 || j == 10) ? kind : 0u))
+                return 1;
+            mem[code+j] ^= 1u;
+        }
+        for (unsigned j = 0; j < 4096; ++j) {
+            memset(&R, 0, sizeof(R));
+            for (unsigned i = 0; i < 8; ++i) R.gpr[i] = rnd();
+            R.cs = 0x1000; R.ip = 0x100;
+            R.seg_base[0] = 0x40000; R.seg_base[1] = 0x10000;
+            R.seg_base[2] = ss; R.seg_base[3] = ds;
+            R.eflags = 2u | (rnd() & 0xad5u);
+            putreg16(4, sp);
+            wr16(ss + sp, ret);
+            if (k == 0) {
+                const uint16_t disp = (uint16_t)(rnd() & 0xfffeu);
+                const uint16_t ax = (uint16_t)(rnd() % (sp+3u));
+                putreg16(0, ax);
+                wr16(code+9u, disp);
+                wr16(ds+disp, (uint16_t)(rnd() % (sp+3u-ax)));
+            } else {
+                const unsigned n = rnd() & 127u;
+                for (unsigned i = 0; i < n; ++i)
+                    mem[ds+0x200u+i] = mem[ds+0x400u+i] = (uint8_t)(1u + rnd()%255u);
+                mem[ds+0x200u+n] = mem[ds+0x400u+n] = 0;
+                if ((j & 1u) && n) mem[ds+0x200u+rnd()%n] ^= 0x80u;
+                wr16(ss+sp+2u, 0x200u); wr16(ss+sp+4u, 0x400u);
+            }
+            wr16(ss+sp-2u, 0xface);
+            uint32_t regs[8]; memcpy(regs, R.gpr, sizeof(regs));
+            xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=R.cs, .ip=R.ip,
+                .budget=1024, .gpr=regs, .eflags=R.eflags,
+                .intr=&zero_byte, .clock=&test_clock};
+            memcpy(rt.seg_base, R.seg_base, sizeof(rt.seg_base));
+            rt.budget = 0;
+            if (xlat_hle_execute(&rt, kind) || rt.ip != R.ip || rt.eflags != R.eflags ||
+                memcmp(regs, R.gpr, sizeof(regs)) || rd16(ss+sp-2u) != 0xface)
+                return 1;
+            rt.budget = 1024;
+            if (!xlat_hle_execute(&rt, kind)) return 1;
+            const uint16_t saved = rd16(ss+sp-2u);
+            wr16(ss+sp-2u, 0xface);
+            for (unsigned steps = 0; R.ip != ret && steps < 32u && !R.bad; ++steps)
+                ref_step();
+            flags_now();
+            if (R.bad || R.ip != ret || R.ip != rt.ip || R.cs != rt.cs ||
+                memcmp(R.gpr, regs, sizeof(regs)) ||
+                memcmp(R.seg_base, rt.seg_base, sizeof(rt.seg_base)) ||
+                R.eflags != xlat_rt_resolve(&rt) || rd16(ss+sp-2u) != saved) {
+                printf("HLE CRT mismatch kind %u case %u\n", kind, j);
+                return 1;
+            }
+            ++cases;
+        }
+    }
+    /* A stack allocation underflow is not handled: no partial POP. */
+    memcpy(mem+code, stack_sig, sizeof(stack_sig));
+    uint32_t regs[8] = {0xffffu, 0x1234u, 0, 0, sp, 0, 0, 0};
+    xlat_rt_t rt = {.mem=mem,.mem_size=0xa0000u,.cs=0x1000,.ip=0x100,
+        .seg_base={[1]=0x10000,[2]=ss,[3]=ds},.budget=1024,.gpr=regs,
+        .eflags=2,.intr=&zero_byte,.clock=&test_clock};
+    if (xlat_hle_execute(&rt, XLAT_HLE_STACK) || regs[4] != sp || regs[1] != 0x1234u || rt.ip != 0x100u)
+        return 1;
+    printf("HLE CRT: %u differential cases, variable displacement and overflow OK\n", cases);
+    return 0;
+}
+
+static int hle_check(void)
+{
+    if (hle_crt_check())
+        return 1;
+    static const uint8_t signatures[][11] = {
+        {0x32,0xed,0xe3,6,0xd1,0xe0,0xd1,0xd2,0xe2,0xfa,0xc3},
+        {0x32,0xed,0xe3,6,0xd1,0xe0,0xd1,0xd2,0xe2,0xfa,0xcb},
+        {0x32,0xed,0xe3,6,0xd1,0xea,0xd1,0xd8,0xe2,0xfa,0xcb},
+        {0x32,0xed,0xe3,6,0xd1,0xfa,0xd1,0xd8,0xe2,0xfa,0xcb},
+    };
+    const uint16_t cs = 0x1000, ip = 0x100;
+    const uint32_t at = ((uint32_t)cs << 4) + ip, stack = 0x20100;
+    const uint32_t key = (uint32_t)cs << 16 | ip;
+    unsigned cases = 0;
+    for (unsigned k = 0; k < 4; ++k) {
+        memcpy(mem + at, signatures[k], sizeof(signatures[k]));
+        const unsigned kind = xlat_hle_kind(mem, 0xa0000u, key);
+        if (!kind || xlat_hle_kind(mem, at+10u, key))
+            return 1;
+        for (unsigned j = 0; j < 11; ++j) {
+            mem[at+j] ^= 1u;
+            if (xlat_hle_kind(mem, 0xa0000u, key))
+                return 1;
+            mem[at+j] ^= 1u;
+        }
+        wr16(stack, 0x3456);
+        wr16(stack+2u, 0x2345);
+        for (unsigned n = 0; n < 256; ++n) {
+            for (unsigned j = 0; j < 64; ++j) {
+                memset(&R, 0, sizeof(R));
+                for (unsigned i = 0; i < 8; ++i)
+                    R.gpr[i] = rnd();
+                R.gpr[1] = (R.gpr[1] & ~255u) | n;
+                R.gpr[4] = (R.gpr[4] & 0xffff0000u) | 0x100u;
+                R.cs = cs; R.ip = ip;
+                R.seg_base[1] = (uint32_t)cs << 4;
+                R.seg_base[2] = 0x20000;
+                R.eflags = 2u | (rnd() & 0xed5u);
+                uint32_t regs[8];
+                memcpy(regs, R.gpr, sizeof(regs));
+                const int32_t cost = (int32_t)(3u + 3u*n);
+                xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=cs, .ip=ip,
+                    .budget=cost, .gpr=regs, .eflags=R.eflags,
+                    .intr=&zero_byte, .clock=&test_clock};
+                memcpy(rt.seg_base, R.seg_base, sizeof(rt.seg_base));
+                rt.budget--;
+                if (xlat_hle_execute(&rt, kind) || memcmp(regs, R.gpr, sizeof(regs)) ||
+                    rt.ip != ip || rt.cs != cs || rt.eflags != R.eflags || rt.budget != cost-1)
+                    return 1;
+                rt.budget++;
+                if (!xlat_hle_execute(&rt, kind))
+                    return 1;
+                for (int32_t i = 0; i < cost; ++i)
+                    ref_step();
+                flags_now();
+                if (R.bad || R.ip != rt.ip || R.cs != rt.cs ||
+                    memcmp(R.gpr, regs, sizeof(regs)) ||
+                    memcmp(R.seg_base, rt.seg_base, sizeof(rt.seg_base)) ||
+                    R.eflags != xlat_rt_resolve(&rt) || rt.budget != 0) {
+                    printf("HLE mismatch signature %u count %u\n", k, n);
+                    return 1;
+                }
+                ++cases;
+            }
+        }
+    }
+#if XLAT_PRECOMPILE
+    /* The recognized root consumes no arena region. It remains executable
+     * through the ordinary outer dispatcher with no prior warm-up. */
+    xlat_flush();
+    memcpy(mem + at, signatures[0], 11);
+    const uint32_t built = xlat_stats.translations;
+    xlat_precompile_image(mem, 0xa0000u, key, at, 11, &test_clock);
+    uint32_t regs[8] = {1, 16, 0, 0, 0x100, 0, 0, 0};
+    xlat_rt_t rt = {.mem=mem, .mem_size=0xa0000u, .cs=cs, .ip=ip,
+        .seg_base={[1]=0x10000,[2]=0x20000}, .budget=51, .gpr=regs,
+        .eflags=2, .intr=&zero_byte, .clock=&test_clock, .fn_key=UINT32_MAX};
+    if (!xlat_map_test(at) || xlat_stats.translations != built || !xlat_run(&rt) ||
+        xlat_stats.translations != built || rt.ip != 0x3456 || regs[2] != 1 || regs[0])
+        return 1;
+    wr8(at+10u, 0x90);
+    if (xlat_hle_kind(mem, 0xa0000u, key))
+        return 1;
+#endif
+    printf("HLE: %u differential cases, bounds, live signature, EXEC root OK\n", cases);
+    return 0;
+}
+#endif
+
 /* xlat_rt_shift() against the reference group 2 for every operation, size
  * and count, many values, both lazy and resolved incoming flags. */
 static int shift_check(void)
@@ -2588,6 +2763,10 @@ static int compile_scheduler_check(void)
 
 int main(int argc, char **argv)
 {
+#if XLAT_HLE
+    if (argc > 1 && !strcmp(argv[1], "--hle"))
+        return hle_check();
+#endif
 #if XLAT_PRECOMPILE
     if (argc > 1 && !strcmp(argv[1], "--precompile"))
         return precompile_check();

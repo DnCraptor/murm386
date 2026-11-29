@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "xlat.h"
+#include "xlat_hle.h"
 
 /* Functions run once per burst or from generated code live in RAM; the
  * translator itself runs from flash. */
