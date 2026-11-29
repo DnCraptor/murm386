@@ -5,8 +5,10 @@
 
 #ifndef NO_PAGING
 extern dos_guest_video_copy_t xrip_guest_video_copy;
-bool pc_guest_video_copy(uint32_t src, uint32_t dst, uint32_t len);
 #endif
+
+/* Copy whole dwords up to len bytes in one contiguous guest RAM span. */
+uint32_t pc_guest_video_copy(uint32_t src, uint32_t dst, uint32_t len);
 
 bool fdos_set_guest_video_copy(dos_guest_video_copy_t copy);
 

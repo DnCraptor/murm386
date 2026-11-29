@@ -1814,7 +1814,6 @@ void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
     }
 }
 
-#ifndef NO_PAGING
 uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
 {
     /* Plain writes in the 64 KiB A000 aperture with every plane enabled. */
@@ -1825,7 +1824,6 @@ uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
         return NULL;
     return (uint8_t *)s->vga_ram + addr;
 }
-#endif
 
 bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
 {

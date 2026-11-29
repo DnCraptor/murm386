@@ -1476,29 +1476,37 @@ bool __not_in_flash_func(iomem_write_string)(void *iomem, uint32_t addr, uint32_
     return iomem_write_string_ptr(iomem, addr, PC_RAM + buf, len);
 }
 
-#ifndef NO_PAGING
-bool __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
 {
     if (src >= phys_mem_size || len > phys_mem_size - src ||
         (src < 0xc0000u && src + len > 0xa0000u))
-        return false;
+        return 0;
 
     PC *pc = g_pc;
-    if (dst >= pc->pci_vga_ram_addr)
-        return false;
+    if (dst >= pc->pci_vga_ram_addr || len > pc->pci_vga_ram_addr - dst)
+        return 0;
     uint8_t *vram = vga_chain4_write_span(pc->vga, dst - 0xa0000u, len);
     if (!vram)
-        return false;
+        return 0;
 
     uint32_t span;
     const uint8_t *data = guest_span_ptr_read(src, &span);
     if (span < len)
-        return false;
+        len = span & ~3u;
+    if (!len)
+        return 0;
 
-    xrip_guest_video_copy(vram, data, len);
-    return true;
-}
+#ifndef NO_PAGING
+    if (xrip_guest_video_copy && ega128_paging_active())
+        xrip_guest_video_copy(vram, data, len);
+    else
 #endif
+        dos_api_memcpy(vram, data, len);
+#if CODE_PROFILE
+    cp_vga_w += len / 4u;
+#endif
+    return len;
+}
 
 static void pc_reset_request(void *p)
 {

@@ -1279,7 +1279,6 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
         register uint8_t res8;
         register uint8_t oper1b;
         register uint8_t oper2b;
-#ifndef NO_PAGING
         uint32_t steps386 = 0;
         if (unlikely(opsize32 | addrsize32)) {
             steps386 = exec386(opcode, execloops - loopcount);
@@ -1289,9 +1288,6 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
             }
         }
         if (!steps386)
-#else
-        if (likely(!(opsize32 | addrsize32)) || !exec386(opcode))
-#endif
         switch (opcode) {
             case 0x0: /* 00 ADD Eb Gb */
                 modregrm();

@@ -29,9 +29,7 @@ uint8_t vga_mem_read(VGAState *s, uint32_t addr);
 void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val);
 void vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val);
 bool vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len);
-#ifndef NO_PAGING
 uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len);
-#endif
 
 typedef struct PCIDevice PCIDevice;
 typedef struct PCIBus PCIBus;
