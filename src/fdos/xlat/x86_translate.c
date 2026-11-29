@@ -46,7 +46,7 @@
 /* x86 16-bit register index -> ARM register; SP (4) is not cached. */
 static const int8_t arm_reg16[8] = {A_R4, A_R5, A_R6, A_R7, -1, A_R8, A_R9, A_R10};
 
-enum { ST_EXIT = 0, ST_BACK = 1, ST_SIDE = 2 };
+enum { ST_EXIT = 0, ST_BACK = 1, ST_SIDE = 2, ST_SPAN = 3 };
 enum { D_INSN = 0, D_STUB = 1 };
 
 typedef struct {
@@ -3149,83 +3149,148 @@ static void emit_fpu(tctx_t *c, int i)
     }
 }
 
-/* Consecutive 16-bit MOV/ALU/INCDEC on SS:[BP+disp]. No instruction
- * changes BP or SS, reads CF explicitly, or calls out. The last operation
- * must be a full ALU producer, so the successful path need not materialize
- * earlier flags. The ordinary path and all independent entry labels stay. */
-static bool frame_member(const x86_insn_t *in)
+/* One compact body for a bounded straight-line memory span. No instruction
+ * before the last access may change the effective address registers or
+ * segment. Register-only ALU/MOV instructions may bridge the accesses. */
+static bool span_member(const x86_insn_t *in)
 {
-    return in->size == 16 && !in->mem_direct && in->mem_rm == 6 &&
-           in->mem_mod != 0 && in->mem_seg == 2 && x86_has_mem(in) &&
+    return in->size == 16 && !in->pad &&
            (in->op == XO_MOV || in->op == XO_INCDEC ||
             (in->op == XO_ALU && !x86_is_carry_op(in))) &&
-           !(in->a.kind == OPD_REG && (in->a.reg == 5 /* BP */ || in->a.reg == REG16_SP));
+           !(in->a.kind == OPD_REG && in->a.reg == REG16_SP);
 }
 
-/* Emit a bounded prefix only at the start of a run (or an independent
- * entry). The guard proves every access before changing any guest state.
- * A single zero code-map byte covers 512 bytes, including every possible
- * write start in this span. A marked byte is conservatively slow. */
-static void emit_frame_run(tctx_t *c, int i)
+static bool span_writes(const x86_insn_t *in)
 {
-    if (!frame_member(&c->in[i]) ||
-        (i && !c->leader[i] && c->fall_idx[i - 1] == i && frame_member(&c->in[i - 1])))
-        return;
-    int lo = (int16_t)c->in[i].disp, hi = lo + 2;
-    int end = -1, best_lo = 0, best_hi = 0;
-    bool write = false;
+    return in->op != XO_ALU || (in->sub != ALU_CMP && in->sub != ALU_TEST);
+}
+
+static int span_disp(const x86_insn_t *in)
+{
+    return in->mem_direct ? (int)(uint16_t)in->disp : (int)(int16_t)in->disp;
+}
+
+/* All refusals happen before any guest mutation. Interpret the FIRST
+ * instruction, with no native continuation into the unchecked span.
+ * Use the same flag reconstruction rule as an ordinary side exit. */
+static void span_fail(tctx_t *c, int i, int *stub, int cond)
+{
+    if (*stub < 0 || c->stub[*stub].nsites >= 2) {
+        const x86_insn_t *in = &c->in[i];
+        *stub = new_stub(c, ST_SPAN);
+        stub_t *s = &c->stub[*stub];
+        s->insn = (int16_t)i;
+        s->mw = in->a.kind == OPD_MEM && span_writes(in);
+        const int r = sync_recon(c, c->in_set[i], side_producer(c, i));
+        s->recon = (int8_t)(r >= 0 ? r : -1);
+    }
+    emit_branch(c, (dest_t){D_STUB, (int16_t)*stub}, cond);
+}
+
+static bool emit_frame_run(tctx_t *c, int i)
+{
+    const x86_insn_t *first = &c->in[i];
+    if (!span_member(first) || !x86_has_mem(first) || first->mem_seg > 3)
+        return false;
+    /* Register masks for the eight 16-bit ModR/M effective addresses. */
+    static const uint8_t ea_regs[8] = {
+        (1u << 3) | (1u << 6), (1u << 3) | (1u << 7),
+        (1u << 5) | (1u << 6), (1u << 5) | (1u << 7),
+        1u << 6, 1u << 7, 1u << 5, 1u << 3
+    };
+    const unsigned regs = first->mem_direct ? 0u : ea_regs[first->mem_rm];
+    int lo = span_disp(first), hi = lo + 2, end = i;
+    int best_lo = lo, best_hi = hi, accesses = 0;
+    bool write = false, best_write = false, bridge = false;
     for (int j = i; j < c->n - 1 && j < i + 8; ++j) {
         const x86_insn_t *in = &c->in[j];
-        if (!frame_member(in) || c->fall_idx[j] != j + 1)
+        if (!span_member(in) || c->fall_idx[j] != j + 1 ||
+            (j != i && c->leader[j]))
             break;
-        const int d = (int16_t)in->disp;
-        if (d < lo) lo = d;
-        if (d + 2 > hi) hi = d + 2;
-        if (hi - lo > 64)
-            break;
-        write |= in->a.kind == OPD_MEM &&
-                 (in->op != XO_ALU || (in->sub != ALU_CMP && in->sub != ALU_TEST));
-        if (write && j >= i + 2 && in->op == XO_ALU) {
-            end = j + 1;
-            best_lo = lo;
-            best_hi = hi;
+        if (x86_has_mem(in)) {
+            bridge = false;
+            if (in->mem_seg != first->mem_seg || in->mem_direct != first->mem_direct ||
+                (!first->mem_direct && in->mem_rm != first->mem_rm))
+                break;
+            const int d = span_disp(in);
+            if (d < lo) lo = d;
+            if (d + 2 > hi) hi = d + 2;
+            if (hi - lo > 64)
+                break;
+            ++accesses;
+            write |= in->a.kind == OPD_MEM && span_writes(in);
+            /* The existing write check covers up to 16 bytes. Wider
+             * writes need the larger map guard; amortize it over >=3 accesses. */
+            if (accesses >= (write && hi - lo > 16 ? 3 : 2)) {
+                end = j + 1;
+                best_lo = lo;
+                best_hi = hi;
+                best_write = write;
+            }
+        } else {
+            /* Leave longer register-only runs to emit_value_run. */
+            if (bridge)
+                break;
+            bridge = true;
         }
+        if (in->a.kind == OPD_REG && span_writes(in) &&
+            (regs & (1u << in->a.reg)))
+            break;      /* this access can be last, not followed by another */
     }
-    if (end < 0)
-        return;
+    if (end == i)
+        return false;
+    /* Like emit_value_run: no omitted label may already be the target of
+     * a synthetic edge or a shared helper continuation. */
+    for (int j = 0; j < c->n_fix; ++j)
+        if (c->fix[j].insn > i && c->fix[j].insn < end)
+            return false;
+    for (int j = 0; j < c->n_dfix; ++j)
+        if (c->dfix[j].insn > i && c->dfix[j].insn < end)
+            return false;
 
     arm_emit_t *e = &c->e;
-    x86_insn_t first = c->in[i];
-    first.disp = (uint16_t)best_lo;
+    x86_insn_t low = *first;
+    low.disp = (uint16_t)best_lo;
     const uint32_t last = (uint32_t)(best_hi - best_lo - 1);
-    uint32_t slow[4];
-    emit_offset(c, &first);                                  /* wrapped offset */
+    int fail = -1;
+    emit_offset(c, &low);
     arm_addw(e, A_R1, A_R0, last);
     arm_dp_reg(e, DP_ORR, 1, A_R12, A_PC, A_R1, SH_LSR, 16);
-    slow[0] = arm_branch_slot(e);                             /* offset wrap / #GP */
-    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_SEG_BASE + 8u);
+    span_fail(c, i, &fail, C_NE);                                  /* no segment wrap */
+    arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_SEG_BASE + 4u * first->mem_seg);
     arm_dp_reg(e, DP_ADD, 0, A_R0, A_R0, A_R12, SH_LSL, 0);
-    arm_dp_reg(e, DP_ADD, 0, A_R1, A_R1, A_R12, SH_LSL, 0);    /* linear last */
-    const uint32_t limit = c->rt->mem_size < XLAT_CODE_LIMIT ? c->rt->mem_size : XLAT_CODE_LIMIT;
-    if (!arm_dp_imm(e, DP_SUB, 1, A_PC, A_R1, limit)) {
-        arm_mov32(e, A_R12, limit);
-        arm_dp_reg(e, DP_SUB, 1, A_PC, A_R1, A_R12, SH_LSL, 0);
+    arm_dp_reg(e, DP_ADD, 0, A_R1, A_R1, A_R12, SH_LSL, 0);   /* linear last */
+    if (best_write && last < 16u) {
+        /* Map bits include the preceding 15 bytes of a source range.
+         * Reuse the exact same checked-write path as individual stores. */
+        arm_mov(e, A_R12, A_R1);
+        if (!arm_bl(e, c->wchk[3]))
+            c->overflow = true;
+        span_fail(c, i, &fail, C_CS);
+    } else {
+        const uint32_t limit = c->rt->mem_size < XLAT_CODE_LIMIT ? c->rt->mem_size : XLAT_CODE_LIMIT;
+        if (!arm_dp_imm(e, DP_SUB, 1, A_PC, A_R1, limit)) {
+            arm_mov32(e, A_R12, limit);
+            arm_dp_reg(e, DP_SUB, 1, A_PC, A_R1, A_R12, SH_LSL, 0);
+        }
+        span_fail(c, i, &fail, C_CS);
+        if (best_write) {
+            /* Larger spans: the old frame guard, but without a duplicated body. */
+            arm_dp_reg(e, DP_EOR, 0, A_R2, A_R0, A_R1, SH_LSL, 0);
+            arm_dp_reg(e, DP_ORR, 1, A_R2, A_PC, A_R2, SH_LSR, XLAT_CODE_BLOCK_SHIFT + 3);
+            span_fail(c, i, &fail, C_NE);
+            arm_lsr(e, A_R2, A_R0, XLAT_CODE_BLOCK_SHIFT + 3);
+            arm_ls_imm(e, LS_LDR, A_R3, A_R11, XLAT_RT_CODE_MAP);
+            arm_ls_reg(e, LS_LDRB, A_R2, A_R3, A_R2);
+            arm_dp_imm(e, DP_SUB, 1, A_PC, A_R2, 0);
+            span_fail(c, i, &fail, C_NE);
+        }
     }
-    slow[1] = arm_branch_slot(e);                             /* not direct RAM */
-    arm_dp_reg(e, DP_EOR, 0, A_R2, A_R0, A_R1, SH_LSL, 0);
-    arm_dp_reg(e, DP_ORR, 1, A_R2, A_PC, A_R2, SH_LSR, XLAT_CODE_BLOCK_SHIFT + 3);
-    slow[2] = arm_branch_slot(e);                             /* crosses map byte */
-    arm_lsr(e, A_R2, A_R0, XLAT_CODE_BLOCK_SHIFT + 3);
-    arm_ls_imm(e, LS_LDR, A_R3, A_R11, XLAT_RT_CODE_MAP);
-    arm_ls_reg(e, LS_LDRB, A_R2, A_R3, A_R2);
-    arm_dp_imm(e, DP_SUB, 1, A_PC, A_R2, 0);
-    slow[3] = arm_branch_slot(e);                             /* possible SMC */
     arm_ls_imm(e, LS_LDR, A_R12, A_R11, XLAT_RT_MEM);
-    arm_dp_reg(e, DP_ADD, 0, A_R0, A_R0, A_R12, SH_LSL, 0);    /* host pointer */
-
+    arm_dp_reg(e, DP_ADD, 0, A_R0, A_R0, A_R12, SH_LSL, 0);   /* host pointer */
     for (int j = i; j < end; ++j) {
         const x86_insn_t *in = &c->in[j];
-        const int off = (int16_t)in->disp - best_lo;
+        const int off = x86_has_mem(in) ? span_disp(in) - best_lo : -1;
         if (in->op == XO_MOV) {
             int v;
             if (in->b.kind == OPD_MEM) {
@@ -3236,16 +3301,14 @@ static void emit_frame_run(tctx_t *c, int i)
             }
             put_raw_at(c, &in->a, 16, v, off);
         } else {
-            emit_alu_at(c, j, off, j + 1 != end);
+            /* Keep the ordinary flag plan, including CF across INC/DEC. */
+            emit_alu_at(c, j, off, false);
         }
     }
-    /* Forward edge only: normal back-edge budget, original instruction
-     * accounting and all independently reachable instructions are retained. */
-    emit_branch(c, (dest_t){D_INSN, (int16_t)end}, C_AL);
-    local_patch(c, slow[0], C_NE);
-    local_patch(c, slow[1], C_CS);
-    local_patch(c, slow[2], C_NE);
-    local_patch(c, slow[3], C_NE);
+    for (int j = i + 1; j < end; ++j)
+        c->label[j] = UINT32_MAX;
+    c->emit_i = end - 1;          /* existing graph, source and budget unchanged */
+    return true;
 }
 
 /* A bounded block of LODS; accumulator ALU imm; STOS; LOOP. The source
@@ -3807,7 +3870,8 @@ static void emit_insn(tctx_t *c, int i)
     arm_emit_t *e = &c->e;
     const x86_insn_t *in = &c->in[i];
     c->label[i] = e->pos;
-    emit_frame_run(c, i);
+    if (emit_frame_run(c, i))
+        return;
     if (in->op == XO_STR && in->sub == STR_MOVS)
         emit_movs_run(c, i);
     if (in->op == XO_ALU && c->leader[i])
@@ -4110,6 +4174,14 @@ static bool emit_stubs(tctx_t *c)
                 if (!arm_patch_branch(e, site, c->label[s->target], C_AL))
                     c->overflow = true;
                 SIZE_NOTE(XLAT_SIZE_BACK, from);
+            } else if (s->type == ST_SPAN) {
+                /* The guard refused before the first instruction. Do not
+                 * continue at a folded label: the original decoder must
+                 * execute this instruction and dispatch from its real IP. */
+                if (s->recon >= 0)
+                    emit_recon(c, s->recon);
+                emit_interp_call(c, s->insn, XI_SIDE | (s->mw ? XI_MAY_WRITE : 0u), false);
+                SIZE_NOTE(XLAT_SIZE_SIDE, from);
             } else if (s->type == ST_SIDE) {
                 /* The access cannot be done here: XRIP executes the whole
                  * instruction. A MOV, PUSH or POP sets no flags, so the code
