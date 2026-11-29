@@ -497,6 +497,10 @@ static __time_critical_func() uint32_t rep_movsd_to_video(uint32_t dst, uint32_t
     if (!bytes)
         return 0;
 
+#if XRIP_CLICK_PROFILE
+    if (click_profile_recording && code32)
+        click_profile_vram(CS_BASE + firstip, bytes);
+#endif
     count = bytes / 4u;
     dwordregs[regsi] = si + bytes;
     dwordregs[regdi] = di + bytes;

@@ -24,6 +24,7 @@
 
 #include "xlat_internal.h"
 #include <limits.h>
+#include "../../xrip386/click_profile.h"
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
 #include "../../pcsample.h"
 #endif
@@ -222,6 +223,11 @@ typedef struct {
 #define XLAT_PC_LOG_EXTRA 8192u
 #else
 #define XLAT_PC_LOG_EXTRA 0u
+#endif
+#if XRIP_CLICK_PROFILE
+#define XLAT_CLICK_LOG_EXTRA 8192u
+#else
+#define XLAT_CLICK_LOG_EXTRA 0u
 #endif
 /* The region dumps (T lines, C lines of evicted regions) stop this far
  * from the end: the summary at the program's exit always fits. */
@@ -514,6 +520,16 @@ static void log_profile_printf(const char *fmt, ...)
     va_list ap;
     va_start(ap, fmt);
     log_vprintf(XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA, fmt, ap);
+    va_end(ap);
+}
+#endif
+
+#if XRIP_CLICK_PROFILE
+static void log_click_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf(XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA + XLAT_CLICK_LOG_EXTRA, fmt, ap);
     va_end(ap);
 }
 #endif
@@ -898,7 +914,8 @@ static __attribute__((noinline)) bool ready(bool optional)
     size_t log_off;
     for (;;) {
         log_off = arena_off + arena_size;
-        block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA);
+        block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA +
+                                      XLAT_CLICK_LOG_EXTRA);
         if (block || arena_size <= 32768u)
             break;
         arena_size /= 2u;
@@ -3755,8 +3772,13 @@ void xlat_log_write(uint16_t psp, const char *name)
 #else
     const bool sampled = false;
 #endif
+#if XRIP_CLICK_PROFILE
+    const bool click_samples = click_profile_pending();
+#else
+    const bool click_samples = false;
+#endif
     if (xlat_stats.translations == last_translations && xlat_stats.entries == last_entries &&
-        !st->log_len && !sampled)
+        !st->log_len && !sampled && !click_samples)
         return;
     last_translations = xlat_stats.translations;
     last_entries = xlat_stats.entries;
@@ -3976,11 +3998,18 @@ void xlat_log_write(uint16_t psp, const char *name)
          * stopped unexpectedly. Separate reserved tail, one disk write. */
         ps_dump(log_profile_printf);
 #endif
+#if XRIP_CLICK_PROFILE
+        click_profile_dump(log_click_printf);
+#endif
         const FRESULT wr = f_write(&lf, st->log, st->log_len, &bw);
         const FRESULT close = f_close(&lf); /* FatFs closes and syncs */
         if (wr != FR_OK || bw != st->log_len || close != FR_OK)
             printf("xlat.log write=%d bytes=%lu/%lu close=%d\n", (int)wr,
                    (unsigned long)bw, (unsigned long)st->log_len, (int)close);
+#if XRIP_CLICK_PROFILE
+        else
+            click_profile_clear();
+#endif
     } else {
         printf("xlat.log open=%d\n", (int)open);
     }

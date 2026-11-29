@@ -843,12 +843,21 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #if XLAT_LOG
             const uint32_t tx = timer_hw->timerawl;
 #endif
+#if XRIP_CLICK_PROFILE
+            const bool pm32 = protected_mode && code32;
+            const uint32_t pc_before = pm32 ? CS_BASE + XRIP_IP : 0;
+#endif
             const uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
 #if XLAT_LOG
+            const uint32_t elapsed = timer_hw->timerawl - tx;
             xrip_ran += ran;
-            xrip_us += timer_hw->timerawl - tx;
+            xrip_us += elapsed;
+#if XRIP_CLICK_PROFILE
+            if (click_profile_recording && ran && burst_seq == seq0 && xlat_stats.svc_n == svc0)
+                click_profile_step(tx, elapsed, ran, pm32 && protected_mode && code32, pc_before);
+#endif
 #endif
             left = ran >= left ? 0 : left - ran;
             if (!left || cpu->native_done || halted ||

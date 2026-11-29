@@ -37,6 +37,7 @@ static int after_eq(uint32_t a, uint32_t b)
 
 #include "i8042.h"
 #include "i386.h"
+#include "xrip386/click_profile.h"
 
 #ifdef BUILD_ESP32
 #include "freertos/FreeRTOS.h"
@@ -821,6 +822,10 @@ static void ps2_mouse_send_packet(PS2MouseState *s, bool stream)
 void ps2_mouse_event(PS2MouseState *s,
                      int dx, int dy, int dz, int buttons_state)
 {
+#if XRIP_CLICK_PROFILE
+    if ((buttons_state & 1) && !(s->mouse_buttons & 1))
+        click_profile_start(s->common.queue.count, s->mouse_status & MOUSE_STATUS_ENABLED);
+#endif
     /* check if deltas are recorded when disabled */
     if (!(s->mouse_status & MOUSE_STATUS_ENABLED))
         return;

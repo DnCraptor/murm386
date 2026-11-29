@@ -1,5 +1,6 @@
 /* Derived from xrip/pico-286, 572890a. See LICENSE.pico-286. */
 #include "platform.h"
+#include "click_profile.h"
 #include "../guest_video.h"
 #if XLAT
 #include "../config_save.h"
@@ -146,7 +147,19 @@ static __time_critical_func() __attribute__((noinline)) uint32_t mem_read32_far(
 #define XLAT_NOTE_FAR(address, width) ((void)0)
 #endif
 
+#if XRIP_CLICK_PROFILE
+static inline void note_pm_vram_write(uint32_t address)
+{
+    if (click_profile_recording && protected_mode && code32 &&
+        address - 0xa0000u < 0x10000u)
+        click_profile_vram(CS_BASE + firstip, 0);
+}
+#else
+#define note_pm_vram_write(address) ((void)0)
+#endif
+
 static __time_critical_func() __attribute__((noinline)) void mem_write8_far(uint32_t address, uint8_t value) {
+    note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 0);
     XLAT_NOTE_FAR(address, 1u);
     if (direct) *direct = value;
@@ -154,6 +167,7 @@ static __time_critical_func() __attribute__((noinline)) void mem_write8_far(uint
 }
 
 static __time_critical_func() __attribute__((noinline)) void mem_write16_far(uint32_t address, uint16_t value) {
+    note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 1);
     XLAT_NOTE_FAR(address, 2u);
     if (direct) __builtin_memcpy(direct, &value, 2);
@@ -161,6 +175,7 @@ static __time_critical_func() __attribute__((noinline)) void mem_write16_far(uin
 }
 
 static __time_critical_func() __attribute__((noinline)) void mem_write32_far(uint32_t address, uint32_t value) {
+    note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 3);
     XLAT_NOTE_FAR(address, 4u);
     if (direct) __builtin_memcpy(direct, &value, 4);

@@ -23,6 +23,7 @@
 #include "pico/time.h"
 #include "286/cpu.h"
 #include "bios.h"
+#include "../xrip386/click_profile.h"
 
 /* Existing synchronous guest FAR-call helper from the FreeDOS runtime. */
 extern void cpu_far_call(CPU *cpu, uint16_t seg, uint16_t off);
@@ -239,6 +240,10 @@ static void mouse_callback(CPU *cpu, uint16_t events, int dx, int dy)
     CPU_SI = (uint16_t)(int16_t)dx;
     CPU_DI = (uint16_t)(int16_t)dy;
 
+#if XRIP_CLICK_PROFILE
+    if (events & m.cb_mask & 0x0002u)
+        click_profile_mouse(true);
+#endif
     cpu_far_call(cpu, m.cb_seg, m.cb_off);
 
     SET_SS(ss); CPU_SP = sp;
@@ -326,6 +331,10 @@ static void mouse_apply(CPU *cpu, int dx, int dy, uint8_t nb)
         }
     }
     m.buttons = nb;
+#if XRIP_CLICK_PROFILE
+    if (events & 0x0002u)
+        click_profile_mouse(false);
+#endif
     mouse_callback(cpu, events, dx, dy);
 }
 

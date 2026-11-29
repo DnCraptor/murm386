@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include "xrip386/click_profile.h"
 #include <string.h>
 #include <inttypes.h>
 #include <assert.h>
@@ -1314,6 +1315,10 @@ uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
      * Some games (like Goblins) poll 0x3BA for vertical retrace even in color mode.
      * Update retrace status on each read so tight polling loops see changes. */
     if (addr == 0x3ba || addr == 0x3da) {
+#if XRIP_CLICK_PROFILE
+        if (click_profile_recording)
+            click_profile_vga_status();
+#endif
 #if defined(VIDEO_RUNTIME) || defined(MCGA)
         if (video_profile_is_mcga()) {
         // W/A for [M]CGA "snow suppress" way (TODO: may be required to make it smarter)
