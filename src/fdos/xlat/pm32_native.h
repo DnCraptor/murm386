@@ -95,4 +95,9 @@ bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size);
 uint32_t pm32_flags_value(pm32_runtime_t *rt,uint32_t opcode,uint32_t value);
 /* Refuse IF/TF transitions before changing flags or consuming the stack. */
 bool pm32_popf_value(pm32_runtime_t *rt,uint32_t value);
+/* Bit ctl: width | op<<8 | register_index<<10 | address16<<11. */
+uint32_t pm32_bit_value(pm32_runtime_t *rt,uint32_t value,uint32_t bit,uint32_t ctl);
+bool pm32_bit_mem(pm32_runtime_t *rt,uint32_t base,uint32_t bit,uint32_t ctl);
+uint32_t pm32_scan_value(pm32_runtime_t *rt,uint32_t old,uint32_t value,uint32_t reverse);
+uint32_t pm32_adjust_value(pm32_runtime_t *rt,uint32_t ax,uint32_t op,uint32_t base);
 #endif

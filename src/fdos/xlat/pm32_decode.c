@@ -100,22 +100,26 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     if(o>=0xb0 && o<=0xbf) { z=o<0xb8?8u:w; in->op=PM32_MOV; in->a=regop(o&7u,z); in->b=immop(readn(r,z/8u),z); return true; }
     if(o>=0x90 && o<=0x97) { in->op=o==0x90?PM32_NOP:PM32_XCHG; if(o!=0x90){in->a=regop(0,w);in->b=regop(o&7u,w);} return true; }
     switch(o) {
+    case 0x27: case 0x2f: case 0x37: case 0x3f:
+        in->op=PM32_ADJUST; in->sub=(uint8_t)o; return true;
     case 0x60: case 0x61:
         in->op=PM32_STACK; in->sub=(uint8_t)o; return true;
+    case 0x62:
+        m=readn(r,1); in->op=PM32_BOUND;
+        in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w);
+        return in->b.kind==PM32_MEM;
     case 0x68: case 0x6a:
         in->op=PM32_PUSH; in->a=immop(o==0x68?readn(r,n):sign8(readn(r,1)),w); return true;
     case 0x69: case 0x6b:
         m=readn(r,1); in->op=PM32_IMUL; in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w);
         in->c=immop(o==0x69?readn(r,n):sign8(readn(r,1)),w); return true;
-    case 0x80: case 0x81: case 0x83:
-        z=o==0x80?8u:w; m=readn(r,1); in->op=PM32_ALU; in->sub=(uint8_t)((m>>3)&7u);
+    case 0x80: case 0x81: case 0x82: case 0x83:
+        z=(o==0x80||o==0x82)?8u:w; m=readn(r,1); in->op=PM32_ALU; in->sub=(uint8_t)((m>>3)&7u);
         in->a=rmop(r,in,m,z); in->b=immop(o==0x83?sign8(readn(r,1)):readn(r,z/8u),z); return true;
     case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8a: case 0x8b:
         z=(o&1u)?w:8u; m=readn(r,1); a=rmop(r,in,m,z); b=regop((m>>3)&7u,z);
         in->op=o<0x86?PM32_ALU:o<0x88?PM32_XCHG:PM32_MOV;
         in->sub=o<0x86?8:0;
-        /* memory XCHG is implicitly locked; keep it in XRIP. */
-        if(in->op==PM32_XCHG && a.kind==PM32_MEM) return false;
         in->a=o>=0x8a?b:a; in->b=o>=0x8a?a:b; return true;
     case 0x8d:
         m=readn(r,1); in->op=PM32_LEA; in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
@@ -148,6 +152,11 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->op=PM32_STACK; in->sub=(uint8_t)o;
         in->a=immop(readn(r,2),16); in->b=immop(readn(r,1)&31u,8); return true;
     case 0xc9: in->op=PM32_LEAVE; return true;
+    case 0xd4: case 0xd5:
+        in->op=PM32_ADJUST; in->sub=(uint8_t)o; in->a=immop(readn(r,1),8); return true;
+    case 0xd7:
+        in->op=PM32_XLAT; in->a=regop(0,8); in->b=memop(8);
+        in->ea.base=3; in->ea.seg=in->segment==PM32_NO_REG?PM32_DS:in->segment; return true;
     case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         in->op=PM32_LOOP; in->sub=(uint8_t)(o&3u); rel(r,in,1); return true;
     case 0xe8: case 0xe9: case 0xeb:
@@ -155,9 +164,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0xf5: case 0xf8: case 0xf9:
         in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
     case 0xf6: case 0xf7:
-        z=(o&1u)?w:8u; m=readn(r,1); sub=(m>>3)&7u; if(sub==1u) return false;
+        z=(o&1u)?w:8u; m=readn(r,1); sub=(m>>3)&7u;
         in->a=rmop(r,in,m,z); in->sub=(uint8_t)sub;
-        if(!sub){in->op=PM32_ALU;in->sub=8;in->b=immop(readn(r,z/8u),z);}
+        if(sub<2){in->op=PM32_ALU;in->sub=8;in->b=immop(readn(r,z/8u),z);}
         else in->op=sub==2?PM32_NOT:sub==3?PM32_NEG:PM32_MULDIV;
         return true;
     case 0xfc: case 0xfd: in->op=o==0xfc?PM32_CLD:PM32_STD; return true;
@@ -171,6 +180,17 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         o=readn(r,1);
         if(o>=0x80 && o<=0x8f){in->op=PM32_JCC;in->sub=(uint8_t)(o&15u);rel(r,in,n);return true;}
         if(o>=0x90 && o<=0x9f){m=readn(r,1);if(m&0x38u)return false;in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
+        if(o==0xa3 || o==0xab || o==0xb3 || o==0xbb || o==0xba){
+            m=readn(r,1); sub=(m>>3)&7u;
+            if(o==0xba && sub<4u) return false;
+            in->op=PM32_BIT; in->sub=(uint8_t)(o==0xba?sub-4u:(o>>3)&3u);
+            in->a=rmop(r,in,m,w);
+            in->b=o==0xba?immop(readn(r,1),8):regop(sub,w); return true;
+        }
+        if(o==0xbc || o==0xbd){
+            m=readn(r,1); in->op=PM32_SCAN; in->sub=(uint8_t)(o&1u);
+            in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return true;
+        }
         if(o==0xa4 || o==0xa5 || o==0xac || o==0xad){
             m=readn(r,1);in->op=o<0xac?PM32_SHLD:PM32_SHRD;in->a=rmop(r,in,m,w);in->b=regop((m>>3)&7u,w);
             in->c=(o&1u)?regop(1,8):immop(readn(r,1),8);return true;

@@ -55,13 +55,14 @@ operand size (or actual string element size); individual operands carry
 their own width. LOOP/JCXZ use `addr_width` for the counter. POP memory
 operands using ESP require the post-pop effective address in the backend.
 
-Decoded families: MOV, MOVZX/SX, LEA, register XCHG, ADD/OR/ADC/SBB/AND/SUB/
+Decoded families: MOV, MOVZX/SX, LEA, XCHG, ADD/OR/ADC/SBB/AND/SUB/
 XOR/CMP/TEST, INC/DEC, NOT/NEG, shifts/rotates, SHLD/SHRD, MUL/DIV/IMUL,
-PUSH/POP, near CALL/JMP/RET (including indirect forms), Jcc/SETcc, LOOP,
-MOVS/CMPS/STOS/LODS/SCAS, sign extension, LEAVE, CLD/STD, NOP. These are
+PUSH/POP, PUSHA/POPA, ENTER/LEAVE, near CALL/JMP/RET (including indirect forms),
+Jcc/SETcc, LOOP, MOVS/CMPS/STOS/LODS/SCAS, sign extension, flag operations,
+BT/BTS/BTR/BTC, BSF/BSR, XLAT, BOUND, decimal/ASCII adjust and NOP. These are
 IR forms, not claims of native support. System instructions, segment loads,
-far transfers, INT/IRET, x87, LOCK, implicit locked memory XCHG and unknown
-forms are rejected. Repeated prefixes are conservatively rejected. Decoder
+far transfers, INT/IRET, x87, explicit LOCK and unknown forms are rejected.
+Repeated prefixes are conservatively rejected. Decoder
 never reads beyond the provided direct window or 15 bytes, and on refusal
 leaves the output untouched. No guessing lengths of unsupported instructions.
 
@@ -636,3 +637,27 @@ admitted protected-mode code. A change of IF or TF is refused before
 any stack consumption, so XRIP updates its IRQ source/debug policy.
 CLI/STI and other privilege or mode changes remain in XRIP.
 No new cache state, arena or mode admission changes.
+
+### PM32 instruction coverage: bit strings and remaining integer operations
+
+BT/BTS/BTR/BTC cover both operand widths, registers and memory, and both
+register and immediate indices. Signed register indices in memory adjust
+the word/dword address before validation; immediate indices only select a
+bit of that operand. Address-size 16 wraps the adjusted offset. Check the
+actual destination and both pages before any flags or memory change.
+BSF/BSR keep the destination at zero source and update ZF only, like XRIP.
+XLAT supports both address sizes; FS/GS sources still leave to XRIP.
+BOUND checks both signed bounds after validating the entire read, and
+hands off at the original EIP for #BR without consuming the instruction.
+DAA/DAS/AAA/AAS/AAM/AAD reproduce XRIP flags, including undefined-bit
+policy; AAM zero remains a #DE side exit. The XRIP 82h and F6/F7 /1 aliases
+are accepted. Memory XCHG uses the existing guarded direct-memory path,
+completes the store before changing the address register, and retains
+XRIP's single guest CPU semantics (no new inter-core bus-lock protocol).
+Explicit LOCK prefixes stay in XRIP; the native direct-memory ABI already
+excludes asynchronous writers. Match XRIP's no-index SIB base scaling in
+the common EA generator, not just POP. No cache or scheduler changes.
+486 BSWAP/XADD/CMPXCHG are not implemented by the current XRIP decoder;
+do not enable them only in PM32. Their future implementation must change
+both engines together. SALC remains in XRIP as an optional undocumented
+opcode. Segment and x87 coverage are separate work.

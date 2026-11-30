@@ -388,6 +388,98 @@ static void stack_check(void)
     printf("PM32 stack/flags helper differential: %u cases OK\n",cases);
 }
 
+static void bit_check(void)
+{
+    pm32_runtime_t rt={.resolve=resolve};
+    unsigned cases=0;
+    for(unsigned w=16;w<=32;w*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned j=0;j<4096;j++) {
+        const uint32_t mask=w==16?0xffffu:UINT32_MAX;
+        uint32_t value=rng()&mask,bit=rng(),f=(rng()&0x8d5u)|0x202u;
+        const unsigned k=bit%w;
+        unsigned b=(value>>k)&1u;
+        uint32_t expected=value;
+        if(op==1&&!b) expected+=1u<<k;
+        if(op==2&&b) expected-=1u<<k;
+        if(op==3) expected=b?value-(1u<<k):value+(1u<<k);
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_bit_value(&rt,value,bit,w|(op<<8))==expected);
+        CHECK(rt.x.eflags==((f&~1u)|b)&&rt.x.lazy_cf==b&&!rt.x.lazy_op);
+        cases++;
+    }
+    for(unsigned w=16;w<=32;w*=2) for(unsigned rev=0;rev<2;rev++)
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t value=j%17? (rng()&(w==16?0xffffu:UINT32_MAX)):0;
+        uint32_t old=rng(),f=(rng()&0x8d5u)|0x202u,expected=old;
+        if(value) for(unsigned k=0;k<w;k++) {
+            const unsigned b=rev?w-1-k:k;
+            if(value&(1u<<b)) { expected=b; break; }
+        }
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_scan_value(&rt,old,value,rev)==expected);
+        CHECK(rt.x.eflags==((f&~0x40u)|(value?0u:0x40u))&&rt.x.lazy_cf==(f&1u));
+        cases++;
+    }
+    /* Use a small direct window, exercise negative register bit indexes,
+     * immediate masking, 16-bit address wrap and protected cross-page stores. */
+    static uint8_t mem[0x10000],pages[16];
+    rt.x.mem=mem;rt.x.mem_size=sizeof(mem);rt.ext_end=PM32_EXT_BASE;
+    rt.write_pages=pages;rt.page_count=sizeof(pages);
+    for(unsigned w=16;w<=32;w*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned reg=0;reg<2;reg++) for(int off=-128;off<=127;off++) {
+        unsigned bytes=w/8u;
+        uint32_t idx=(uint32_t)off,ctl=w|(op<<8)|(reg?0x400u:0)|0x800u;
+        int word=off/(int)w;
+        if(off<0 && off%(int)w) --word;
+        unsigned base=(uint16_t)(reg?word*(int)bytes:0);
+        if(base>sizeof(mem)-bytes) continue;
+        const uint32_t old=rng()&(w==16?0xffffu:UINT32_MAX);
+        for(unsigned i=0;i<bytes;i++)mem[base+i]=(uint8_t)(old>>(8*i));
+        uint32_t bit=1u<<(idx&(w-1u)),f=(rng()&0x8d5u)|0x202u;
+        uint32_t expect=op==1?old|bit:op==2?old&~bit:op==3?old^bit:old;
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_bit_mem(&rt,0,idx,ctl));
+        uint32_t got=0;for(unsigned i=0;i<bytes;i++)got|=(uint32_t)mem[base+i]<<(8*i);
+        CHECK(got==expect&&rt.x.eflags==((f&~1u)|((old&bit)!=0)));
+        cases++;
+    }
+    pages[1]=1;mem[0xfff]=0xaa;mem[0x1000]=0x55;
+    rt.x.eflags=0x203;rt.x.lazy_cf=1;rt.x.lazy_op=0;
+    CHECK(!pm32_bit_mem(&rt,0xfff,0,16|(1u<<8)));
+    CHECK(mem[0xfff]==0xaa&&mem[0x1000]==0x55&&rt.x.eflags==0x203&&rt.x.lazy_cf==1);
+    CHECK(pm32_bit_mem(&rt,0xfff,0,16)&&rt.x.eflags==0x202);
+    CHECK(!pm32_bit_mem(&rt,0xffff,0,16)&&!pm32_bit_mem(&rt,0,UINT32_MAX,32|0x400u));
+    cases+=4;
+    /* XRIP's DAA/DAS/AAA/AAS policy, all AL/AF/CF combinations. */
+    const unsigned adjust[]={0x27,0x2f,0x37,0x3f};
+    for(unsigned k=0;k<4;k++)for(unsigned al=0;al<256;al++)for(unsigned af=0;af<2;af++)for(unsigned cf=0;cf<2;cf++) {
+        uint16_t ax=(uint16_t)((rng()&0xff00u)|al),r=ax;
+        uint32_t f=(rng()&0x8c4u)|0x202u|(af<<4)|cf,expect=f;
+        unsigned a=af,c=cf;uint8_t b=(uint8_t)al;
+        switch(adjust[k]) {
+        case 0x27: a=((b&15u)>9u)||a;if(a)b+=6;c=al>0x99||c;if(c)b+=0x60;break;
+        case 0x2f: c=0;if((b&15u)>9u||a){c=cf||b<6;b-=6;a=1;}else a=0;if(al>0x99||cf){b-=0x60;c=1;}break;
+        case 0x37: if((b&15u)>9u||a){r+=0x106;a=c=1;}else a=c=0;r&=0xff0f;break;
+        case 0x3f: if((b&15u)>9u||a){r-=6;r=(uint16_t)(r-0x100);a=c=1;}else a=c=0;r&=0xff0f;break;
+        }
+        if(k<2){r=(uint16_t)((ax&0xff00u)|b);expect=(expect&~0xc4u)|szp_ref(b,8);}
+        expect=(expect&~17u)|(a<<4)|c;
+        rt.x.eflags=f;rt.x.lazy_cf=cf;rt.x.lazy_op=0;
+        CHECK(pm32_adjust_value(&rt,ax,adjust[k],0)==r&&rt.x.eflags==expect&&rt.x.lazy_cf==c);
+        cases++;
+    }
+    for(unsigned base=0;base<256;base++)for(unsigned al=0;al<256;al++) {
+        uint32_t ax=(rng()&0xff00u)|al,f=(rng()&0x8d5u)|0x202u;
+        for(unsigned op=0xd4;op<=0xd5;op++) {
+            uint32_t result=op==0xd4?(base?((al/base)<<8)|(al%base):ax):((ax>>8)*base+al)&255u;
+            uint32_t flags=op==0xd4&&!base?f:(f&~0xc4u)|szp_ref(result&255u,8);
+            rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+            CHECK(pm32_adjust_value(&rt,ax,op,base)==result&&rt.x.eflags==flags&&rt.x.lazy_cf==(flags&1u));cases++;
+        }
+    }
+    printf("PM32 bit/adjust helper differential: %u cases OK\n",cases);
+}
+
 static void helper_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -547,6 +639,42 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    {
+        /* Signed bit-string index, immediate masking, BSF/BSR and CF/ZF. */
+        const uint8_t bits[]={0x0f,0xab,0x0b,0x0f,0xba,0x33,0x21,0x0f,0xbc,0xc0,0x0f,0xbd,0xd0,0xcc};
+        reset();entry=compile(bits,sizeof(bits),BASE);
+        regs[0]=0x1004;regs[1]=UINT32_MAX;regs[3]=0x130004;
+        wr32(0x130000,0);wr32(0x130004,2);run(BASE,entry);
+        CHECK(rd32(0x130000)==0x80000000u&&rd32(0x130004)==0&&regs[0]==2&&regs[2]==1);
+        CHECK(rt.x.ip==BASE+13&&rt.x.budget==96&&(resolve(&rt.x)&0x41u)==1);
+        reset();entry=compile(bits,sizeof(bits),BASE);
+        regs[0]=0x1004;regs[1]=UINT32_MAX;regs[3]=0x130004;pages[0x130000>>12]=1;
+        wr32(0x130000,0);run(BASE,entry);
+        CHECK(rd32(0x130000)==0&&regs[0]==0x1004&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        const uint8_t scans[]={0x66,0x0f,0xbd,0xc3,0xcc};
+        reset();entry=compile(scans,sizeof(scans),BASE);regs[0]=0x76543210;regs[3]=0x12340000;
+        run(BASE,entry);CHECK(regs[0]==0x76543210&&(resolve(&rt.x)&0x40u)&&rt.x.budget==99);
+        const uint8_t table[]={0xd7,0x67,0xd7,0xcc};
+        reset();entry=compile(table,sizeof(table),BASE);regs[0]=0x12340001;regs[3]=0x12ffff;
+        mem[0x130000]=2;mem[1]=0x77;run(BASE,entry);
+        CHECK(regs[0]==0x12340077&&rt.x.ip==BASE+3&&rt.x.budget==98);
+        const uint8_t exchange[]={0x87,0x1b,0xcc}; /* XCHG [EBX], EBX */
+        reset();entry=compile(exchange,sizeof(exchange),BASE);regs[3]=0x130000;
+        wr32(0x130000,0x55667788);run(BASE,entry);
+        CHECK(regs[3]==0x55667788&&rd32(0x130000)==0x130000&&rt.x.budget==99&&rt.x.eflags==0x202);
+        reset();entry=compile(exchange,sizeof(exchange),BASE);regs[3]=0x130000;pages[0x130000>>12]=1;
+        wr32(0x130000,0x55667788);run(BASE,entry);
+        CHECK(regs[3]==0x130000&&rd32(0x130000)==0x55667788&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        const uint8_t bound[]={0x62,0x03,0x41,0xcc};
+        reset();entry=compile(bound,sizeof(bound),BASE);regs[0]=(uint32_t)-2;regs[3]=0x130000;
+        wr32(0x130000,(uint32_t)-5);wr32(0x130004,4);run(BASE,entry);
+        CHECK(regs[0]==(uint32_t)-2&&regs[1]==1&&rt.x.budget==98&&rt.x.ip==BASE+3);
+        reset();entry=compile(bound,sizeof(bound),BASE);regs[0]=5;regs[3]=0x130000;
+        run(BASE,entry);CHECK(regs[0]==5&&!regs[1]&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        const uint8_t decimal[]={0xd4,10,0xd5,10,0xcc};
+        reset();entry=compile(decimal,sizeof(decimal),BASE);regs[0]=0x12340063;
+        run(BASE,entry);CHECK(regs[0]==0x12340063&&rt.x.budget==98&&rt.x.ip==BASE+4);
+    }
     /* Grouped stack/flags helper ABI, ordinary continuation, and refusal
      * of a write after a successful stack read without changing ESP. */
     const uint8_t allregs[]={0x60,0xb8,0,0,0,0,0x61,0xcc};
@@ -696,7 +824,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    stack_check();arithmetic_check();string_check();helper_check();compiler_check();
+    bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else
