@@ -151,6 +151,129 @@ static void string_check(void)
     }
     printf("PM32 string helper differential: %u cases OK\n",cases);
 }
+static void arithmetic_check(void)
+{
+    pm32_runtime_t rt={.resolve=resolve};
+    uint32_t g[8]={0}; rt.x.gpr=g;
+    unsigned cases=0, faults=0;
+    /* Exhaust all byte operand pairs and both incoming carry bits;
+     * sample word pairs with the same signed range reference. */
+    for(unsigned w=8;w<=16;w*=2) for(unsigned j=0;j<65536;j++) {
+        const uint32_t mask=(1u<<w)-1u,sign=1u<<(w-1u);
+        const uint32_t a=w==8?j>>8:rng()&mask,b=w==8?j&255u:rng()&mask;
+        const int32_t sa=w==8?(int8_t)a:(int16_t)a,sb=w==8?(int8_t)b:(int16_t)b;
+        for(unsigned sub=0;sub<2;sub++) for(unsigned c=0;c<2;c++) {
+            const uint32_t f=(rng()&0x8d4u)|0x602u|c;
+            const int32_t x=sub?(int32_t)a-b-c:(int32_t)a+b+c;
+            const int32_t sx=sub?sa-sb-(int32_t)c:sa+sb+(int32_t)c;
+            const uint32_t r=(uint32_t)x&mask;
+            const uint32_t af=sub?(a&15u)<(b&15u)+c:(a&15u)+(b&15u)+c>15u;
+            const uint32_t cf=x<0||(uint32_t)x>mask,of=sx<-(int32_t)sign||sx>=(int32_t)sign;
+            rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=(uint8_t)c;
+            CHECK(pm32_carry_value(&rt,a,b,w|(sub<<8))==r);
+            CHECK(rt.x.eflags==((f&~0x8d5u)|szp_ref(r,w)|cf|(of<<11)|(af<<4)));
+            CHECK(!rt.x.lazy_op&&rt.x.lazy_cf==cf); ++cases;
+        }
+    }
+    /* Independent bit-by-bit shifts for every byte value, sampled words,
+     * every masked count, and both initial carries. */
+    for(unsigned w=8;w<=16;w*=2) for(unsigned j=0;j<(w==8?256u:2048u);j++) {
+        const uint32_t mask=(1u<<w)-1u, sign=1u<<(w-1u), a=w==8?j:rng()&mask;
+        for(unsigned n=0;n<32;n++) for(unsigned op=0;op<8;op++) for(unsigned carry=0;carry<2;carry++) {
+            const uint32_t f=(rng()&0x8d4u)|0x602u|carry;
+            uint32_t r=a,c=carry,o=(f>>11)&1u;
+            rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=(uint8_t)c;
+            for(unsigned k=0;k<n;k++) {
+                const uint32_t hi=(r&sign)!=0,lo=r&1u;
+                switch(op) {
+                case 0:r=((r<<1)|hi)&mask;c=hi;break;
+                case 1:r=(r>>1)|(lo*sign);c=lo;break;
+                case 2:r=((r<<1)|c)&mask;c=hi;break;
+                case 3:r=(r>>1)|(c*sign);c=lo;break;
+                case 4:case 6:r=(r<<1)&mask;c=hi;break;
+                case 5:r>>=1;c=lo;break;
+                case 7:r=(r>>1)|(r&sign);c=lo;break;
+                default:abort();
+                }
+            }
+            uint32_t expected=f;
+            if(n) {
+                if(op==0||op==2||op==4||op==6)o=(r>>(w-1u))^c;
+                else if(op==1||op==3)o=((r>>(w-1u))^(r>>(w-2u)))&1u;
+                else if(op==5)o=n==1&&(a&sign);
+                else o=0;
+                expected=(f&~(op>=4?0x8c5u:0x801u))|c|(o<<11)|(op>=4?szp_ref(r,w):0u);
+            }
+            CHECK(pm32_shift_value(&rt,a,0,n|(op<<8)|(w==8?0x2000u:0x1000u))==r);
+            CHECK(rt.x.eflags==expected&&rt.x.lazy_cf==(expected&1u)); ++cases;
+        }
+    }
+    /* Wide accumulator group. Compare against signed/unsigned arithmetic
+     * with independent range checks; include alias operands, upper-half
+     * preservation and all fault paths. */
+    for(unsigned w=8;w<=32;w*=2) for(unsigned op=4;op<=7;op++) for(unsigned j=0;j<20000;j++) {
+        const uint32_t mask=w==32?UINT32_MAX:(1u<<w)-1u;
+        const uint32_t olda=rng(),oldd=rng();
+        uint32_t operand=rng();
+        g[0]=olda;g[2]=oldd;
+        /* Mix arbitrary dividends with sign/zero extended dividends. */
+        if(op>=6&&(j&3u)==1) {
+            if(w==8)g[0]=(g[0]&0xffff0000u)|(g[0]&255u);
+            else g[2]&=~mask;
+        } else if(op>=6&&(j&3u)==2) {
+            uint32_t high=(g[0]>>(w-1u))&1u?mask:0;
+            if(w==8)g[0]=(g[0]&0xffff00ffu)|(high<<8);
+            else g[2]=(g[2]&~mask)|high;
+        }
+        if(op>=6&&j%31u==0)operand=0;
+        if(op==7&&j%31u==1) {
+            operand=mask;
+            if(w==8)g[0]=(g[0]&0xffff0000u)|0x8000u;
+            else {g[0]&=~mask;g[2]=(g[2]&~mask)|(1u<<(w-1u));}
+        }
+        const uint32_t a0=g[0],d0=g[2],a=a0&mask,b=operand&mask;
+        const uint32_t f=(rng()&0x8d5u)|0x602u;
+        rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=f&1u;
+        uint32_t lo=0,hi=0,expected=f; bool ok=true;
+        if(op==4||op==5) {
+            const int64_t sa=w==8?(int8_t)a:w==16?(int16_t)a:(int32_t)a;
+            const int64_t sb=w==8?(int8_t)b:w==16?(int16_t)b:(int32_t)b;
+            const uint64_t p=op==4?(uint64_t)a*b:(uint64_t)(sa*sb);
+            lo=(uint32_t)p&mask;hi=(uint32_t)(p>>w)&mask;
+            const int64_t limit=INT64_C(1)<<(w-1u);
+            bool ov=op==4?hi!=0:sa*sb< -limit||sa*sb>=limit;
+            if(op==4&&w!=32)expected=(expected&~0xc4u)|szp_ref(lo,w);
+            expected=(expected&~0x801u)|(ov?0x801u:0u);
+#ifdef XRIP_CLEAR_ZF_ON_MUL
+            if(w!=32)expected&=~0x40u;
+#endif
+        } else {
+            uint64_t u=w==8?(uint16_t)a0:((uint64_t)(d0&mask)<<w)|a;
+            if(op==6) {
+                ok=b&&u/b<=mask;
+                if(ok){lo=(uint32_t)(u/b);hi=(uint32_t)(u%b);}
+            } else {
+                const int64_t d=w==8?(int16_t)u:w==16?(int32_t)u:(int64_t)u;
+                const int64_t s=w==8?(int8_t)b:w==16?(int16_t)b:(int32_t)b;
+                const int64_t limit=INT64_C(1)<<(w-1u);
+                ok=s&&!(d==INT64_MIN&&s==-1);
+                if(ok){const int64_t q=d/s;ok=q>=-limit&&q<limit;if(ok){lo=(uint32_t)q&mask;hi=(uint32_t)(d%s)&mask;}}
+            }
+        }
+        CHECK(pm32_muldiv_exec(&rt,operand,w|(op<<8))==ok);
+        if(!ok){CHECK(g[0]==a0&&g[2]==d0&&rt.x.eflags==f);++faults;}
+        else if(w==8)CHECK(g[0]==((a0&0xffff0000u)|(hi<<8)|lo)&&g[2]==d0);
+        else CHECK(g[0]==((a0&~mask)|lo)&&g[2]==((d0&~mask)|hi));
+        CHECK(rt.x.eflags==expected&&!rt.x.lazy_op&&rt.x.lazy_cf==(expected&1u));
+        ++cases;
+    }
+    /* A divide fault must not even resolve a pending arithmetic result. */
+    rt.x.lazy_op=32;rt.x.lazy_dst=1;rt.x.lazy_src=2;rt.x.lazy_result=3;rt.x.lazy_cf=0;
+    g[0]=4;g[2]=0; CHECK(!pm32_muldiv_exec(&rt,0,32u|(6u<<8)));
+    CHECK(rt.x.lazy_op==32&&rt.x.lazy_result==3&&g[0]==4&&g[2]==0);
+    CHECK(pm32_muldiv_exec(&rt,2,32u|(6u<<8))&&rt.x.lazy_op==32&&g[0]==2&&g[2]==0);
+    printf("PM32 arithmetic helper differential: %u cases (%u divide faults) OK\n",cases,faults);
+}
 static void helper_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -310,6 +433,29 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    /* Implicit accumulator pair, source aliases and memory operands. */
+    const uint8_t muldiv[]={0xf7,0xe1,0xf7,0xf1,0x40,0xcc}; /* MUL ECX; DIV ECX; INC EAX */
+    reset();entry=compile(muldiv,sizeof(muldiv),BASE);
+    regs[0]=0xf0000000u;regs[1]=3;regs[3]=0x76543210;regs[4]=0x140000;
+    run(BASE,entry);
+    CHECK(regs[0]==0xf0000001u&&regs[2]==0&&regs[1]==3&&regs[3]==0x76543210&&regs[4]==0x140000);
+    CHECK(rt.x.budget==97&&rt.x.ip==BASE+5);
+    const uint8_t divide[]={0x40,0xf7,0x33,0x41,0xcc}; /* INC EAX; DIV [EBX]; INC ECX */
+    reset();entry=compile(divide,sizeof(divide),BASE);
+    regs[0]=9;regs[2]=0;regs[3]=0x130001;wr32(regs[3],0);
+    run(BASE,entry);
+    CHECK(regs[0]==10&&regs[2]==0&&regs[1]==0&&rt.x.budget==99&&rt.x.ip==BASE+1&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    wr32(regs[3],3);reset();entry=compile(divide,sizeof(divide),BASE);
+    regs[0]=9;regs[3]=0x130001;run(BASE,entry);
+    CHECK(regs[0]==3&&regs[2]==1&&regs[1]==1&&rt.x.budget==97&&rt.x.ip==BASE+4);
+    const uint8_t alias[]={0xf6,0xe4,0xcc}; /* MUL AH, AL=7 AH=3 */
+    reset();entry=compile(alias,sizeof(alias),BASE);regs[0]=0xdead0307;regs[2]=0xabcd1234;run(BASE,entry);
+    CHECK(regs[0]==0xdead0015&&regs[2]==0xabcd1234&&rt.x.budget==99&&rt.x.ip==BASE+2);
+    const uint8_t narrow[]={0x10,0x13,0x66,0xd1,0x2b,0xcc}; /* ADC [EBX],DL; SHR word [EBX],1 */
+    reset();entry=compile(narrow,sizeof(narrow),BASE);regs[3]=0x130001;regs[2]=1;
+    mem[regs[3]]=0xfe;mem[regs[3]+1]=0x12;rt.x.eflags=0x203;rt.x.lazy_cf=1;
+    run(BASE,entry);
+    CHECK(mem[regs[3]]==0&&mem[regs[3]+1]==9&&regs[2]==1&&rt.x.budget==98&&rt.x.ip==BASE+5);
     /* A REP block can run adjacent to ordinary native code in one frame.
      * Verify actual emitted helper ABI and partial progress/restart. */
     const uint8_t strings[]={0xb9,3,0,0,0,0xf3,0xa5,0x40,0xcc};
@@ -379,7 +525,6 @@ static void native_check(void)
      * ADC/SBB. All arithmetic flag bits and untouched register halves. */
     unsigned cases=0;
     for(unsigned w=8;w<=32;w*=2)for(unsigned op=0;op<9;op++) {
-        if(w!=32&&(op==2||op==3))continue;
         uint8_t p[4];unsigned n=0;if(w==16)p[n++]=0x66;
         p[n++]=op==8?(w==8?0x84:0x85):(uint8_t)(op*8+(w!=8));
         p[n++]=w==8?0xd4:0xd0; /* AH or EAX/AX, source DL or EDX/DX */
@@ -407,7 +552,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    string_check();helper_check();compiler_check();
+    arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

@@ -131,7 +131,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0xa8: case 0xa9:
         z=(o&1u)?w:8u; in->op=PM32_ALU; in->sub=8; in->a=regop(0,z); in->b=immop(readn(r,z/8u),z); return true;
     case 0xc0: case 0xc1: case 0xd0: case 0xd1: case 0xd2: case 0xd3:
-        z=(o&1u)?w:8u; m=readn(r,1); sub=(m>>3)&7u; if(sub==6u) return false;
+        z=(o&1u)?w:8u; m=readn(r,1); sub=(m>>3)&7u;
+        if(sub==6u) sub=4u; /* XRIP accepts /6 as SHL */
         in->op=PM32_SHIFT; in->sub=(uint8_t)sub; in->a=rmop(r,in,m,z);
         in->b=o<0xd0?immop(readn(r,1),8):o<0xd2?immop(1,8):regop(1,8); return true;
     case 0xc2: case 0xc3:

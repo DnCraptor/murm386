@@ -78,6 +78,9 @@ static void check_ops(void)
     in=CHECK(PM32_SHLD,0x0f,0xa4,0xd8,0x1f);assert(in.a.reg==0&&in.b.reg==3&&in.c.imm==31);
     in=CHECK(PM32_SHRD,0x66,0x0f,0xad,0xc8);assert(in.a.width==16&&in.b.reg==1&&in.c.kind==PM32_REG&&in.c.width==8);
     in=CHECK(PM32_IMUL,0x6b,0xd9,0x80);assert(in.a.reg==3&&in.b.reg==1&&in.c.imm==0xffffff80u);
+    in=CHECK(PM32_MULDIV,0xf6,0xe4);assert(in.sub==4&&in.a.width==8&&in.a.reg==4);
+    in=CHECK(PM32_MULDIV,0x66,0xf7,0x3b);assert(in.sub==7&&in.a.width==16&&in.a.kind==PM32_MEM);
+    in=CHECK(PM32_SHIFT,0xd0,0xf0);assert(in.sub==4&&in.a.width==8);
     in=CHECK(PM32_CALL,0xe8,0,0,0x10,0);assert(in.target==0x1244567du);
     in=CHECK(PM32_JCC,0x0f,0x85,0xfa,0xff,0xff,0xff);assert(in.target==in.ip&&in.sub==5);
     in=CHECK(PM32_JMP,0x66,0xe9,0xfc,0xff);assert(in.target==0x5678);

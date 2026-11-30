@@ -596,3 +596,24 @@ and FS/GS source operands keep their existing XRIP semantics.
 The native test suite includes scalar differential helper tests and
 emitted ARM execution tests for REP completion, budget and protected
 page restart; actual ARM execution requires an ARM host or qemu-arm.
+
+### PM32 instruction coverage: integer arithmetic
+
+F6/F7 MUL, IMUL, DIV and IDIV accept register or checked direct-memory
+sources at 8/16/32 bits. The helper uses the implicit AX or DX:AX / EDX:EAX
+pair; the generated code marshals EAX/EDX only and continues in the same
+native frame. Division by zero or an out-of-range quotient changes no
+guest registers or flags, refunds the unexecuted instructions and leaves
+at the faulting EIP for XRIP to deliver #DE. Signed minimum / -1 is checked
+before division to avoid C overflow. Byte and word unsigned MUL reproduce
+XRIP's SZP updates; signed MUL and dword MUL preserve SZP. DIV/IDIV preserve
+both resolved and lazy flags.
+
+ADC/SBB now accept narrow operands using a native arithmetic helper with
+carry at the guest least-significant bit; the original 32-bit ALU path
+is unchanged. Ordinary shifts and rotates accept 8/16/32 bits, preserve
+flags at a masked count of zero, and reproduce XRIP's deterministic CF/OF
+for large counts. The XRIP /6 SHL alias is normalized to /4 at decode.
+Existing double shifts and multi-operand IMUL retain their semantics.
+Register, memory and immediate variants use the same operand machinery.
+No new cache state, arena or mode admission changes.

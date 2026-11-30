@@ -203,7 +203,7 @@ static void lazy(arm_emit_t *e,unsigned kind,unsigned width,bool keep_cf)
 }
 /* ADC/SBB with 32-bit operands can use ARM C directly; the XRIP lazy
  * overflow/AF formula uses original operands and final result. Narrow
- * carry ops have different placement of the carry bit; leave to XRIP. */
+ * carry ops use pm32_carry_value from emit_insn. */
 static unsigned alu(arm_emit_t *e,const pm32_insn_t *in,bool dead)
 {
     unsigned w=in->a.width, sh=32-w;
@@ -232,12 +232,12 @@ static uint32_t szp(uint32_t v,unsigned w)
     uint32_t p=v&255u; p^=p>>4; p^=p>>2; p^=p>>1;
     return (!v?0x40u:0u)|((v>>(w-1u))&1u)*0x80u|((~p&1u)<<2);
 }
-/* ctl: count[4:0], op[11:8], width16[12]. op 8=SHLD,9=SHRD.
+/* ctl: count[4:0], op[11:8], width16[12], width8[13]. op 8=SHLD,9=SHRD.
  * The 16-bit double-shift window deliberately matches XRIP. */
 uint32_t pm32_shift_value(pm32_runtime_t *rt,uint32_t dst,uint32_t src,uint32_t ctl)
 {
-    unsigned n=ctl&31u, op=(ctl>>8)&15u, w=ctl&0x1000u?16u:32u;
-    uint32_t mask=w==16?0xffffu:UINT32_MAX;
+    unsigned n=ctl&31u, op=(ctl>>8)&15u, w=ctl&0x2000u?8u:ctl&0x1000u?16u:32u;
+    uint32_t mask=w==32?UINT32_MAX:(1u<<w)-1u;
     dst&=mask; src&=mask;
     if(!n) return dst;
     uint32_t f=rt->resolve(&rt->x), c=f&1u, o=(f>>11)&1u, r=dst;
@@ -249,8 +249,29 @@ uint32_t pm32_shift_value(pm32_runtime_t *rt,uint32_t dst,uint32_t src,uint32_t 
         if(op==8) { r=(uint32_t)((v<<n)>>(bits-w))&mask; c=(uint32_t)(v>>(bits-n))&1u; }
         else { r=(uint32_t)(v>>n)&mask; c=(uint32_t)(v>>(n-1u))&1u; }
         o=((r^dst)>>(w-1u))&1u;
+    } else if(w!=32) {
+        /* XRIP masks the count to five bits. Rotates use the operand
+         * ring (or operand+CF); even a full revolution updates CF/OF. */
+        const unsigned top=w-1u;
+        const unsigned rot=n&(w-1u), through=n<=w?n:n%(w+1u);
+        const uint64_t ring_mask=(UINT64_C(1)<<(w+1u))-1u;
+        switch(op) {
+        case 0: r=((dst<<rot)|(dst>>((w-rot)&(w-1u))))&mask; c=r&1u; o=(r>>top)^c; set=false; break;
+        case 1: r=((dst>>rot)|(dst<<((w-rot)&(w-1u))))&mask; c=r>>top; o=((r>>top)^(r>>(top-1u)))&1u; set=false; break;
+        case 2: { uint64_t v=((uint64_t)dst<<1)|c; v=((v<<through)|(v>>(w+1u-through)))&ring_mask; r=(uint32_t)(v>>1); c=v&1u; o=(r>>top)^c; set=false; break; }
+        case 3: { uint64_t v=((uint64_t)c<<w)|dst; v=((v>>through)|(v<<(w+1u-through)))&ring_mask; r=(uint32_t)v&mask; c=(uint32_t)(v>>w); o=((r>>top)^(r>>(top-1u)))&1u; set=false; break; }
+        case 4: case 6: r=(dst<<n)&mask; c=n<=w?(dst>>(w-n))&1u:0; o=(r>>top)^c; break;
+        case 5: r=dst>>n; c=n<=w?(dst>>(n-1u))&1u:0; o=n==1&&(dst>>top); break;
+        case 7: {
+            const uint32_t sign=dst>>top;
+            c=(dst>>((n<w?n:w)-1u))&1u;
+            r=(dst>>n)|(sign?(n>=w?mask:mask^(mask>>n)):0u);
+            o=0; break;
+        }
+        default: return dst; /* never emitted */
+        }
     } else {
-        /* Only 32-bit ordinary shifts are admitted (n=1..31). */
+        /* Original 32-bit path (n=1..31). */
         switch(op) {
         case 0: r=dst<<n|dst>>(32u-n); c=r&1u; o=(r>>31)^c; set=false; break;
         case 1: r=dst>>n|dst<<(32u-n); c=r>>31; o=((r>>31)^(r>>30))&1u; set=false; break;
@@ -265,6 +286,85 @@ uint32_t pm32_shift_value(pm32_runtime_t *rt,uint32_t dst,uint32_t src,uint32_t 
     rt->x.eflags=(f&~(set?0x8c5u:0x801u))|c|(o<<11)|(set?szp(r,w):0u);
     rt->x.lazy_op=0; rt->x.lazy_cf=(uint8_t)c;
     return r;
+}
+
+/* Narrow ADC/SBB: unlike the left-aligned ARM ALU, carry-in must enter
+ * bit zero of the guest operand. Keep the full-width fast path unchanged. */
+uint32_t pm32_carry_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t ctl)
+{
+    const unsigned w=ctl&255u;
+    const bool sub=(ctl&0x100u)!=0;
+    const uint32_t mask=(1u<<w)-1u, sign=1u<<(w-1u);
+    const uint32_t f=rt->resolve(&rt->x), c=f&1u;
+    a&=mask; b&=mask;
+    const uint32_t r=(sub?a-b-c:a+b+c)&mask;
+    const uint32_t cf=sub?a<b+c:a+b+c>mask;
+    const uint32_t of=((sub?(a^b):~(a^b))&(a^r)&sign)!=0;
+    rt->x.eflags=(f&~0x8d5u)|szp(r,w)|cf|(of<<11)|((a^b^r)&16u);
+    rt->x.lazy_op=0; rt->x.lazy_cf=(uint8_t)cf;
+    return r;
+}
+
+static uint32_t operand_mask(unsigned w)
+{
+    return w==32?UINT32_MAX:(1u<<w)-1u;
+}
+static int64_t signed_operand(uint32_t v,unsigned w)
+{
+    const uint32_t sign=1u<<(w-1u);
+    return (int64_t)(v&operand_mask(w))-(v&sign?(INT64_C(1)<<w):0);
+}
+/* F6/F7 /4..7. The emitter publishes only EAX and EDX, and reloads
+ * them on success. No state change on #DE: XRIP delivers the fault. */
+bool pm32_muldiv_exec(pm32_runtime_t *rt,uint32_t operand,uint32_t ctl)
+{
+    const unsigned w=ctl&255u, op=(ctl>>8)&7u;
+    const uint32_t mask=operand_mask(w);
+    uint32_t *const g=rt->x.gpr;
+    const uint32_t a=g[0]&mask, b=operand&mask;
+    uint32_t lo,hi;
+    if(op==4||op==5) {
+        uint64_t p;
+        bool overflow;
+        if(op==4) {
+            p=(uint64_t)a*b;
+            overflow=(p>>w)!=0;
+        } else {
+            const int64_t product=signed_operand(a,w)*signed_operand(b,w);
+            p=(uint64_t)product;
+            overflow=product!=signed_operand((uint32_t)p,w);
+        }
+        lo=(uint32_t)p&mask; hi=(uint32_t)(p>>w)&mask;
+        uint32_t f=rt->resolve(&rt->x);
+        /* XRIP F6/F7 narrow unsigned MUL also sets SZP. IMUL and the
+         * 32-bit forms leave SZP unchanged. AF remains unchanged. */
+        if(op==4&&w!=32) f=(f&~0xc4u)|szp(lo,w);
+        f=(f&~0x801u)|(overflow?0x801u:0u);
+#ifdef XRIP_CLEAR_ZF_ON_MUL
+        if(w!=32) f&=~0x40u;
+#endif
+        rt->x.eflags=f; rt->x.lazy_op=0; rt->x.lazy_cf=(uint8_t)overflow;
+    } else {
+        const uint64_t dividend=w==8?g[0]&0xffffu:((uint64_t)(g[2]&mask)<<w)|a;
+        if(!b) return false;
+        if(op==6) {
+            /* A quotient fits iff the high half is smaller than divisor. */
+            if((dividend>>w)>=b) return false;
+            lo=(uint32_t)(dividend/b); hi=(uint32_t)(dividend%b);
+        } else {
+            const int64_t d=w==32?(int64_t)dividend:
+                (int64_t)dividend-((dividend>>(2u*w-1u))?(INT64_C(1)<<(2u*w)):0);
+            const int64_t s=signed_operand(b,w);
+            if(d==INT64_MIN&&s==-1) return false;
+            const int64_t q=d/s;
+            if(q<-(INT64_C(1)<<(w-1u))||q>((INT64_C(1)<<(w-1u))-1)) return false;
+            lo=(uint32_t)q&mask; hi=(uint32_t)(d%s)&mask;
+        }
+        /* DIV/IDIV preserve flags (including a pending lazy producer). */
+    }
+    if(w==8) g[0]=(g[0]&0xffff0000u)|(hi<<8)|lo;
+    else { g[0]=(g[0]&~mask)|lo; g[2]=(g[2]&~mask)|hi; }
+    return true;
 }
 uint32_t pm32_imul_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t width)
 {
@@ -387,10 +487,9 @@ static bool supported(const pm32_insn_t *in)
     case PM32_JMP: case PM32_JCC: case PM32_LOOP: case PM32_CALL: case PM32_RET:
     case PM32_JMP_IND: case PM32_CALL_IND: case PM32_PUSH: case PM32_LEAVE:
     case PM32_SETCC: case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_STD:
-    case PM32_IMUL: case PM32_SHLD: case PM32_SHRD: return true;
+    case PM32_IMUL: case PM32_SHLD: case PM32_SHRD:
+    case PM32_ALU: case PM32_SHIFT: case PM32_MULDIV: return true;
     case PM32_POP: return in->a.kind==PM32_REG; /* post-pop ESP EA deferred */
-    case PM32_ALU: return (in->sub!=2&&in->sub!=3)||in->a.width==32;
-    case PM32_SHIFT: return in->a.width==32;
     default: return false;
     }
 }
@@ -519,7 +618,15 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         putop(e,&in->a,A_R1); break;
     case PM32_LEA: effective(e,in); putop(e,&in->a,A_R0); break;
     case PM32_XCHG: getop(e,&in->a,A_R1); getop(e,&in->b,A_R3); putop(e,&in->a,A_R3); putop(e,&in->b,A_R1); break;
-    case PM32_ALU: case PM32_INCDEC: case PM32_NEG: return alu(e,in,dead);
+    case PM32_ALU:
+        if((in->sub==2||in->sub==3)&&in->a.width!=32) {
+            getop(e,&in->a,A_R1); getop(e,&in->b,A_R2);
+            arm_mov32(e,A_R3,in->a.width|(in->sub==3?0x100u:0u));
+            call_helper(e,(uintptr_t)&pm32_carry_value,ma);
+            putop(e,&in->a,A_R1); break;
+        }
+        /* fall through */
+    case PM32_INCDEC: case PM32_NEG: return alu(e,in,dead);
     case PM32_NOT: getop(e,&in->a,A_R1); dp(e,DP_ORN,0,A_R1,A_PC,A_R1); putop(e,&in->a,A_R1); break;
     case PM32_SHIFT: case PM32_SHLD: case PM32_SHRD: {
         const bool dbl=in->op!=PM32_SHIFT;
@@ -528,7 +635,8 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         getop(e,&in->a,A_R1);
         if(dbl) getop(e,&in->b,A_R2); else arm_mov32(e,A_R2,0);
         getop(e,count,A_R3); imm(e,DP_AND,0,A_R3,A_R3,31u);
-        imm(e,DP_ORR,0,A_R3,A_R3,((dbl?(in->op==PM32_SHLD?8u:9u):in->sub)<<8)|(in->a.width==16?0x1000u:0u));
+        imm(e,DP_ORR,0,A_R3,A_R3,((dbl?(in->op==PM32_SHLD?8u:9u):in->sub)<<8)|
+            (in->a.width==8?0x2000u:in->a.width==16?0x1000u:0u));
         call_helper(e,(uintptr_t)&pm32_shift_value,ma); putop(e,&in->a,A_R1); break;
     }
     case PM32_STRING: {
@@ -554,6 +662,25 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         arm_mov32(e,A_R1,in->ip); store(e,A_R1,XOFF(ip));
         tail(e,POFF(leave));
         patch(e,done,e->pos,C_EQ);
+        break;
+    }
+    case PM32_MULDIV: {
+        /* Read the original source, including AH/AX/EAX or DX/EDX aliases,
+         * before the helper modifies the implicit accumulator pair. */
+        getop(e,&in->a,A_R1);
+        load(e,A_R12,XOFF(gpr));
+        arm_ls_imm(e,LS_STR,A_R4,A_R12,0);
+        arm_ls_imm(e,LS_STR,A_R6,A_R12,8);
+        arm_mov32(e,A_R2,in->a.width|((uint32_t)in->sub<<8));
+        call_helper(e,(uintptr_t)&pm32_muldiv_exec,false);
+        cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
+        /* The helper has not touched registers or flags. Refund this
+         * instruction and all following unexecuted instructions. */
+        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        patch(e,ok,e->pos,C_NE);
+        load(e,A_R12,XOFF(gpr));
+        arm_ls_imm(e,LS_LDR,A_R4,A_R12,0);
+        arm_ls_imm(e,LS_LDR,A_R6,A_R12,8);
         break;
     }
     case PM32_IMUL:

@@ -77,9 +77,14 @@ bool pm32_emit_trampoline(uint8_t *buf, uint32_t cap, pm32_trampoline_t *out);
 bool pm32_emit_region(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
                       pm32_native_workspace_t *ws, pm32_native_region_t *out);
 bool pm32_runtime_ready(const pm32_runtime_t *rt);
-/* Helpers for precisely defined flag semantics, no guest memory accesses. */
+/* Arithmetic helpers, no guest memory accesses. */
 uint32_t pm32_shift_value(pm32_runtime_t *rt, uint32_t dst, uint32_t src, uint32_t ctl);
 uint32_t pm32_imul_value(pm32_runtime_t *rt, uint32_t a, uint32_t b, uint32_t width);
+/* width | subtract<<8, for 8/16-bit ADC/SBB. */
+uint32_t pm32_carry_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t ctl);
+/* width | F6/F7 group<<8. EAX/EDX supplied in gpr; false is #DE with
+ * unchanged registers/flags, delivered by XRIP at the original EIP. */
+bool pm32_muldiv_exec(pm32_runtime_t *rt,uint32_t operand,uint32_t ctl);
 /* Flat string helper: original opcode | bytes<<8 | addr16<<12 | rep<<16.
  * Called with one isolated block debit already made. Returns zero on
  * completion, XLAT_EXIT_BUDGET/SIDE on restart at original EIP. */
