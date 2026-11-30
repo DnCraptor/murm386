@@ -21,14 +21,8 @@ static uint16_t cache_page[CACHE_PAGE_COUNT_MAX];
 static uint8_t cache_dirty[CACHE_PAGE_COUNT_MAX];
 static bool cache_pinned[CACHE_PAGE_COUNT_MAX];
 static uint8_t backing_valid[PAGE_COUNT / 8u];
-
-/* Tiny page->slot lookup for the CPU hot path.  Four entries are enough to
- * cover the usual code/data/stack working set without spending kilobytes of
- * scarce SRAM on a full PAGE_COUNT reverse map.  Entries are always validated
- * against cache_page[] because the round-robin victim may reuse a slot. */
-#define HOT_PAGE_COUNT 4u
-static uint16_t hot_page[HOT_PAGE_COUNT];
-static uint8_t hot_slot[HOT_PAGE_COUNT];
+_Static_assert(CACHE_PAGE_COUNT_MAX <= UINT8_MAX, "page slot must fit in the resident map");
+uint8_t ega128_resident_slots[PAGE_COUNT];
 
 static uint16_t victim;
 static uint32_t cache_page_count;
@@ -113,41 +107,23 @@ static bool backing_write(uint32_t page, const uint8_t *src)
     return true;
 }
 
-static inline void __not_in_flash_func(hot_page_remember)(uint32_t page, uint32_t slot)
+static inline void unmap_slot(uint32_t slot)
 {
-    // These fixed shifts avoid GCC lowering the overlapping loops to memmove.
-    _Static_assert(HOT_PAGE_COUNT == 4u, "hot page shift requires four entries");
-    hot_page[3] = hot_page[2];
-    hot_page[2] = hot_page[1];
-    hot_page[1] = hot_page[0];
-    hot_slot[3] = hot_slot[2];
-    hot_slot[2] = hot_slot[1];
-    hot_slot[1] = hot_slot[0];
-    hot_page[0] = (uint16_t)page;
-    hot_slot[0] = (uint8_t)slot;
+    const uint16_t page = cache_page[slot];
+    if (page != INVALID_PAGE)
+        ega128_resident_slots[page] = 0;
+    cache_page[slot] = INVALID_PAGE;
 }
 
-static uint32_t __not_in_flash_func(map_page)(uint32_t page, bool write_access)
+static inline void publish_slot(uint32_t slot, uint32_t page, bool dirty)
 {
-    /* Instruction fetches and DOS data accesses normally stay on a handful
-     * of pages.  Avoid the 64/96-entry cache scan on those repeated hits. */
-    for (uint32_t i = 0; i < HOT_PAGE_COUNT; ++i) {
-        uint32_t slot = hot_slot[i];
-        if (hot_page[i] == page && slot < cache_page_count &&
-            cache_page[slot] == page) {
-            if (write_access) cache_dirty[slot] = 1;
-            return slot;
-        }
-    }
+    cache_page[slot] = (uint16_t)page;
+    cache_dirty[slot] = dirty;
+    ega128_resident_slots[page] = (uint8_t)(slot + 1u);
+}
 
-    for (uint32_t slot = 0; slot < cache_page_count; ++slot) {
-        if (cache_page[slot] == page) {
-            if (write_access) cache_dirty[slot] = 1;
-            hot_page_remember(page, slot);
-            return slot;
-        }
-    }
-
+static uint32_t __attribute__((noinline)) load_page(uint32_t page)
+{
     uint32_t slot;
     do {
         slot = victim++;
@@ -159,23 +135,31 @@ static uint32_t __not_in_flash_func(map_page)(uint32_t page, bool write_access)
             printf("guest-RAM paging: backing write failed for page %u\n", cache_page[slot]);
         }
     }
+    unmap_slot(slot);
     if (!backing_read(page, ram_pages + slot * EGA128_PAGE_SIZE)) {
         nf_memset(ram_pages + slot * EGA128_PAGE_SIZE, 0, EGA128_PAGE_SIZE);
         printf("guest-RAM paging: backing read failed for page %u\n", (unsigned)page);
     }
-    cache_page[slot] = (uint16_t)page;
-    cache_dirty[slot] = write_access ? 1 : 0;
-    hot_page_remember(page, slot);
+    publish_slot(slot, page, false);
     return slot;
+}
+
+static inline __attribute__((always_inline)) uint8_t *resident_byte(uint32_t addr, bool write_access)
+{
+    const uint32_t page = addr / EGA128_PAGE_SIZE;
+    const uint32_t off = addr & (EGA128_PAGE_SIZE - 1u);
+    const uint32_t entry = ega128_resident_slots[page];
+    const uint32_t slot = entry ? entry - 1u : load_page(page);
+    if (write_access)
+        cache_dirty[slot] = 1;
+    return ram_pages + slot * EGA128_PAGE_SIZE + off;
 }
 
 uint8_t *__not_in_flash_func(ega128_page_ptr)(uint32_t addr, uint32_t *span, bool write_access)
 {
-    uint32_t page = addr / EGA128_PAGE_SIZE;
-    uint32_t off = addr & (EGA128_PAGE_SIZE - 1u);
-    uint32_t slot = map_page(page, write_access);
-    if (span) *span = EGA128_PAGE_SIZE - off;
-    return ram_pages + slot * EGA128_PAGE_SIZE + off;
+    if (span)
+        *span = EGA128_PAGE_SIZE - (addr & (EGA128_PAGE_SIZE - 1u));
+    return resident_byte(addr, write_access);
 }
 
 bool ega128_cache_ptr_to_linear(const void *ptr, uint32_t *linear)
@@ -198,6 +182,8 @@ bool ega128_cache_ptr_to_linear(const void *ptr, uint32_t *linear)
 
 /* Shared ARM/DOS buffers occupy whole guest pages in consecutive SRAM slots.
    Keep at least four slots available for the guest code, stack and DOS data. */
+#define MIN_EVICTABLE_SLOTS 4u
+
 void *ega128_pin_pages(uint32_t addr, uint32_t bytes)
 {
     const uint32_t first_page = addr / EGA128_PAGE_SIZE;
@@ -217,7 +203,7 @@ void *ega128_pin_pages(uint32_t addr, uint32_t bytes)
             start = i + 1 - count;
         }
     }
-    if (start == cache_page_count || pinned + count + HOT_PAGE_COUNT > cache_page_count)
+    if (start == cache_page_count || pinned + count + MIN_EVICTABLE_SLOTS > cache_page_count)
         return NULL;
 
     /* Flush displaced pages before changing any mapping. Also remove other
@@ -230,16 +216,15 @@ void *ega128_pin_pages(uint32_t addr, uint32_t bytes)
     }
     for (uint32_t i = 0; i < cache_page_count; ++i)
         if (i - start < count || (uint32_t)cache_page[i] - first_page < count)
-            cache_page[i] = INVALID_PAGE;
+            unmap_slot(i);
 
     uint8_t *base = ram_pages + start * EGA128_PAGE_SIZE;
     for (uint32_t i = 0; i < count; ++i)
         if (!backing_read(first_page + i, base + i * EGA128_PAGE_SIZE))
             return NULL;
     for (uint32_t i = 0; i < count; ++i) {
-        cache_page[start + i] = (uint16_t)(first_page + i);
         cache_pinned[start + i] = true;
-        cache_dirty[start + i] = 1;
+        publish_slot(start + i, first_page + i, true);
     }
     return base;
 }
@@ -256,14 +241,15 @@ void ega128_unpin_pages(const void *ptr, uint32_t bytes)
 
 uint8_t __not_in_flash_func(ega128_pload8)(uint32_t addr)
 {
-    return *ega128_page_ptr(addr, NULL, false);
+    return *resident_byte(addr, false);
 }
 
 uint16_t __not_in_flash_func(ega128_pload16)(uint32_t addr)
 {
     if ((addr & (EGA128_PAGE_SIZE - 1u)) <= EGA128_PAGE_SIZE - 2u) {
-        uint8_t *p = ega128_page_ptr(addr, NULL, false);
-        return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        uint16_t value;
+        __builtin_memcpy(&value, resident_byte(addr, false), sizeof(value));
+        return value;
     }
     return (uint16_t)ega128_pload8(addr) | ((uint16_t)ega128_pload8(addr + 1) << 8);
 }
@@ -271,9 +257,9 @@ uint16_t __not_in_flash_func(ega128_pload16)(uint32_t addr)
 uint32_t __not_in_flash_func(ega128_pload32)(uint32_t addr)
 {
     if ((addr & (EGA128_PAGE_SIZE - 1u)) <= EGA128_PAGE_SIZE - 4u) {
-        uint8_t *p = ega128_page_ptr(addr, NULL, false);
-        return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-               ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+        uint32_t value;
+        __builtin_memcpy(&value, resident_byte(addr, false), sizeof(value));
+        return value;
     }
     return (uint32_t)ega128_pload8(addr) |
            ((uint32_t)ega128_pload8(addr + 1) << 8) |
@@ -283,14 +269,13 @@ uint32_t __not_in_flash_func(ega128_pload32)(uint32_t addr)
 
 void __not_in_flash_func(ega128_pstore8)(uint32_t addr, uint8_t value)
 {
-    *ega128_page_ptr(addr, NULL, true) = value;
+    *resident_byte(addr, true) = value;
 }
 
 void __not_in_flash_func(ega128_pstore16)(uint32_t addr, uint16_t value)
 {
     if ((addr & (EGA128_PAGE_SIZE - 1u)) <= EGA128_PAGE_SIZE - 2u) {
-        uint8_t *p = ega128_page_ptr(addr, NULL, true);
-        p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
+        __builtin_memcpy(resident_byte(addr, true), &value, sizeof(value));
         return;
     }
     ega128_pstore8(addr, (uint8_t)value);
@@ -300,9 +285,7 @@ void __not_in_flash_func(ega128_pstore16)(uint32_t addr, uint16_t value)
 void __not_in_flash_func(ega128_pstore32)(uint32_t addr, uint32_t value)
 {
     if ((addr & (EGA128_PAGE_SIZE - 1u)) <= EGA128_PAGE_SIZE - 4u) {
-        uint8_t *p = ega128_page_ptr(addr, NULL, true);
-        p[0] = (uint8_t)value; p[1] = (uint8_t)(value >> 8);
-        p[2] = (uint8_t)(value >> 16); p[3] = (uint8_t)(value >> 24);
+        __builtin_memcpy(resident_byte(addr, true), &value, sizeof(value));
         return;
     }
     ega128_pstore8(addr, (uint8_t)value);
@@ -444,8 +427,7 @@ bool ega128_paging_init(void)
     nf_memset(cache_dirty, 0, sizeof(cache_dirty));
     nf_memset(cache_pinned, 0, sizeof(cache_pinned));
     nf_memset(backing_valid, 0, sizeof(backing_valid));
-    nf_memset(hot_page, 0xff, sizeof(hot_page));
-    nf_memset(hot_slot, 0xff, sizeof(hot_slot));
+    nf_memset(ega128_resident_slots, 0, sizeof(ega128_resident_slots));
     nf_memset(ram_pages, 0, ram_pages_size);
     victim = 0;
 

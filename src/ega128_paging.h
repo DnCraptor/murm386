@@ -28,6 +28,11 @@ void ega128_select_direct_backend(void);
 #define EGA128_VIRTUAL_RAM_SIZE (8u << 20)
 #define EGA128_PAGE_SIZE        2048u
 
+/* Physical guest page -> SRAM slot plus one. Zero means nonresident.
+ * Only the core-0 pager updates this table. A resolved SRAM pointer
+ * expires at the next access that can evict or pin a page. */
+extern uint8_t ega128_resident_slots[EGA128_VIRTUAL_RAM_SIZE / EGA128_PAGE_SIZE];
+
 bool ega128_paging_init(void);
 bool ega128_paging_active(void);
 void *ega128_pin_pages(uint32_t addr, uint32_t bytes);

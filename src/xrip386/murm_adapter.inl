@@ -19,12 +19,24 @@ static void __time_critical_func(physical_write_byte)(uint32_t address, uint8_t 
         pstore8(address, value);
 }
 
-/* Split at unaligned accesses so VGA, EMS, and the top of RAM are decoded
- * for each byte when an operand crosses an address-window boundary. */
+#ifndef NO_PAGING
+/* The paged RAM backend handles unaligned values, including across its
+ * 2 KiB pages. Keep bus decoding for VGA, EMS and the top of guest RAM. */
+static inline bool paged_ram_span(uint32_t address, unsigned width)
+{
+    return (address <= 0xa0000u - width || address >= HMA_START) &&
+           phys_mem_size >= width && address <= phys_mem_size - width &&
+           ega128_paging_active();
+}
+#else
+#define paged_ram_span(address, width) false
+#endif
+
+/* Split an unaligned access that may cross a bus mapping boundary. */
 #define PHYSICAL_WIDE(bits, type)                                               \
 static type __time_critical_func(bus_read##bits)(uint32_t address)          \
 {                                                                               \
-    if (!(address & (sizeof(type) - 1u)))                                       \
+    if (!(address & (sizeof(type) - 1u)) || paged_ram_span(address, sizeof(type))) \
         return open_bus(address) ? (type)~0u : pload##bits(address);              \
     type value = 0;                                                             \
     for (unsigned byte = 0; byte < sizeof(type); ++byte)                          \
@@ -33,7 +45,7 @@ static type __time_critical_func(bus_read##bits)(uint32_t address)          \
 }                                                                               \
 static void __time_critical_func(bus_write##bits)(uint32_t address, type value) \
 {                                                                               \
-    if (!(address & (sizeof(type) - 1u))) {                                     \
+    if (!(address & (sizeof(type) - 1u)) || paged_ram_span(address, sizeof(type))) { \
         if (!open_bus(address)) pstore##bits(address, value);                    \
         return;                                                                 \
     }                                                                           \
@@ -44,6 +56,9 @@ static void __time_critical_func(bus_write##bits)(uint32_t address, type value) 
 PHYSICAL_WIDE(16, uint16_t)
 PHYSICAL_WIDE(32, uint32_t)
 #undef PHYSICAL_WIDE
+#ifdef NO_PAGING
+#undef paged_ram_span
+#endif
 
 static bool dispatch_int_hook(uint8_t vector)
 {
