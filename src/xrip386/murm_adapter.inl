@@ -715,8 +715,11 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         void (*tramp)(pm32_runtime_t *, uint32_t) =
             (void (*)(pm32_runtime_t *, uint32_t))(uintptr_t)pm32_cache_entry();
         tramp(p, entry);
-        pm32_stats.us += timer_hw->timerawl - start;
+        const uint32_t elapsed = timer_hw->timerawl - start;
+        pm32_stats.us += elapsed;
         pm32_cache_end();
+        if ((uint32_t)rt->budget != before)
+            pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
         /* A missing external target may now be compiled without first
          * executing it in XRIP. Never retry an unexecuted or side exit. */
         if ((uint32_t)rt->budget == before || rt->exit_kind != XLAT_EXIT_BRANCH ||
@@ -949,9 +952,17 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
              * runs still use the normal 128-instruction chunk. */
             if (pm32_resume)
                 chunk = 1;
+            const bool pm32_credit = protected_mode && code32 && !xlat_busy;
+            const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;
 #endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
+#if XLAT_PM32
+            if (pm32_credit && ran && burst_seq == seq0) {
+                const uint32_t elapsed = timer_hw->timerawl - pm32_t;
+                pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
+            }
+#endif
 #if XLAT_LOG
             const uint32_t elapsed = timer_hw->timerawl - tx;
             xrip_ran += ran;

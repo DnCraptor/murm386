@@ -22,6 +22,12 @@ static size_t storage_limit=SIZE_MAX;
 #define XLAT_PM32_ARENA_SIZE (256u*1024u)
 #endif
 static uint32_t clock_word, compile_cost_us;
+static uint8_t *sram;
+uint8_t *xlat_pm32_sram(uint32_t *size)
+{
+    *size=sram?8192u:0;
+    return sram;
+}
 void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
 {
     assert(!storage);
@@ -203,8 +209,9 @@ int main(void)
 #endif
     storage=NULL;
     puts("PM32 allocation refusal and 32 KiB fallback OK");
-    /* Fake a 100 us compilation, then require 900 us idle. A normal
-     * flush must not forgive debt. Exercise wraparound of timerawl. */
+    /* Fake a 100 us compilation, then require 900 us of guest work.
+     * A flush and arbitrarily long wall-clock idle cannot forgive debt.
+     * Exercise wraparound of timerawl during compilation. */
     storage_limit=SIZE_MAX;
     clock_word=UINT32_MAX-200u;
     assert(!enter(a,true)); /* allocate with zero simulated cost */
@@ -214,9 +221,11 @@ int main(void)
     pm32_cache_flush();
     for(unsigned i=0;i<16;i++) assert(!enter(b,true));
     assert(pm32_stats.translations==built);
-    clock_word+=899u;
+    clock_word+=1000000u;
     assert(!enter(b,true));
-    clock_word++;
+    pm32_cache_credit(899u);
+    assert(!enter(b,true));
+    pm32_cache_credit(1u);
     warm(b); pm32_cache_end();
     assert(pm32_stats.translations==built+1);
     assert(pm32_cache_release());
@@ -226,6 +235,46 @@ int main(void)
     free(storage);
 #endif
     storage=NULL;
-    puts("PM32 compilation pacing and timer wrap OK");
+    puts("PM32 guest-time compilation credit and timer wrap OK");
+    compile_cost_us=0;
+    rt.ext_end=sizeof(ram);
+#if RUN_NATIVE
+    sram=mmap(NULL,8192,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    assert(sram!=MAP_FAILED);
+#else
+    static _Alignas(8) uint8_t local_sram[8192];
+    sram=local_sram;
+#endif
+    const uint32_t start_promotions=pm32_stats.sram_promotions;
+    uint32_t roots[]={a,b,c}, promoted[3], psram[3];
+    for(unsigned i=0;i<3;i++) {
+        program(roots[i],i+1); psram[i]=warm(roots[i]); pm32_cache_end();
+        for(unsigned j=0;j<40;j++) {
+            promoted[i]=enter(roots[i],false); assert(promoted[i]);
+            assert(pm32_cache_entry()==((uint32_t)(uintptr_t)sram|1u));
+            pm32_cache_end();
+        }
+        assert(promoted[i]!=psram[i]);
+    }
+    assert(pm32_stats.sram_promotions==start_promotions+3);
+    /* The third root replaced the first slot. No old SRAM pointer may be
+     * returned for the first root, including during active refills. */
+    assert(enter(b,false)==promoted[1]);
+    for(unsigned i=0;i<100;i++) assert(rt.link_miss(&rt,a)==psram[0]);
+    assert(pm32_stats.sram_promotions==start_promotions+3);
+    pm32_cache_end();
+    assert(enter(a,false)==psram[0]); pm32_cache_end();
+    ram[c+1]^=0x80;
+    assert(!enter(c,false)); /* SRAM copy must never bypass source validation */
+    pm32_cache_flush(); assert(!enter(b,false));
+    warm(b); pm32_cache_end();
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size); munmap(sram,8192);
+#else
+    free(storage);
+#endif
+    storage=NULL; sram=NULL;
+    puts("PM32 shared SRAM promotion, eviction and validation OK");
     return 0;
 }

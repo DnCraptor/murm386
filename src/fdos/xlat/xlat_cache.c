@@ -387,6 +387,17 @@ void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
     *arena_size=size;
     return st->arena.base+new_size;
 }
+uint8_t *xlat_pm32_sram(uint32_t *size)
+{
+    *size=0;
+#if XLAT_SRAM_ARENA_SIZE
+    if(st && st->rm16_full_size && !gap_rt && !st->sram_start) {
+        *size=XLAT_SRAM_ARENA_SIZE;
+        return sram_arena;
+    }
+#endif
+    return NULL;
+}
 #endif
 
 /* rt->cur when no region runs */
@@ -912,6 +923,9 @@ static void reset_tables(void)
     if (st->sram_credit > 0)
         st->sram_credit = 0;
     if (st->ring_lo && st->ring_lo < XLAT_SRAM_ARENA_SIZE
+#if XLAT_PM32
+        && !st->rm16_full_size /* PM32 owns this mirror until process exit */
+#endif
 #if defined(XLAT_HOST_TEST)
         && sram_arena
 #endif
@@ -3872,6 +3886,9 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.entries, (unsigned long)pm32_stats.refills,
                (unsigned long)pm32_stats.misses, (unsigned long)pm32_stats.insns,
                (unsigned long)pm32_stats.us, (unsigned long)pm32_stats.compile_us);
+    log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
+               (unsigned long)pm32_stats.sram_promotions,
+               (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);
 #endif
     /* in two parts: log_printf() formats at most 255 characters */
     log_printf("S translations=%lu rejects=%lu entries=%lu invalid=%lu flushes=%lu evict=%lu "

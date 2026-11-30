@@ -440,3 +440,52 @@ code/HLE map. A region spans at most two pages, so the list is bounded by
 twice the number of region descriptors; link slots are deduplicated.
 Source comparisons remain mandatory before the first use in each chain.
 No change to the native ABI, x86 instruction semantics or IRQ rules.
+
+### PM32 call graphs and exact source runs
+
+After sparse publication, Doom386 completes and PM32 storage returns to
+RM16 on exit. FastDoom deltas (after subtracting Doom386's cumulative totals):
+483,886 entries, 11,626,328 guest instructions, 4,645,463 us native time,
+4,313,243 us compilation, 532,121 source checks / 59,287,866 bytes.
+This is only 24 instructions per entry and 2.50 MIPS inside native code.
+
+Discover local direct CALL targets and 32-bit return continuations within
+an existing bounded code window. Emit a direct edge to the local callee;
+RET still reads the actual guest stack and dispatches to the real target.
+Indirect CALLs discover only their potential return continuation. All
+existing per-block budget, IRQ, memory guards and dynamic fallback remain.
+
+Store and compare only decoded instruction runs, sorted and merged by
+address, rather than the entire enclosing interval. Data in holes cannot
+cause false invalidation. Keep conservative page protection for the full
+source span. The compact records share the existing ring allocation.
+Hardware speedup remains to be measured.
+
+### PM32 call-graph regression; shared SRAM and CPU-time admission
+
+The next Doom386 run (2026-11-30 01:02:58 log) reported 9,400
+translations, 4,773 invalidations, 42,244,813 us compiling and
+50,313,583 guest instructions in 29,517,485 us of native execution.
+The previous run had 6,357 translations, 2,104 invalidations and
+85,820,114 guest instructions in 36,058,623 us, with 23,353,343 us
+compiling. These are not identical timedemos; normalized native throughput
+fell from 2.38 to 1.70 MIPS. Revert the entire call-graph/source-run
+experiment rather than keep a coupled change with a measured regression.
+
+During the existing PM32 PSRAM loan, disable RM16's SRAM mirror and
+loan the existing executable SRAM buffer to PM32. RM16 retains its PSRAM
+trampoline and code; on process termination the regular reset recreates
+its SRAM mirror. PM32 places its position-independent trampoline in SRAM
+and uses two equal slots for hot region copies. Only promote after 32
+validated root lookups, before native entry; no copy/eviction is allowed
+inside a native frame. Source comparison remains mandatory. A replaced
+region uses its original PSRAM address until it warms up again. No new
+resident SRAM arena is allocated. PM32S reports promotions, lookups of
+SRAM entries and copy time (not guest instruction counts).
+
+Replace wall-time cooldown with actual guest execution credit. Charge
+nine times measured compiler time, including failures, and earn credit
+from completed native or XRIP guest execution only, capped per slice.
+Negative credit survives ordinary cache flush, and is reset on release.
+An individual synchronous compilation can still overrun its slice.
+Hardware qualification is required; no predicted FPS is asserted.

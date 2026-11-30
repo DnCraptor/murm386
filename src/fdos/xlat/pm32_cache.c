@@ -22,6 +22,10 @@
 #define HOT_SLOTS 1024u
 #define HOT_THRESHOLD 8u
 #define COMPILE_IDLE_MULTIPLIER 9u
+#define COMPILE_CREDIT_MAX 32768
+#define SRAM_HOT_HITS 32u
+#define SRAM_SLOTS 2u
+#define SRAM_TRAMP_BYTES 256u
 #define PAGE_RM16 1u
 #define PAGE_PM32 2u
 /* A region is confined to WINDOW (two pages). At most REGION_SLOTS
@@ -33,6 +37,7 @@ _Static_assert(XLAT_PM32_ARENA_SIZE>=MIN_ARENA,"PM32 arena too small");
 
 typedef struct {
     uint32_t serial, pass, offset, end, lo, len, source;
+    uint8_t sram_slot, heat;
 } region_t;
 typedef struct { uint32_t ip, serial, offset, slot; } index_t;
 typedef struct { uint32_t ip; uint8_t hits, wait; } hot_t;
@@ -57,7 +62,12 @@ typedef struct {
     uint8_t *mem;
     uint32_t low_end, ext_end;
     uint32_t arena_size;
-    uint32_t compile_done, compile_idle;
+    int32_t compile_credit;
+    uint8_t *sram;
+    uint32_t sram_slot_size;
+    uint32_t sram_serial[SRAM_SLOTS];
+    uint16_t sram_region[SRAM_SLOTS];
+    unsigned sram_next;
     _Alignas(4) uint8_t arena[];
 } cache_t;
 static cache_t *cache;
@@ -90,6 +100,8 @@ static void clear_cache(void)
     xlat_memset(cache->links,0,sizeof(cache->links));
     xlat_memset(cache->pages,0,sizeof(cache->pages));
     cache->n_pages=cache->n_links=0;
+    xlat_memset(cache->sram_serial,0,sizeof(cache->sram_serial));
+    cache->sram_next=0;
     cache->rm16_dirty=true;
     cache->cursor=cache->serial=cache->pass=cache->next_slot=0;
 }
@@ -120,14 +132,33 @@ static bool ready(void)
     cache=xlat_pm32_alloc(sizeof(*cache),MIN_ARENA,&arena_size);
     if(!cache) { disabled=true; ++pm32_stats.alloc_failed; return false; }
     cache->arena_size=arena_size;
-    cache->compile_done=cache->compile_idle=0;
+    cache->compile_credit=0;
+    uint32_t sram_size=0;
+    cache->sram=xlat_pm32_sram(&sram_size);
+    if(sram_size<SRAM_TRAMP_BYTES+SRAM_SLOTS*128u) cache->sram=NULL;
+    cache->sram_slot_size=cache->sram?((sram_size-SRAM_TRAMP_BYTES)/SRAM_SLOTS)&~3u:0;
     clear_cache(); cache->mem=NULL;
     cache->tramp=tramp;
-    xlat_memcpy(cache->trampoline,trampoline,tramp.size);
-    xlat_sync_code(cache->trampoline,cache->tramp.size);
+    uint8_t *dst=cache->sram?cache->sram:cache->trampoline;
+    xlat_memcpy(dst,trampoline,tramp.size);
+    xlat_sync_code(dst,cache->tramp.size);
     return true;
 }
 uint32_t pm32_cache_arena_size(void) { return cache?cache->arena_size:0; }
+void pm32_cache_credit(uint32_t us)
+{
+    if(!cache) return;
+    int64_t credit=(int64_t)cache->compile_credit+us;
+    cache->compile_credit=credit>COMPILE_CREDIT_MAX?COMPILE_CREDIT_MAX:(int32_t)credit;
+}
+static uint8_t *trampoline_base(void)
+{
+    return cache->sram?cache->sram:cache->trampoline;
+}
+static uint8_t *sram_slot_base(unsigned slot)
+{
+    return cache->sram+SRAM_TRAMP_BYTES+slot*cache->sram_slot_size;
+}
 void pm32_cache_rm16_changed(void)
 {
     /* Called only by the RM16 map owner, on core0, at publication or reset. */
@@ -183,6 +214,38 @@ static void put_entry(index_t value)
     }
     *(free_slot?free_slot:oldest)=value;
 }
+/* All PM32 code is position independent: local edges are relative, external
+ * edges use rt->dispatch/leave, helpers use absolute firmware addresses.
+ * Copy only at the outer entry, after old links have been cleared. Never
+ * replace SRAM code while a native frame or any published link may use it. */
+static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
+{
+    if(!cache->sram||r->sram_slot||active||r->source-r->offset>cache->sram_slot_size)
+        return;
+    if(r->heat<SRAM_HOT_HITS) ++r->heat;
+    if(r->heat<SRAM_HOT_HITS||expired(rt)) return;
+    unsigned slot=cache->sram_next;
+    for(unsigned i=0;i<SRAM_SLOTS;i++) {
+        if(!cache->sram_serial[i]||
+           cache->regions[cache->sram_region[i]].serial!=cache->sram_serial[i]) { slot=i; break; }
+    }
+    if(cache->sram_serial[slot]) {
+        region_t *old=&cache->regions[cache->sram_region[slot]];
+        if(old->serial==cache->sram_serial[slot]) { old->sram_slot=0; old->heat=0; }
+    }
+    uint32_t start=*rt->x.clock;
+    uint8_t *dst=sram_slot_base(slot);
+    const uint32_t size=r->source-r->offset;
+    xlat_memcpy(dst,cache->arena+r->offset,size);
+    xlat_sync_code(dst,size);
+    cache->sram_serial[slot]=r->serial;
+    cache->sram_region[slot]=(uint16_t)region;
+    cache->sram_next=(slot+1u)%SRAM_SLOTS;
+    r->sram_slot=(uint8_t)(slot+1u);
+    r->heat=0;
+    ++pm32_stats.sram_promotions;
+    pm32_stats.sram_copy_us+=*rt->x.clock-start;
+}
 static uint32_t lookup(pm32_runtime_t *rt,uint32_t ip)
 {
     index_t *e=find_entry(ip);
@@ -196,7 +259,11 @@ static uint32_t lookup(pm32_runtime_t *rt,uint32_t ip)
         mark_source(r->lo,r->len);
         r->pass=cache->pass;
     }
-    const uint32_t code=thumb(cache->arena+e->offset);
+    promote(rt,r,e->slot);
+    const uint32_t code=r->sram_slot
+        ? thumb(sram_slot_base(r->sram_slot-1u)+(e->offset-r->offset))
+        : thumb(cache->arena+e->offset);
+    if(r->sram_slot) ++pm32_stats.sram_hits;
     const unsigned slot=pm32_link_slot(ip);
     if(!cache->links[slot].code)
         cache->touched_links[cache->n_links++]=(uint8_t)slot;
@@ -255,7 +322,8 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     xlat_memcpy(cache->arena+at+code_size,cache->snapshot+(lo-base),len);
     xlat_sync_code(cache->arena+at,cache->output.size);
     region_t *r=&cache->regions[slot];
-    *r=(region_t){++cache->serial,0,at,at+need,lo,len,at+code_size};
+    *r=(region_t){.serial=++cache->serial,.offset=at,.end=at+need,
+                  .lo=lo,.len=len,.source=at+code_size};
     /* Root published last so collisions cannot hide the entry we built. */
     for(unsigned i=cache->output.count;i>0;i--) {
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
@@ -282,17 +350,15 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
         if(h->hits<HOT_THRESHOLD||!compile_allowed||!*compile_allowed||
            !(rt->x.eflags&0x200u)||expired(rt)) return 0;
         const uint32_t start=*rt->x.clock;
-        /* Charge actual cost even for failed compilation. A 3 ms job is
-         * followed by at least 27 ms without compiling. Native hits and
-         * interpreter execution are not throttled. Keep debt on flush. */
-        if(start-cache->compile_done<cache->compile_idle) return 0;
+        /* Earn credit only from executed guest CPU work, not from wall
+         * time spent in video, sound, I/O or a stopped emulator. */
+        if(cache->compile_credit<0) return 0;
         *compile_allowed=false;
         h->hits=0; /* evicted/invalidated roots must become hot again */
         const bool ok=compile(rt,rt->x.ip);
-        cache->compile_done=*rt->x.clock;
-        const uint32_t elapsed=cache->compile_done-start;
-        cache->compile_idle=elapsed>UINT32_MAX/COMPILE_IDLE_MULTIPLIER
-            ? UINT32_MAX : elapsed*COMPILE_IDLE_MULTIPLIER;
+        const uint32_t elapsed=*rt->x.clock-start;
+        int64_t credit=(int64_t)cache->compile_credit-(int64_t)elapsed*COMPILE_IDLE_MULTIPLIER;
+        cache->compile_credit=credit<INT32_MIN?INT32_MIN:(int32_t)credit;
         pm32_stats.compile_us+=elapsed;
         if(!ok) { h->wait=32; ++pm32_stats.rejected; return 0; }
     }
@@ -301,8 +367,8 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
     begin_pass();
     rt->links=cache->links; rt->write_pages=cache->pages;
     rt->page_count=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u;
-    rt->dispatch=thumb(cache->trampoline+cache->tramp.dispatch);
-    rt->leave=thumb(cache->trampoline+cache->tramp.leave);
+    rt->dispatch=thumb(trampoline_base()+cache->tramp.dispatch);
+    rt->leave=thumb(trampoline_base()+cache->tramp.leave);
     rt->link_miss=refill;
     if(!pm32_runtime_ready(rt)) return 0;
     uint32_t code=lookup(rt,rt->x.ip);
@@ -310,7 +376,7 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
     active=true; ++pm32_stats.entries;
     return code;
 }
-uint32_t pm32_cache_entry(void) { return active?thumb(cache->trampoline+cache->tramp.entry):0; }
+uint32_t pm32_cache_entry(void) { return active?thumb(trampoline_base()+cache->tramp.entry):0; }
 void pm32_cache_end(void)
 {
     active=false;
