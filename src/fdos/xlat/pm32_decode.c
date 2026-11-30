@@ -225,6 +225,10 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0xca: case 0xcb:
         in->op=PM32_FAR; in->sub=PM32_SYS_FAR_RET;
         in->a=immop(o==0xca?readn(r,2):0,16); return true;
+    case 0xcc: case 0xcd: case 0xce: case 0xcf:
+        in->op=PM32_TRAP;
+        in->sub=o==0xce?PM32_SYS_INTO:o==0xcf?PM32_SYS_IRET:PM32_SYS_INT;
+        in->a=immop(o==0xcd?readn(r,1):o==0xcc?3u:o==0xce?4u:0u,8); return true;
     case 0xd4: case 0xd5:
         in->op=PM32_ADJUST; in->sub=(uint8_t)o; in->a=immop(readn(r,1),8); return true;
 #ifndef XRIP_NO_SALC
@@ -254,6 +258,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->a=o<0xe8?immop(readn(r,1),16):regop(2,16); return true;
     case 0xe8: case 0xe9: case 0xeb:
         in->op=o==0xe8?PM32_CALL:PM32_JMP; rel(r,in,o==0xeb?1u:n); return true;
+    case 0xf4:
+        in->op=PM32_TRAP; in->sub=PM32_SYS_HLT; in->a=immop(0,8); return true;
     case 0xf5: case 0xf8: case 0xf9:
         in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
     case 0xf6: case 0xf7:
@@ -393,7 +399,7 @@ bool pm32_discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t 
     for(unsigned i=0;i<g->count;i++){
         pm32_node_t *p=&g->nodes[i];const pm32_insn_t *in=&p->insn;
         switch(in->op){
-        case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:case PM32_FAR:break;
+        case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:case PM32_FAR:case PM32_TRAP:break;
         case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g);break;
         case PM32_JCC:case PM32_LOOP:
             p->taken=discover_one(bytes,available,base,in->target,g);

@@ -856,5 +856,27 @@ execute for direct flat 32-bit code at the same CPL. Offset/selector
 operands and the full stack span and accessed-bit write are preflighted
 before committing. The existing dispatch uses the new full EIP and live
 CS selector. Call gates, task switches, outer-level returns, nonflat or
-16-bit targets and non-direct operands remain synchronized XRIP. No new
-runtime fields, heap allocations or arena changes.
+16-bit targets and non-direct operands use the synchronized transfer
+completion path below.
+
+### PM32 interrupt and transfer completion
+
+INT imm8, INT3, INTO, IRET/IRETD and HLT are decoded and emitted. INTO
+without OF advances normally. Interrupt/trap gates and IRET at the same
+CPL can stay in PM32 when CS is flat 32-bit and the entire frame, IDT/GDT
+or LDT span, and descriptor accessed-bit write pass the direct-memory
+checks. Gate width is independent of operand width. The helper updates
+live CS, EIP, ESP, EFLAGS and the IRQ source. IRET restores flags using
+XRIP's old-CPL/IOPL mask. TF, VM and task returns use the slow path.
+
+Complex interrupt and far transfers, including task/call gates and
+privilege changes, reuse XRIP's existing semantic functions after the
+native frame leaves and the cache pass ends. The generated block charges
+one instruction and hands off the original decoded ctl, length, and
+operand; the synchronized CPU loop completes it before IRQ or deadline
+checks, under its installed exception frame. Faults use the original
+instruction EIP/ESP, while successful CALL/INT pushes the successor EIP.
+No opcode fetch/decode or duplicate guest instruction charge is needed.
+HLT is completed at this same boundary, including its CPL check. Four
+bytes in the PM32 runtime store transfer_ctl; io_value is reused. No
+heap allocations or arena changes.

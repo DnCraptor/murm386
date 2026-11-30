@@ -900,7 +900,7 @@ static unsigned scalar_body(arm_emit_t *e,const pm32_insn_t *in,bool dead)
 
 static bool is_control(unsigned op)
 {
-    return op==PM32_JMP||op==PM32_JCC||op==PM32_LOOP||op==PM32_CALL||op==PM32_CALL_IND||op==PM32_JMP_IND||op==PM32_RET||op==PM32_FAR;
+    return op==PM32_JMP||op==PM32_JCC||op==PM32_LOOP||op==PM32_CALL||op==PM32_CALL_IND||op==PM32_JMP_IND||op==PM32_RET||op==PM32_FAR||op==PM32_TRAP;
 }
 static bool supported(const pm32_insn_t *in)
 {
@@ -912,7 +912,7 @@ static bool supported(const pm32_insn_t *in)
         return in->sub<=PM32_GS&&in->sub!=PM32_CS;
     case PM32_SYS_QUERY: case PM32_SYS_READ: case PM32_SYS_LOAD:
     case PM32_SYS_TABLE: case PM32_SYS_CLTS:
-    case PM32_SALC: case PM32_FAR:
+    case PM32_SALC: case PM32_FAR: case PM32_TRAP:
     case PM32_ARPL: case PM32_FPU: case PM32_IO: case PM32_IF: return true;
     case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
@@ -1142,18 +1142,30 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
 {
     arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
     if(in->op>=PM32_SEG_LOAD&&in->op<=PM32_SYS_CLTS&&system_insn(e,in,left)) return 0;
-    if(in->op==PM32_FAR) {
+    if(in->op==PM32_FAR||in->op==PM32_TRAP) {
         unsigned ctl=in->sub|(in->width==16?PM32_SYS_OP16:0u);
         if(in->a.kind==PM32_MEM) {
             effective(e,in); add_segment(e,in->ea.seg); arm_mov(e,A_R2,A_R0);
             ctl|=PM32_SYS_INDIRECT;
         } else {
             getop(e,&in->a,A_R2);
-            if(in->sub!=PM32_SYS_FAR_RET) ctl|=in->b.imm<<16;
+            if(in->op==PM32_FAR&&in->sub!=PM32_SYS_FAR_RET) ctl|=in->b.imm<<16;
         }
+        load(e,A_R12,POFF(system)); cmpi(e,A_R12,0); uint32_t missing=arm_branch_slot(e);
+        /* Keep the decoded operands for the synchronized slow path. The
+         * callback still receives its original ctl ABI, without length. */
+        store(e,A_R2,POFF(io_value));
+        arm_mov32(e,A_R1,ctl|((uint32_t)in->len<<PM32_TRANSFER_LEN_SHIFT));
+        store(e,A_R1,POFF(transfer_ctl));
         arm_mov32(e,A_R1,in->ip+in->len); store(e,A_R1,XOFF(ip));
-        system_call(e,in,left,ctl,0);
-        load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1); return 0;
+        arm_mov32(e,A_R1,ctl); arm_mov(e,A_R0,A_R11); arm_blx(e,A_R12);
+        cmpi(e,A_R0,0); uint32_t fast=arm_branch_slot(e);
+        refund(e,left-1u); exit_at(e,in->ip,PM32_EXIT_TRANSFER);
+        patch(e,fast,e->pos,C_NE);
+        load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1);
+        patch(e,missing,e->pos,C_EQ);
+        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        return 0;
     }
     bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
     if((ma||mb)&&vga_scalar(in->op)) {

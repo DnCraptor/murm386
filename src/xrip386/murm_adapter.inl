@@ -800,6 +800,76 @@ pm32_rt_far(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
     rt->ip=target;
     return 1;
 }
+/* Fast INT/IRET for a flat, same-privilege target. A refusal has no
+ * architectural effects; the synchronized transfer path owns all faults,
+ * gate/task transitions and non-direct memory. */
+static __attribute__((noinline,section(".hfa.pm32_interrupt"))) uint32_t
+pm32_rt_interrupt(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
+{
+    xlat_rt_t *const rt=&p->x;
+    const unsigned op=ctl&255u;
+    uint32_t saved_flags=xlat_rt_resolve(rt), target, next_sp, new_flags;
+    uint16_t selector;
+    unsigned bytes;
+    descriptor_t code;
+    const bool returning=op==PM32_SYS_IRET;
+    if(op==PM32_SYS_INTO && !(saved_flags&0x800u)) return 1;
+    if(returning) {
+        if(saved_flags&0x4000u) return 0; /* NT: task return */
+        bytes=(ctl&PM32_SYS_OP16)?2u:4u;
+        if(!pm32_system_span(p,rt->sp,3u*bytes,false)) return 0;
+        target=bytes==2u?mem_read16(rt->sp):mem_read32(rt->sp);
+        selector=(uint16_t)(bytes==2u?mem_read16(rt->sp+bytes):mem_read32(rt->sp+bytes));
+        const uint32_t popped=bytes==2u?mem_read16(rt->sp+2u*bytes):mem_read32(rt->sp+2u*bytes);
+        if((selector&3u)!=cpl || (bytes==4u&&!cpl&&(popped&0x20000u))) return 0;
+        /* Same mask and old-CPL/IOPL rules as set_flags(). */
+        uint32_t mask=bytes==4u?0x17fd5u:0x7fd5u;
+        if(cpl) mask&=~0x3000u;
+        if(cpl>((saved_flags>>12)&3u)) mask&=~0x200u;
+        new_flags=(saved_flags&~mask)|(popped&mask);
+        if(new_flags&0x100u) return 0; /* next instruction needs single-step */
+        next_sp=rt->sp+3u*bytes;
+    } else {
+        const unsigned vector=value&255u;
+        const uint32_t at=idtr.base+8u*vector;
+        if(8u*vector+7u>idtr.limit || !pm32_system_span(p,at,8,false)) return 0;
+        const descriptor_t gate={system_read32(at),system_read32(at+4u)};
+        const unsigned gate_type=system_type(gate);
+        if(is_segment(gate)||(gate_type&7u)<6u||descriptor_dpl(gate)<cpl||!is_present(gate)) return 0;
+        bytes=(gate_type&8u)?4u:2u;
+        selector=(uint16_t)(gate.low>>16);
+        target=gate_offset(gate);
+        next_sp=rt->sp-3u*bytes;
+        if(!pm32_system_span(p,next_sp,3u*bytes,true)) return 0;
+        new_flags=saved_flags&~0x34100u;
+        if(!(gate_type&1u)) new_flags&=~0x200u;
+    }
+    const uint32_t desc_at=descriptor_address(selector);
+    if(!(selector&~3u)||!desc_at||!pm32_system_span(p,desc_at,8,false)||
+       !read_descriptor(selector,&code)||!is_code(code)||!is_present(code)||
+       !is_big(code)||descriptor_base(code)) return 0;
+    if(!returning && !is_conforming(code) && descriptor_dpl(code)!=cpl) return 0;
+    if(!(code.high&0x100u)&&!pm32_system_span(p,desc_at+4u,4,true)) return 0;
+    if(!returning) {
+        const uint32_t pushed=(2u|(saved_flags&0x7fd5u))|(saved_flags&0x30000u);
+        if(bytes==2u) {
+            mem_write16(rt->sp-2u,(uint16_t)pushed);
+            mem_write16(rt->sp-4u,rt->cs);
+            mem_write16(next_sp,(uint16_t)rt->ip);
+        } else {
+            mem_write32(rt->sp-4u,pushed);
+            mem_write32(rt->sp-8u,rt->cs);
+            mem_write32(next_sp,rt->ip);
+        }
+    }
+    mark_accessed(selector,&code);
+    segregs[regcs]=(selector&~3u)|cpl;
+    rt->cs=p->segment_selectors[PM32_CS]=segregs[regcs];
+    rt->sp=next_sp; rt->ip=target;
+    rt->eflags=new_flags; rt->lazy_op=0; rt->lazy_cf=(uint8_t)(new_flags&1u);
+    rt->intr=(new_flags&0x200u)?(const volatile uint8_t *)&active_cpu->intr:&xlat_no_irq;
+    return 1;
+}
 static __attribute__((noinline,section(".hfa.pm32_system"))) uint32_t
 pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
 {
@@ -810,6 +880,9 @@ pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
     const uint16_t selector=(uint16_t)value;
     if(op>=PM32_SYS_FAR_CALL&&op<=PM32_SYS_FAR_RET)
         return pm32_rt_far(p,ctl,value);
+    if(op>=PM32_SYS_INT&&op<=PM32_SYS_IRET)
+        return pm32_rt_interrupt(p,ctl,value);
+    if(op==PM32_SYS_HLT) return 0; /* complete after synchronizing */
     if(op==PM32_SYS_LMSW) {
         if(cpl) return 0;
         set_cr0((cr0&~0xeu)|(value&15u)|(cr0&CR0_PE));
@@ -912,6 +985,44 @@ pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
     }
     return 1;
 }
+/* The trampoline has saved the guest registers, released the active cache
+ * and published flags. Execute the already decoded transfer once, with
+ * the normal XRIP exception frame installed. The fault EIP/SP describe
+ * the original instruction, but a successful CALL/INT saves next EIP. */
+static __attribute__((noinline,section(".hfa.pm32_transfer"))) void
+pm32_complete_transfer(void)
+{
+    const uint32_t ctl=pm32_state.transfer_ctl, value=pm32_state.io_value;
+    const unsigned op=ctl&255u;
+    const bool wide=(ctl&PM32_SYS_OP16)==0;
+    pm32_state.x.exit_kind=XLAT_EXIT_STOP;
+    xlat_prepare_insn();
+    XRIP_IP+=(ctl>>PM32_TRANSFER_LEN_SHIFT)&15u;
+    if(op==PM32_SYS_INT || op==PM32_SYS_INTO) {
+        if(op!=PM32_SYS_INTO || of) intcall86((uint8_t)value);
+    } else if(op==PM32_SYS_IRET) {
+        interrupt_return(wide);
+    } else if(op==PM32_SYS_HLT) {
+        if(cpl) raise_fault(13,0);
+        halted=true;
+    } else if(op==PM32_SYS_FAR_RET) {
+        far_return(wide,(uint16_t)value);
+    } else if(ctl&PM32_SYS_INDIRECT) {
+        /* The narrow XRIP FF group also reads the offset before dispatch. */
+        if(!wide) (void)mem_read16(value);
+        if(op==PM32_SYS_FAR_CALL) {
+            if(wide) far_call(mem_read16(value+4u),mem_read32(value),true);
+            else far_call(mem_read16(value+2u),mem_read16(value),false);
+        } else {
+            if(wide) far_jump(mem_read16(value+4u),mem_read32(value));
+            else far_jump(mem_read16(value+2u),mem_read16(value));
+        }
+    } else if(op==PM32_SYS_FAR_CALL) {
+        far_call((uint16_t)(ctl>>16),value,wide);
+    } else {
+        far_jump((uint16_t)(ctl>>16),value);
+    }
+}
 static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
@@ -1009,7 +1120,8 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         pm32_cache_end();
 #if XLAT_LOG
         if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
-        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR||rt->exit_kind==PM32_EXIT_CR0)
+        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR||
+                rt->exit_kind==PM32_EXIT_CR0||rt->exit_kind==PM32_EXIT_TRANSFER)
             ++pm32_stats.exit_count[XLAT_EXIT_STOP];
         if(rt->exit_kind==XLAT_EXIT_SIDE) {
             unsigned kind=PM32_PROF_SIDE;
@@ -1274,6 +1386,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
                 xlat_prepare_insn();
                 cpu_fault(vector);
             }
+            if(xlat_used && protected_mode && code32 &&
+               pm32_state.x.exit_kind==PM32_EXIT_TRANSFER)
+                pm32_complete_transfer();
             /* Only a genuine side exit needs a single refused instruction.
              * A branch miss has already tried the target; let XRIP run. */
             const bool pm32_resume = xlat_used && protected_mode && code32 &&
