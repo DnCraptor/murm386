@@ -48,7 +48,9 @@ typedef struct {
      * must execute at the original EIP. AX status output uses x.gpr[0]. */
     uint32_t (*fpu)(xlat_rt_t *,uint32_t ctl,uint32_t linear);
     /* IO callback: 0 refuses before effects; 1 completed; 2 completed,
-     * leave at next EIP (IRQ/shadow). IN returns all 32 bits in io_value. */
+     * leave at next EIP (IRQ/shadow). IN returns all 32 bits in io_value.
+     * PM32_IO_VGA_SRC: value is a VGA address, not data; the callback
+     * must preflight the OUT before reading the source latch. */
     uint32_t (*io)(void *runtime,uint32_t ctl,uint32_t value);
     uint32_t io_value;
     /* Physical VGA aperture callbacks; never an ordinary RAM pointer.
@@ -62,7 +64,8 @@ typedef struct {
 #define PM32_IO_OUT 0x100000u
 #define PM32_IO_CLI 0x200000u
 #define PM32_IO_STI 0x400000u
-/* ctl: port | bytes<<16 | OUT, or CLI/STI. */
+#define PM32_IO_VGA_SRC 0x800000u
+/* ctl: port | bytes<<16 | OUT [| VGA_SRC], or CLI/STI. */
 enum { PM32_SIDE_OTHER, PM32_SIDE_MEMORY, PM32_SIDE_CODE };
 /* ctl: op | group<<3 | ST(i)<<6, or MEM/WAIT; OP16 selects 14/94-byte
  * environment/state format. The memory extent is guarded by the emitter. */

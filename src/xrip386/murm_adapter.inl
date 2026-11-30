@@ -686,14 +686,18 @@ pm32_rt_io(void *runtime,uint32_t ctl,uint32_t value)
     const uint16_t port=(uint16_t)ctl;
     const unsigned bytes=(ctl>>16)&15u;
     if(ctl&PM32_IO_OUT) {
-        if(bytes==4) {
-            if(!pc_xlat_safe_out32(port)) return 0;
-            cpu->cb.io_write32(cpu->cb.io,port,value);
-        } else {
-            if(!pc_xlat_safe_out(cpu->cb.io,port,bytes==2)) return 0;
-            if(bytes==2) portout16(port,(uint16_t)value);
-            else portout(port,(uint8_t)value);
+        if(bytes!=1u&&bytes!=2u&&bytes!=4u) return 0;
+        if(bytes==4 ? !pc_xlat_safe_out32(port) :
+                      !pc_xlat_safe_out(cpu->cb.io,port,bytes==2)) return 0;
+        /* OUTS from VGA must not read a latch until every port refusal
+         * (including IOPL and stack space above) has been ruled out. */
+        if(ctl&PM32_IO_VGA_SRC) {
+            if(!p->vga_read||value<0xa0000u||value>0xc0000u-bytes) return 0;
+            value=p->vga_read(value,bytes);
         }
+        if(bytes==4) cpu->cb.io_write32(cpu->cb.io,port,value);
+        else if(bytes==2) portout16(port,(uint16_t)value);
+        else portout(port,(uint8_t)value);
     } else {
         /* PIO data reads may invoke a transfer-completion callback. Keep
          * these and the Emulink data stream on the synchronized path. */

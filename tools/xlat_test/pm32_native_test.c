@@ -186,6 +186,64 @@ static void vga_probe_write(uint32_t addr,uint32_t value,unsigned bytes)
     CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
     memcpy(vga_probe_mem+addr-0xa0000u,&value,bytes); ++vga_writes;
 }
+static unsigned vga_port_limit,vga_port_calls;
+static uint32_t vga_port_value;
+static uint32_t vga_port_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *rt=runtime;
+    CHECK((ctl&(PM32_IO_OUT|PM32_IO_VGA_SRC))==(PM32_IO_OUT|PM32_IO_VGA_SRC));
+    if(vga_port_calls==vga_port_limit) return 0;
+    ++vga_port_calls;
+    vga_port_value=rt->vga_read(value,(ctl>>16)&15u);
+    return 1;
+}
+static void vga_rmw_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.resolve=resolve,
+        .vga_read=vga_probe_read,.vga_write=vga_probe_write,.io=vga_port_probe};
+    unsigned cases=0;
+    for(unsigned width=16;width<=32;width*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned bit=0;bit<width;bit++) for(unsigned old=0;old<2;old++) {
+        const uint32_t mask=1u<<bit,value=old?mask:0u;
+        memcpy(vga_probe_mem+0x1000,&value,width/8u);
+        rt.x.eflags=0x8d4u;rt.x.lazy_op=0;rt.x.lazy_cf=0;
+        vga_reads=vga_writes=0;
+        CHECK(pm32_bit_mem(&rt,0xa1000u,bit,width|(op<<8)|(PM32_DS<<12)));
+        uint32_t result=0;memcpy(&result,vga_probe_mem+0x1000,width/8u);
+        CHECK(result==(op==1?value|mask:op==2?value&~mask:op==3?value^mask:value));
+        CHECK(vga_reads==1&&vga_writes==(op!=0)&&rt.x.eflags==(0x8d4u|old));
+        ++cases;
+    }
+    vga_reads=vga_writes=0;rt.vga_write=NULL;
+    CHECK(!pm32_bit_mem(&rt,0xa1000u,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_reads);
+    rt.vga_write=vga_probe_write;rt.vga_read=NULL;
+    CHECK(!pm32_bit_mem(&rt,0xa1000u,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_writes);
+    rt.vga_read=vga_probe_read;
+    CHECK(!pm32_bit_mem(&rt,0xbffffu,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_reads&&!vga_writes);
+    /* signed bit index and FS base: bit -1 is previous dword's bit 31. */
+    rt.fs_gs_base[0]=0xa0000u;vga_probe_mem[0xfff]=0x80;
+    CHECK(pm32_bit_mem(&rt,0x1000u,UINT32_MAX,32|0x400u|(PM32_FS<<12))&&rt.x.lazy_cf==1);
+    cases+=4;
+    for(unsigned bytes=1;bytes<=4;bytes*=2) for(unsigned df=0;df<2;df++)
+    for(unsigned limit=0;limit<=3;limit++) {
+        const uint32_t val=0x12345678u,mask=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        for(unsigned i=0;i<3;i++)memcpy(vga_probe_mem+0x1000+i*bytes,&val,bytes);
+        g[6]=0xa1000u+(df?2u*bytes:0);const uint32_t start=g[6];g[1]=3;g[2]=0x3c0;
+        rt.x.eflags=0x202u|(df?0x400u:0);rt.x.budget=9;vga_reads=0;vga_port_calls=0;vga_port_limit=limit;
+        CHECK(pm32_string_exec(&rt,0x6eu|(bytes<<8)|(0xf3u<<16)|(PM32_DS<<24))==(limit==3?0:XLAT_EXIT_SIDE));
+        CHECK(vga_reads==limit&&vga_port_calls==limit&&g[1]==3-limit);
+        CHECK(g[6]==start+(df?0u-limit*bytes:limit*bytes));
+        CHECK(rt.x.budget==10-(int32_t)limit-(limit==3));
+        if(limit)CHECK(vga_port_value==(val&mask));
+        ++cases;
+    }
+    printf("PM32 VGA bit/OUTS helper: %u cases OK\n",cases);
+}
+
 static void vga_string_check(void)
 {
     static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
@@ -872,6 +930,26 @@ static void native_check(void)
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
     {
+        /* ADD byte [EBX],1; XCHG AL,[EBX]; CMP byte [EBX],7;
+         * SETE [EBX+1]; NOT byte [EBX]; INT3. */
+        const uint8_t rmw[]={0x80,0x03,1,0x86,0x03,0x80,0x3b,7,0x0f,0x94,0x43,1,0xf6,0x13,0xcc};
+        reset();entry=compile(rmw,sizeof(rmw),BASE);regs[3]=0xa1000u;regs[0]=7;
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        vga_probe_mem[0x1000]=0x7f;vga_probe_mem[0x1001]=0;vga_reads=vga_writes=0;
+        run(BASE,entry);
+        CHECK((regs[0]&255u)==0x80u&&vga_probe_mem[0x1000]==0xf8u&&vga_probe_mem[0x1001]==1u);
+        CHECK(vga_reads==4&&vga_writes==4&&rt.x.ip==BASE+14&&rt.x.budget==95);
+        reset();entry=compile(rmw,sizeof(rmw),BASE);regs[3]=0xa1000u;rt.vga_read=vga_probe_read;
+        vga_reads=vga_writes=0;run(BASE,entry);
+        CHECK(!vga_reads&&!vga_writes&&rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100);
+        /* Zero ordinary shift reads/writes; zero SHLD reads only. */
+        const uint8_t shifts[]={0xc0,0x23,0,0x0f,0xa5,0x03,0xcc};
+        reset();entry=compile(shifts,sizeof(shifts),BASE);regs[3]=0xa1000u;regs[1]=0;
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        vga_probe_mem[0x1000]=0x12;vga_reads=vga_writes=0;run(BASE,entry);
+        CHECK(vga_probe_mem[0x1000]==0x12&&vga_reads==2&&vga_writes==1&&rt.x.ip==BASE+6);
+    }
+    {
         /* MOV AH,[EBX]; MOV [EBX+4],AX; MOVZX ECX,[EBX+1];
          * MOVSX EDX,[EBX+2]; MOV [EBX+8],ES; XLAT; INT3. */
         const uint8_t seq[]={0x8a,0x23,0x66,0x89,0x43,0x04,0x0f,0xb6,0x4b,0x01,
@@ -1173,7 +1251,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    vga_string_check();port_string_check();segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
+    vga_rmw_check();vga_string_check();port_string_check();segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

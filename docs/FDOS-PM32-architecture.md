@@ -768,8 +768,26 @@ MOVS/STOS/LODS/CMPS/SCAS and INS use the bus callbacks per element when a
 source or destination lies in VGA. Both operands are validated before
 reading a VGA latch; the original REP budget, interrupt and DF rules
 remain. Source segment and 16-bit index wrapping still apply. OUTS from
-VGA stays synchronized until the port callback supports preflight before
-reading the latch. An access crossing a mapping boundary, a protected
-RAM write, a missing callback, and other non-direct scalar operations
-remain XRIP. Two callback pointers add eight bytes to the RP2350 runtime;
+VGA passes the source address to the port adapter, which preflights IOPL,
+stack space and port admission before reading the latch. An access crossing
+a mapping boundary, a protected RAM write or a missing callback remains
+XRIP. Two callback pointers add eight bytes to the RP2350 runtime;
 no additional main-heap allocation, cache tables or arenas.
+
+### PM32 VGA scalar RMW
+
+ALU, INC/DEC, NEG/NOT, shifts/rotates, SHLD/SHRD, XCHG, SETcc, ARPL,
+BSF/BSR and two/three-operand IMUL now use the same scalar emitter on
+VGA and RAM. On the VGA branch the complete aperture and both necessary
+callbacks are admitted before any read. Eight bytes of aligned host stack
+stage the address and operand; no additional static SRAM or heap. The
+existing flag emitter and helpers operate on this staged operand. The
+bus store is performed only for write forms (ARPL only on ZF, double
+shifts only for nonzero counts). Ordinary shifts match XRIP's VGA
+read/write even at zero count. BT/BTS/BTR/BTC use their existing signed
+bit-index helper and the same aperture checks. RAM write guards remain.
+The memory scalar join discards ARM NZCV provenance, so a following Jcc
+uses the guest lazy flags rather than stale callback flags. Register-only
+flag fusion is unchanged. No policy or cache-size changes. Faultable
+operations involving multiple operands (stack, division, BOUND, far
+control transfers, and FPU memory) retain the synchronized fallback.
