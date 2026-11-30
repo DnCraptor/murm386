@@ -64,6 +64,9 @@ typedef struct {
      * Both are optional (host tests and other backends may omit them). */
     uint32_t (*vga_read)(uint32_t address,unsigned bytes);
     void (*vga_write)(uint32_t address,uint32_t value,unsigned bytes);
+    /* Descriptor/system operations: 0 refuse without effects, 1 continue,
+     * 2 complete and leave at next EIP. Results use existing io_value. */
+    uint32_t (*system)(void *runtime,uint32_t ctl,uint32_t value);
 #if XLAT_LOG
     uint32_t side_kind, side_addr;
 #endif
@@ -73,10 +76,16 @@ typedef struct {
 #define PM32_IO_STI 0x400000u
 #define PM32_IO_VGA_SRC 0x800000u
 /* ctl: port | bytes<<16 | OUT [| VGA_SRC], or CLI/STI. */
+#define PM32_SYS_OP16 0x100u
+#define PM32_SYS_SHADOW 0x200u
+#define PM32_SYS_INDIRECT 0x400u
+#define PM32_SYS_REG_SHIFT 12u
+/* system ctl low byte: segment number or PM32_SYS_* operation.
+ * Far immediate selector occupies bits 31:16; special register 14:12. */
 enum { PM32_SIDE_OTHER, PM32_SIDE_MEMORY, PM32_SIDE_CODE };
 /* PM32-only exit kinds. One faulting instruction is charged, EIP remains
  * at its start. XRIP delivers the vector after the native frame has left. */
-enum { PM32_EXIT_DE=0x100, PM32_EXIT_BR=0x105 };
+enum { PM32_EXIT_DE=0x100, PM32_EXIT_BR=0x105, PM32_EXIT_CR0=0x200 };
 /* ctl: op | group<<3 | ST(i)<<6, or MEM/WAIT; OP16 selects 14/94-byte
  * environment/state format. The memory extent is guarded by the emitter. */
 #define PM32_FPU_CTL_MEM   0x200u

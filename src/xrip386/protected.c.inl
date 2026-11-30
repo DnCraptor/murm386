@@ -220,6 +220,20 @@ static __time_critical_func() void mark_accessed(uint16_t selector, descriptor_t
 
 // SS needs a writable data segment at the CPL; the others a data or readable code segment that the
 // CPL and RPL may use (DPL >= both, or conforming code).
+static inline bool segment_load_allowed(uint8_t segment, uint16_t selector, descriptor_t d) {
+    const bool readable_or_writable = d.high >> 9 & 1;
+    return is_segment(d) && (segment == regss
+                             ? !is_code(d) && readable_or_writable && (selector & 3) == cpl && descriptor_dpl(d) == cpl
+                             : (!is_code(d) || readable_or_writable) &&
+                               (is_conforming(d) || (descriptor_dpl(d) >= cpl && descriptor_dpl(d) >= (selector & 3))));
+}
+static inline void install_segment(uint8_t segment, uint16_t selector, descriptor_t d) {
+    mark_accessed(selector, &d);
+    segregs[segment] = selector;
+    segment_base[segment] = descriptor_base(d);
+    if (segment == regss) stack32 = is_big(d);
+    if (segment == regcs) set_code32(is_big(d));
+}
 static __time_critical_func() void load_segment_protected(uint8_t segment, uint16_t selector) {
     if (!(selector & ~3u)) { // a null selector: allowed, but not for SS
         if (segment == regss) raise_fault(13, 0);
@@ -228,19 +242,9 @@ static __time_critical_func() void load_segment_protected(uint8_t segment, uint1
         return;
     }
     descriptor_t d;
-    if (!read_descriptor(selector, &d) || !is_segment(d)) raise_fault(13, selector & ~3u);
-    const bool readable_or_writable = d.high >> 9 & 1; // data: writable; code: readable
-    const bool allowed = segment == regss
-                             ? !is_code(d) && readable_or_writable && (selector & 3) == cpl && descriptor_dpl(d) == cpl
-                             : (!is_code(d) || readable_or_writable) &&
-                               (is_conforming(d) || (descriptor_dpl(d) >= cpl && descriptor_dpl(d) >= (selector & 3)));
-    if (!allowed) raise_fault(13, selector & ~3u);
+    if (!read_descriptor(selector, &d) || !segment_load_allowed(segment, selector, d)) raise_fault(13, selector & ~3u);
     if (!is_present(d)) raise_fault(segment == regss ? 12 : 11, selector & ~3u);
-    mark_accessed(selector, &d);
-    segregs[segment] = selector;
-    segment_base[segment] = descriptor_base(d);
-    if (segment == regss) stack32 = is_big(d);
-    if (segment == regcs) set_code32(is_big(d));
+    install_segment(segment, selector, d);
 }
 
 // ---- Control transfers (chapter 6.3) ----------------------------------------------------------
@@ -659,25 +663,31 @@ static __time_critical_func() void privileged(void) {
 }
 
 // VERR and VERW: can this selector be read (or written) at the current privilege?
-static bool verify_segment(uint16_t selector, bool write) {
-    descriptor_t d;
-    if (!read_descriptor(selector, &d) || !is_segment(d)) return false;
-    if (!is_conforming(d) && (descriptor_dpl(d) < cpl || descriptor_dpl(d) < (selector & 3))) return false;
+static inline bool descriptor_visible(uint16_t selector, descriptor_t d) {
+    return is_conforming(d) || (descriptor_dpl(d) >= cpl && descriptor_dpl(d) >= (selector & 3));
+}
+static inline bool descriptor_verifiable(uint16_t selector, descriptor_t d, bool write) {
+    if (!is_segment(d) || !descriptor_visible(selector, d)) return false;
     const bool code = is_code(d), readable_or_writable = d.high >> 9 & 1;
     return write ? !code && readable_or_writable : !code || readable_or_writable;
 }
+static bool verify_segment(uint16_t selector, bool write) {
+    descriptor_t d;
+    return read_descriptor(selector, &d) && descriptor_verifiable(selector, d, write);
+}
 
 // LAR and LSL: ZF = 1 and the access rights or the limit, if the descriptor is visible.
+static inline bool descriptor_query_allowed(uint16_t selector, descriptor_t d, bool limit) {
+    // system types LAR accepts: TSS, LDT, gates; LSL: TSS and LDT
+    const uint16_t valid_types = limit ? 0x0A0E : 0x1A3E;
+    return (is_segment(d) || (valid_types >> system_type(d) & 1)) && descriptor_visible(selector, d);
+}
 static __attribute__((noinline)) void load_access_or_limit(bool limit) {
     modregrm();
     const uint16_t selector = readrm16(rm);
     descriptor_t d;
     zf = 0;
-    if (!read_descriptor(selector, &d)) return;
-    // system types LAR accepts: TSS, LDT, gates; LSL: TSS and LDT
-    const uint16_t valid_types = limit ? 0x0A0E : 0x1A3E;
-    if (!is_segment(d) && !(valid_types >> system_type(d) & 1)) return;
-    if (!is_conforming(d) && (descriptor_dpl(d) < cpl || descriptor_dpl(d) < (selector & 3))) return;
+    if (!read_descriptor(selector, &d) || !descriptor_query_allowed(selector, d, limit)) return;
     zf = 1;
     putreg_sized(reg, limit ? descriptor_limit(d) : d.high & (opsize32 ? 0x00FFFF00u : 0xFF00));
 }

@@ -813,3 +813,48 @@ and 94/108-byte images. The existing fpu_exec2 path performs the actual
 bus accesses and retains its #NM preflight. Crossing mapping boundaries,
 protected RAM writes, absent callbacks, implicit VGA stacks and far
 control transfers remain synchronized XRIP operations.
+
+### PM32 segment and descriptor operations
+
+MOV/POP Sreg and LDS/LES/LFS/LGS/LSS now share XRIP descriptor validation
+and installation. FS/GS bases and the six selectors are refreshed in
+live runtime, so subsequent instructions in the same chain see the new
+values. A nonflat ES/DS/SS, 16-bit stack or SS interrupt shadow completes
+the instruction and exits at the next EIP. LSS also sets the shadow in
+XRIP, matching MOV/POP SS. Failed admission leaves ESP/GPRs and segments
+unchanged before synchronized XRIP execution.
+
+LAR/LSL and VERR/VERW share visibility/type predicates with XRIP, change
+only ZF, and preserve the LAR/LSL destination on failure. SLDT/STR/SMSW,
+SGDT/SIDT/LGDT/LIDT, LLDT/LTR and CLTS are admitted. Descriptor and table
+memory must be direct RAM (including extended memory); accessed/busy
+writes check both covered pages before committing any state. CPL checks
+precede privileged effects. Null and invalid selectors are ordinary
+ZF=0 results for queries. Other failures use the synchronized path so
+XRIP raises the original exception. Descriptor lookup does not cache
+GDT/LDT values in generated code. System operations with operands in
+VGA remain XRIP. One optional callback pointer adds four bytes to the
+RP2350 runtime; no heap or arena changes.
+
+### PM32 special registers, LOCK and direct far transfers
+
+LMSW and MOV CR0/CR2/CR3/DR0..DR7 use the existing system callback;
+CPL must be zero, CR3 writes flush the existing TLB, and LMSW cannot
+clear PE. A CR0 write changing PE or PG is charged and exits at its
+successor, with the new value in io_value. The CPU adapter commits it
+only after leaving the trampoline, ending the cache pass and publishing
+GPRs/EIP/flags, so set_paging can safely flush the caches.
+
+Valid LOCK memory read-modify-write encodings use the ordinary RMW
+emitter; no guest IRQ can interleave an instruction and there is only
+one emulated CPU. This matches XRIP's current single-CPU model, not a
+new hardware bus-lock guarantee. Invalid encodings remain XRIP. SALC
+uses the live guest CF without altering flags (unless XRIP_NO_SALC).
+
+Immediate and indirect far CALL/JMP and RETF (with optional release)
+execute for direct flat 32-bit code at the same CPL. Offset/selector
+operands and the full stack span and accessed-bit write are preflighted
+before committing. The existing dispatch uses the new full EIP and live
+CS selector. Call gates, task switches, outer-level returns, nonflat or
+16-bit targets and non-direct operands remain synchronized XRIP. No new
+runtime fields, heap allocations or arena changes.

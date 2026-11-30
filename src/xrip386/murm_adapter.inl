@@ -766,6 +766,176 @@ pm32_rt_fpu(xlat_rt_t *rt,uint32_t ctl,uint32_t addr)
     }
     return 1;
 }
+/* System operations in the already admitted flat, non-paged PM32 context.
+ * Descriptor memory must be direct RAM: a refusal must not change VGA
+ * latches or a live code page. Null/invalid query selectors are normal ZF=0. */
+static inline bool pm32_system_span(const pm32_runtime_t *p,uint32_t at,unsigned bytes,bool write)
+{
+    if(!((at<p->x.mem_size && bytes<=p->x.mem_size-at) ||
+         (at>=PM32_EXT_BASE && at<p->ext_end && bytes<=p->ext_end-at))) return false;
+    return !write || (!p->write_pages[at>>PM32_PAGE_SHIFT] &&
+                      !p->write_pages[(at+bytes-1u)>>PM32_PAGE_SHIFT]);
+}
+/* All operands, including the call/return stack and descriptor accessed
+ * bit, are checked before mutation. Only flat code32 at the same CPL is
+ * eligible; gates, task switches and privilege changes remain XRIP. */
+static __attribute__((noinline,section(".hfa.pm32_far"))) uint32_t
+pm32_rt_far(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
+{
+    xlat_rt_t *const rt=&p->x;
+    const unsigned op=ctl&255u, bytes=(ctl&PM32_SYS_OP16)?2u:4u;
+    const bool call=op==PM32_SYS_FAR_CALL, ret=op==PM32_SYS_FAR_RET;
+    uint32_t target=value, sp=rt->sp;
+    uint16_t selector=(uint16_t)(ctl>>16);
+    if(ret) {
+        if(!pm32_system_span(p,sp,2u*bytes,false)) return 0;
+        target=bytes==2?mem_read16(sp):mem_read32(sp);
+        selector=(uint16_t)(bytes==2?mem_read16(sp+bytes):mem_read32(sp+bytes));
+        if((selector&3u)!=cpl) return 0;
+    } else if(ctl&PM32_SYS_INDIRECT) {
+        if(!pm32_system_span(p,value,bytes+2u,false)) return 0;
+        target=bytes==2?mem_read16(value):mem_read32(value);
+        selector=mem_read16(value+bytes);
+    }
+    const uint32_t at=descriptor_address(selector);
+    descriptor_t d;
+    if(!(selector&~3u)||!at||!pm32_system_span(p,at,8,false)||
+       !read_descriptor(selector,&d)||!is_code(d)||!is_present(d)||
+       !is_big(d)||descriptor_base(d)) return 0;
+    if(!ret && !(is_conforming(d)?descriptor_dpl(d)<=cpl:
+                  descriptor_dpl(d)==cpl&&(selector&3u)<=cpl)) return 0;
+    if(!(d.high&0x100u)&&!pm32_system_span(p,at+4u,4,true)) return 0;
+    if(call) {
+        const uint32_t dst=sp-2u*bytes;
+        if(!pm32_system_span(p,dst,2u*bytes,true)) return 0;
+        /* XRIP pushes CS, then return offset, at the operand size. */
+        if(bytes==2) {
+            mem_write16(sp-2u,rt->cs); mem_write16(dst,(uint16_t)rt->ip);
+        } else {
+            mem_write32(sp-4u,rt->cs); mem_write32(dst,rt->ip);
+        }
+        rt->sp=dst;
+    } else if(ret) rt->sp=sp+2u*bytes+(uint16_t)value;
+    mark_accessed(selector,&d);
+    /* Same base, width and privilege: no change to decoder defaults.
+     * Update both live and interpreter-visible selector, not global EIP. */
+    segregs[regcs]=(selector&~3u)|cpl;
+    rt->cs=p->segment_selectors[PM32_CS]=segregs[regcs];
+    rt->ip=target;
+    return 1;
+}
+static __attribute__((noinline,section(".hfa.pm32_system"))) uint32_t
+pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *const p=runtime;
+    xlat_rt_t *const rt=&p->x;
+    const unsigned op=ctl&255u;
+    const bool narrow=(ctl&PM32_SYS_OP16)!=0;
+    const uint16_t selector=(uint16_t)value;
+    if(op>=PM32_SYS_FAR_CALL&&op<=PM32_SYS_FAR_RET)
+        return pm32_rt_far(p,ctl,value);
+    if(op==PM32_SYS_LMSW) {
+        if(cpl) return 0;
+        set_cr0((cr0&~0xeu)|(value&15u)|(cr0&CR0_PE));
+        return 1;
+    }
+    if(op>=PM32_SYS_CR_READ&&op<=PM32_SYS_DR_WRITE) {
+        if(cpl) return 0;
+        const unsigned special_reg=(ctl>>PM32_SYS_REG_SHIFT)&7u;
+        if(op==PM32_SYS_DR_READ) p->io_value=debug_registers[special_reg];
+        else if(op==PM32_SYS_DR_WRITE) debug_registers[special_reg]=value;
+        else {
+            uint32_t *control=special_reg==0?&cr0:special_reg==2?&cr2:special_reg==3?&cr3:NULL;
+            if(!control) return 0;
+            if(op==PM32_SYS_CR_READ) p->io_value=*control;
+            else if(special_reg==0) {
+                if((cr0^value)&(CR0_PE|CR0_PG)) {
+                    p->io_value=value; return 3; /* commit after native exit */
+                }
+                set_cr0(value);
+            } else {
+                *control=value;
+                if(special_reg==3) flush_tlb();
+            }
+        }
+        return 1;
+    }
+    if(op==PM32_SYS_SLDT||op==PM32_SYS_STR||op==PM32_SYS_SMSW) {
+        p->io_value=op==PM32_SYS_SLDT?ldtr_selector:op==PM32_SYS_STR?tr_selector:cr0;
+        return 1;
+    }
+    if(op==PM32_SYS_CLEAR_TS) {
+        if(cpl) return 0;
+        cr0&=~8u; return 1;
+    }
+    if(op>=PM32_SYS_SGDT&&op<=PM32_SYS_LIDT) {
+        const bool load=op>=PM32_SYS_LGDT;
+        if((load&&cpl)||!pm32_system_span(p,value,6,!load)) return 0;
+        table_register_t *table=(op==PM32_SYS_SIDT||op==PM32_SYS_LIDT)?&idtr:&gdtr;
+        if(load) {
+            table->limit=mem_read16(value);
+            table->base=mem_read32(value+2)&(narrow?0xffffffu:UINT32_MAX);
+        } else {
+            mem_write16(value,(uint16_t)table->limit);
+            mem_write32(value+2,table->base);
+        }
+        return 1;
+    }
+    const bool segment=op<=PM32_GS&&op!=PM32_CS;
+    const bool query=op>=PM32_SYS_LAR&&op<=PM32_SYS_VERW;
+    const bool ldt=op==PM32_SYS_LLDT, task=op==PM32_SYS_LTR;
+    if(!segment&&!query&&!ldt&&!task) return 0;
+    if((ldt||task)&&cpl) return 0;
+    const uint32_t at=descriptor_address(selector);
+    const bool valid=(selector&~3u)&&at;
+    descriptor_t d={0};
+    if(valid) {
+        if(!pm32_system_span(p,at,8,false)) return 0;
+        if(!read_descriptor(selector,&d)) return 0;
+    }
+    if(query) {
+        const bool limit=op==PM32_SYS_LSL;
+        const bool ok=valid&&(op==PM32_SYS_VERR||op==PM32_SYS_VERW?
+            descriptor_verifiable(selector,d,op==PM32_SYS_VERW):descriptor_query_allowed(selector,d,limit));
+        const uint32_t f=xlat_rt_resolve(rt);
+        rt->eflags=(f&~0x40u)|(ok?0x40u:0u);
+        rt->lazy_op=0; rt->lazy_cf=(uint8_t)(f&1u);
+        if(ok) p->io_value=limit?descriptor_limit(d):d.high&(narrow?0xff00u:0x00ffff00u);
+        return 1;
+    }
+    if(segment) {
+        if(!(selector&~3u)) {
+            if(op==PM32_SS) return 0;
+            segregs[op]=selector; segment_base[op]=0;
+        } else {
+            if(!valid||!segment_load_allowed(op,selector,d)||!is_present(d)) return 0;
+            if(!(d.high&0x100u)&&!pm32_system_span(p,at+4,4,true)) return 0;
+            install_segment(op,selector,d);
+        }
+        p->segment_selectors[op]=selector;
+        if(op==PM32_FS||op==PM32_GS) p->fs_gs_base[op-PM32_FS]=segment_base[op];
+        if(op==PM32_SS&&(ctl&PM32_SYS_SHADOW)) {
+            active_cpu->i286_irq_shadow=true; pending_trap=false;
+            return 2;
+        }
+        return ((op==PM32_DS||op==PM32_ES||op==PM32_SS)&&segment_base[op])||
+               (op==PM32_SS&&!stack32)?2u:1u;
+    }
+    if(ldt&&!(selector&~3u)) {
+        ldtr_selector=selector; ldtr=(table_register_t){0,0}; return 1;
+    }
+    if(!valid||is_segment(d)||!is_present(d)) return 0;
+    if(ldt) {
+        if(system_type(d)!=2) return 0;
+        ldtr_selector=selector; ldtr=(table_register_t){descriptor_base(d),descriptor_limit(d)};
+    } else {
+        if((system_type(d)&7)!=1||!pm32_system_span(p,at+4,4,true)) return 0;
+        d.high|=0x200u; system_write32(at+4,d.high);
+        tr_selector=selector; tr=(table_register_t){descriptor_base(d),descriptor_limit(d)};
+        tss32=(system_type(d)&8)!=0;
+    }
+    return 1;
+}
 static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
@@ -850,6 +1020,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     p->resolve = xlat_rt_resolve;
     p->fpu = pm32_rt_fpu;
     p->io = pm32_rt_io;
+    p->system = pm32_rt_system;
     p->vga_read = xlat_vga_read;
     p->vga_write = xlat_vga_write;
 #if XLAT
@@ -878,7 +1049,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         pm32_cache_end();
 #if XLAT_LOG || XLAT_PAGING_LOG
         if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
-        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR)
+        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR||rt->exit_kind==PM32_EXIT_CR0)
             ++pm32_stats.exit_count[XLAT_EXIT_STOP];
 #endif
 #if XLAT_LOG
@@ -911,6 +1082,13 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     flags_cf = rt->lazy_cf;
     retired += used;
     pm32_stats.insns += used;
+    if(rt->exit_kind==PM32_EXIT_CR0) {
+        /* No live trampoline, active cache pass or stale guest GPRs.
+         * set_paging may flush both caches and change physical callbacks. */
+        const uint32_t value=p->io_value;
+        rt->exit_kind=XLAT_EXIT_STOP;
+        set_cr0(value);
+    }
     return used;
 }
 

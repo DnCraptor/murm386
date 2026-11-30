@@ -454,6 +454,10 @@ static __time_critical_func() __attribute__((noinline)) bool op_0f_386(uint8_t o
             const uint16_t selector = mem_read16(ea + (opsize32 ? 4 : 2));
             putreg_sized(reg, offset);
             load_segment(opcode == 0xB2 ? regss : opcode == 0xB4 ? regfs : reggs, selector);
+            if (opcode == 0xB2) {
+                active_cpu->i286_irq_shadow = true;
+                pending_trap = false;
+            }
             return true;
         }
         case 0xB6: modregrm(); putreg_sized(reg, readrm8(rm)); return true; // MOVZX r, r/m8

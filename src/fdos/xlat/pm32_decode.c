@@ -120,7 +120,7 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         case 0x26: s=PM32_ES; break; case 0x2e: s=PM32_CS; break;
         case 0x36: s=PM32_SS; break; case 0x3e: s=PM32_DS; break;
         case 0x64: s=PM32_FS; break; case 0x65: s=PM32_GS; break;
-        case 0xf0: return false; /* LOCK stays in XRIP */
+        case 0xf0: group=4; in->rep=0xf0; break; /* validate after decoding */
         default: break;
         }
         if (s!=PM32_NO_REG) { group=8; in->segment=(uint8_t)s; }
@@ -149,6 +149,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     switch(o) {
     case 0x06: case 0x0e: case 0x16: case 0x1e:
         in->op=PM32_SEG_PUSH; in->sub=(uint8_t)(o>>3); return true;
+    case 0x07: case 0x17: case 0x1f:
+        in->op=PM32_SEG_POP; in->sub=(uint8_t)(o>>3); return true;
     case 0x27: case 0x2f: case 0x37: case 0x3f:
         in->op=PM32_ADJUST; in->sub=(uint8_t)o; return true;
     case 0x60: case 0x61:
@@ -181,11 +183,17 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->a=rmop(r,in,m,(m>>6)==3?w:16u); return true;
     case 0x8d:
         m=readn(r,1); in->op=PM32_LEA; in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
+    case 0x8e:
+        m=readn(r,1); sub=(m>>3)&7u; if(sub>PM32_GS||sub==PM32_CS) return false;
+        in->op=PM32_SEG_LOAD; in->sub=(uint8_t)sub; in->a=rmop(r,in,m,16); return true;
     case 0x8f:
         m=readn(r,1); if(m&0x38u) return false;
         in->op=PM32_POP; in->a=rmop(r,in,m,w); return true;
     case 0x98: in->op=PM32_CBW; return true;
     case 0x99: in->op=PM32_CWD; return true;
+    case 0x9a: case 0xea:
+        in->op=PM32_FAR; in->sub=o==0x9a?PM32_SYS_FAR_CALL:PM32_SYS_FAR_JMP;
+        in->a=immop(readn(r,n),w); in->b=immop(readn(r,2),16); return true;
     case 0x9b: in->op=PM32_FPU; in->sub=PM32_FPU_WAIT; return true;
     case 0x9c: case 0x9d: case 0x9e: case 0x9f:
         in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
@@ -204,6 +212,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->b=o<0xd0?immop(readn(r,1),8):o<0xd2?immop(1,8):regop(1,8); return true;
     case 0xc2: case 0xc3:
         in->op=PM32_RET; in->a=immop(o==0xc2?readn(r,2):0,16); return true;
+    case 0xc4: case 0xc5:
+        m=readn(r,1); in->op=PM32_SEG_PTR; in->sub=o==0xc4?PM32_ES:PM32_DS;
+        in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
     case 0xc6: case 0xc7:
         z=(o&1u)?w:8u; m=readn(r,1); if(m&0x38u) return false;
         in->op=PM32_MOV; in->a=rmop(r,in,m,z); in->b=immop(readn(r,z/8u),z); return true;
@@ -211,8 +222,14 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->op=PM32_STACK; in->sub=(uint8_t)o;
         in->a=immop(readn(r,2),16); in->b=immop(readn(r,1)&31u,8); return true;
     case 0xc9: in->op=PM32_LEAVE; return true;
+    case 0xca: case 0xcb:
+        in->op=PM32_FAR; in->sub=PM32_SYS_FAR_RET;
+        in->a=immop(o==0xca?readn(r,2):0,16); return true;
     case 0xd4: case 0xd5:
         in->op=PM32_ADJUST; in->sub=(uint8_t)o; in->a=immop(readn(r,1),8); return true;
+#ifndef XRIP_NO_SALC
+    case 0xd6: in->op=PM32_SALC; return true;
+#endif
     case 0xd7:
         in->op=PM32_XLAT; in->a=regop(0,8); in->b=memop(8);
         in->ea.base=3; in->ea.seg=in->segment==PM32_NO_REG?PM32_DS:in->segment; return true;
@@ -252,13 +269,47 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         z=o==0xfe?8u:w; m=readn(r,1); sub=(m>>3)&7u;
         if(sub<2) {in->op=PM32_INCDEC;in->sub=(uint8_t)sub;}
         else if(o==0xff && (sub==2||sub==4||sub==6)) in->op=sub==2?PM32_CALL_IND:sub==4?PM32_JMP_IND:PM32_PUSH;
-        else return false;
+        else if(o==0xff && (sub==3||sub==5) && (m>>6)!=3) {
+            in->op=PM32_FAR; in->sub=sub==3?PM32_SYS_FAR_CALL:PM32_SYS_FAR_JMP;
+        } else return false;
         in->a=rmop(r,in,m,z); return true;
     case 0x0f:
         o=readn(r,1);
         if(o>=0x80 && o<=0x8f){in->op=PM32_JCC;in->sub=(uint8_t)(o&15u);rel(r,in,n);return true;}
         if(o>=0x90 && o<=0x9f){m=readn(r,1);if(m&0x38u)return false;in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
         if(o==0xa0 || o==0xa8){in->op=PM32_SEG_PUSH;in->sub=o==0xa0?PM32_FS:PM32_GS;return true;}
+        if(o==0xa1 || o==0xa9){in->op=PM32_SEG_POP;in->sub=o==0xa1?PM32_FS:PM32_GS;return true;}
+        if(o==0xb2 || o==0xb4 || o==0xb5){
+            m=readn(r,1); in->op=PM32_SEG_PTR; in->sub=o==0xb2?PM32_SS:o==0xb4?PM32_FS:PM32_GS;
+            in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
+        }
+        if(o==0x02 || o==0x03){
+            m=readn(r,1); in->op=PM32_SYS_QUERY; in->sub=o==2?PM32_SYS_LAR:PM32_SYS_LSL;
+            in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,16); return true;
+        }
+        if(o==0x00){
+            m=readn(r,1); sub=(m>>3)&7u; if(sub>5u) return false;
+            a=rmop(r,in,m,16);
+            if(sub<2u){in->op=PM32_SYS_READ;in->sub=PM32_SYS_SLDT+sub;in->a=a;}
+            else if(sub<4u){in->op=PM32_SYS_LOAD;in->sub=PM32_SYS_LLDT+sub-2u;in->a=a;}
+            else {in->op=PM32_SYS_QUERY;in->sub=PM32_SYS_VERR+sub-4u;in->b=a;}
+            return true;
+        }
+        if(o==0x01){
+            m=readn(r,1); sub=(m>>3)&7u;
+            if(sub<4u){in->op=PM32_SYS_TABLE;in->sub=PM32_SYS_SGDT+sub;in->a=rmop(r,in,m,16);return in->a.kind==PM32_MEM;}
+            if(sub==4u){in->op=PM32_SYS_READ;in->sub=PM32_SYS_SMSW;in->a=rmop(r,in,m,(m>>6)==3?w:16u);return true;}
+            if(sub==6u){in->op=PM32_SYS_LOAD;in->sub=PM32_SYS_LMSW;in->a=rmop(r,in,m,16);return true;}
+            return false;
+        }
+        if(o==0x06){in->op=PM32_SYS_CLTS;in->sub=PM32_SYS_CLEAR_TS;return true;}
+        if(o>=0x20&&o<=0x23){
+            m=readn(r,1); sub=(m>>3)&7u;
+            if((m>>6)!=3u||(!(o&1u)&&sub!=0u&&sub!=2u&&sub!=3u)) return false;
+            in->op=o&2u?PM32_SYS_LOAD:PM32_SYS_READ;
+            in->sub=(uint8_t)((o&1u?PM32_SYS_DR_READ:PM32_SYS_CR_READ)+((o&2u)!=0));
+            in->a=regop(m&7u,32); in->b=immop(sub,8); return true;
+        }
         if(o==0xa3 || o==0xab || o==0xb3 || o==0xbb || o==0xba){
             m=readn(r,1); sub=(m>>3)&7u;
             if(o==0xba && sub<4u) return false;
@@ -280,7 +331,20 @@ static bool decode(reader_t *r, pm32_insn_t *in)
             in->a=regop((m>>3)&7u,w);in->b=rmop(r,in,m,z);return true;
         }
         return false;
-    default: return false; /* system, segment loads, INT, IRET, far, x87 etc. */
+    default: return false; /* unsupported/system transfers */
+    }
+}
+/* XRIP executes one guest instruction atomically with respect to guest
+ * IRQs, and has no other guest CPU. Admit the documented memory RMW LOCK
+ * forms; keep unsupported/invalid uses on XRIP's existing path. */
+static bool lockable(const pm32_insn_t *in)
+{
+    if(in->a.kind!=PM32_MEM) return false;
+    switch(in->op) {
+    case PM32_ALU: return in->sub<7u;
+    case PM32_BIT: return in->sub!=0u;
+    case PM32_XCHG: case PM32_INCDEC: case PM32_NEG: case PM32_NOT: return true;
+    default: return false;
     }
 }
 bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn_t *out)
@@ -290,7 +354,11 @@ bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn
     pm32_insn_t in={0};
     in.ip=eip;in.width=in.addr_width=32;in.segment=PM32_NO_REG;
     in.ea.base=in.ea.index=PM32_NO_REG;in.ea.seg=PM32_DS;
-    if(!decode(&r,&in)||r.bad||!r.pos||(in.rep&&in.op!=PM32_STRING))return false;
+    if(!decode(&r,&in)||r.bad||!r.pos)return false;
+    if(in.rep==0xf0u) {
+        if(!lockable(&in)) return false;
+        in.rep=0; /* existing RMW emitter; no interrupt inside an instruction */
+    } else if(in.rep&&in.op!=PM32_STRING) return false;
     in.len=(uint8_t)r.pos;
     *out=in;return true;
 }
@@ -325,7 +393,7 @@ bool pm32_discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t 
     for(unsigned i=0;i<g->count;i++){
         pm32_node_t *p=&g->nodes[i];const pm32_insn_t *in=&p->insn;
         switch(in->op){
-        case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:break;
+        case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:case PM32_FAR:break;
         case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g);break;
         case PM32_JCC:case PM32_LOOP:
             p->taken=discover_one(bytes,available,base,in->target,g);
