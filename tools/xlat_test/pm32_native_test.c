@@ -938,6 +938,13 @@ static uint32_t system_probe(void *runtime,uint32_t ctl,uint32_t value)
         p->x.lazy_cf=f&1u;p->x.lazy_op=0;
         p->io_value=0x00cf9300u;
     } else if(op==PM32_SYS_STR) p->io_value=0x0038u;
+    else if(op==PM32_SYS_CR_READ) p->io_value=0x12345678u;
+    else if(op==PM32_SYS_CR_WRITE&&((ctl>>PM32_SYS_REG_SHIFT)&7u)==0) {
+        p->io_value=value; return 3;
+    } else if(op==PM32_SYS_FAR_JMP) {
+        p->x.cs=p->segment_selectors[PM32_CS]=(uint16_t)(ctl>>16);
+        p->x.ip=value;
+    }
     return 1;
 }
 static void native_check(void)
@@ -951,6 +958,33 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    {
+        /* MOV EDX,CR3; MOV CR0,EDX; INC EAX (must not run). */
+        const uint8_t seq[]={0x0f,0x20,0xda,0x0f,0x22,0xc2,0x40,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);rt.system=system_probe;
+        system_calls=0;system_allow=true;run(BASE,entry);
+        CHECK(system_calls==2&&system_last_ctl==PM32_SYS_CR_WRITE&&system_last_value==0x12345678u);
+        CHECK(!regs[0]&&regs[2]==0x12345678u&&rt.io_value==0x12345678u);
+        CHECK(rt.x.budget==98&&rt.x.ip==BASE+6&&rt.x.exit_kind==PM32_EXIT_CR0);
+        /* Refused CR access is not charged and does not change registers. */
+        reset();entry=compile(seq,sizeof(seq),BASE);rt.system=system_probe;
+        system_calls=0;system_allow=false;run(BASE,entry);
+        CHECK(system_calls==1&&!regs[2]&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        /* Far immediate dispatch: target and selector must survive the ABI. */
+        const uint8_t farjmp[]={0xea,0x78,0x56,0x34,0x12,0x08,0};
+        reset();entry=compile(farjmp,sizeof(farjmp),BASE);rt.system=system_probe;
+        system_calls=0;system_allow=true;run(BASE,entry);
+        CHECK(system_calls==1&&system_last_ctl==(PM32_SYS_FAR_JMP|(8u<<16))&&system_last_value==0x12345678u);
+        CHECK(rt.x.cs==8&&rt.segment_selectors[PM32_CS]==8&&rt.x.ip==0x12345678u&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
+#ifndef XRIP_NO_SALC
+        /* STC; SALC; LOCK ADD [EBX],EAX; CLC; SALC. */
+        const uint8_t locked[]={0xf9,0xd6,0xf0,0x01,0x03,0xf8,0xd6,0xcc};
+        reset();entry=compile(locked,sizeof(locked),BASE);regs[0]=0xabcd1200;regs[3]=0x130000;
+        wr32(regs[3],1);run(BASE,entry);
+        CHECK(regs[0]==0xabcd1200&&rd32(regs[3])==0xabcd1300&&!(resolve(&rt.x)&1u));
+        CHECK(rt.x.budget==95&&rt.x.ip==BASE+7);
+#endif
+    }
     {
         /* MOV FS,AX; MOV EDX,FS:[EBX]; POP GS; LFS ECX,[ESI]; INT3. */
         const uint8_t seq[]={0x8e,0xe0,0x64,0x8b,0x13,0x0f,0xa9,0x0f,0xb4,0x0e,0xcc};

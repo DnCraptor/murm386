@@ -833,6 +833,28 @@ precede privileged effects. Null and invalid selectors are ordinary
 ZF=0 results for queries. Other failures use the synchronized path so
 XRIP raises the original exception. Descriptor lookup does not cache
 GDT/LDT values in generated code. System operations with operands in
-VGA, far control transfers, LMSW and MOV CR/DR remain XRIP. One optional
-callback pointer adds four bytes to the RP2350 runtime; no heap or arena
-changes.
+VGA remain XRIP. One optional callback pointer adds four bytes to the
+RP2350 runtime; no heap or arena changes.
+
+### PM32 special registers, LOCK and direct far transfers
+
+LMSW and MOV CR0/CR2/CR3/DR0..DR7 use the existing system callback;
+CPL must be zero, CR3 writes flush the existing TLB, and LMSW cannot
+clear PE. A CR0 write changing PE or PG is charged and exits at its
+successor, with the new value in io_value. The CPU adapter commits it
+only after leaving the trampoline, ending the cache pass and publishing
+GPRs/EIP/flags, so set_paging can safely flush the caches.
+
+Valid LOCK memory read-modify-write encodings use the ordinary RMW
+emitter; no guest IRQ can interleave an instruction and there is only
+one emulated CPU. This matches XRIP's current single-CPU model, not a
+new hardware bus-lock guarantee. Invalid encodings remain XRIP. SALC
+uses the live guest CF without altering flags (unless XRIP_NO_SALC).
+
+Immediate and indirect far CALL/JMP and RETF (with optional release)
+execute for direct flat 32-bit code at the same CPL. Offset/selector
+operands and the full stack span and accessed-bit write are preflighted
+before committing. The existing dispatch uses the new full EIP and live
+CS selector. Call gates, task switches, outer-level returns, nonflat or
+16-bit targets and non-direct operands remain synchronized XRIP. No new
+runtime fields, heap allocations or arena changes.
