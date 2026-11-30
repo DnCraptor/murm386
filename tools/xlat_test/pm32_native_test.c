@@ -128,6 +128,17 @@ static void compiler_check(void)
     CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
     CHECK(region.count==3&&region.entries[0].eip==BASE&&region.entries[0].offset==0);
     CHECK(!pm32_emit_region(code,4,&graph,&scratch,&region)&&!region.count&&!region.size);
+    /* NOPs generate no body code but break stack groups. Both versions
+     * have the same four stack operations and the same number of blocks. */
+    static const uint8_t grouped[]={0x50,0x51,0x52,0x53,0xcc};
+    static const uint8_t scalar[]={0x50,0x90,0x51,0x90,0x52,0x90,0x53,0xcc};
+    CHECK(pm32_discover(grouped,sizeof(grouped),BASE,BASE,&graph));
+    CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
+    const uint32_t grouped_size=region.size;
+    CHECK(pm32_discover(scalar,sizeof(scalar),BASE,BASE,&graph));
+    CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
+    CHECK(grouped_size<region.size);
+    printf("PM32 four PUSHes: grouped %u / scalar %u bytes\n",grouped_size,region.size);
     unsigned built=0;
     for(unsigned j=0;j<200000;j++) {
         uint8_t bytes[64]; for(unsigned i=0;i<sizeof(bytes);i++)bytes[i]=(uint8_t)rng();
@@ -209,6 +220,23 @@ static void native_check(void)
     reset();entry=compile(call,sizeof(call),a);compile(callee,sizeof(callee),b);compile(cont,sizeof(cont),a+5);
     regs[1]=0xe0123456u;regs[4]=0x140000;run(a,entry);
     CHECK(regs[0]==42&&regs[4]==0x140000&&rd32(0x13fffc)==a+5&&rt.x.ip==regs[1]&&rt.x.budget==95);
+    /* Grouped stack operations preserve order, flags, unaligned ESP and
+     * instruction debit. A failed combined guard changes no guest state. */
+    const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xcc};
+    reset();entry=compile(grouped,sizeof(grouped),BASE);
+    regs[0]=0x12345678;regs[1]=0x98765432;regs[4]=0x140003;
+    rt.x.eflags=0x203;rt.x.lazy_cf=1;
+    run(BASE,entry);
+    CHECK(regs[2]==UINT32_MAX&&regs[3]==0x98765432&&regs[6]==0x12345678);
+    CHECK(regs[4]==0x140003&&rt.x.ip==BASE+7&&rt.x.budget==94&&rt.x.eflags==0x203);
+    const uint8_t push_pair[]={0x50,0x51,0xcc};
+    reset();entry=compile(push_pair,sizeof(push_pair),BASE);
+    regs[4]=0x130004;regs[0]=1;regs[1]=2;pages[0x12f000>>12]=1;
+    wr32(0x130000,0xdeadbeef);wr32(0x12fffc,0xdeadbeef);run(BASE,entry);
+    CHECK(regs[4]==0x130004&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    CHECK(rd32(0x130000)==0xdeadbeef&&rd32(0x12fffc)==0xdeadbeef);
+    pages[0x12f000>>12]=0;run(BASE,entry);
+    CHECK(regs[4]==0x12fffc&&rd32(0x130000)==1&&rd32(0x12fffc)==2&&rt.x.budget==98);
     /* A failed store refunds the remaining block, preserves previous
      * successful work and stops at the full EIP before the write. */
     const uint8_t write[]={0xb8,0x78,0x56,0x34,0x12,0x89,0x03,0x41,0xcc};

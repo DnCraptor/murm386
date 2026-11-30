@@ -220,7 +220,7 @@ static void put_entry(index_t value)
  * replace SRAM code while a native frame or any published link may use it. */
 static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
 {
-    if(!cache->sram||r->sram_slot||active||r->source-r->offset>cache->sram_slot_size)
+    if(!cache->sram||r->sram_slot||active||r->end-r->offset>cache->sram_slot_size)
         return;
     if(r->heat<SRAM_HOT_HITS) ++r->heat;
     if(r->heat<SRAM_HOT_HITS||expired(rt)) return;
@@ -236,7 +236,9 @@ static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
     uint32_t start=*rt->x.clock;
     uint8_t *dst=sram_slot_base(slot);
     const uint32_t size=r->source-r->offset;
-    xlat_memcpy(dst,cache->arena+r->offset,size);
+    /* The source snapshot is immutable and fits in the same slot.
+     * Avoid reading both sides of a source comparison from PSRAM. */
+    xlat_memcpy(dst,cache->arena+r->offset,size+r->len);
     xlat_sync_code(dst,size);
     cache->sram_serial[slot]=r->serial;
     cache->sram_region[slot]=(uint16_t)region;
@@ -246,14 +248,16 @@ static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
     ++pm32_stats.sram_promotions;
     pm32_stats.sram_copy_us+=*rt->x.clock-start;
 }
-static uint32_t lookup(pm32_runtime_t *rt,uint32_t ip)
+static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
 {
-    index_t *e=find_entry(ip);
     if(!e) return 0;
     region_t *r=&cache->regions[e->slot];
     if(r->pass!=cache->pass) {
         ++pm32_stats.checks; pm32_stats.checked_bytes+=r->len;
-        if(!direct(rt,r->lo,r->len) || xlat_memcmp(rt->x.mem+r->lo,cache->arena+r->source,r->len)) {
+        const uint8_t *source=r->sram_slot
+            ? sram_slot_base(r->sram_slot-1u)+(r->source-r->offset)
+            : cache->arena+r->source;
+        if(!direct(rt,r->lo,r->len) || xlat_memcmp(rt->x.mem+r->lo,source,r->len)) {
             r->serial=0; ++pm32_stats.invalid; return 0;
         }
         mark_source(r->lo,r->len);
@@ -274,7 +278,7 @@ static uint32_t refill(void *runtime,uint32_t ip)
 {
     pm32_runtime_t *rt=runtime;
     if(!active||flush_pending||expired(rt)) return 0;
-    const uint32_t code=lookup(rt,ip);
+    const uint32_t code=lookup_entry(rt,ip,find_entry(ip));
     if(code) ++pm32_stats.refills; else ++pm32_stats.misses;
     return code;
 }
@@ -288,6 +292,14 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
 {
     uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
     if(!direct(rt,ip,1)) return false;
+    /* A root which cannot enter the native backend must not copy a full
+     * two-page window or build an otherwise unreachable instruction graph.
+     * Decode again from the snapshot below before publishing any code. */
+    pm32_insn_t first;
+    size_t available=end-ip;
+    if(available>15u) available=15u;
+    if(!pm32_decode(rt->x.mem+ip,available,ip,&first) ||
+       !pm32_native_supported(&first)) return false;
     const uint32_t base=ip&~(PAGE_SIZE-1u);
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
@@ -299,7 +311,12 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         if(in->ip<lo)lo=in->ip;
         if(in->ip+in->len>hi)hi=in->ip+in->len;
     }
-    const uint32_t len=hi-lo,code_size=ALIGN4(cache->output.size),need=code_size+ALIGN4(len);
+    const uint32_t len=hi-lo,code_size=ALIGN4(cache->output.size);
+    /* dos_api_memcmp uses its word loop only when both pointers have the
+     * same low two bits. Preserve the guest source alignment in PSRAM and
+     * in any aligned SRAM mirror; leave the ARM entry four-byte aligned. */
+    const uint32_t source_off=code_size+((uintptr_t)(rt->x.mem+lo)&3u);
+    const uint32_t need=ALIGN4(source_off+len);
     if(need>cache->arena_size||!direct(rt,lo,len)||
        xlat_memcmp(rt->x.mem+lo,cache->snapshot+(lo-base),len)) return false;
     /* Serial wrap is practically unreachable, but never allow stale index
@@ -319,11 +336,11 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     if(!free_slot) evict(&cache->regions[slot]);
     cache->next_slot=(slot+1u)&(REGION_SLOTS-1u);
     xlat_memcpy(cache->arena+at,cache->code,cache->output.size);
-    xlat_memcpy(cache->arena+at+code_size,cache->snapshot+(lo-base),len);
+    xlat_memcpy(cache->arena+at+source_off,cache->snapshot+(lo-base),len);
     xlat_sync_code(cache->arena+at,cache->output.size);
     region_t *r=&cache->regions[slot];
     *r=(region_t){.serial=++cache->serial,.offset=at,.end=at+need,
-                  .lo=lo,.len=len,.source=at+code_size};
+                  .lo=lo,.len=len,.source=at+source_off};
     /* Root published last so collisions cannot hide the entry we built. */
     for(unsigned i=cache->output.count;i>0;i--) {
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
@@ -342,7 +359,8 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
         clear_cache(); cache->mem=rt->x.mem; cache->low_end=rt->x.mem_size; cache->ext_end=rt->ext_end;
     }
     /* Do not clear 2 KiB of links or rebuild the page map on a cold miss. */
-    if(!find_entry(rt->x.ip)) {
+    index_t *root=find_entry(rt->x.ip);
+    if(!root) {
         hot_t *h=&cache->hot[hot_hash(rt->x.ip)];
         if(h->ip!=rt->x.ip) *h=(hot_t){.ip=rt->x.ip};
         if(h->wait) { --h->wait; return 0; }
@@ -361,9 +379,11 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
         cache->compile_credit=credit<INT32_MIN?INT32_MIN:(int32_t)credit;
         pm32_stats.compile_us+=elapsed;
         if(!ok) { h->wait=32; ++pm32_stats.rejected; return 0; }
+        root=find_entry(rt->x.ip);
     }
-    /* A fresh validation pass, not an epoch check on every native edge. */
-    if(++cache->pass==0) { clear_cache(); cache->pass=1; }
+    /* No index mutations between this lookup and publication. A pass wrap
+     * clears the index, so discard the saved pointer and stay in XRIP. */
+    if(++cache->pass==0) { clear_cache(); cache->pass=1; return 0; }
     begin_pass();
     rt->links=cache->links; rt->write_pages=cache->pages;
     rt->page_count=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u;
@@ -371,7 +391,7 @@ uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
     rt->leave=thumb(trampoline_base()+cache->tramp.leave);
     rt->link_miss=refill;
     if(!pm32_runtime_ready(rt)) return 0;
-    uint32_t code=lookup(rt,rt->x.ip);
+    uint32_t code=lookup_entry(rt,rt->x.ip,root);
     if(!code||expired(rt)) return 0;
     active=true; ++pm32_stats.entries;
     return code;

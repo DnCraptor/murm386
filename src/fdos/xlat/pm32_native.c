@@ -157,7 +157,8 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     patch(e,low,e->pos,C_CC);
     if(write) {
         arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
-        load(e,A_R12,POFF(page_count)); cmp(e,A_R2,A_R12); BAD(C_CS);
+        /* runtime_ready guarantees page_count covers ext_end; the direct
+         * bounds above also imply last < ext_end (including low RAM). */
         load(e,A_R12,POFF(write_pages));
         arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2); cmpi(e,A_R1,0); BAD(C_NE);
         if(bytes>1) {
@@ -309,6 +310,11 @@ static bool supported(const pm32_insn_t *in)
     }
 }
 
+bool pm32_native_supported(const pm32_insn_t *in)
+{
+    return supported(in);
+}
+
 typedef struct {
     arm_emit_t e;
     pm32_native_workspace_t *ws;
@@ -326,11 +332,13 @@ static void dynamic_edge(arm_emit_t *e,int v)
 }
 static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
 {
-    load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,cost); uint32_t short_budget=arm_branch_slot(e);
+    /* SUBS performs both the check and the debit. Publish the new budget
+     * only after all three guards have passed. */
+    load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost); uint32_t short_budget=arm_branch_slot(e);
     load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0); uint32_t irq=arm_branch_slot(e);
     load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
     dp(e,DP_SUB,1,A_R1,A_R1,A_R2); uint32_t time=arm_branch_slot(e);
-    arm_subw(e,A_R0,A_R0,cost); store(e,A_R0,XOFF(budget)); uint32_t run=arm_branch_slot(e);
+    store(e,A_R0,XOFF(budget)); uint32_t run=arm_branch_slot(e);
     patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
     exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
 }
@@ -345,6 +353,44 @@ static void stack_read(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left,bo
     if(leave) arm_mov(e,A_R0,A_R8); else load(e,A_R0,XOFF(sp));
     guard(e,width/8u,false,ip,left); arm_ls_imm(e,memop(false,width),A_R3,A_LR,0);
     arm_addw(e,A_R0,A_R0,width/8u); store(e,A_R0,XOFF(sp));
+}
+/* Consecutive 32-bit register/immediate PUSHes or register POPs share a
+ * checked stack span. No guest mutation until the entire span is admitted.
+ * ESP as operand, memory operands and mixed widths retain scalar semantics.
+ * A rejected span exits at its first instruction with all remaining credit
+ * refunded; XRIP executes the original instructions and their faults. */
+static bool simple_stack(const pm32_insn_t *in,unsigned op)
+{
+    return in->op==op && in->width==32u && in->a.width==32u &&
+           ((in->a.kind==PM32_REG && in->a.reg!=4u) ||
+            (op==PM32_PUSH && in->a.kind==PM32_IMM));
+}
+static unsigned stack_group(arm_emit_t *e,const pm32_graph_t *g,
+                            const uint16_t *block,unsigned at,unsigned n)
+{
+    const pm32_insn_t *first=&g->nodes[block[at]].insn;
+    const unsigned op=first->op;
+    if((op!=PM32_PUSH&&op!=PM32_POP)||!simple_stack(first,op)) return 0;
+    unsigned k=1;
+    while(at+k<n && simple_stack(&g->nodes[block[at+k]].insn,op)) ++k;
+    if(k<2) return 0;
+    const bool push=op==PM32_PUSH;
+    const unsigned bytes=k*4u; /* <= PM32_BLOCK_INSNS*4, at most two pages */
+    load(e,A_R0,XOFF(sp));
+    if(push) arm_subw(e,A_R0,A_R0,bytes);
+    guard(e,bytes,push,first->ip,n-at);
+    for(unsigned j=0;j<k;j++) {
+        const pm32_operand_t *a=&g->nodes[block[at+j]].insn.a;
+        if(push) {
+            int r=A_R3;
+            if(a->kind==PM32_REG) r=hostreg(a->reg);
+            else arm_mov32(e,r,a->imm);
+            arm_ls_imm(e,LS_STR,r,A_LR,(k-1u-j)*4u);
+        } else arm_ls_imm(e,LS_LDR,hostreg(a->reg),A_LR,j*4u);
+    }
+    if(!push) arm_addw(e,A_R0,A_R0,bytes);
+    store(e,A_R0,XOFF(sp));
+    return k;
 }
 /* Direct ARM condition when a preceding producer is in the same basic block.
  * Any condition not expressible by one NZCV test uses shared XRIP helper. */
@@ -376,7 +422,14 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         effective(e,in); guard(e,(ma?in->a.width:in->b.width)/8u,write,in->ip,left);
     }
     switch(in->op) {
-    case PM32_MOV: case PM32_MOVZX: case PM32_MOVSX:
+    case PM32_MOV:
+        if(in->a.kind==PM32_REG && in->b.kind==PM32_REG &&
+           in->a.width==32u && in->b.width==32u && in->a.reg!=4u && in->b.reg!=4u) {
+            if(in->a.reg!=in->b.reg) arm_mov(e,hostreg(in->a.reg),hostreg(in->b.reg));
+            break;
+        }
+        /* fall through */
+    case PM32_MOVZX: case PM32_MOVSX:
         getop(e,&in->b,A_R1); if(in->op==PM32_MOVSX) arm_sbfx(e,A_R1,A_R1,0,in->b.width);
         putop(e,&in->a,A_R1); break;
     case PM32_LEA: effective(e,in); putop(e,&in->a,A_R0); break;
@@ -513,7 +566,14 @@ bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
         begin_block(&c.e,g->nodes[i].insn.ip,n);
         unsigned prev=0;
-        for(j=0;j<n&&!c.e.full;j++) prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block,j,n));
+        for(j=0;j<n&&!c.e.full;) {
+            const unsigned k=stack_group(&c.e,g,ws->block,j,n);
+            if(k) { j+=k; prev=0; }
+            else {
+                prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block,j,n));
+                ++j;
+            }
+        }
         p=&g->nodes[ws->block[n-1]];
         if(!is_control(p->insn.op)) {
             if(p->fall!=PM32_NO_EDGE) ws->leader[p->fall]=1;

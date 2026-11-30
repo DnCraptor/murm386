@@ -71,6 +71,8 @@ typedef struct {
  * All internal branches are relative; external links go through runtime.
  * Source graph remains owned by the caller until publication validation.
  */
+/* Root preflight uses exactly the same admission as the native emitter. */
+bool pm32_native_supported(const pm32_insn_t *in);
 bool pm32_emit_trampoline(uint8_t *buf, uint32_t cap, pm32_trampoline_t *out);
 bool pm32_emit_region(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
                       pm32_native_workspace_t *ws, pm32_native_region_t *out);
