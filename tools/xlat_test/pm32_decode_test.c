@@ -129,6 +129,61 @@ static void check_ops(void)
     const uint8_t forbidden[][8]={{0xcd,0x21},{0xcf},{0x8e,0xd8},{0x0f,0x22,0xc0},{0xf0,0x01,0x00},{0xf3,0x90},{0xea},{0xff,0x18},{0x8d,0xc0},{0xc7,0xc8},{0x66,0x66,0x90},{0x0f,0x01,0x10},{0x62,0xc0},{0x0f,0xba,0xc0,1},{0x0f,0xc8},{0x0f,0xc1,0xc0},{0x0f,0xb1,0xc0},{0x8c,0xf0},{0x8c,0xf8},{0x0f,0xa1},{0x0f,0xa9},{0x17}};
     for(unsigned i=0;i<sizeof forbidden/sizeof forbidden[0];i++)assert(!pm32_decode(forbidden[i],8,0x100000,&in));
 }
+/* Enumerate every ESC + ModR/M encoding with both operand sizes and
+ * both address sizes. Independent masks mirror the implemented fpu.c
+ * cases, not the translator's admission function. */
+static void check_fpu(void)
+{
+    static const uint8_t reg_mask[8][8]={
+        {255,255,255,255,255,255,255,255},
+        {255,255,1,255,0x33,0x7f,255,255},
+        {255,255,255,255,0,2,0,0},
+        {255,255,255,255,0x3f,255,255,0},
+        {255,255,255,255,255,255,255,255},
+        {255,255,255,255,255,255,0,0},
+        {255,255,255,255,255,255,255,255},
+        {255,255,255,255,1,255,255,0},
+    };
+    static const uint8_t sizes32[8][8]={
+        {4,4,4,4,4,4,4,4}, {4,0,4,4,28,2,28,2},
+        {4,4,4,4,4,4,4,4}, {4,4,4,4,0,10,0,10},
+        {8,8,8,8,8,8,8,8}, {8,8,8,8,108,0,108,2},
+        {2,2,2,2,2,2,2,2}, {2,2,2,2,10,8,10,8},
+    };
+    const uint8_t store_mask[8]={0,0xcc,0,0x8e,0,0xce,0,0xce};
+    for(unsigned w=16;w<=32;w*=2) for(unsigned addr=16;addr<=32;addr*=2)
+    for(unsigned op=0;op<8;op++) for(unsigned m=0;m<256;m++) {
+        uint8_t p[15]={0};unsigned n=0;
+        if(w==16)p[n++]=0x66;
+        if(addr==16)p[n++]=0x67;
+        p[n++]=0x64;p[n++]=(uint8_t)(0xd8+op);p[n++]=(uint8_t)m;
+        const unsigned group=(m>>3)&7u,rm=m&7u,mod=m>>6;
+        if(mod!=3) {
+            if(addr==32&&rm==4)p[n++]=0x24; /* [ESP], no index */
+            if(mod==1)n++;
+            else if(mod==2||(mod==0&&rm==(addr==16?6u:5u)))n+=addr/8u;
+        }
+        unsigned bytes=sizes32[op][group];
+        if(w==16&&op==1&&(group==4||group==6))bytes=14;
+        if(w==16&&op==5&&(group==4||group==6))bytes=94;
+        bool ok=mod==3?((reg_mask[op][group]>>rm)&1u)!=0:bytes!=0;
+        pm32_insn_t in;
+        if(ok) {
+            in=check(p,n,0x12345678u,PM32_FPU);
+            assert(in.sub==(op|(group<<3))&&in.width==w&&in.addr_width==addr);
+            assert(in.a.kind==(mod==3?PM32_REG:PM32_MEM));
+            if(mod==3)assert(in.a.reg==rm);
+            else {
+                bool wr;
+                assert(in.ea.seg==PM32_FS);
+                assert(pm32_fpu_mem_bytes(in.sub,w,&wr)==bytes);
+                assert(wr==(((store_mask[op]>>group)&1u)!=0));
+            }
+        } else assert(!pm32_decode(p,n,0x12345678u,&in));
+    }
+    const pm32_insn_t wait=CHECK(PM32_FPU,0x9b);
+    assert(wait.sub==PM32_FPU_WAIT&&wait.a.kind==PM32_NONE);
+}
 static void check_graph(void)
 {
     const uint8_t loop[]={0x31,0xc0,0x40,0x83,0xf8,0x10,0x75,0xfa,0xcd,0x21};
@@ -147,7 +202,7 @@ static void check_graph(void)
 }
 int main(void)
 {
-    check_ea();check_ops();check_graph();
+    check_ea();check_ops();check_graph();check_fpu();
     printf("PM32: %u exact decode cases (with all truncated prefixes) OK\n",cases);
     unsigned admitted=0;
     for(unsigned i=0;i<1000000;i++){

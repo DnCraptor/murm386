@@ -663,6 +663,38 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
  * ordinary memory semantics use segment bases, not cached access limits. */
 static pm32_runtime_t pm32_state;
 static bool pm32_compile_allowed;
+/* All admitted forms are known not to call cpu_setexc. The generated
+ * guard validates the full direct memory range, including every write
+ * page, before invoking fpu.c; no guest exception/longjmp is legal here. */
+static __attribute__((noinline,section(".hfa.pm32_fpu"))) uint32_t
+pm32_rt_fpu(xlat_rt_t *rt,uint32_t ctl,uint32_t addr)
+{
+    if(ctl&PM32_FPU_CTL_WAIT) return (cr0&0x0au)!=0x0au;
+    if((cr0&0x0cu)||xlat_stack_free()<XLAT_STACK_NEEDED) return 0;
+    CPU *const cpu=active_cpu;
+    if(!cpu->fpu) return 1; /* same as xrip_fpu after #NM check */
+    const int op=(int)(ctl&7u),group=(int)((ctl>>3)&7u);
+    if(ctl&PM32_FPU_CTL_MEM) {
+        fpu_exec2(cpu->fpu,cpu,(ctl&PM32_FPU_CTL_OP16)!=0,op,group,0,addr);
+        return 1;
+    }
+    /* FCMOV reads EFLAGS; FCOMI/FUCOMI (and pop variants) write them.
+     * Synchronize only these flags for the existing CPU callbacks. */
+    const bool cpu_flags=((op==2||op==3)&&group<=3)||
+                         ((op==3||op==7)&&(group==5||group==6));
+    if(cpu_flags) {
+        x86_flags.value=xlat_rt_resolve(rt);
+        flags_op=0;
+        flags_cf=(uint8_t)(x86_flags.value&1u);
+    }
+    fpu_exec1(cpu->fpu,cpu,op,group,(ctl>>6)&7u);
+    if(cpu_flags) {
+        rt->eflags=x86_flags.value;
+        rt->lazy_op=0;
+        rt->lazy_cf=(uint8_t)(rt->eflags&1u);
+    }
+    return 1;
+}
 static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
@@ -716,6 +748,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     rt->ip = XRIP_IP;
     p->condition = xlat_rt_cond;
     p->resolve = xlat_rt_resolve;
+    p->fpu = pm32_rt_fpu;
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;

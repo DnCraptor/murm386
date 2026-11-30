@@ -10,6 +10,53 @@ static uint32_t readn(reader_t *r, unsigned n)
 }
 static uint32_t sign8(uint32_t x) { return (x ^ 0x80u) - 0x80u; }
 static uint32_t sign16(uint32_t x) { return (x ^ 0x8000u) - 0x8000u; }
+/* Only forms implemented by fpu_exec1/2 without cpu_setexc may run in
+ * native code. Use the full architectural memory extent for environment
+ * images even though the current FPU only accesses some of their fields. */
+unsigned pm32_fpu_mem_bytes(unsigned sub,unsigned width,bool *write)
+{
+    static const uint8_t size[8][8]={
+        {4,4,4,4,4,4,4,4},     /* D8: m32real */
+        {4,0,4,4,28,2,28,2},   /* D9: real, environment, control */
+        {4,4,4,4,4,4,4,4},     /* DA: m32int */
+        {4,4,4,4,0,10,0,10},   /* DB: m32int, m80real */
+        {8,8,8,8,8,8,8,8},     /* DC: m64real */
+        {8,8,8,8,108,0,108,2}, /* DD: real, int64, state, status */
+        {2,2,2,2,2,2,2,2},     /* DE: m16int */
+        {2,2,2,2,10,8,10,8},   /* DF: int16/64, BCD */
+    };
+    *write=false;
+    if(sub>=64u) return 0;
+    const unsigned op=sub&7u,group=sub>>3;
+    unsigned bytes=size[op][group];
+    if(!bytes) return 0;
+    if(width==16u && (group==4u||group==6u)) {
+        if(op==1u) bytes=14;
+        if(op==5u) bytes=94;
+    }
+    *write=(op==1u&&(group==2u||group==3u||group==6u||group==7u)) ||
+           (op==3u&&(group==1u||group==2u||group==3u||group==7u)) ||
+           (op==5u&&(group==1u||group==2u||group==3u||group==6u||group==7u)) ||
+           (op==7u&&(group==1u||group==2u||group==3u||group==6u||group==7u));
+    return bytes;
+}
+static bool fpu_reg_ok(unsigned op,unsigned group,unsigned rm)
+{
+    switch(op) {
+    case 0: case 4: case 6: return true;
+    case 1:
+        if(group==2u) return rm==0u;
+        if(group==4u) return rm==0u||rm==1u||rm==4u||rm==5u;
+        if(group==5u) return rm!=7u;
+        return true;
+    case 2: return group<=3u||(group==5u&&rm==1u);
+    case 3: return group<=3u||(group==4u&&rm<=5u)||group==5u||group==6u;
+    case 5: return group<=5u;
+    case 7: return group<=3u||(group==4u&&rm==0u)||group==5u||group==6u;
+    default: return false;
+    }
+}
+
 static pm32_operand_t regop(unsigned r, unsigned w)
 { return (pm32_operand_t){.kind=PM32_REG,.reg=(uint8_t)r,.width=(uint8_t)w}; }
 static pm32_operand_t immop(uint32_t v, unsigned w)
@@ -137,6 +184,7 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->op=PM32_POP; in->a=rmop(r,in,m,w); return true;
     case 0x98: in->op=PM32_CBW; return true;
     case 0x99: in->op=PM32_CWD; return true;
+    case 0x9b: in->op=PM32_FPU; in->sub=PM32_FPU_WAIT; return true;
     case 0x9c: case 0x9d: case 0x9e: case 0x9f:
         in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
     case 0xa0: case 0xa1: case 0xa2: case 0xa3:
@@ -166,6 +214,18 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0xd7:
         in->op=PM32_XLAT; in->a=regop(0,8); in->b=memop(8);
         in->ea.base=3; in->ea.seg=in->segment==PM32_NO_REG?PM32_DS:in->segment; return true;
+    case 0xd8: case 0xd9: case 0xda: case 0xdb:
+    case 0xdc: case 0xdd: case 0xde: case 0xdf: {
+        m=readn(r,1); sub=(o-0xd8u)|(((m>>3)&7u)<<3);
+        if((m>>6)==3u) {
+            if(!fpu_reg_ok(o-0xd8u,(m>>3)&7u,m&7u)) return false;
+        } else {
+            bool write;
+            if(!pm32_fpu_mem_bytes(sub,w,&write)) return false;
+        }
+        in->op=PM32_FPU; in->sub=(uint8_t)sub;
+        in->a=rmop(r,in,m,w); return true;
+    }
     case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         in->op=PM32_LOOP; in->sub=(uint8_t)(o&3u); rel(r,in,1); return true;
     case 0xe8: case 0xe9: case 0xeb:

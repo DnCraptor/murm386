@@ -653,7 +653,7 @@ static bool supported(const pm32_insn_t *in)
     if(in->rep) return false;
     switch(in->op) {
     case PM32_SEG_READ: case PM32_SEG_PUSH: return in->sub<=PM32_GS;
-    case PM32_ARPL: return true;
+    case PM32_ARPL: case PM32_FPU: return true;
     case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX:
@@ -797,7 +797,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
 {
     arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
     bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
-    if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT) {
+    if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT&&in->op!=PM32_FPU) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||in->op==PM32_XCHG||
             in->op==PM32_SEG_READ||in->op==PM32_ARPL||
@@ -807,6 +807,40 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         guard(e,in->op==PM32_BOUND?2u*bytes:bytes,write,in->ip,left);
     }
     switch(in->op) {
+    case PM32_FPU: {
+        const bool wait=in->sub==PM32_FPU_WAIT;
+        const bool status_ax=!wait&&!ma&&in->sub==(7u|(4u<<3))&&in->a.reg==0u;
+        uint32_t ctl=wait?PM32_FPU_CTL_WAIT:in->sub;
+        if(!wait&&in->width==16u) ctl|=PM32_FPU_CTL_OP16;
+        if(ma) {
+            bool write;
+            const unsigned bytes=pm32_fpu_mem_bytes(in->sub,in->width,&write);
+            if(!bytes) { e->full=true; break; }
+            effective(e,in); add_segment(e,in->ea.seg);
+            guard(e,bytes,write,in->ip,left);
+            arm_mov(e,A_R2,A_R0); /* checked linear address */
+            ctl|=PM32_FPU_CTL_MEM;
+        } else {
+            arm_mov32(e,A_R2,0);
+            if(!wait) ctl|=(uint32_t)in->a.reg<<6;
+        }
+        load(e,A_R12,POFF(fpu));
+        cmpi(e,A_R12,0); const uint32_t missing=arm_branch_slot(e);
+        /* FNSTSW AX is the only fpu.c form that touches a GPR. Publish
+         * just EAX, preserving its high half; no full register spill. */
+        if(status_ax) {
+            load(e,A_R3,XOFF(gpr)); arm_ls_imm(e,LS_STR,A_R4,A_R3,0);
+        }
+        arm_mov32(e,A_R1,ctl); arm_mov(e,A_R0,A_R11); arm_blx(e,A_R12);
+        cmpi(e,A_R0,0); const uint32_t ok=arm_branch_slot(e);
+        patch(e,missing,e->pos,C_EQ);
+        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        patch(e,ok,e->pos,C_NE);
+        if(status_ax) {
+            load(e,A_R12,XOFF(gpr)); arm_ls_imm(e,LS_LDR,A_R4,A_R12,0);
+        }
+        break;
+    }
     case PM32_SEG_READ:
         arm_ls_imm(e,LS_LDRH,A_R1,A_R11,POFF(segment_selectors)+2u*in->sub);
         putop(e,&in->a,A_R1); break;

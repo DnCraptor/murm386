@@ -44,7 +44,15 @@ typedef struct {
      * CS/SS/DS/ES bases stay zero under the existing admission rules. */
     uint32_t fs_gs_base[2];
     uint16_t segment_selectors[6];
+    /* Execute one prevalidated x87 form. False: no guest change, XRIP
+     * must execute at the original EIP. AX status output uses x.gpr[0]. */
+    uint32_t (*fpu)(xlat_rt_t *,uint32_t ctl,uint32_t linear);
 } pm32_runtime_t;
+/* ctl: op | group<<3 | ST(i)<<6, or MEM/WAIT; OP16 selects 14/94-byte
+ * environment/state format. The memory extent is guarded by the emitter. */
+#define PM32_FPU_CTL_MEM   0x200u
+#define PM32_FPU_CTL_WAIT  0x400u
+#define PM32_FPU_CTL_OP16  0x800u
 
 typedef struct { uint32_t entry, dispatch, leave, size; } pm32_trampoline_t;
 typedef struct {

@@ -691,6 +691,18 @@ static void run(uint32_t ip,uint32_t native)
     rt.x.ip=ip;
     ((void (*)(pm32_runtime_t *,uint32_t))((uintptr_t)(arena+tramp.entry)|1u))(&rt,native);
 }
+/* Test the emitted callback ABI separately from the FPU arithmetic. */
+static unsigned fpu_calls;
+static bool fpu_allow;
+static uint32_t fpu_ctl[8],fpu_addr[8];
+static uint32_t fpu_probe(xlat_rt_t *x,uint32_t ctl,uint32_t addr)
+{
+    CHECK(fpu_calls<8);
+    fpu_ctl[fpu_calls]=ctl;fpu_addr[fpu_calls++]=addr;
+    if(!fpu_allow) return 0;
+    if(ctl==(7u|(4u<<3))) x->gpr[0]=(x->gpr[0]&0xffff0000u)|0x1234u;
+    return 1;
+}
 static void native_check(void)
 {
     arena=mmap(NULL,CAP*4u,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(arena!=MAP_FAILED);
@@ -702,6 +714,37 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    {
+        /* FLD1; FSTP m64 via FS; FNSTSW AX; FWAIT; unsupported INT3. */
+        const uint8_t fpseq[]={0xd9,0xe8,0x64,0xdd,0x1b,0xdf,0xe0,0x9b,0xcc};
+        reset();entry=compile(fpseq,sizeof(fpseq),BASE);
+        rt.fpu=fpu_probe;fpu_calls=0;fpu_allow=true;
+        rt.fs_gs_base[0]=0x100000u;regs[3]=0x30000u;regs[0]=0xabcd5678u;
+        run(BASE,entry);
+        CHECK(fpu_calls==4&&fpu_ctl[0]==(1u|(5u<<3)));
+        CHECK(fpu_ctl[1]==(5u|(3u<<3)|PM32_FPU_CTL_MEM)&&fpu_addr[1]==0x130000u);
+        CHECK(fpu_ctl[2]==(7u|(4u<<3))&&fpu_ctl[3]==PM32_FPU_CTL_WAIT);
+        CHECK(regs[0]==0xabcd1234u&&regs[3]==0x30000u&&rt.x.budget==96&&rt.x.ip==BASE+8);
+        /* FNSAVE must guard all 108 (or 94) bytes before the first write. */
+        const uint8_t save[]={0xdd,0x33,0xcc},save16[]={0x66,0xdd,0x33,0xcc};
+        for(unsigned wide=0;wide<2;wide++) {
+            const uint8_t *prog=wide?save:save16;
+            reset();entry=compile(prog,wide?sizeof(save):sizeof(save16),BASE);
+            rt.fpu=fpu_probe;fpu_calls=0;regs[3]=0x130fc0u;pages[0x131]=1;
+            run(BASE,entry);
+            CHECK(!fpu_calls&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+            pages[0x131]=0;rt.x.budget=100;run(BASE,entry);
+            CHECK(fpu_calls==1&&fpu_addr[0]==0x130fc0u);
+            CHECK(fpu_ctl[0]==(5u|(6u<<3)|PM32_FPU_CTL_MEM|(wide?0:PM32_FPU_CTL_OP16)));
+        }
+        /* #NM/WAIT refusal or missing callback must refund the instruction. */
+        const uint8_t fpone[]={0xd9,0xe8,0xcc};
+        reset();entry=compile(fpone,sizeof(fpone),BASE);
+        fpu_calls=0;fpu_allow=false;rt.fpu=fpu_probe;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        rt.fpu=NULL;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    }
     {
         /* One region, two different FS/GS contexts. LEA ignores overrides,
          * selector reads are dynamic, memory MOV Sreg remains a word store. */

@@ -684,3 +684,25 @@ these can fault, alter hidden descriptor state, or change IRQ/mode rules.
 The new coverage matches XRIP's existing memory semantics; it does not
 add segment limit or descriptor access-right enforcement. No paging,
 cache, dispatcher, or arena policy changes. x87 remains separate.
+
+### PM32 instruction coverage: x87
+
+D8..DF register and memory forms use the existing FPU object and
+fpu_exec1/2, not a second floating-point implementation. Standalone
+FWAIT checks the same CR0.MP/TS condition as XRIP; ESC checks EM/TS
+before accessing the FPU. An unavailable helper or insufficient native
+stack causes a precise side exit. The decoder admits only implemented
+forms that cannot call cpu_setexc; the full direct memory extent is
+validated before the helper, including source-code page protection for
+stores. 66h selects the 14/94-byte rather than 28/108-byte environment
+or state image. FS/GS and address-size overrides use ordinary PM32 EA.
+FNSTSW AX marshals only EAX, preserving its high half. FCMOV and FCOMI/
+FUCOMI (including pop variants) synchronize only the lazy/EFLAGS state
+needed by the original CPU callbacks. All other GPRs remain resident.
+No full XRIP handoff on successful x87 execution. Unsupported forms,
+non-direct memory, protected writes and #NM are handled by XRIP.
+The current FPU implementation's precision, exception and tag-word
+limitations are unchanged. No new cache, dispatcher or arena policy.
+The adapter callback is in HIGH_FLASH_AREA; the native emitter and
+front end already reside there. Native ARM tests use a callback probe;
+these test the emitted ABI and guard/side-exit semantics, not FPU math.

@@ -20,8 +20,13 @@ enum {
     PM32_CBW, PM32_CWD, PM32_CLD, PM32_STD,
     PM32_STACK, PM32_FLAGS, /* sub: original opcode */
     PM32_BIT, PM32_SCAN, PM32_XLAT, PM32_BOUND, PM32_ADJUST,
-    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL
+    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL, PM32_FPU
 };
+/* FPU sub: ESC opcode - D8 | ModR/M group << 3, or standalone WAIT.
+ * Operand size is still in width; a.reg is ST(i), not a GPR.
+ * The memory extent is independent of operand size except environment forms. */
+enum { PM32_FPU_WAIT = 64 };
+unsigned pm32_fpu_mem_bytes(unsigned sub,unsigned width,bool *write);
 /* ALU sub matches group 1 /reg, plus TEST=8. SHIFT and MULDIV sub
  * match the original /reg. LOOP sub is opcode E0..E3 minus E0.
  * STRING sub is its original opcode A4..AF. JCC/SETCC sub is the x86 cc.
