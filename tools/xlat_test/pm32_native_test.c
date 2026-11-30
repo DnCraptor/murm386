@@ -918,6 +918,28 @@ static uint32_t fpu_probe(xlat_rt_t *x,uint32_t ctl,uint32_t addr)
     if(ctl==(7u|(4u<<3))) x->gpr[0]=(x->gpr[0]&0xffff0000u)|0x1234u;
     return 1;
 }
+static unsigned system_calls;
+static uint32_t system_last_ctl,system_last_value;
+static bool system_allow;
+static uint32_t system_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *p=runtime;
+    ++system_calls;system_last_ctl=ctl;system_last_value=value;
+    if(!system_allow) return 0;
+    const unsigned op=ctl&255u;
+    if(op<=PM32_GS) {
+        p->segment_selectors[op]=(uint16_t)value;
+        if(op==PM32_FS||op==PM32_GS) p->fs_gs_base[op-PM32_FS]=0x100000u;
+        return (ctl&PM32_SYS_SHADOW)?2u:1u;
+    }
+    if(op==PM32_SYS_LAR||op==PM32_SYS_LSL) {
+        uint32_t f=resolve(&p->x);
+        p->x.eflags=(f&~0x40u)|(value?0x40u:0u);
+        p->x.lazy_cf=f&1u;p->x.lazy_op=0;
+        p->io_value=0x00cf9300u;
+    } else if(op==PM32_SYS_STR) p->io_value=0x0038u;
+    return 1;
+}
 static void native_check(void)
 {
     arena=mmap(NULL,CAP*4u,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(arena!=MAP_FAILED);
@@ -929,6 +951,44 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    {
+        /* MOV FS,AX; MOV EDX,FS:[EBX]; POP GS; LFS ECX,[ESI]; INT3. */
+        const uint8_t seq[]={0x8e,0xe0,0x64,0x8b,0x13,0x0f,0xa9,0x0f,0xb4,0x0e,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);rt.system=system_probe;
+        system_calls=0;system_allow=true;regs[0]=0x23;regs[3]=0x30000;regs[4]=0x140000;regs[6]=0x130010;
+        wr32(0x130000,0x12345678);wr32(0x140000,0x33);wr32(0x130010,0x89abcdef);wr32(0x130014,0x43);
+        run(BASE,entry);
+        CHECK(system_calls==3&&system_last_ctl==PM32_FS&&system_last_value==0x43);
+        CHECK(regs[2]==0x12345678&&regs[1]==0x89abcdef&&regs[4]==0x140004);
+        CHECK(rt.segment_selectors[PM32_GS]==0x33&&rt.segment_selectors[PM32_FS]==0x43&&rt.x.budget==96&&rt.x.ip==BASE+10);
+        /* A rejected POP must not advance ESP. */
+        const uint8_t popgs[]={0x0f,0xa9,0x40,0xcc};
+        reset();entry=compile(popgs,sizeof(popgs),BASE);rt.system=system_probe;
+        regs[4]=0x140000;system_calls=0;system_allow=false;run(BASE,entry);
+        CHECK(system_calls==1&&regs[4]==0x140000&&!regs[0]&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        /* SS loads complete, then stop before their successor. */
+        const uint8_t movss[]={0x8e,0xd0,0x40,0xcc};
+        reset();entry=compile(movss,sizeof(movss),BASE);rt.system=system_probe;
+        regs[0]=0x28;system_allow=true;system_calls=0;run(BASE,entry);
+        CHECK(system_calls==1&&system_last_ctl==(PM32_SS|PM32_SYS_SHADOW));
+        CHECK(regs[0]==0x28&&rt.x.budget==99&&rt.x.ip==BASE+2&&rt.x.exit_kind==XLAT_EXIT_STOP);
+        const uint8_t lss[]={0x0f,0xb2,0x23,0x40,0xcc};
+        reset();entry=compile(lss,sizeof(lss),BASE);rt.system=system_probe;regs[3]=0x130010;
+        wr32(0x130010,0x140000);wr32(0x130014,0x28);run(BASE,entry);
+        CHECK(regs[4]==0x140000&&!regs[0]&&rt.x.budget==99&&rt.x.ip==BASE+3&&rt.x.exit_kind==XLAT_EXIT_STOP);
+        /* LAR leaves destination unchanged on ZF=0; STR writes a word. */
+        const uint8_t query[]={0x0f,0x02,0xc1,0x0f,0x00,0x0b,0xcc};
+        reset();entry=compile(query,sizeof(query),BASE);rt.system=system_probe;
+        regs[0]=0xdeadbeef;regs[1]=0;regs[3]=0x130000;wr32(regs[3],0xabcdef01);
+        run(BASE,entry);
+        CHECK(regs[0]==0xdeadbeef&&!(resolve(&rt.x)&0x40u)&&rd32(regs[3])==0xabcd0038u);
+        regs[1]=0x23;rt.x.budget=100;run(BASE,entry);
+        CHECK(regs[0]==0x00cf9300u&&(resolve(&rt.x)&0x40u)&&rt.x.budget==98);
+        const uint8_t sgdt[]={0x0f,0x01,0x03,0xcc};
+        reset();entry=compile(sgdt,sizeof(sgdt),BASE);rt.system=system_probe;
+        regs[3]=0x130ffdu;pages[0x131]=1;system_calls=0;run(BASE,entry);
+        CHECK(!system_calls&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    }
     {
         /* PUSH [EBX]; POP [EBX+4]; MUL [EBX]; DIV [EBX]; INT3. */
         const uint8_t seq[]={0xff,0x33,0x8f,0x43,4,0xf7,0x23,0xf7,0x33,0xcc};

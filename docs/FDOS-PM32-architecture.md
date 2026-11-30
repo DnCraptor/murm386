@@ -813,3 +813,26 @@ and 94/108-byte images. The existing fpu_exec2 path performs the actual
 bus accesses and retains its #NM preflight. Crossing mapping boundaries,
 protected RAM writes, absent callbacks, implicit VGA stacks and far
 control transfers remain synchronized XRIP operations.
+
+### PM32 segment and descriptor operations
+
+MOV/POP Sreg and LDS/LES/LFS/LGS/LSS now share XRIP descriptor validation
+and installation. FS/GS bases and the six selectors are refreshed in
+live runtime, so subsequent instructions in the same chain see the new
+values. A nonflat ES/DS/SS, 16-bit stack or SS interrupt shadow completes
+the instruction and exits at the next EIP. LSS also sets the shadow in
+XRIP, matching MOV/POP SS. Failed admission leaves ESP/GPRs and segments
+unchanged before synchronized XRIP execution.
+
+LAR/LSL and VERR/VERW share visibility/type predicates with XRIP, change
+only ZF, and preserve the LAR/LSL destination on failure. SLDT/STR/SMSW,
+SGDT/SIDT/LGDT/LIDT, LLDT/LTR and CLTS are admitted. Descriptor and table
+memory must be direct RAM (including extended memory); accessed/busy
+writes check both covered pages before committing any state. CPL checks
+precede privileged effects. Null and invalid selectors are ordinary
+ZF=0 results for queries. Other failures use the synchronized path so
+XRIP raises the original exception. Descriptor lookup does not cache
+GDT/LDT values in generated code. System operations with operands in
+VGA, far control transfers, LMSW and MOV CR/DR remain XRIP. One optional
+callback pointer adds four bytes to the RP2350 runtime; no heap or arena
+changes.

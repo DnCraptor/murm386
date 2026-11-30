@@ -742,6 +742,100 @@ pm32_rt_fpu(xlat_rt_t *rt,uint32_t ctl,uint32_t addr)
     }
     return 1;
 }
+/* System operations in the already admitted flat, non-paged PM32 context.
+ * Descriptor memory must be direct RAM: a refusal must not change VGA
+ * latches or a live code page. Null/invalid query selectors are normal ZF=0. */
+static inline bool pm32_system_span(const pm32_runtime_t *p,uint32_t at,unsigned bytes,bool write)
+{
+    if(!((at<p->x.mem_size && bytes<=p->x.mem_size-at) ||
+         (at>=PM32_EXT_BASE && at<p->ext_end && bytes<=p->ext_end-at))) return false;
+    return !write || (!p->write_pages[at>>PM32_PAGE_SHIFT] &&
+                      !p->write_pages[(at+bytes-1u)>>PM32_PAGE_SHIFT]);
+}
+static __attribute__((noinline,section(".hfa.pm32_system"))) uint32_t
+pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *const p=runtime;
+    xlat_rt_t *const rt=&p->x;
+    const unsigned op=ctl&255u;
+    const bool narrow=(ctl&PM32_SYS_OP16)!=0;
+    const uint16_t selector=(uint16_t)value;
+    if(op==PM32_SYS_SLDT||op==PM32_SYS_STR||op==PM32_SYS_SMSW) {
+        p->io_value=op==PM32_SYS_SLDT?ldtr_selector:op==PM32_SYS_STR?tr_selector:cr0;
+        return 1;
+    }
+    if(op==PM32_SYS_CLEAR_TS) {
+        if(cpl) return 0;
+        cr0&=~8u; return 1;
+    }
+    if(op>=PM32_SYS_SGDT&&op<=PM32_SYS_LIDT) {
+        const bool load=op>=PM32_SYS_LGDT;
+        if((load&&cpl)||!pm32_system_span(p,value,6,!load)) return 0;
+        table_register_t *table=(op==PM32_SYS_SIDT||op==PM32_SYS_LIDT)?&idtr:&gdtr;
+        if(load) {
+            table->limit=mem_read16(value);
+            table->base=mem_read32(value+2)&(narrow?0xffffffu:UINT32_MAX);
+        } else {
+            mem_write16(value,(uint16_t)table->limit);
+            mem_write32(value+2,table->base);
+        }
+        return 1;
+    }
+    const bool segment=op<=PM32_GS&&op!=PM32_CS;
+    const bool query=op>=PM32_SYS_LAR&&op<=PM32_SYS_VERW;
+    const bool ldt=op==PM32_SYS_LLDT, task=op==PM32_SYS_LTR;
+    if(!segment&&!query&&!ldt&&!task) return 0;
+    if((ldt||task)&&cpl) return 0;
+    const uint32_t at=descriptor_address(selector);
+    const bool valid=(selector&~3u)&&at;
+    descriptor_t d={0};
+    if(valid) {
+        if(!pm32_system_span(p,at,8,false)) return 0;
+        if(!read_descriptor(selector,&d)) return 0;
+    }
+    if(query) {
+        const bool limit=op==PM32_SYS_LSL;
+        const bool ok=valid&&(op==PM32_SYS_VERR||op==PM32_SYS_VERW?
+            descriptor_verifiable(selector,d,op==PM32_SYS_VERW):descriptor_query_allowed(selector,d,limit));
+        const uint32_t f=xlat_rt_resolve(rt);
+        rt->eflags=(f&~0x40u)|(ok?0x40u:0u);
+        rt->lazy_op=0; rt->lazy_cf=(uint8_t)(f&1u);
+        if(ok) p->io_value=limit?descriptor_limit(d):d.high&(narrow?0xff00u:0x00ffff00u);
+        return 1;
+    }
+    if(segment) {
+        if(!(selector&~3u)) {
+            if(op==PM32_SS) return 0;
+            segregs[op]=selector; segment_base[op]=0;
+        } else {
+            if(!valid||!segment_load_allowed(op,selector,d)||!is_present(d)) return 0;
+            if(!(d.high&0x100u)&&!pm32_system_span(p,at+4,4,true)) return 0;
+            install_segment(op,selector,d);
+        }
+        p->segment_selectors[op]=selector;
+        if(op==PM32_FS||op==PM32_GS) p->fs_gs_base[op-PM32_FS]=segment_base[op];
+        if(op==PM32_SS&&(ctl&PM32_SYS_SHADOW)) {
+            active_cpu->i286_irq_shadow=true; pending_trap=false;
+            return 2;
+        }
+        return ((op==PM32_DS||op==PM32_ES||op==PM32_SS)&&segment_base[op])||
+               (op==PM32_SS&&!stack32)?2u:1u;
+    }
+    if(ldt&&!(selector&~3u)) {
+        ldtr_selector=selector; ldtr=(table_register_t){0,0}; return 1;
+    }
+    if(!valid||is_segment(d)||!is_present(d)) return 0;
+    if(ldt) {
+        if(system_type(d)!=2) return 0;
+        ldtr_selector=selector; ldtr=(table_register_t){descriptor_base(d),descriptor_limit(d)};
+    } else {
+        if((system_type(d)&7)!=1||!pm32_system_span(p,at+4,4,true)) return 0;
+        d.high|=0x200u; system_write32(at+4,d.high);
+        tr_selector=selector; tr=(table_register_t){descriptor_base(d),descriptor_limit(d)};
+        tss32=(system_type(d)&8)!=0;
+    }
+    return 1;
+}
 static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
@@ -812,6 +906,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     p->resolve = xlat_rt_resolve;
     p->fpu = pm32_rt_fpu;
     p->io = pm32_rt_io;
+    p->system = pm32_rt_system;
     p->vga_read = xlat_vga_read;
     p->vga_write = xlat_vga_write;
     xlat_armed = false;

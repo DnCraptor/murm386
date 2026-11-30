@@ -20,8 +20,14 @@ enum {
     PM32_CBW, PM32_CWD, PM32_CLD, PM32_STD,
     PM32_STACK, PM32_FLAGS, /* sub: original opcode */
     PM32_BIT, PM32_SCAN, PM32_XLAT, PM32_BOUND, PM32_ADJUST,
-    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL, PM32_FPU, PM32_IO, PM32_IF
+    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL, PM32_FPU, PM32_IO, PM32_IF,
+    PM32_SEG_LOAD, PM32_SEG_POP, PM32_SEG_PTR, PM32_SYS_QUERY,
+    PM32_SYS_READ, PM32_SYS_LOAD, PM32_SYS_TABLE, PM32_SYS_CLTS
 };
+/* System callback selector: segment loads use the x86 segment number. */
+enum { PM32_SYS_LAR=6, PM32_SYS_LSL, PM32_SYS_VERR, PM32_SYS_VERW,
+       PM32_SYS_SLDT, PM32_SYS_STR, PM32_SYS_SMSW, PM32_SYS_LLDT, PM32_SYS_LTR,
+       PM32_SYS_SGDT, PM32_SYS_SIDT, PM32_SYS_LGDT, PM32_SYS_LIDT, PM32_SYS_CLEAR_TS };
 /* FPU sub: ESC opcode - D8 | ModR/M group << 3, or standalone WAIT.
  * Operand size is still in width; a.reg is ST(i), not a GPR.
  * The memory extent is independent of operand size except environment forms. */

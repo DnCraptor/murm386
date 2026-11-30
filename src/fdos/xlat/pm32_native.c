@@ -908,6 +908,10 @@ static bool supported(const pm32_insn_t *in)
     if(in->rep) return false;
     switch(in->op) {
     case PM32_SEG_READ: case PM32_SEG_PUSH: return in->sub<=PM32_GS;
+    case PM32_SEG_LOAD: case PM32_SEG_POP: case PM32_SEG_PTR:
+        return in->sub<=PM32_GS&&in->sub!=PM32_CS;
+    case PM32_SYS_QUERY: case PM32_SYS_READ: case PM32_SYS_LOAD:
+    case PM32_SYS_TABLE: case PM32_SYS_CLTS:
     case PM32_ARPL: case PM32_FPU: case PM32_IO: case PM32_IF: return true;
     case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
@@ -1049,9 +1053,84 @@ static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
     load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
 }
 
+/* R2 carries a selector or table address. A saved LR/offset survives the
+ * callback, but never remains on the host stack across a refusal/exit. */
+static void system_call(arm_emit_t *e,const pm32_insn_t *in,unsigned left,unsigned ctl,uint16_t save)
+{
+    load(e,A_R12,POFF(system)); cmpi(e,A_R12,0); uint32_t missing=arm_branch_slot(e);
+    if(save) arm_push(e,save);
+    arm_mov32(e,A_R1,ctl); arm_mov(e,A_R0,A_R11); arm_blx(e,A_R12);
+    if(save) arm_pop(e,save);
+    cmpi(e,A_R0,0); uint32_t ok=arm_branch_slot(e);
+    patch(e,missing,e->pos,C_EQ);
+    refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+    patch(e,ok,e->pos,C_NE);
+}
+static bool system_insn(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
+{
+    const unsigned op=in->op, bytes=in->width/8u;
+    unsigned ctl=in->sub|(in->width==16?PM32_SYS_OP16:0u);
+    switch(op) {
+    case PM32_SEG_LOAD: case PM32_SEG_POP: case PM32_SEG_PTR:
+        if(op==PM32_SEG_POP) {
+            load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+            arm_ls_imm(e,LS_LDRH,A_R2,A_LR,0);
+        } else if(op==PM32_SEG_PTR) {
+            effective(e,in); add_segment(e,in->ea.seg);
+            guard(e,bytes+2u,false,in->ip,left);
+            arm_ls_imm(e,memop(false,in->width),A_R3,A_LR,0);
+            arm_ls_imm(e,LS_LDRH,A_R2,A_LR,bytes);
+        } else {
+            if(in->a.kind==PM32_MEM) {
+                effective(e,in); add_segment(e,in->ea.seg); guard(e,2,false,in->ip,left);
+            }
+            getop(e,&in->a,A_R2);
+        }
+        if(in->sub==PM32_SS) ctl|=PM32_SYS_SHADOW;
+        system_call(e,in,left,ctl,op==PM32_SEG_PTR?0x000cu:0u);
+        if(op==PM32_SEG_POP) {
+            load(e,A_R1,XOFF(sp)); arm_addw(e,A_R1,A_R1,bytes); store(e,A_R1,XOFF(sp));
+        } else if(op==PM32_SEG_PTR) putop(e,&in->a,A_R3);
+        /* All effects committed, including destination GPR and ESP, before
+         * a non-flat segment or SS shadow leaves this chain. */
+        cmpi(e,A_R0,2); { uint32_t go=arm_branch_slot(e);
+            refund(e,left-1u); exit_at(e,in->ip+in->len,XLAT_EXIT_STOP);
+            patch(e,go,e->pos,C_NE); }
+        return true;
+    case PM32_SYS_QUERY: case PM32_SYS_LOAD: {
+        const pm32_operand_t *source=op==PM32_SYS_QUERY?&in->b:&in->a;
+        if(source->kind==PM32_MEM) {
+            effective(e,in); add_segment(e,in->ea.seg); guard(e,2,false,in->ip,left);
+        }
+        getop(e,source,A_R2); system_call(e,in,left,ctl,0);
+        if(op==PM32_SYS_QUERY&&in->a.kind==PM32_REG) {
+            load(e,A_R1,XOFF(eflags)); imm(e,DP_AND,0,A_R1,A_R1,0x40u);
+            cmpi(e,A_R1,0); uint32_t skip=arm_branch_slot(e);
+            load(e,A_R1,POFF(io_value)); putop(e,&in->a,A_R1);
+            patch(e,skip,e->pos,C_EQ);
+        }
+        return true;
+    }
+    case PM32_SYS_READ: {
+        const bool mem=in->a.kind==PM32_MEM;
+        if(mem) { effective(e,in); add_segment(e,in->ea.seg); guard(e,2,true,in->ip,left); }
+        arm_mov32(e,A_R2,0); system_call(e,in,left,ctl,mem?0x4008u:0u);
+        load(e,A_R1,POFF(io_value)); putop(e,&in->a,A_R1); return true;
+    }
+    case PM32_SYS_TABLE:
+        effective(e,in); add_segment(e,in->ea.seg);
+        guard(e,6,in->sub<PM32_SYS_LGDT,in->ip,left);
+        arm_mov(e,A_R2,A_R0); system_call(e,in,left,ctl,0); return true;
+    case PM32_SYS_CLTS:
+        arm_mov32(e,A_R2,0); system_call(e,in,left,ctl,0); return true;
+    default: return false;
+    }
+}
+
 static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,unsigned prev,bool dead)
 {
     arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
+    if(in->op>=PM32_SEG_LOAD&&in->op<=PM32_SYS_CLTS&&system_insn(e,in,left)) return 0;
     bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
     if((ma||mb)&&vga_scalar(in->op)) {
         const bool write=ma&&!(in->op==PM32_ALU&&(in->sub==7||in->sub==8));

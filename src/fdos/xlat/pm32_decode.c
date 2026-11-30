@@ -149,6 +149,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     switch(o) {
     case 0x06: case 0x0e: case 0x16: case 0x1e:
         in->op=PM32_SEG_PUSH; in->sub=(uint8_t)(o>>3); return true;
+    case 0x07: case 0x17: case 0x1f:
+        in->op=PM32_SEG_POP; in->sub=(uint8_t)(o>>3); return true;
     case 0x27: case 0x2f: case 0x37: case 0x3f:
         in->op=PM32_ADJUST; in->sub=(uint8_t)o; return true;
     case 0x60: case 0x61:
@@ -181,6 +183,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->a=rmop(r,in,m,(m>>6)==3?w:16u); return true;
     case 0x8d:
         m=readn(r,1); in->op=PM32_LEA; in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
+    case 0x8e:
+        m=readn(r,1); sub=(m>>3)&7u; if(sub>PM32_GS||sub==PM32_CS) return false;
+        in->op=PM32_SEG_LOAD; in->sub=(uint8_t)sub; in->a=rmop(r,in,m,16); return true;
     case 0x8f:
         m=readn(r,1); if(m&0x38u) return false;
         in->op=PM32_POP; in->a=rmop(r,in,m,w); return true;
@@ -204,6 +209,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->b=o<0xd0?immop(readn(r,1),8):o<0xd2?immop(1,8):regop(1,8); return true;
     case 0xc2: case 0xc3:
         in->op=PM32_RET; in->a=immop(o==0xc2?readn(r,2):0,16); return true;
+    case 0xc4: case 0xc5:
+        m=readn(r,1); in->op=PM32_SEG_PTR; in->sub=o==0xc4?PM32_ES:PM32_DS;
+        in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
     case 0xc6: case 0xc7:
         z=(o&1u)?w:8u; m=readn(r,1); if(m&0x38u) return false;
         in->op=PM32_MOV; in->a=rmop(r,in,m,z); in->b=immop(readn(r,z/8u),z); return true;
@@ -259,6 +267,30 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         if(o>=0x80 && o<=0x8f){in->op=PM32_JCC;in->sub=(uint8_t)(o&15u);rel(r,in,n);return true;}
         if(o>=0x90 && o<=0x9f){m=readn(r,1);if(m&0x38u)return false;in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
         if(o==0xa0 || o==0xa8){in->op=PM32_SEG_PUSH;in->sub=o==0xa0?PM32_FS:PM32_GS;return true;}
+        if(o==0xa1 || o==0xa9){in->op=PM32_SEG_POP;in->sub=o==0xa1?PM32_FS:PM32_GS;return true;}
+        if(o==0xb2 || o==0xb4 || o==0xb5){
+            m=readn(r,1); in->op=PM32_SEG_PTR; in->sub=o==0xb2?PM32_SS:o==0xb4?PM32_FS:PM32_GS;
+            in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
+        }
+        if(o==0x02 || o==0x03){
+            m=readn(r,1); in->op=PM32_SYS_QUERY; in->sub=o==2?PM32_SYS_LAR:PM32_SYS_LSL;
+            in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,16); return true;
+        }
+        if(o==0x00){
+            m=readn(r,1); sub=(m>>3)&7u; if(sub>5u) return false;
+            a=rmop(r,in,m,16);
+            if(sub<2u){in->op=PM32_SYS_READ;in->sub=PM32_SYS_SLDT+sub;in->a=a;}
+            else if(sub<4u){in->op=PM32_SYS_LOAD;in->sub=PM32_SYS_LLDT+sub-2u;in->a=a;}
+            else {in->op=PM32_SYS_QUERY;in->sub=PM32_SYS_VERR+sub-4u;in->b=a;}
+            return true;
+        }
+        if(o==0x01){
+            m=readn(r,1); sub=(m>>3)&7u;
+            if(sub<4u){in->op=PM32_SYS_TABLE;in->sub=PM32_SYS_SGDT+sub;in->a=rmop(r,in,m,16);return in->a.kind==PM32_MEM;}
+            if(sub==4u){in->op=PM32_SYS_READ;in->sub=PM32_SYS_SMSW;in->a=rmop(r,in,m,(m>>6)==3?w:16u);return true;}
+            return false; /* LMSW can change the CPU execution context */
+        }
+        if(o==0x06){in->op=PM32_SYS_CLTS;in->sub=PM32_SYS_CLEAR_TS;return true;}
         if(o==0xa3 || o==0xab || o==0xb3 || o==0xbb || o==0xba){
             m=readn(r,1); sub=(m>>3)&7u;
             if(o==0xba && sub<4u) return false;
