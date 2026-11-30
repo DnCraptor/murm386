@@ -397,6 +397,8 @@ bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 
 /* Drop every translation; defer recycling while a trampoline is active. */
 void xlat_flush(void);
+/* DOS process termination: also return the PM32 tail to the RM16 ring. */
+void xlat_process_exit(void);
 
 /* Invalidate code in guest DOS memory returned to the MCB allocator.
  * Safe inside a native handler called by a translated region. */

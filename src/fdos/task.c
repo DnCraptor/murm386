@@ -4961,7 +4961,7 @@ static void exec_leave_child(uint32_t saved_linear,
 #if XLAT_PRECOMPILE
   xlat_load_reset();
 #endif
-  xlat_flush();
+  xlat_process_exit();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), saved_cu_psp);
   task_idata_write_far(offsetof(struct dos_data, dta), saved_dta);
@@ -5011,7 +5011,7 @@ static bool exec_return_user(void)
 #if XLAT_PRECOMPILE
   xlat_load_reset();
 #endif
-  xlat_flush();
+  xlat_process_exit();
 #endif
   task_idata_write16(offsetof(struct dos_data, cu_psp), parent);
   task_idata_write_far(offsetof(struct dos_data, dta),

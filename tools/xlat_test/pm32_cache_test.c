@@ -17,9 +17,18 @@
 uint8_t xlat_code_map[XLAT_CODE_MAP_BYTES];
 static void *storage;
 static size_t storage_size;
-void *xlat_pm32_alloc(size_t n)
+static size_t storage_limit=SIZE_MAX;
+#ifndef XLAT_PM32_ARENA_SIZE
+#define XLAT_PM32_ARENA_SIZE (256u*1024u)
+#endif
+static uint32_t clock_word, compile_cost_us;
+void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
 {
-    assert(!storage); storage_size=n;
+    assert(!storage);
+    if(metadata>storage_limit || minimum>storage_limit-metadata) return NULL;
+    if(*arena_size>storage_limit-metadata) *arena_size=(uint32_t)(storage_limit-metadata);
+    size_t n=metadata+*arena_size;
+    storage_size=n;
 #if RUN_NATIVE
     storage=mmap(NULL,n,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(storage!=MAP_FAILED);
@@ -30,6 +39,7 @@ void *xlat_pm32_alloc(size_t n)
 }
 void xlat_sync_code(void *start,uint32_t len)
 {
+    clock_word+=compile_cost_us;
 #if RUN_NATIVE
     __builtin___clear_cache((char *)start,(char *)start+len);
 #else
@@ -39,18 +49,18 @@ void xlat_sync_code(void *start,uint32_t len)
 static uint32_t cond(xlat_rt_t *rt,uint32_t cc) { (void)rt; (void)cc; return 0; }
 static uint32_t resolve(xlat_rt_t *rt) { return rt->eflags; }
 static uint8_t ram[0x400000];
-static uint32_t gpr[8],clock_word;
+static uint32_t gpr[8];
 static uint8_t irq;
 static pm32_runtime_t rt;
 static uint32_t enter(uint32_t ip,bool allow)
 {
-    rt.x.ip=ip; rt.x.budget=4096; rt.x.wall_deadline=1000; clock_word=0;
+    rt.x.ip=ip; rt.x.budget=4096; rt.x.wall_deadline=(clock_word+1000u)|1u;
     return pm32_cache_begin(&rt,&allow);
 }
 static uint32_t warm(uint32_t ip)
 {
     uint32_t code=0;
-    for(unsigned i=0;i<3 && !code;i++) code=enter(ip,true);
+    for(unsigned i=0;i<16 && !code;i++) code=enter(ip,true);
     assert(code && pm32_cache_entry());
     return code;
 }
@@ -63,7 +73,7 @@ static void program(uint32_t ip,unsigned value)
 int main(void)
 {
     rt.x.mem=ram; rt.x.mem_size=0xa0000; rt.ext_end=sizeof(ram);
-    rt.x.gpr=gpr; rt.x.intr=&irq; rt.x.clock=&clock_word; rt.x.eflags=2;
+    rt.x.gpr=gpr; rt.x.intr=&irq; rt.x.clock=&clock_word; rt.x.eflags=0x202u;
     rt.condition=cond; rt.resolve=resolve;
     const uint32_t a=0x120100,b=0x223200,c=0x33affe;
     program(a,1); program(b,2); program(c,3);
@@ -73,21 +83,41 @@ int main(void)
     uint32_t first=warm(a); assert(rt.write_pages[a>>12]&&rt.write_pages[4]);
     assert(rt.links[pm32_link_slot(a)].code==first);
     assert(!rt.link_miss(&rt,b)); pm32_cache_end();
+    /* RM16 protection changes independently of PM32 translations. */
+    xlat_code_map[0x4000u>>9]=0;
+    xlat_code_map[0x5000u>>9]=1;
+    pm32_cache_rm16_changed();
+    assert(enter(a,false)==first);
+    assert(!rt.write_pages[4] && rt.write_pages[5]);
+    pm32_cache_end();
+    xlat_code_map[0x5000u>>9]=0;
+    pm32_cache_rm16_changed();
     uint32_t second=warm(b); pm32_cache_end();
     uint32_t third=warm(c); assert(rt.write_pages[c>>12]&&rt.write_pages[(c+5)>>12]); pm32_cache_end();
     /* Each outer pass begins with no old native links. On first link miss
      * validate the target, then repeated lookups of the same region do not
      * compare source again. */
     assert(enter(a,false)==first); assert(rt.links[pm32_link_slot(b)].code==0);
+    assert(!rt.write_pages[5] && !rt.write_pages[c>>12] && !rt.write_pages[(c+5)>>12]);
     uint32_t checks=pm32_stats.checks;
     assert(rt.link_miss(&rt,b)==second); assert(pm32_stats.checks==checks+1);
     assert(rt.link_miss(&rt,b)==second); assert(pm32_stats.checks==checks+1);
     assert(rt.link_miss(&rt,c)==third); pm32_cache_end();
+    /* A new chain must clear only its predecessor's published links/pages.
+     * Check repeated transitions and deduplication of repeated publications. */
+    for(unsigned k=0;k<1000;k++) {
+        assert(enter(a,false)==first);
+        assert(!rt.write_pages[b>>12] && !rt.write_pages[c>>12]);
+        assert(!rt.links[pm32_link_slot(b)].code);
+        for(unsigned j=0;j<8;j++) assert(rt.link_miss(&rt,b)==second);
+        assert(rt.link_miss(&rt,c)==third);
+        pm32_cache_end();
+    }
     /* Host/interpreter writes may bypass the PM32 map between passes. */
     ram[b+1]^=0x40;
     assert(enter(a,false)==first); assert(!rt.link_miss(&rt,b));
     assert(!rt.links[pm32_link_slot(b)].code); assert(pm32_stats.invalid==1); pm32_cache_end();
-    assert(enter(b,true)); pm32_cache_end();
+    warm(b); pm32_cache_end();
     /* A native write to an unchecked source page is allowed. The target
      * must subsequently fail validation, not execute its old translation. */
     assert(enter(a,false)==first);
@@ -102,11 +132,16 @@ int main(void)
     assert(!enter(0x100000,false));
     /* Exercise both slot and byte-arena eviction, using different roots.
      * No old link can survive another pass, including reuse of a slot. */
-    for(unsigned i=0;i<200;i++) {
+    for(unsigned i=0;i<300;i++) {
         uint32_t ip=0x140000+i*0x1000; program(ip,i);
         warm(ip); pm32_cache_end();
     }
-    assert(pm32_stats.evicted>0); assert(!enter(a,false));
+    assert(pm32_stats.evicted>0);
+    unsigned retained=0;
+    for(unsigned i=0;i<300;i++) {
+        if(enter(0x140000+i*0x1000,false)) { ++retained; pm32_cache_end(); }
+    }
+    assert(retained<=256u);
     pm32_cache_flush(); assert(!enter(b,false));
     warm(b); pm32_cache_end();
     rt.ext_end=0x300000; assert(!enter(b,false));
@@ -142,5 +177,55 @@ int main(void)
     printf("PM32 cache: %zu bytes, %u compilations, %u evictions, %u invalidations, %u source checks OK\n",
         storage_size,
         pm32_stats.translations,pm32_stats.evicted,pm32_stats.invalid,pm32_stats.checks);
+    /* No room at all, then retry at the 32 KiB minimum after reset. */
+    const size_t minimum=storage_size-XLAT_PM32_ARENA_SIZE+32768u;
+    storage_limit=0;
+    const uint32_t failures=pm32_stats.alloc_failed;
+    assert(!enter(a,true) && !pm32_cache_arena_size());
+    assert(!enter(a,true) && pm32_stats.alloc_failed==failures+1);
+    pm32_cache_release();
+    storage_limit=minimum;
+    warm(a); pm32_cache_end();
+    assert(storage_size==minimum && pm32_cache_arena_size()==32768u);
+    for(unsigned i=0;i<200;i++) {
+        uint32_t ip=0x140000+i*0x1000; program(ip,i);
+        warm(ip); pm32_cache_end();
+    }
+    /* Release must refuse while an entry still owns a native frame. */
+    warm(a);
+    assert(!pm32_cache_release() && pm32_cache_entry());
+    pm32_cache_end();
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+#else
+    free(storage);
+#endif
+    storage=NULL;
+    puts("PM32 allocation refusal and 32 KiB fallback OK");
+    /* Fake a 100 us compilation, then require 900 us idle. A normal
+     * flush must not forgive debt. Exercise wraparound of timerawl. */
+    storage_limit=SIZE_MAX;
+    clock_word=UINT32_MAX-200u;
+    assert(!enter(a,true)); /* allocate with zero simulated cost */
+    compile_cost_us=100;
+    warm(a); pm32_cache_end();
+    const uint32_t built=pm32_stats.translations;
+    pm32_cache_flush();
+    for(unsigned i=0;i<16;i++) assert(!enter(b,true));
+    assert(pm32_stats.translations==built);
+    clock_word+=899u;
+    assert(!enter(b,true));
+    clock_word++;
+    warm(b); pm32_cache_end();
+    assert(pm32_stats.translations==built+1);
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+#else
+    free(storage);
+#endif
+    storage=NULL;
+    puts("PM32 compilation pacing and timer wrap OK");
     return 0;
 }

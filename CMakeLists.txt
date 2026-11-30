@@ -29,7 +29,7 @@ if (NO_PAGING)
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
     option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
-    set(XLAT_PM32_ARENA_KB 256 CACHE STRING "PM32 code and source ring, KiB, in native PSRAM")
+    set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16")
     option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
     option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
     option(XLAT_LINK_STAMPS_SRAM "Keep JIT region last-entry stamps in SRAM (1536 bytes by default)" ON)

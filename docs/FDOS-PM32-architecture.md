@@ -370,3 +370,73 @@ histogram before starting SysTick. Other configurations retain the original
 placement. This does not change the number of buckets or the JIT arenas.
 Expected main heap recovery: approximately 1536 bytes (alignment and linker
 stubs may affect the final map). Runtime boot recovery is not yet verified.
+
+### Shared RM16 / PM32 PSRAM arena (initial revision)
+
+The first diagnostic FastDoom run booted successfully, but reported zero
+PM32 translations and one alloc_fail (which formerly included trampoline
+emission failure). Native XMS EMBs and the JIT share a PSRAM pool. Do not
+reserve a second fixed PM32 cache from XMS at startup. On first eligible
+PM32 entry, take an aligned tail of the existing RM16 code/source ring if
+at least 128 KiB of RM16 remains. No outstanding RM16 trampoline is allowed;
+flush RM16 links, invalidate its SRAM mirror, and discard suspended compiler
+work before publishing the tail to PM32. RM16 metadata, compilation workspace,
+log buffer and the native span's original allocation do not move. A short
+DOS/BIOS excursion does not change the partition. Ordinary flushes preserve
+both cache allocations; a machine reset releases the entire native pool.
+A subsequent RM-only program retains the smaller RM16 ring until reset.
+If the existing ring cannot supply a request, try the native pool; on failure
+halve the PM32 code/source ring down to 32 KiB. The allocation includes PM32
+metadata and work buffers; the ring bounds use the actual selected size.
+Trampoline emission is checked before any allocation, with a separate
+init_fail counter. Existing PM32 logs report arena_kb and init_fail; Q ring
+continues to report the remaining RM16 ring. No change to guest XMS size
+when reusing the existing RM16 allocation. Hardware qualification pending.
+
+### First shared-arena hardware run: admission and lifetime
+
+FastDoom reported arena_kb=256, Q ring=190K, alloc_fail=init_fail=0,
+26,938 translations, 19,186 evictions and 7,688 source invalidations.
+PM32 consumed 100,070,636 us compiling and 8,768,693 us executing
+13,450,344 guest instructions. These are cumulative PM32 counters;
+no normal Doom 1.9 completion record was captured. A 64-region directory
+and two-observation admission were inappropriate for this workload.
+
+- Borrow a variable-size tail from RM16, with a 64 KiB RM16 minimum.
+  `XLAT_PM32_ARENA_KB` is now a cap (default 384); actual size depends on
+  the allocated RM16 span and PM32 metadata. No independent XMS span.
+- Return the whole loan on DOS process termination, through both normal
+  EXEC unwinding and non-EXEC child termination. Ordinary mode switches
+  and cache flushes retain the split. Defer return while RM16 owns a
+  native frame; PM32 must also have released its native frame.
+- 256 region descriptors, 2048 index entries in four-way sets, 1024 hot
+  counters. Reuse invalid descriptors before evicting a live one.
+- Require eight observations (including after eviction), refuse compilation
+  with guest IF clear, and charge actual compilation cost including failure:
+  nine microseconds of cooldown per microsecond spent compiling. Keep debt
+  on ordinary cache flush; native execution and XRIP remain available.
+  This caps the steady-state compiler share to about 10%, but individual
+  compilations are still synchronous and may exceed a CPU slice. It does
+  not establish Doom compatibility or guarantee positive net speedup.
+- Host tests cover allocation bounds, active-frame release refusal and
+  simulated compiler cooldown across a 32-bit timer wrap. Hardware
+  qualification of this revision remains necessary.
+
+### PM32 per-chain setup: sparse publication
+
+The subsequent FastDoom run reports 391 translations, 279 evictions, zero
+source invalidations, 1,756,484 us compiling, 548,325 native entries and
+751,863 source checks (88,831,041 bytes). Native execution accounts for
+14,716,282 us and 15,500,083 guest instructions; it excludes cache entry
+preparation. RM16 returns to 512 KiB after process exit. Doom 1.9 still
+failed to progress past its title screen; no normal exit log was captured.
+
+Do not zero the entire PSRAM link and page tables or scan the RM16 bitmap
+on every native entry. Record the distinct link slots and code pages
+published during the current chain. Clear those only before the next
+chain. Keep RM16 and PM32 protection bits separate; rebuild the RM16
+protection only when the RM16 owner publishes, rebuilds or clears its
+code/HLE map. A region spans at most two pages, so the list is bounded by
+twice the number of region descriptors; link slots are deduplicated.
+Source comparisons remain mandatory before the first use in each chain.
+No change to the native ABI, x86 instruction semantics or IRQ rules.

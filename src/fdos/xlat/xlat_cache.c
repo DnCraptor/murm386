@@ -132,6 +132,10 @@ typedef struct {
 
 typedef struct {
     xlat_arena_t arena;
+#if XLAT_PM32
+    uint32_t rm16_full_size; /* zero while no tail is loaned */
+    bool pm32_return;
+#endif
     region_t region[XLAT_MAX_REGIONS];
     uint32_t page_regions[REGION_PAGE_COUNT][REGION_WORDS];
 #if !XLAT_LINK_STAMPS_SRAM
@@ -357,9 +361,31 @@ uint32_t xlat_stack_free(void)
 }
 
 #if XLAT_PM32
-void *xlat_pm32_alloc(size_t size)
+static __attribute__((noinline)) bool ready(bool optional);
+/* Loan only a tail of the existing RM16 span, never a second XMS span.
+ * Keep 64 KiB for RM16 plus its independent SRAM mirror. The PM32 request
+ * is a cap, not an all-or-nothing size or a power-of-two requirement. */
+void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
 {
-    return XLAT_ALLOC(size);
+    const uint32_t rm16_min=64u*1024u;
+    if (gap_rt || flush_pending || !arena_size || *arena_size<minimum ||
+        (!st && !ready(true)) || st->rm16_full_size || st->arena.size<rm16_min)
+        return NULL;
+    const size_t room=(st->arena.size-rm16_min)&~(size_t)7u;
+    if (metadata>room || minimum>room-metadata)
+        return NULL;
+    uint32_t size=(uint32_t)((room-metadata)&~(size_t)7u);
+    if (size>*arena_size) size=*arena_size;
+    if (size<minimum) return NULL;
+    const size_t bytes=ALIGN8(metadata+size);
+    const uint32_t new_size=(st->arena.size-(uint32_t)bytes)&~7u;
+    st->rm16_full_size=st->arena.size;
+    st->arena.size=new_size;
+    /* Cancel suspended compiler work and discard all RM16 code pointers
+     * before exposing the tail. PM32 is not published yet. */
+    xlat_flush();
+    *arena_size=size;
+    return st->arena.base+new_size;
 }
 #endif
 
@@ -399,6 +425,9 @@ static uint32_t hle_linear(uint32_t key)
 
 static void hle_mark(const hle_binding_t *binding)
 {
+#if XLAT_PM32
+    pm32_cache_rm16_changed();
+#endif
     const uint32_t at = hle_linear(binding->key);
     const uint32_t m = xlat_map_index(at);
     xlat_entry_map[m >> 3] |= (uint8_t)(1u << (m & 7u));
@@ -870,6 +899,9 @@ static void reset_tables(void)
 #endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if XLAT_PM32
+    pm32_cache_rm16_changed();
+#endif
     xlat_emit_trampoline(&st->arena);
     xlat_sync_code(st->arena.base, st->arena.code_top);
     st->ring_lo = st->head = (st->arena.code_top + 7u) & ~7u;
@@ -999,10 +1031,27 @@ void xlat_flush(void)
     }
     flush_pending = false;
     xlat_write_hi = 0;
+#if XLAT_PM32
+    /* A DOS exit can be nested in an RM16 trampoline. Only reach this
+     * point after its return. PM32 native code has no DOS callbacks. */
+    if (st->pm32_return && pm32_cache_release()) {
+        st->arena.size=st->rm16_full_size;
+        st->rm16_full_size=0;
+        st->pm32_return=false;
+    }
+#endif
     reset_tables();
     xlat_memset(xlat_call_key, 0, sizeof(xlat_call_key));
     xlat_memset(xlat_call_count, 0, sizeof(xlat_call_count));
     xlat_stats.flushes++;
+}
+
+void xlat_process_exit(void)
+{
+#if XLAT_PM32
+    if (st && st->rm16_full_size) st->pm32_return=true;
+#endif
+    xlat_flush();
 }
 
 static entry_t *XLAT_HOT_FN(lookup)(uint32_t key)
@@ -1361,6 +1410,9 @@ static void evict(int k)
 /* xlat_entry_map and xlat_code_map from the regions left. */
 static void rebuild_maps(void)
 {
+#if XLAT_PM32
+    pm32_cache_rm16_changed();
+#endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
 #if XLAT_HLE
@@ -1780,6 +1832,9 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
     r->held = 1;
     st->free_slots[(unsigned)idx >> 5] &= ~(1u << ((unsigned)idx & 31u));
     st->held_bytes += r->chunk_hi - r->chunk_lo;
+#if XLAT_PM32
+    pm32_cache_rm16_changed();
+#endif
     uint8_t *d = st->arena.base + r->data_off;
     for (unsigned k = 0; k < out->n_runs; ++k) {
         const uint32_t linear = r->cs_base + out->runs[k].ip;
@@ -3807,11 +3862,12 @@ void xlat_log_write(uint16_t psp, const char *name)
     log_printf("== exit PSP %04X %s ==\r\n", psp, name);
 #if XLAT_PM32
     last_pm32 = pm32_stats;
-    log_printf("PM32 trans=%lu reject=%lu evict=%lu invalid=%lu checks=%lu bytes=%lu alloc_fail=%lu\r\n",
+    log_printf("PM32 trans=%lu reject=%lu evict=%lu invalid=%lu checks=%lu bytes=%lu alloc_fail=%lu init_fail=%lu arena_kb=%lu\r\n",
                (unsigned long)pm32_stats.translations, (unsigned long)pm32_stats.rejected,
                (unsigned long)pm32_stats.evicted, (unsigned long)pm32_stats.invalid,
                (unsigned long)pm32_stats.checks, (unsigned long)pm32_stats.checked_bytes,
-               (unsigned long)pm32_stats.alloc_failed);
+               (unsigned long)pm32_stats.alloc_failed, (unsigned long)pm32_stats.init_failed,
+               (unsigned long)(pm32_cache_arena_size() >> 10));
     log_printf("PM32R entries=%lu refill=%lu miss=%lu insns=%lu us=%lu compile_us=%lu\r\n",
                (unsigned long)pm32_stats.entries, (unsigned long)pm32_stats.refills,
                (unsigned long)pm32_stats.misses, (unsigned long)pm32_stats.insns,
