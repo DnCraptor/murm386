@@ -51,6 +51,10 @@ typedef struct {
      * leave at next EIP (IRQ/shadow). IN returns all 32 bits in io_value. */
     uint32_t (*io)(void *runtime,uint32_t ctl,uint32_t value);
     uint32_t io_value;
+    /* Physical VGA aperture callbacks; never an ordinary RAM pointer.
+     * Both are optional (host tests and other backends may omit them). */
+    uint32_t (*vga_read)(uint32_t address,unsigned bytes);
+    void (*vga_write)(uint32_t address,uint32_t value,unsigned bytes);
 #if XLAT_LOG
     uint32_t side_kind, side_addr;
 #endif

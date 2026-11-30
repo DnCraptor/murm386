@@ -755,3 +755,21 @@ combined size of 1,184 bytes. Expected heap capacity: about 21,044
 bytes, with 848 bytes remaining in SCRATCH_Y, before alignment/stub
 changes. The startup copy preserves zero initialization on every boot.
 Other builds keep BSS; no change to cache capacity or opcode coverage.
+
+### PM32 VGA aperture access
+
+MOV/MOVZX/MOVSX, XLAT and segment-selector stores now have an out-of-line
+VGA branch on direct-address failure. It admits a whole byte/word/dword
+access in A0000..BFFFF and invokes the same physical bus callbacks used
+by RM16 and XRIP. Direct RAM execution is unchanged, including the JIT
+write-page guard. No GPR spill or XRIP decoder is needed for these forms.
+
+MOVS/STOS/LODS/CMPS/SCAS and INS use the bus callbacks per element when a
+source or destination lies in VGA. Both operands are validated before
+reading a VGA latch; the original REP budget, interrupt and DF rules
+remain. Source segment and 16-bit index wrapping still apply. OUTS from
+VGA stays synchronized until the port callback supports preflight before
+reading the latch. An access crossing a mapping boundary, a protected
+RAM write, a missing callback, and other non-direct scalar operations
+remain XRIP. Two callback pointers add eight bytes to the RP2350 runtime;
+no additional main-heap allocation, cache tables or arenas.

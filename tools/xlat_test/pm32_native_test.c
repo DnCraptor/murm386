@@ -170,6 +170,96 @@ static void port_string_check(void)
     printf("PM32 port string helper: %u cases OK\n",cases);
 }
 
+/* The VGA probe is deliberately separate from guest RAM. A direct host
+ * pointer in the aperture would not produce the expected values/events. */
+static uint8_t vga_probe_mem[0x20000];
+static unsigned vga_reads,vga_writes;
+static uint32_t vga_probe_read(uint32_t addr,unsigned bytes)
+{
+    CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
+    uint32_t v=0;
+    memcpy(&v,vga_probe_mem+addr-0xa0000u,bytes);
+    ++vga_reads; return v;
+}
+static void vga_probe_write(uint32_t addr,uint32_t value,unsigned bytes)
+{
+    CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
+    memcpy(vga_probe_mem+addr-0xa0000u,&value,bytes); ++vga_writes;
+}
+static void vga_string_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    const unsigned ops[]={0xa4,0xa6,0xaa,0xac,0xae};
+    unsigned cases=0;
+    for(unsigned i=0;i<5;i++) for(unsigned bytes=1;bytes<=4;bytes*=2)
+    for(unsigned df=0;df<2;df++) for(unsigned repeat=0;repeat<3;repeat++)
+    for(unsigned svid=0;svid<2;svid++) for(unsigned dvid=0;dvid<2;dvid++)
+    for(unsigned unequal=0;unequal<2;unequal++) {
+        const unsigned op=ops[i],rep=repeat==1?0xf3u:repeat==2?0xf2u:0;
+        const bool src=op==0xa4||op==0xa6||op==0xac;
+        const bool dst=op!=0xac, write=op==0xa4||op==0xaa, compare=op==0xa6||op==0xae;
+        const uint32_t mask=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        const uint32_t value=0x89abcdefu&mask, other=(value^unequal)&mask;
+        const uint32_t si=svid?0xa1000u:0x130000u,di=dvid?0xb1000u:0x140000u;
+        const uint32_t step=df?0u-bytes:bytes;
+        uint32_t g[8]={0},clk=0;uint8_t irq=0;
+        g[0]=0x89abcdefu;g[1]=3;g[6]=si;g[7]=di;
+        pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+            .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
+            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+            .vga_read=vga_probe_read,.vga_write=vga_probe_write};
+        for(unsigned j=0;j<3;j++) {
+            uint32_t a=si+step*j,b=di+step*j;
+            memcpy(svid?vga_probe_mem+a-0xa0000u:mem+a,&value,bytes);
+            memcpy(dvid?vga_probe_mem+b-0xa0000u:mem+b,&other,bytes);
+        }
+        const unsigned done=rep&&!(compare&&(rep==0xf3u?unequal:!unequal))?3u:1u;
+        vga_reads=vga_writes=0;
+        CHECK(pm32_string_exec(&rt,op|(bytes<<8)|(rep<<16)|(PM32_DS<<24))==0);
+        CHECK(vga_reads==done*((src&&svid)+(compare&&dvid)));
+        CHECK(vga_writes==done*(write&&dvid));
+        CHECK(g[6]==si+(src?step*done:0)&&g[7]==di+(dst?step*done:0));
+        CHECK(g[1]==3u-(rep?done:0u));
+        CHECK(rt.x.budget==10-(int)done-(rep&&done==3?1:0));
+        if(compare) CHECK(((rt.x.eflags&0x40u)!=0)==!unequal);
+        if(write) for(unsigned j=0;j<done;j++) {
+            uint32_t v=0,b=di+step*j;
+            memcpy(&v,dvid?vga_probe_mem+b-0xa0000u:mem+b,bytes);CHECK(v==value);
+        }
+        ++cases;
+    }
+    /* Preflight BOTH operands before reading VGA (which updates latches). */
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    g[1]=3;g[6]=0xa1000u;g[7]=0x130fffu;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+        .vga_read=vga_probe_read,.vga_write=vga_probe_write};
+    pages[0x131]=1;vga_reads=vga_writes=0;
+    const uint32_t movsd=0xa5u|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24);
+    CHECK(pm32_string_exec(&rt,movsd)==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&!vga_writes&&g[1]==3&&g[6]==0xa1000u&&g[7]==0x130fffu&&rt.x.budget==10);
+    pages[0x131]=0;
+    /* Crossing the end of VGA is still refused without a partial element. */
+    g[7]=0xbffffu;rt.x.budget=9;
+    CHECK(pm32_string_exec(&rt,movsd)==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&!vga_writes&&g[1]==3);
+    /* Address16 + FS base, including preservation of the upper ESI/ECX. */
+    rt.fs_gs_base[0]=0xa0000u;g[6]=0xabcd1000u;g[7]=0x12344000u;g[1]=0x98760003u;rt.x.budget=9;
+    CHECK(pm32_string_exec(&rt,0xa4u|(1u<<8)|0x1000u|(0xf3u<<16)|(PM32_FS<<24))==0);
+    CHECK(vga_reads==3&&g[6]==0xabcd1003u&&g[7]==0x12344003u&&g[1]==0x98760000u);
+    /* OUTS must not read a VGA latch before a port refusal. */
+    g[6]=0xa1000u;g[1]=3;rt.x.budget=9;vga_reads=0;
+    CHECK(pm32_string_exec(&rt,0x6eu|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&g[6]==0xa1000u&&g[1]==3);
+    /* INS with an admitted port may write VGA using the normal callback. */
+    g[7]=0xa1000u;g[2]=0x3c0;g[1]=3;rt.x.budget=9;rt.io=port_probe;
+    port_calls=0;port_limit=8;port_stop=0;vga_writes=0;
+    CHECK(pm32_string_exec(&rt,0x6cu|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==0);
+    CHECK(vga_writes==3&&port_calls==3&&g[7]==0xa1003u&&g[1]==0);
+    printf("PM32 VGA string helper: %u cases OK\n",cases+5u);
+}
+
 static void string_check(void)
 {
     static uint8_t a[MEM_SIZE],b[MEM_SIZE],protected_pages[MEM_SIZE>>PM32_PAGE_SHIFT];
@@ -782,6 +872,40 @@ static void native_check(void)
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
     {
+        /* MOV AH,[EBX]; MOV [EBX+4],AX; MOVZX ECX,[EBX+1];
+         * MOVSX EDX,[EBX+2]; MOV [EBX+8],ES; XLAT; INT3. */
+        const uint8_t seq[]={0x8a,0x23,0x66,0x89,0x43,0x04,0x0f,0xb6,0x4b,0x01,
+            0x0f,0xbe,0x53,0x02,0x8c,0x43,0x08,0xd7,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[0]=0x12340003u;regs[3]=0xa1000u;rt.segment_selectors[PM32_ES]=0x1234u;
+        for(unsigned i=0;i<4;i++) vga_probe_mem[0x1000+i]=(uint8_t)(0x81u+i);
+        vga_reads=vga_writes=0;
+        run(BASE,entry);
+        CHECK(regs[0]==0x12348184u&&regs[1]==0x82u&&regs[2]==0xffffff83u);
+        CHECK(vga_probe_mem[0x1004]==3&&vga_probe_mem[0x1005]==0x81);
+        CHECK(vga_probe_mem[0x1008]==0x34&&vga_probe_mem[0x1009]==0x12);
+        CHECK(vga_reads==4&&vga_writes==2&&rt.x.ip==BASE+18&&rt.x.budget==94);
+        /* Reuse the same compiled sequence on direct RAM. */
+        regs[0]=0x12340003u;regs[3]=0x130000u;rt.x.budget=100;
+        for(unsigned i=0;i<4;i++) mem[0x130000+i]=(uint8_t)(0x81u+i);
+        run(BASE,entry);
+        CHECK(regs[0]==0x12348184u&&regs[1]==0x82u&&regs[2]==0xffffff83u);
+        CHECK(mem[0x130004]==3&&mem[0x130005]==0x81&&vga_reads==4&&vga_writes==2);
+        /* A protected direct write may never fall through to VGA. */
+        const uint8_t storeseq[]={0x89,0x03,0x40,0xcc};
+        reset();entry=compile(storeseq,sizeof(storeseq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[0]=0x89abcdefu;regs[3]=0x130000u;pages[0x130]=1;
+        run(BASE,entry);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100&&vga_writes==2);
+        /* No callback or a width crossing the VGA end is a side exit. */
+        reset();entry=compile(storeseq,sizeof(storeseq),BASE);regs[3]=0xa1000u;
+        run(BASE,entry);CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100);
+        rt.vga_write=vga_probe_write;regs[3]=0xbffffu;rt.x.budget=100;
+        run(BASE,entry);CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&vga_writes==2);
+    }
+    {
         const uint8_t ioseq[]={0xe4,0x61,0x66,0xe7,0x80,0xed,0xef,0xcc};
         reset();entry=compile(ioseq,sizeof(ioseq),BASE);rt.io=port_probe;
         regs[0]=0xabcd1234u;regs[2]=0x456789abu;port_calls=0;port_limit=8;port_stop=0;
@@ -1049,7 +1173,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    port_string_check();segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
+    vga_string_check();port_string_check();segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

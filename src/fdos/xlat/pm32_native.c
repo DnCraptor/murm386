@@ -160,7 +160,11 @@ static uint32_t segment_base_value(const pm32_runtime_t *rt,unsigned seg)
  * On success LR=direct pointer. On failure guest state is unchanged.
  * Check BOTH pages of the entire access, including wrap at UINT32_MAX.
  */
-static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining)
+/* move != NULL: an ordinary MOV-like instruction may complete using a
+ * physical VGA callback on a direct-address failure. Return a branch to
+ * its successor. Code-page refusals NEVER enter that callback path. */
+static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
+                         const pm32_insn_t *move)
 {
     uint32_t bad[8]; int cc[8]; unsigned n=0;
 #define BAD(c) do { bad[n]=arm_branch_slot(e); cc[n++]=(c); } while(0)
@@ -171,9 +175,7 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     cmpi(e,A_R0,PM32_EXT_BASE); BAD(C_CC);
     load(e,A_R2,POFF(ext_end)); cmp(e,A_R1,A_R2); BAD(C_CS);
     patch(e,low,e->pos,C_CC);
-#if XLAT_LOG
     const unsigned address_bad=n;
-#endif
     if(write) {
         arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
         /* runtime_ready guarantees page_count covers ext_end; the direct
@@ -187,8 +189,36 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     }
     load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
     uint32_t pass=arm_branch_slot(e);
-#if XLAT_LOG
     for(unsigned i=0;i<address_bad;i++) patch(e,bad[i],e->pos,cc[i]);
+    uint32_t slow_done=NO_LABEL;
+    if(move) {
+        /* All direct guards have already failed. Admit only the whole
+         * A0000..BFFFF span, never a crossing into RAM/ROM/EMS. */
+        arm_mov32(e,A_R2,0xa0000u); cmp(e,A_R0,A_R2);
+        uint32_t below=arm_branch_slot(e);
+        arm_mov32(e,A_R2,0xc0001u-bytes); cmp(e,A_R0,A_R2);
+        uint32_t above=arm_branch_slot(e);
+        load(e,A_R12,write?POFF(vga_write):POFF(vga_read));
+        cmpi(e,A_R12,0); uint32_t missing=arm_branch_slot(e);
+        /* Callback ABI: address, [value,] bytes. AAPCS preserves the
+         * live x86 registers and runtime pointer in r4-r11. */
+        if(write) {
+            if(move->op==PM32_SEG_READ)
+                arm_ls_imm(e,LS_LDRH,A_R1,A_R11,POFF(segment_selectors)+2u*move->sub);
+            else getop(e,&move->b,A_R1);
+            arm_mov32(e,A_R2,bytes);
+            arm_blx(e,A_R12);
+        } else {
+            arm_mov32(e,A_R1,bytes); arm_blx(e,A_R12);
+            if(move->op==PM32_MOVSX) arm_sbfx(e,A_R0,A_R0,0,move->b.width);
+            putop(e,&move->a,A_R0);
+        }
+        slow_done=arm_branch_slot(e);
+        /* Refusals precede the callback, so r0 still holds the address. */
+        patch(e,below,e->pos,C_CC); patch(e,above,e->pos,C_CS);
+        patch(e,missing,e->pos,C_EQ);
+    }
+#if XLAT_LOG
     arm_mov32(e,A_R1,PM32_SIDE_MEMORY);
     uint32_t reason=arm_branch_slot(e);
     for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
@@ -196,11 +226,34 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     patch(e,reason,e->pos,C_AL);
     store(e,A_R1,POFF(side_kind)); store(e,A_R0,POFF(side_addr));
 #else
-    for(unsigned i=0;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+    for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
 #endif
     refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
     patch(e,pass,e->pos,C_AL);
 #undef BAD
+    return slow_done;
+}
+static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining)
+{
+    (void)guard_ex(e,bytes,write,ip,remaining,NULL);
+}
+
+/* No extra runtime checks on the direct RAM path: its original guard
+ * leads straight to the original load/store sequence. Only address
+ * failures use the out-of-line VGA arm above. */
+static void memory_move(arm_emit_t *e,const pm32_insn_t *in,unsigned remaining)
+{
+    const bool write=in->a.kind==PM32_MEM;
+    const unsigned bytes=(write?in->a.width:in->b.width)/8u;
+    const uint32_t done=guard_ex(e,bytes,write,in->ip,remaining,in);
+    if(in->op==PM32_SEG_READ)
+        arm_ls_imm(e,LS_LDRH,A_R1,A_R11,POFF(segment_selectors)+2u*in->sub);
+    else {
+        getop(e,&in->b,A_R1);
+        if(in->op==PM32_MOVSX) arm_sbfx(e,A_R1,A_R1,0,in->b.width);
+    }
+    putop(e,&in->a,A_R1);
+    if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
 }
 
 /* Lazy arithmetic values match XRIP: result,dst,src shifted to bit31,
@@ -428,6 +481,23 @@ static bool string_direct(pm32_runtime_t *rt,uint32_t at,unsigned bytes,bool wri
     }
     return true;
 }
+/* Validate the complete element without touching a VGA latch. A direct
+ * write protected by the JIT map must still refuse, not use the bus. */
+static bool string_operand(pm32_runtime_t *rt,uint32_t at,unsigned bytes,bool write,
+                           bool allow_vga,bool *vga)
+{
+    *vga=false;
+    if(string_direct(rt,at,bytes,write)) return true;
+    if(!allow_vga||at<0xa0000u||at>0xc0000u-bytes||
+       (write?!rt->vga_write:!rt->vga_read)) return false;
+    *vga=true;
+#if XLAT_LOG
+    /* A successful bus admission is not a side exit. In particular, a
+     * subsequent I/O refusal must not inherit this failed direct check. */
+    rt->side_kind=PM32_SIDE_OTHER; rt->side_addr=0;
+#endif
+    return true;
+}
 static uint32_t string_read(const uint8_t *p,unsigned bytes)
 {
     if(bytes==1) return *p;
@@ -628,9 +698,12 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
            (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
         if(rep && !(g[1]&mask)) { --rt->x.budget; return 0; }
         const uint32_t si=src_base+(g[6]&mask), di=g[7]&mask;
-        if((src&&!string_direct(rt,si,bytes,false)) ||
-           (dst&&!string_direct(rt,di,bytes,write))) return XLAT_EXIT_SIDE;
-        uint32_t a=src?string_read(rt->x.mem+si,bytes):g[0]&data_mask;
+        bool sv=false,dv=false;
+        /* OUTS from VGA is still synchronized: an I/O refusal after a
+         * VGA read would otherwise have already changed its latches. */
+        if((src&&!string_operand(rt,si,bytes,false,!outs,&sv)) ||
+           (dst&&!string_operand(rt,di,bytes,write,true,&dv))) return XLAT_EXIT_SIDE;
+        uint32_t a=src?(sv?rt->vga_read(si,bytes):string_read(rt->x.mem+si,bytes)):g[0]&data_mask;
         /* INS validates the destination before reading the device; OUTS
          * validates its source before the device write. No partial element. */
         if(ins||outs) {
@@ -639,10 +712,13 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
             if(ins) a=rt->io_value;
         }
         bool equal=false;
-        if(write) string_write(rt->x.mem+di,bytes,a);
+        if(write) {
+            if(dv) rt->vga_write(di,a,bytes);
+            else string_write(rt->x.mem+di,bytes,a);
+        }
         else if(op==0xac) g[0]=(g[0]&~data_mask)|a;
         else if(compare) {
-            const uint32_t b=string_read(rt->x.mem+di,bytes);
+            const uint32_t b=dv?rt->vga_read(di,bytes):string_read(rt->x.mem+di,bytes);
             const uint32_t r=(a-b)&data_mask;
             const uint32_t cf=a<b;
             const uint32_t of=(((a^b)&(a^r))>>(width-1u))&1u;
@@ -828,6 +904,10 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
 {
     arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
     bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
+    if((ma||mb)&&(in->op==PM32_MOV||in->op==PM32_MOVZX||in->op==PM32_MOVSX||in->op==PM32_SEG_READ)) {
+        effective(e,in); add_segment(e,in->ea.seg);
+        memory_move(e,in,left); return 0;
+    }
     if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT&&in->op!=PM32_FPU) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||in->op==PM32_XCHG||
@@ -951,7 +1031,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         getreg(e,3,32,A_R0); getreg(e,0,8,A_R1); dp(e,DP_ADD,0,A_R0,A_R0,A_R1);
         if(in->addr_width==16) arm_uxth(e,A_R0,A_R0);
         add_segment(e,in->ea.seg);
-        guard(e,1,false,in->ip,left); getop(e,&in->b,A_R1); putop(e,&in->a,A_R1); break;
+        memory_move(e,in,left); break;
     case PM32_BOUND: {
         const unsigned w=in->a.width;
         arm_ls_imm(e,memop(false,w),A_R1,A_LR,0);

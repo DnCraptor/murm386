@@ -808,6 +808,8 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     p->resolve = xlat_rt_resolve;
     p->fpu = pm32_rt_fpu;
     p->io = pm32_rt_io;
+    p->vga_read = xlat_vga_read;
+    p->vga_write = xlat_vga_write;
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;
