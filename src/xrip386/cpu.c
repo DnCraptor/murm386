@@ -48,6 +48,9 @@ static uint16_t segregs[6];
  * enters the translated code). Armed only while that may succeed. */
 static bool xlat_armed;
 static bool xlat_cut;
+#if XLAT_PM32
+static bool pm32_cut_armed;
+#endif
 #define XLAT_CUT_PENDING() xlat_cut
 #else
 #define XLAT_CUT_PENDING() false
@@ -399,9 +402,26 @@ static __time_critical_func() INLINE uint16_t pop() {
  * requests a cut until acknowledged by xlat_run(); a marked target
  * (translated already) ends the burst as a taken branch does. */
 static uint32_t xlat_fn_key = UINT32_MAX;
+#if XLAT_PM32
+static __time_critical_func() INLINE void pm32_branch_seen(void)
+{
+    if (pm32_cut_armed && protected_mode && code32 && !segment_base[regcs] &&
+        pm32_cache_resume_hint(xrip_ip)) {
+        xlat_cut = true;
+#if XLAT_LOG
+        ++pm32_stats.resume_cuts;
+#endif
+    }
+}
+#define PM32_BRANCH_SEEN() pm32_branch_seen()
+#else
+#define PM32_BRANCH_SEEN() ((void)0)
+#endif
 static __time_critical_func() INLINE void xlat_call_seen(void) {
-    if (!xlat_armed)
+    if (!xlat_armed) {
+        PM32_BRANCH_SEEN();
         return;
+    }
     const uint32_t linear = segment_base[regcs] + xrip_ip;
     if (xlat_call_hot(linear) && xrip_ip <= UINT16_MAX &&
         segment_base[regcs] == (uint32_t)segregs[regcs] << 4) {
@@ -414,7 +434,9 @@ static __time_critical_func() INLINE void xlat_call_seen(void) {
 #define XLAT_CALL_SEEN() xlat_call_seen()
 /* Resume at a published entry after a jump or return. */
 #define XLAT_BRANCH_SEEN() do { \
-        if (xlat_armed && xlat_map_test(segment_base[regcs] + xrip_ip)) xlat_cut = true; \
+        if (xlat_armed) { \
+            if (xlat_map_test(segment_base[regcs] + xrip_ip)) xlat_cut = true; \
+        } else PM32_BRANCH_SEEN(); \
     } while (0)
 #else
 #define XLAT_CALL_SEEN() ((void)0)

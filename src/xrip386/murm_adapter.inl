@@ -675,8 +675,17 @@ static bool pm32_mode_ok(const CPU *cpu)
 }
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
-    if (!count || !pm32_mode_ok(cpu) || !xlat_moment_ok(cpu) ||
-        xlat_stack_free() < XLAT_STACK_NEEDED + 512u)
+    if (!count || !pm32_mode_ok(cpu) || !xlat_moment_ok(cpu))
+        return 0;
+    if (!pm32_cache_probe(fast_memory, fast_memory_size,
+                          PM32_EXT_BASE + extended_memory_size, XRIP_IP,
+                          pm32_compile_allowed && ifl)) {
+#if XLAT_LOG
+        ++pm32_stats.gate_skips;
+#endif
+        return 0;
+    }
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u)
         return 0;
     pm32_runtime_t *const p = &pm32_state;
     xlat_rt_t *const rt = &p->x;
@@ -706,10 +715,14 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;
+    bool continuation = false;
     for (;;) {
-        uint32_t entry = pm32_cache_begin(p, &pm32_compile_allowed);
+        uint32_t entry = continuation
+            ? pm32_cache_continue(p, &pm32_compile_allowed)
+            : pm32_cache_begin(p, &pm32_compile_allowed);
         if (!entry)
             break;
+        continuation = true;
         uint32_t before = (uint32_t)rt->budget;
         uint32_t start = timer_hw->timerawl;
         void (*tramp)(pm32_runtime_t *, uint32_t) =
@@ -755,12 +768,31 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     if (at_start)
         xlat_cut_misses = 0;
 #if XLAT_PM32
+    pm32_cut_armed = false;
     if (at_start)
         pm32_compile_allowed = true;
     if (protected_mode && !xlat_busy) {
         xlat_armed = false;
         xlat_fn_key = UINT32_MAX;
-        return pm32_enter(cpu, count, t0);
+#if XLAT_LOG
+        const uint32_t pm32_start = timer_hw->timerawl;
+        ++pm32_stats.ctx_calls;
+#endif
+        const uint32_t used = pm32_enter(cpu, count, t0);
+#if XLAT_LOG
+        pm32_stats.ctx_us += timer_hw->timerawl - pm32_start;
+        if (used) {
+            ++pm32_stats.ctx_runs;
+            if (used < 8u) ++pm32_stats.short_runs;
+        }
+#endif
+        /* Avoid alternating tiny native and interpreter runs. This is a
+         * conservative short-chain heuristic, not an assumed cycle cost. */
+        if (used >= 8u)
+            xlat_cut_misses = 0;
+        else if (xlat_cut_misses < XLAT_CUT_MISSES && (used || !at_start))
+            ++xlat_cut_misses;
+        return used;
     }
 #endif
     if (xlat_busy || !xlat_mode_ok(cpu)) {
@@ -916,8 +948,12 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
     void *context[5];
     void **const outer_fault_point = fault_point;
     fault_point = context;
-    if (__builtin_setjmp(context))
+    if (__builtin_setjmp(context)) {
+#if XLAT && XLAT_PM32
+        pm32_cut_armed = false;
+#endif
         deliver_fault();
+    }
 #if XLAT
     else {
         /* XRIP runs what is left of the burst. A taken branch to a marked
@@ -930,7 +966,11 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
         for (;;) {
 #if XLAT_PM32
-            const bool pm32_resume = xlat_used && protected_mode && code32;
+            /* Only a genuine side exit needs a single refused instruction.
+             * A branch miss has already tried the target; let XRIP run. */
+            const bool pm32_resume = xlat_used && protected_mode && code32 &&
+                pm32_state.x.exit_kind == XLAT_EXIT_SIDE &&
+                xlat_cut_misses < XLAT_CUT_MISSES;
 #endif
             left = xlat_used >= left ? 0 : left - xlat_used;
             xlat_used = 0;
@@ -947,17 +987,20 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
             uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
 #if XLAT_PM32
-            /* After a native side exit let XRIP execute the refused
-             * instruction, then give PM32 another chance. Cold PM32
-             * runs still use the normal 128-instruction chunk. */
+            /* PM32 follows a known branch target instead of bouncing on
+             * every uncompiled instruction. Keep periodic chunk probes for
+             * discovery, fall-through and collisions in the hint table. */
             if (pm32_resume)
                 chunk = 1;
             const bool pm32_credit = protected_mode && code32 && !xlat_busy;
+            pm32_cut_armed = pm32_credit && pm32_mode_ok(cpu) &&
+                xlat_cut_misses < XLAT_CUT_MISSES;
             const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;
 #endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
 #if XLAT_PM32
+            pm32_cut_armed = false;
             if (pm32_credit && ran && burst_seq == seq0) {
                 const uint32_t elapsed = timer_hw->timerawl - pm32_t;
                 pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
@@ -979,9 +1022,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             if (!xlat_cut) {
 #if XLAT_PM32
                 if (ran && protected_mode && code32 && !xlat_busy) {
+                    /* Admission gate samples cold continuations without
+                     * marshalling state. They must still be able to warm. */
                     xlat_used = xlat_enter(cpu, left, t0, false);
                     if (xlat_used)
                         xlat_burst_native = true;
+#if XLAT_LOG
+                    else if (pm32_resume)
+                        ++pm32_stats.side_misses;
+#endif
                     continue;
                 }
 #endif
@@ -1025,6 +1074,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
     }
     xlat_armed = false;
+#if XLAT_PM32
+    pm32_cut_armed = false; /* also on the setjmp/fault exit */
+#endif
 #else
     else
         run_instructions((uint32_t)count);

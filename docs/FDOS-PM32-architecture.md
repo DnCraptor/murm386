@@ -533,3 +533,43 @@ only the redundant page_count check after direct bounds validation;
 runtime_ready still validates the table extent. Combine block budget
 compare/debit and use direct ARM MOV for 32-bit register copies. No new
 SRAM allocation or changes to mode admission or arena lifetimes.
+
+### PM32 context handoff and adjacent native sessions
+
+The 2026-11-30 02:04:53 GEOSCAPE exit (subtracting the preceding COMMAND
+exit for cumulative PM32 counters) reports 347,840,124 instructions,
+3,797,233 trampoline entries, 2,325,901 missed external links, 4,343,561
+source checks and 536,077,328 checked bytes, without a PM32 invalidation.
+Native-chain time was 63,256,324 us and compiler time 12,780,702 us.
+M describes mixed bursts only, not all CPU time; B xrip describes XRIP-only
+bursts. Link misses and trampoline entries are not full context switches.
+
+Use a non-authoritative direct-mapped tag table (4 KiB in the shared
+PSRAM metadata) to cut XRIP at known published branch/call/return targets.
+A matching tag must also have a live index entry. A collision only loses
+an early cut; bounded periodic probes continue to discover new entries.
+The admission gate counts cold samples before marshalling CPU state. Only
+actual side exits request one scalar instruction; a branch miss runs a
+normal interpreter chunk. A cold continuation after the scalar fallback
+is sampled by the admission gate without full native entry. Four failed
+or short (fewer than eight instructions) attempts disarm the early cuts
+and scalar retry for the rest of the CPU slice, as in RM16; ordinary chunk
+probes remain available. The eight-instruction floor is a heuristic, not
+a measured break-even threshold.
+
+Within one pm32_enter() invocation, adjacent native chains may reuse the
+validation pass and published links, because checked source pages cannot
+be written and no external code runs between these chains. Compilation
+clears published links before possible eviction, and SRAM replacement
+clears links before overwriting a live slot. The bounded page journal
+refuses publication on exhaustion; the next continuation can reset it.
+An ordinary begin after XRIP or device/DOS service always starts a fresh
+validation pass. No assumption of globally instrumented host writes.
+
+PM32C logs full PM32 entry attempts (calls), successful outer CPU context
+runs (ran), total time spent inside these attempts (us), admission skips,
+early cuts, scalar continuation misses, short native runs and reused
+validation passes. Subtract PM32R us and compile_us from PM32C us for the aggregate
+outside-trampoline and outside-compilation overhead, not the register
+save/restore cost alone. Counters are cumulative; compare process deltas.
+No FPS prediction; hardware measurement is required.

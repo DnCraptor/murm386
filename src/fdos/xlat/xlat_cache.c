@@ -3889,6 +3889,11 @@ void xlat_log_write(uint16_t psp, const char *name)
     log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
                (unsigned long)pm32_stats.sram_promotions,
                (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);
+    log_printf("PM32C calls=%lu ran=%lu us=%lu gate_skip=%lu cut=%lu side_miss=%lu short=%lu pass_reuse=%lu\r\n",
+               (unsigned long)pm32_stats.ctx_calls, (unsigned long)pm32_stats.ctx_runs,
+               (unsigned long)pm32_stats.ctx_us, (unsigned long)pm32_stats.gate_skips,
+               (unsigned long)pm32_stats.resume_cuts, (unsigned long)pm32_stats.side_misses,
+               (unsigned long)pm32_stats.short_runs, (unsigned long)pm32_stats.pass_reuses);
 #endif
     /* in two parts: log_printf() formats at most 255 characters */
     log_printf("S translations=%lu rejects=%lu entries=%lu invalid=%lu flushes=%lu evict=%lu "

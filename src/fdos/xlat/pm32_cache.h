@@ -18,6 +18,25 @@ void xlat_sync_code(void *start, uint32_t len);
 /* Returns a live Thumb entry (zero on miss/refusal). If nonzero, end() is
  * mandatory, even when the deadline/IRQ prevents actual execution. */
 uint32_t pm32_cache_begin(pm32_runtime_t *rt, bool *compile_allowed);
+/* Only immediately after end(), within the same native CPU context: no
+ * interpreter, device, DOS, or other external writer may have executed. */
+uint32_t pm32_cache_continue(pm32_runtime_t *rt, bool *compile_allowed);
+/* Cheap admission before marshalling CPU state. False consumes a cold
+ * sample; true still requires begin() and full source validation. */
+bool pm32_cache_probe(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
+                      uint32_t ip,bool can_compile);
+/* Published target hints for XRIP. Keep the common negative branch probe
+ * inline: one tag load, with a live-index call only on a matching EIP. */
+#define PM32_RESUME_SLOTS 1024u
+extern const uint32_t *pm32_resume_tags;
+bool pm32_cache_resume_live(uint32_t ip);
+static inline bool pm32_cache_resume_hint(uint32_t ip)
+{
+    const uint32_t *tags=pm32_resume_tags;
+    return tags && tags[(ip^(ip>>10)^(ip>>20))&(PM32_RESUME_SLOTS-1u)]==ip+1u &&
+           pm32_cache_resume_live(ip);
+}
+bool pm32_cache_has_entry(uint32_t ip);
 uint32_t pm32_cache_entry(void);
 uint32_t pm32_cache_arena_size(void);
 void pm32_cache_end(void);
@@ -31,6 +50,8 @@ typedef struct {
     uint32_t entries, refills, misses, insns, us, compile_us, alloc_failed;
     uint32_t init_failed;
     uint32_t sram_promotions, sram_hits, sram_copy_us;
+    uint32_t ctx_calls, ctx_runs, ctx_us, gate_skips, resume_cuts, side_misses, pass_reuses;
+    uint32_t short_runs;
 } pm32_stats_t;
 extern pm32_stats_t pm32_stats;
 #endif
