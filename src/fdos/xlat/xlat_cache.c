@@ -3882,6 +3882,9 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.checks, (unsigned long)pm32_stats.checked_bytes,
                (unsigned long)pm32_stats.alloc_failed, (unsigned long)pm32_stats.init_failed,
                (unsigned long)(pm32_cache_arena_size() >> 10));
+    log_printf("PM32V space=%lu slots=%lu free=%lu us=%lu\r\n",
+               (unsigned long)pm32_stats.arena_evicted, (unsigned long)pm32_stats.slot_evicted,
+               (unsigned long)pm32_stats.free_placements, (unsigned long)pm32_stats.placement_us);
     log_printf("PM32R entries=%lu refill=%lu miss=%lu insns=%lu us=%lu compile_us=%lu\r\n",
                (unsigned long)pm32_stats.entries, (unsigned long)pm32_stats.refills,
                (unsigned long)pm32_stats.misses, (unsigned long)pm32_stats.insns,

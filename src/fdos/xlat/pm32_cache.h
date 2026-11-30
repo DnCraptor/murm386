@@ -72,6 +72,7 @@ typedef struct {
     uint32_t ctx_calls, ctx_runs, ctx_us, gate_skips, resume_cuts, side_misses, pass_reuses;
     uint32_t short_runs;
 #if XLAT_LOG
+    uint32_t arena_evicted, slot_evicted, free_placements, placement_us;
     uint32_t exit_count[4], side_memory, side_code, reject_decode, reject_native;
     uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
 #endif

@@ -143,6 +143,8 @@ int main(void)
         warm(ip); pm32_cache_end();
     }
     assert(pm32_stats.evicted>0);
+    /* A repeatedly validated region must survive one-shot churn. */
+    assert(enter(a,false)==first); pm32_cache_end();
     unsigned retained=0;
     for(unsigned i=0;i<300;i++) {
         if(enter(0x140000+i*0x1000,false)) { ++retained; pm32_cache_end(); }

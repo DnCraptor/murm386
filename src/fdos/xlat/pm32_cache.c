@@ -21,7 +21,7 @@
 #define INDEX_SLOTS 2048u
 #define INDEX_WAYS 4u
 #define HOT_SLOTS PM32_RESUME_SLOTS
-#define HOT_THRESHOLD 8u
+#define HOT_THRESHOLD 1u
 #define COMPILE_IDLE_MULTIPLIER 9u
 #define COMPILE_CREDIT_MAX 32768
 #define SRAM_HOT_HITS 32u
@@ -38,6 +38,7 @@ _Static_assert(XLAT_PM32_ARENA_SIZE>=MIN_ARENA,"PM32 arena too small");
 
 typedef struct {
     uint32_t serial, pass, offset, end, lo, len, source;
+    uint32_t previous_pass; /* second most recent validated use */
     uint8_t sram_slot, heat;
 } region_t;
 typedef struct { uint32_t ip, serial, offset, slot; } index_t;
@@ -50,6 +51,9 @@ typedef struct {
      * can delay a branch cut, never authorize native execution. */
     uint32_t resume_tags[HOT_SLOTS];
     region_t regions[REGION_SLOTS];
+    /* Address-ordered live slots; invalidations are removed at allocation. */
+    uint8_t order[REGION_SLOTS];
+    unsigned n_order;
     uint8_t pages[PM32_MAX_PHYS/PAGE_SIZE];
     uint16_t touched_pages[PASS_PAGES];
     uint8_t touched_links[PM32_LINK_SLOTS];
@@ -62,7 +66,7 @@ typedef struct {
     _Alignas(4) uint8_t code[MAX_CODE];
     _Alignas(4) uint8_t trampoline[256];
     pm32_trampoline_t tramp;
-    uint32_t cursor, serial, pass, next_slot;
+    uint32_t serial, pass;
     uint8_t *mem;
     uint32_t low_end, ext_end;
     uint32_t arena_size;
@@ -131,7 +135,8 @@ static void clear_cache(void)
     xlat_memset(cache->sram_serial,0,sizeof(cache->sram_serial));
     cache->sram_next=0;
     cache->rm16_dirty=true;
-    cache->cursor=cache->serial=cache->pass=cache->next_slot=0;
+    cache->n_order=0;
+    cache->serial=cache->pass=0;
 }
 void pm32_cache_flush(void)
 {
@@ -374,6 +379,7 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
             r->serial=0; ++pm32_stats.invalid; return 0;
         }
         if(!mark_source(r->lo,r->len)) return 0;
+        r->previous_pass=r->pass;
         r->pass=cache->pass;
     }
     promote(rt,r,e->slot);
@@ -398,6 +404,105 @@ static uint32_t refill(void *runtime,uint32_t ip)
 static void evict(region_t *r)
 {
     if(r->serial) { r->serial=0; ++pm32_stats.evicted; }
+}
+/* LRU-2, measured in distinct validation passes. A region used only once
+ * ranks below a reused region. The latter ages naturally by its second
+ * most recent use, so old hot code is not pinned forever. The low word
+ * resolves ties in favor of retaining the most recently validated region.
+ * All timestamps reset with the cache on pass/serial wrap. */
+static uint64_t retention(const region_t *r)
+{
+    return ((uint64_t)r->previous_pass<<32)|r->pass;
+}
+_Static_assert(REGION_SLOTS<=256u,"byte-sized arena order and deque");
+/* Select a contiguous interval without relocating any surviving region.
+ * A candidate starts at zero or at the end of a live region: sliding any
+ * other candidate left to such a boundary cannot add an overlap. Prefer a
+ * free interval and descriptor. Otherwise minimize the highest LRU-2 rank
+ * of the victims, then their number. A monotonic deque tracks that maximum
+ * in O(REGION_SLOTS) rather than rescanning the arena for every candidate.
+ * Only called after successful translation and source comparison, inactive.
+ * need is aligned, nonzero and <= arena_size; the order array covers every
+ * live descriptor, including both segment models. */
+static uint32_t place(uint32_t need,unsigned *slot)
+{
+    unsigned n=0,coldest=REGION_SLOTS,free_slot=REGION_SLOTS;
+    for(unsigned i=0;i<cache->n_order;i++) {
+        const unsigned s=cache->order[i];
+        const region_t *r=&cache->regions[s];
+        if(!r->serial) continue;
+        cache->order[n++]=(uint8_t)s;
+        if(coldest==REGION_SLOTS||retention(r)<retention(&cache->regions[coldest])) coldest=s;
+    }
+    if(n<REGION_SLOTS) {
+        for(unsigned s=0;s<REGION_SLOTS;s++) if(!cache->regions[s].serial) {
+            free_slot=s; break;
+        }
+    }
+    uint8_t deque[REGION_SLOTS];
+    unsigned head=0,tail=0,right=0,best_left=0,best_right=0;
+    unsigned best_count=REGION_SLOTS+1u;
+    uint64_t best_rank=UINT64_MAX;
+    uint32_t best_at=0;
+    for(unsigned left=0;left<=n;left++) {
+        const uint32_t at=left?cache->regions[cache->order[left-1u]].end:0;
+        if(at>cache->arena_size-need) break;
+        const uint32_t end=at+need;
+        while(head<tail&&deque[head]<left) ++head;
+        if(right<left) right=left;
+        while(right<n&&cache->regions[cache->order[right]].offset<end) {
+            const uint64_t rank=retention(&cache->regions[cache->order[right]]);
+            while(tail>head&&retention(&cache->regions[cache->order[deque[tail-1u]]])<=rank)
+                --tail;
+            deque[tail++]=(uint8_t)right++;
+        }
+        unsigned count=right-left;
+        uint64_t rank=count?retention(&cache->regions[cache->order[deque[head]]]):0;
+        if(!count&&free_slot==REGION_SLOTS) {
+            /* Enough bytes but all descriptors occupied. Reclaim the
+             * coldest descriptor, even if its bytes lie elsewhere. */
+            count=1; rank=retention(&cache->regions[coldest]);
+        }
+        if(rank<best_rank||(rank==best_rank&&count<best_count)) {
+            best_at=at; best_left=left; best_right=right;
+            best_rank=rank; best_count=count;
+            if(!count) break;
+        }
+    }
+    /* Candidate zero always fits in the arena, so a choice exists. */
+    if(best_left!=best_right) {
+        for(unsigned i=best_left;i<best_right;i++) {
+            const unsigned s=cache->order[i];
+            evict(&cache->regions[s]);
+            if(free_slot==REGION_SLOTS) free_slot=s;
+#if XLAT_LOG
+            ++pm32_stats.arena_evicted;
+#endif
+        }
+    } else if(free_slot==REGION_SLOTS) {
+        evict(&cache->regions[coldest]); free_slot=coldest;
+#if XLAT_LOG
+        ++pm32_stats.slot_evicted;
+#endif
+    } else {
+#if XLAT_LOG
+        ++pm32_stats.free_placements;
+#endif
+    }
+    unsigned out=0,pos=0;
+    for(unsigned i=0;i<n;i++) {
+        const unsigned s=cache->order[i];
+        const region_t *r=&cache->regions[s];
+        if(!r->serial) continue;
+        if(r->offset<best_at) ++pos;
+        cache->order[out++]=(uint8_t)s;
+    }
+    /* Compact first, then shift backwards so unread entries survive. */
+    for(unsigned i=out;i>pos;i--) cache->order[i]=cache->order[i-1u];
+    cache->order[pos]=(uint8_t)free_slot;
+    cache->n_order=out+1u;
+    *slot=free_slot;
+    return best_at;
 }
 /* Only called before entry to native code: never overwrite live return
  * addresses. Compilation uses a private snapshot, not live x86 bytes. */
@@ -447,19 +552,14 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     /* Serial wrap is practically unreachable, but never allow stale index
      * entries to become live again. No links have been executed yet. */
     if(cache->serial==UINT32_MAX) { clear_cache(); cache->pass=1; }
-    uint32_t at=cache->cursor;
-    if(need>cache->arena_size-at) at=0;
-    /* Reuse invalid/overwritten descriptors before evicting another region. */
-    uint32_t slot=cache->next_slot;
-    bool free_slot=false;
-    for(unsigned k=0;k<REGION_SLOTS;k++) {
-        const unsigned i=(cache->next_slot+k)&(REGION_SLOTS-1u);
-        region_t *r=&cache->regions[i];
-        if(r->serial && r->offset<at+need && at<r->end) evict(r);
-        if(!r->serial && !free_slot) { slot=i; free_slot=true; }
-    }
-    if(!free_slot) evict(&cache->regions[slot]);
-    cache->next_slot=(slot+1u)&(REGION_SLOTS-1u);
+    unsigned slot;
+#if XLAT_LOG
+    const uint32_t place_start=*rt->x.clock;
+#endif
+    const uint32_t at=place(need,&slot);
+#if XLAT_LOG
+    pm32_stats.placement_us+=*rt->x.clock-place_start;
+#endif
     xlat_memcpy(cache->arena+at,cache->code,cache->output.size);
     xlat_memcpy(cache->arena+at+source_off,cache->snapshot+(lo-base),len);
     xlat_sync_code(cache->arena+at,cache->output.size);
@@ -471,7 +571,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
         put_entry((index_t){e->eip,r->serial,at+e->offset,slot});
     }
-    cache->cursor=at+need; ++pm32_stats.translations;
+    ++pm32_stats.translations;
     return true;
 }
 static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation)
@@ -510,7 +610,7 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         if(cache->compile_credit<0) return 0;
         *compile_allowed=false;
         h->hits=0; /* evicted/invalidated roots must become hot again */
-        /* The ring compiler may evict a region or reuse its SRAM mirror.
+        /* The arena compiler may evict a region or reuse its SRAM mirror.
          * No published pointer may survive this, but checked source pages
          * remain protected until the next fresh pass. */
         if(continuation) clear_published_links();

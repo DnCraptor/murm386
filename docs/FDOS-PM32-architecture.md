@@ -929,3 +929,27 @@ Non-flat CS, stack16, PM16, paging and unsupported memory stay XRIP.
 There is no extra runtime state or arena allocation; the model bit shares
 existing cache keys and hint flags. Switching models preserves warm blocks
 subject to the normal shared arena eviction and source validation rules.
+
+### PM32 reuse-aware arena placement
+
+Replace sequential ring overwrite with an address-ordered directory of live
+regions. Allocate in a free gap when a descriptor is available; otherwise
+choose the contiguous interval whose most valuable victim has the lowest
+LRU-2 rank, then minimize the number of victims. If only descriptors are
+exhausted, evict the least valuable region even outside the chosen gap.
+Rank uses the second most recent distinct successful source-validation pass,
+then the most recent one. This samples reuse, not every executed instruction;
+never-used and once-used regions have no second timestamp. Older reused code
+is not permanently pinned. The ordered directory and monotonic deque keep
+placement linear in the descriptor count. No live code, source snapshot or
+SRAM mirror is relocated; serial checks and the existing link invalidation
+and source-validation boundaries still apply to overwritten regions.
+Metadata grows by one 32-bit timestamp per region and a byte per slot plus
+one count, partly offset by removing the ring cursor and next-slot cursor.
+The allocator uses a 256-byte temporary deque only during compilation.
+The code arena remains a loan from RM16; its reported size may shrink slightly
+with metadata overhead. No new native instructions or per-native-edge checks.
+Admission, compilation credit, SRAM promotion and index replacement policies
+are unchanged. PM32V reports byte-space victims, descriptor-only victims,
+placements without eviction, and placement time in microseconds (included in
+compile_us). These are cumulative counters. Hardware performance is unverified.
