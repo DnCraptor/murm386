@@ -489,3 +489,47 @@ from completed native or XRIP guest execution only, capped per slice.
 Negative credit survives ordinary cache flush, and is reset on release.
 An individual synchronous compilation can still overrun its slice.
 Hardware qualification is required; no predicted FPS is asserted.
+
+### PM32 source validation alignment and root preflight
+
+The 2026-11-30 01:44:06 log reports a single Doom386 run and two X-COM
+PM32 clients. Subtracting cumulative PM32 counters at process boundaries:
+Doom386 39,994,894 native instructions / 16,236,319 us, INTRO 25,870,257 /
+2,027,845 us, GEOSCAPE 342,163,620 / 68,723,081 us. GEOSCAPE alone
+compared 534,143,111 source bytes in 3,892,340 validations, compiled for
+15,150,779 us, and recorded no source invalidations. Doom386 recorded
+2,423 invalidations and 18,342,529 us compiling. These are not identical
+benchmark sequences and do not prove a change in gameplay FPS.
+
+Keep the immutable source snapshot's low two address bits equal to the
+guest source. The firmware dos_api_memcmp word path otherwise falls back
+to byte comparison. The region allocation accounts for up to three extra
+padding bytes and keeps native entry alignment. SRAM mirrors preserve the
+same offset. A root which fails decoding or the emitter's own admission
+predicate returns before copying the two-page snapshot; successful roots
+still undergo normal snapshot discovery, emission and exact validation.
+No change to coherence, compiler budget, or arena ownership.
+
+### PM32 hot-path code generation and source locality
+
+The 2026-11-30 01:15:06 log contains the previous 01:02:58 run followed
+by a fresh boot. The new Doom386 exit reports 28,060,781 PM32 instructions
+in 6,626,739 us, 4,092,579 us compiling, 825,281 native entries, 887,129
+source checks (71,975,630 bytes), and 771,733 SRAM entry lookups. Native
+throughput rose to 4.23 MIPS, but total CPU throughput remained 1.46 MIPS.
+The runs are not identical timedemos. Do not claim a game FPS improvement.
+
+Copy the immutable source snapshot with a promoted SRAM region, within
+its existing slot; preserve exact source comparison and page protection.
+Use the root index result directly after the validation pass setup, except
+when compilation publishes a new index or a pass wrap clears it.
+
+Emit one complete range guard for consecutive 32-bit PUSH/POP operations
+on registers (and immediate PUSH), excluding ESP operands. A failed span
+exits before its first operation and refunds the remaining block debit.
+XRIP handles any partial success and eventual fault. Ordinary memory
+checks and 16-bit operands remain supported by the scalar path. Remove
+only the redundant page_count check after direct bounds validation;
+runtime_ready still validates the table extent. Combine block budget
+compare/debit and use direct ARM MOV for 32-bit register copies. No new
+SRAM allocation or changes to mode admission or arena lifetimes.

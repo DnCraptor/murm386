@@ -276,5 +276,50 @@ int main(void)
 #endif
     storage=NULL; sram=NULL;
     puts("PM32 shared SRAM promotion, eviction and validation OK");
+    /* Preserve exact comparison for every guest byte alignment, including
+     * a changed instruction after promotion to an SRAM mirror. */
+    for(unsigned align=0;align<4;align++) {
+        const uint32_t ip=0x160ffcu+align;
+        program(ip,align+1);
+#if RUN_NATIVE
+        sram=mmap(NULL,8192,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        assert(sram!=MAP_FAILED);
+#else
+        sram=local_sram;
+#endif
+        warm(ip); pm32_cache_end();
+        for(unsigned i=0;i<40;i++) { assert(enter(ip,false)); pm32_cache_end(); }
+        const uint32_t invalid=pm32_stats.invalid;
+        ram[ip+1]^=0x40;
+        assert(!enter(ip,false)&&pm32_stats.invalid==invalid+1u);
+        warm(ip); pm32_cache_end();
+        assert(pm32_cache_release());
+#if RUN_NATIVE
+        munmap(storage,storage_size); munmap(sram,8192);
+#else
+        free(storage);
+#endif
+        storage=NULL; sram=NULL;
+    }
+    /* INT 3 is not a native root; REP MOVSB is decoded but unsupported.
+     * Neither may publish a native region. A changed root can warm again. */
+    const uint32_t rejected_ip=0x170003u;
+    ram[rejected_ip]=0xcc;
+    const uint32_t rejects=pm32_stats.rejected, published=pm32_stats.translations;
+    for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
+    assert(pm32_stats.rejected==rejects+1u&&pm32_stats.translations==published);
+    pm32_cache_flush();
+    ram[rejected_ip]=0xf3; ram[rejected_ip+1]=0xa4;
+    for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
+    assert(pm32_stats.rejected==rejects+2u&&pm32_stats.translations==published);
+    pm32_cache_flush(); program(rejected_ip,7); warm(rejected_ip); pm32_cache_end();
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+#else
+    free(storage);
+#endif
+    storage=NULL;
+    puts("PM32 source alignment, mutation and root refusal OK");
     return 0;
 }
