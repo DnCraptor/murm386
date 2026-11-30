@@ -166,6 +166,16 @@ static __time_critical_func() bool xlat_moment_ok(const CPU *cpu)
 {
     return !(halted || pending_trap || cpu->i286_irq_shadow || (cpu->intr && ifl));
 }
+
+static inline void xlat_prepare_insn(void)
+{
+    firstip = XRIP_IP;
+    first_esp = dwordregs[regsp];
+    reptype = segoverride = 0;
+    opsize32 = addrsize32 = false;
+    useseg = DS_BASE;
+    pending_trap = false;
+}
 #endif
 
 #if XLAT
@@ -274,7 +284,9 @@ uint32_t __time_critical_func(xlat_bus_read)(uint32_t address, unsigned bytes)
     ++xlat_stats.bus_read;
     return bytes == 1 ? mem_read8(address) : bytes == 2 ? mem_read16(address) : mem_read32(address);
 }
+#endif
 
+#if XLAT || XLAT_PM32
 /* Only the VGA aperture is admitted by xlat_rt_string_fast. These are
  * exactly the physical bus callbacks used by XRIP for that aperture. */
 uint32_t xlat_vga_read(uint32_t address, unsigned bytes)
@@ -291,7 +303,9 @@ void __time_critical_func(xlat_vga_write)(uint32_t address, uint32_t value, unsi
     else
         writedw86(address, value);
 }
+#endif
 
+#if XLAT
 /* xlat.h: code at linear is in the direct guest memory (conventional
  * memory, or upper memory / ROM / HMA where far_direct_at() reaches it at
  * the same offset of fast_memory). */
@@ -361,16 +375,6 @@ static bool xlat_leaf_target(CPU *cpu, xlat_leaf_t *leaf)
            getmem8(base, leaf->ip) == 0x0f &&
            getmem8(base, leaf->ip + 1u) == 0xff &&
            getmem8(base, leaf->ip + 2u) == leaf->id;
-}
-
-static inline void xlat_prepare_insn(void)
-{
-    firstip = XRIP_IP;
-    first_esp = dwordregs[regsp];
-    reptype = segoverride = 0;
-    opsize32 = addrsize32 = false;
-    useseg = DS_BASE;
-    pending_trap = false;
 }
 
 static inline void xlat_begin_insn(void)
@@ -681,15 +685,94 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
 #if XLAT_PM32
 /* PM32 never reloads real-mode selectors. The currently implemented XRIP
  * ordinary memory semantics use segment bases, not cached access limits. */
-static pm32_runtime_t pm32_state;
+static pm32_runtime_t pm32_state PM32_SRAM_DATA(runtime) = {0};
 static bool pm32_compile_allowed;
+/* Protected-mode port access cannot call check_io_permission here: it can
+ * fault, and a native frame has not installed XRIP's fault point. Refuse
+ * CPL>IOPL so XRIP performs the TSS bitmap check or raises #GP. */
+extern bool pc_xlat_safe_out32(uint16_t port);
+static __attribute__((noinline,section(".hfa.pm32_io"))) uint32_t
+pm32_rt_io(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *const p=runtime;
+    xlat_rt_t *const rt=&p->x;
+    CPU *const cpu=active_cpu;
+    if(cpl>((rt->eflags>>12)&3u)) return 0;
+    if(ctl&(PM32_IO_CLI|PM32_IO_STI)) {
+        const bool enable=(ctl&PM32_IO_STI)!=0;
+        const bool shadow=enable&&!(rt->eflags&0x200u);
+        rt->eflags=(rt->eflags&~0x200u)|(enable?0x200u:0u);
+        rt->intr=enable?(const volatile uint8_t *)&cpu->intr:&xlat_no_irq;
+        if(shadow) cpu->i286_irq_shadow=true;
+        return (shadow||*rt->intr)?2u:1u;
+    }
+    if(xlat_stack_free()<XLAT_STACK_NEEDED) return 0;
+    const uint16_t port=(uint16_t)ctl;
+    const unsigned bytes=(ctl>>16)&15u;
+    if(ctl&PM32_IO_OUT) {
+        if(bytes!=1u&&bytes!=2u&&bytes!=4u) return 0;
+        if(bytes==4 ? !pc_xlat_safe_out32(port) :
+                      !pc_xlat_safe_out(cpu->cb.io,port,bytes==2)) return 0;
+        /* OUTS from VGA must not read a latch until every port refusal
+         * (including IOPL and stack space above) has been ruled out. */
+        if(ctl&PM32_IO_VGA_SRC) {
+            if(!p->vga_read||value<0xa0000u||value>0xc0000u-bytes) return 0;
+            value=p->vga_read(value,bytes);
+        }
+        if(bytes==4) cpu->cb.io_write32(cpu->cb.io,port,value);
+        else if(bytes==2) portout16(port,(uint16_t)value);
+        else portout(port,(uint8_t)value);
+    } else {
+        /* PIO data reads may invoke a transfer-completion callback. Keep
+         * these and the Emulink data stream on the synchronized path. */
+        if(port==0x1f0u||port==0x170u||port==0xf1f4u) return 0;
+        /* Otherwise use the same read path as RM16, including the distinct
+         * dword callback without truncation. */
+        p->io_value=bytes==1?(uint8_t)portin(port):bytes==2?portin16(port):
+                    cpu->cb.io_read32(cpu->cb.io,port);
+    }
+    return *rt->intr?2u:1u;
+}
+
+/* All admitted forms are known not to call cpu_setexc. The generated
+ * guard validates the full direct memory range, including every write
+ * page, before invoking fpu.c; no guest exception/longjmp is legal here. */
+static __attribute__((noinline,section(".hfa.pm32_fpu"))) uint32_t
+pm32_rt_fpu(xlat_rt_t *rt,uint32_t ctl,uint32_t addr)
+{
+    if(ctl&PM32_FPU_CTL_WAIT) return (cr0&0x0au)!=0x0au;
+    if((cr0&0x0cu)||xlat_stack_free()<XLAT_STACK_NEEDED) return 0;
+    CPU *const cpu=active_cpu;
+    if(!cpu->fpu) return 1; /* same as xrip_fpu after #NM check */
+    const int op=(int)(ctl&7u),group=(int)((ctl>>3)&7u);
+    if(ctl&PM32_FPU_CTL_MEM) {
+        fpu_exec2(cpu->fpu,cpu,(ctl&PM32_FPU_CTL_OP16)!=0,op,group,0,addr);
+        return 1;
+    }
+    /* FCMOV reads EFLAGS; FCOMI/FUCOMI (and pop variants) write them.
+     * Synchronize only these flags for the existing CPU callbacks. */
+    const bool cpu_flags=((op==2||op==3)&&group<=3)||
+                         ((op==3||op==7)&&(group==5||group==6));
+    if(cpu_flags) {
+        x86_flags.value=xlat_rt_resolve(rt);
+        flags_op=0;
+        flags_cf=(uint8_t)(x86_flags.value&1u);
+    }
+    fpu_exec1(cpu->fpu,cpu,op,group,(ctl>>6)&7u);
+    if(cpu_flags) {
+        rt->eflags=x86_flags.value;
+        rt->lazy_op=0;
+        rt->lazy_cf=(uint8_t)(rt->eflags&1u);
+    }
+    return 1;
+}
 static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
            code32 && stack32 && a20_enabled && !tf && !cpu->native_done &&
 #if XLAT_PM32_PAGED
            phys_mem_size >= PM32_EXT_BASE && phys_mem_size <= EGA128_VIRTUAL_RAM_SIZE &&
-           ega128_paging_active() &&
+           pm32_paged_enabled && ega128_paging_active() &&
 #else
            fast_memory && fast_memory_size && extended_memory_size &&
            extended_memory_size <= 0xf00000u &&
@@ -700,23 +783,52 @@ static bool pm32_mode_ok(const CPU *cpu)
 }
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
-    if (!count || !pm32_mode_ok(cpu) || !xlat_moment_ok(cpu) ||
-        xlat_stack_free() < XLAT_STACK_NEEDED + 512u)
+    if (!count) return 0;
+    if (!pm32_mode_ok(cpu)) {
+#if XLAT_LOG
+        ++pm32_stats.mode_skip;
+#endif
         return 0;
+    }
+    if (!xlat_moment_ok(cpu)) {
+#if XLAT_LOG
+        ++pm32_stats.moment_skip;
+#endif
+        return 0;
+    }
+#if XLAT_PM32_PAGED
+    uint8_t *const mem = ram_pages;
+    const uint32_t low_end = 0xa0000u, ext_end = phys_mem_size;
+#else
+    uint8_t *const mem = fast_memory;
+    const uint32_t low_end = fast_memory_size, ext_end = PM32_EXT_BASE + extended_memory_size;
+#endif
+    if (!pm32_cache_probe(mem, low_end, ext_end, XRIP_IP, pm32_compile_allowed && ifl)) {
+#if XLAT_LOG
+        ++pm32_stats.gate_skips;
+#endif
+        return 0;
+    }
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u) {
+#if XLAT_LOG
+        ++pm32_stats.stack_skip;
+#endif
+        return 0;
+    }
     pm32_runtime_t *const p = &pm32_state;
     xlat_rt_t *const rt = &p->x;
+    rt->mem = mem;
+    rt->mem_size = low_end;
+    p->ext_end = ext_end;
 #if XLAT_PM32_PAGED
-    rt->mem = ram_pages;
-    rt->mem_size = 0xa0000u;
-    p->ext_end = phys_mem_size;
     p->resident_slots = ega128_resident_slots;
     p->dirty_slots = ega128_paging_dirty_slots();
-#else
-    rt->mem = fast_memory;
-    rt->mem_size = fast_memory_size;
-    p->ext_end = PM32_EXT_BASE + extended_memory_size;
 #endif
     rt->seg_base[0] = rt->seg_base[1] = rt->seg_base[2] = rt->seg_base[3] = 0;
+    p->fs_gs_base[0] = segment_base[regfs];
+    p->fs_gs_base[1] = segment_base[reggs];
+    for (unsigned i = 0; i < 6; ++i)
+        p->segment_selectors[i] = segregs[i];
     /* Unlimited mode runs to the same wall deadline as RM16. Limited
      * mode cannot consume more than the caller's remaining credit. */
     const uint32_t initial = config_get_mips_limit() > 0 && count < 0x7fffffffu
@@ -736,23 +848,47 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     rt->ip = XRIP_IP;
     p->condition = xlat_rt_cond;
     p->resolve = xlat_rt_resolve;
+    p->fpu = pm32_rt_fpu;
+    p->io = pm32_rt_io;
+    p->vga_read = xlat_vga_read;
+    p->vga_write = xlat_vga_write;
 #if XLAT
     xlat_armed = false;
     xlat_cut = false;
 #endif
     xlat_busy = true;
+    bool continuation = false;
     for (;;) {
-        uint32_t entry = pm32_cache_begin(p, &pm32_compile_allowed);
+        uint32_t entry = continuation
+            ? pm32_cache_continue(p, &pm32_compile_allowed)
+            : pm32_cache_begin(p, &pm32_compile_allowed);
         if (!entry)
             break;
+        continuation = true;
         uint32_t before = (uint32_t)rt->budget;
         uint32_t start = timer_hw->timerawl;
         void (*tramp)(pm32_runtime_t *, uint32_t) =
             (void (*)(pm32_runtime_t *, uint32_t))(uintptr_t)pm32_cache_entry();
+#if XLAT_LOG
+        p->side_kind=PM32_SIDE_OTHER; p->side_addr=0;
+#endif
         tramp(p, entry);
         const uint32_t elapsed = timer_hw->timerawl - start;
         pm32_stats.us += elapsed;
         pm32_cache_end();
+#if XLAT_LOG || XLAT_PAGING_LOG
+        if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
+        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR)
+            ++pm32_stats.exit_count[XLAT_EXIT_STOP];
+#endif
+#if XLAT_LOG
+        if(rt->exit_kind==XLAT_EXIT_SIDE) {
+            unsigned kind=PM32_PROF_SIDE;
+            if(p->side_kind==PM32_SIDE_MEMORY) { ++pm32_stats.side_memory; kind=PM32_PROF_MEMORY; }
+            if(p->side_kind==PM32_SIDE_CODE) { ++pm32_stats.side_code; kind=PM32_PROF_CODE; }
+            pm32_profile_note(kind,rt->ip,p->side_addr,rt->mem,rt->mem_size,p->ext_end);
+        }
+#endif
         if ((uint32_t)rt->budget != before)
             pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
         /* A missing external target may now be compiled without first
@@ -777,6 +913,16 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     pm32_stats.insns += used;
     return used;
 }
+
+static inline void pm32_deliver_fault(uint32_t used)
+{
+    const uint32_t exit_kind=pm32_state.x.exit_kind;
+    if (used && (exit_kind==PM32_EXIT_DE || exit_kind==PM32_EXIT_BR)) {
+        pm32_state.x.exit_kind=XLAT_EXIT_STOP;
+        xlat_prepare_insn();
+        cpu_fault(exit_kind==PM32_EXIT_DE ? 0u : 5u);
+    }
+}
 #endif
 
 #if XLAT_PM32_PAGED
@@ -785,7 +931,14 @@ static void pm32_paged_burst(CPU *cpu, uint32_t left)
     const uint32_t t0 = timer_hw->timerawl;
     pm32_compile_allowed = true;
     while (left && !cpu->native_done && !halted) {
+#if XLAT_PAGING_LOG
+        ++pm32_stats.ctx_calls;
+#endif
         const uint32_t used = pm32_enter(cpu, left, t0);
+#if XLAT_PAGING_LOG
+        if (used) ++pm32_stats.ctx_runs;
+#endif
+        pm32_deliver_fault(used);
         if (used >= left)
             break;
         left -= used;
@@ -794,7 +947,8 @@ static void pm32_paged_burst(CPU *cpu, uint32_t left)
             break;
         /* XRIP handles a refused access using the existing pager/bus.
          * Re-enter promptly after a native side exit. */
-        const uint32_t chunk = used ? 1u : left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+        const bool side = used && pm32_state.x.exit_kind == XLAT_EXIT_SIDE;
+        const uint32_t chunk = side ? 1u : left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
         const unsigned long before = retired;
         const uint32_t start = timer_hw->timerawl;
         run_instructions(chunk);
@@ -827,12 +981,31 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     if (at_start)
         xlat_cut_misses = 0;
 #if XLAT_PM32
+    pm32_cut_armed = false;
     if (at_start)
         pm32_compile_allowed = true;
     if (protected_mode && !xlat_busy) {
         xlat_armed = false;
         xlat_fn_key = UINT32_MAX;
-        return pm32_enter(cpu, count, t0);
+#if XLAT_LOG
+        const uint32_t pm32_start = timer_hw->timerawl;
+        ++pm32_stats.ctx_calls;
+#endif
+        const uint32_t used = pm32_enter(cpu, count, t0);
+#if XLAT_LOG
+        pm32_stats.ctx_us += timer_hw->timerawl - pm32_start;
+        if (used) {
+            ++pm32_stats.ctx_runs;
+            if (used < 8u) ++pm32_stats.short_runs;
+        }
+#endif
+        /* Avoid alternating tiny native and interpreter runs. This is a
+         * conservative short-chain heuristic, not an assumed cycle cost. */
+        if (used >= 8u)
+            xlat_cut_misses = 0;
+        else if (xlat_cut_misses < XLAT_CUT_MISSES && (used || !at_start))
+            ++xlat_cut_misses;
+        return used;
     }
 #endif
     if (xlat_busy || !xlat_mode_ok(cpu)) {
@@ -988,8 +1161,12 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
     void *context[5];
     void **const outer_fault_point = fault_point;
     fault_point = context;
-    if (__builtin_setjmp(context))
+    if (__builtin_setjmp(context)) {
+#if XLAT && XLAT_PM32
+        pm32_cut_armed = false;
+#endif
         deliver_fault();
+    }
 #if XLAT
     else {
         /* XRIP runs what is left of the burst. A taken branch to a marked
@@ -999,10 +1176,23 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
         uint32_t left = (uint32_t)count;
 #if XLAT_LOG
         uint32_t xrip_ran = 0, xrip_us = 0;
+#if XLAT_PM32
+        bool pm32_sampled=false;
+#endif
 #endif
         for (;;) {
 #if XLAT_PM32
-            const bool pm32_resume = xlat_used && protected_mode && code32;
+            /* Faults discovered by native DIV/BOUND must be delivered
+             * before any IRQ, deadline check or new guest instruction.
+             * The native trampoline has saved GPRs, pm32_enter has saved
+             * EIP/flags and released the cache; fault_point is installed. */
+            if (protected_mode && code32)
+                pm32_deliver_fault(xlat_used);
+            /* Only a genuine side exit needs a single refused instruction.
+             * A branch miss has already tried the target; let XRIP run. */
+            const bool pm32_resume = xlat_used && protected_mode && code32 &&
+                pm32_state.x.exit_kind == XLAT_EXIT_SIDE &&
+                xlat_cut_misses < XLAT_CUT_MISSES;
 #endif
             left = xlat_used >= left ? 0 : left - xlat_used;
             xlat_used = 0;
@@ -1019,20 +1209,35 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
             uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
 #if XLAT_PM32
-            /* After a native side exit let XRIP execute the refused
-             * instruction, then give PM32 another chance. Cold PM32
-             * runs still use the normal 128-instruction chunk. */
+            /* PM32 follows a known branch target instead of bouncing on
+             * every uncompiled instruction. Keep periodic chunk probes for
+             * discovery, fall-through and collisions in the hint table. */
             if (pm32_resume)
                 chunk = 1;
             const bool pm32_credit = protected_mode && code32 && !xlat_busy;
+            pm32_cut_armed = pm32_credit && pm32_mode_ok(cpu) &&
+                xlat_cut_misses < XLAT_CUT_MISSES;
             const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;
+#if XLAT_LOG
+            if(pm32_credit) {
+                pm32_sampled=true;
+                /* Sample the chunk START at full EIP, not its end weighted
+                 * by all retired instructions. Nonflat CS is not direct. */
+                pm32_profile_note(PM32_PROF_XRIP,XRIP_IP,CS_BASE+XRIP_IP,
+                    pm32_mode_ok(cpu)?fast_memory:NULL,fast_memory_size,PM32_EXT_BASE+extended_memory_size);
+            }
+#endif
 #endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
 #if XLAT_PM32
+            pm32_cut_armed = false;
             if (pm32_credit && ran && burst_seq == seq0) {
                 const uint32_t elapsed = timer_hw->timerawl - pm32_t;
                 pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
+#if XLAT_LOG
+                if(xlat_stats.svc_n==svc0) pm32_stats.xrip_steps+=ran;
+#endif
             }
 #endif
 #if XLAT_LOG
@@ -1051,9 +1256,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             if (!xlat_cut) {
 #if XLAT_PM32
                 if (ran && protected_mode && code32 && !xlat_busy) {
+                    /* Admission gate samples cold continuations without
+                     * marshalling state. They must still be able to warm. */
                     xlat_used = xlat_enter(cpu, left, t0, false);
                     if (xlat_used)
                         xlat_burst_native = true;
+#if XLAT_LOG
+                    else if (pm32_resume)
+                        ++pm32_stats.side_misses;
+#endif
                     continue;
                 }
 #endif
@@ -1085,10 +1296,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
         /* Do not charge nested guest execution to the outer caller's PC.
          * Use the same exclusion as the burst totals below. */
         if (xrip_ran && burst_seq == seq0 && xlat_stats.svc_n == svc0) {
-            xlat_prof_note(XLAT_PROF_XRIP, (uint32_t)segregs[regcs] << 16 | (XRIP_IP & 0xffffu),
-                           segment_base[regcs] + (XRIP_IP & 0xffffu), fast_memory,
-                           fast_memory_size, xrip_ran);
-            xlat_prof_page(segment_base[regcs] + (XRIP_IP & 0xffffu), xrip_ran);
+#if XLAT_PM32
+            if(!pm32_sampled && !(protected_mode && code32))
+#endif
+            {
+                xlat_prof_note(XLAT_PROF_XRIP, (uint32_t)segregs[regcs] << 16 | (XRIP_IP & 0xffffu),
+                               segment_base[regcs] + (XRIP_IP & 0xffffu), fast_memory,
+                               fast_memory_size, xrip_ran);
+                xlat_prof_page(segment_base[regcs] + (XRIP_IP & 0xffffu), xrip_ran);
+            }
             if (xlat_burst_native)
                 xlat_stats.xrip_tail += xrip_ran;
         }
@@ -1097,6 +1313,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
     }
     xlat_armed = false;
+#if XLAT_PM32
+    pm32_cut_armed = false; /* also on the setjmp/fault exit */
+#endif
 #else
 #if XLAT_PM32_PAGED
     else if (!xlat_busy && pm32_mode_ok(cpu))

@@ -9,6 +9,13 @@
 #include "mem.h"
 #include "pico/platform.h"
 
+#if XLAT_PAGING_LOG
+#include "pico/time.h"
+#if XLAT_PM32_PAGED
+#include "fdos/xlat/pm32_cache.h"
+#endif
+#endif
+
 #ifdef BOARD_M1
 #include "psram_spi.h"
 #endif
@@ -30,6 +37,58 @@ static bool active;
 static bool use_spi_psram;
 static FIL pagefile;
 static bool pagefile_open;
+
+#if XLAT_PAGING_LOG
+/* Count pagefile operations, not guest RAM hits or other SD traffic. */
+static struct {
+    uint32_t misses, reads, writes, read_us, write_us, errors;
+} paging_stats;
+
+void ega128_paging_log_write(uint16_t psp, const char *name, uint32_t guest_steps)
+{
+    static FIL log;
+    const FRESULT open=f_open(&log, SD_DATA_DIR_SLASH "xlat.log", FA_OPEN_APPEND|FA_WRITE);
+    if(open!=FR_OK) {
+        printf("xlat.log open=%d\n",(int)open);
+        return;
+    }
+#if XLAT_PM32_PAGED
+    const unsigned pm32=active && pm32_paged_enabled;
+#else
+    const unsigned pm32=0;
+#endif
+    /* Cumulative from boot, like the direct-mode XLAT log. */
+    bool ok=f_printf(&log,"== exit PSP %04X %s ==\r\n",(unsigned)psp,name)>=0 &&
+            f_printf(&log,"PAGING backend=%s video=%s slots=%lu pm32=%u insns=%lu ms=%lu\r\n",
+             active ? (use_spi_psram ? "spi" : "sd") : "qspi",
+             video_profile_config_value(),(unsigned long)cache_page_count,pm32,
+             (unsigned long)guest_steps,(unsigned long)to_ms_since_boot(get_absolute_time()))>=0 &&
+            f_printf(&log,"PAGE misses=%lu reads=%lu writes=%lu read_us=%lu write_us=%lu errors=%lu\r\n",
+             (unsigned long)paging_stats.misses,(unsigned long)paging_stats.reads,
+             (unsigned long)paging_stats.writes,(unsigned long)paging_stats.read_us,
+             (unsigned long)paging_stats.write_us,(unsigned long)paging_stats.errors)>=0;
+#if XLAT_PM32_PAGED
+    ok=ok && f_printf(&log,"PM32 trans=%lu reject=%lu evict=%lu invalid=%lu alloc_fail=%lu init_fail=%lu arena_kb=%lu\r\n",
+             (unsigned long)pm32_stats.translations,(unsigned long)pm32_stats.rejected,
+             (unsigned long)pm32_stats.evicted,(unsigned long)pm32_stats.invalid,
+             (unsigned long)pm32_stats.alloc_failed,(unsigned long)pm32_stats.init_failed,
+             (unsigned long)(pm32_cache_arena_size()>>10))>=0 &&
+            f_printf(&log,"PM32R entries=%lu refill=%lu miss=%lu insns=%lu us=%lu compile_us=%lu\r\n",
+             (unsigned long)pm32_stats.entries,(unsigned long)pm32_stats.refills,
+             (unsigned long)pm32_stats.misses,(unsigned long)pm32_stats.insns,
+             (unsigned long)pm32_stats.us,(unsigned long)pm32_stats.compile_us)>=0 &&
+            f_printf(&log,"PM32C calls=%lu runs=%lu branch=%lu budget=%lu side=%lu stop=%lu\r\n",
+             (unsigned long)pm32_stats.ctx_calls,(unsigned long)pm32_stats.ctx_runs,
+             (unsigned long)pm32_stats.exit_count[XLAT_EXIT_BRANCH],
+             (unsigned long)pm32_stats.exit_count[XLAT_EXIT_BUDGET],
+             (unsigned long)pm32_stats.exit_count[XLAT_EXIT_SIDE],
+             (unsigned long)pm32_stats.exit_count[XLAT_EXIT_STOP])>=0;
+#endif
+    const FRESULT closed=f_close(&log);
+    if(!ok || closed!=FR_OK)
+        printf("xlat.log write=%u close=%d\n",(unsigned)ok,(int)closed);
+}
+#endif
 
 static inline bool backing_page_valid(uint32_t page)
 {
@@ -72,9 +131,18 @@ static bool backing_read(uint32_t page, uint8_t *dst)
     }
 #endif
     UINT got = 0;
-    return pagefile_seek(page * EGA128_PAGE_SIZE) &&
-           f_read(&pagefile, dst, EGA128_PAGE_SIZE, &got) == FR_OK &&
-           got == EGA128_PAGE_SIZE;
+#if XLAT_PAGING_LOG
+    const uint32_t start=time_us_32();
+#endif
+    const bool ok=pagefile_seek(page * EGA128_PAGE_SIZE) &&
+                  f_read(&pagefile, dst, EGA128_PAGE_SIZE, &got) == FR_OK &&
+                  got == EGA128_PAGE_SIZE;
+#if XLAT_PAGING_LOG
+    ++paging_stats.reads;
+    paging_stats.read_us+=time_us_32()-start;
+    if(!ok) ++paging_stats.errors;
+#endif
+    return ok;
 }
 
 static bool backing_write(uint32_t page, const uint8_t *src)
@@ -99,12 +167,19 @@ static bool backing_write(uint32_t page, const uint8_t *src)
     }
 #endif
     UINT put = 0;
-    if (!pagefile_seek(page * EGA128_PAGE_SIZE) ||
-        f_write(&pagefile, src, EGA128_PAGE_SIZE, &put) != FR_OK ||
-        put != EGA128_PAGE_SIZE)
-        return false;
-    backing_page_set_valid(page);
-    return true;
+#if XLAT_PAGING_LOG
+    const uint32_t start=time_us_32();
+#endif
+    const bool ok=pagefile_seek(page * EGA128_PAGE_SIZE) &&
+                  f_write(&pagefile, src, EGA128_PAGE_SIZE, &put) == FR_OK &&
+                  put == EGA128_PAGE_SIZE;
+#if XLAT_PAGING_LOG
+    ++paging_stats.writes;
+    paging_stats.write_us+=time_us_32()-start;
+    if(!ok) ++paging_stats.errors;
+#endif
+    if(ok) backing_page_set_valid(page);
+    return ok;
 }
 
 static inline void unmap_slot(uint32_t slot)
@@ -124,6 +199,9 @@ static inline void publish_slot(uint32_t slot, uint32_t page, bool dirty)
 
 static uint32_t __attribute__((noinline)) load_page(uint32_t page)
 {
+#if XLAT_PAGING_LOG
+    ++paging_stats.misses;
+#endif
     uint32_t slot;
     do {
         slot = victim++;

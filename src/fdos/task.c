@@ -5520,11 +5520,21 @@ static bool xlat_exec_path(UWORD child, char *name, size_t capacity)
   return false;
 }
 
+#endif
+
+#if (XLAT && XLAT_LOG) || XLAT_PAGING_LOG
 /* Keep the transient path buffer off the long-lived EXEC frame. */
 static void __attribute__((noinline)) xlat_log_child(UWORD child)
 {
+#if XLAT_PAGING_LOG
+  /* A short MCB name avoids paging in the child's whole environment just
+   * to log its exit. */
+  char name[9];
+#else
   char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
-  if (!xlat_exec_path(child, name, sizeof(name))) {
+  if (!xlat_exec_path(child, name, sizeof(name)))
+#endif
+  {
     const uint32_t mcb = ((uint32_t)child - 1u) << 4;
     unsigned k = 0;
     for (; k < 8; ++k) {
@@ -5535,7 +5545,11 @@ static void __attribute__((noinline)) xlat_log_child(UWORD child)
     }
     name[k] = '\0';
   }
+#if XLAT_PAGING_LOG
+  ega128_paging_log_write(child, name, (uint32_t)cpui386_get_cycle(cpu));
+#else
   xlat_log_write(child, name);
+#endif
 }
 #endif
 
@@ -5733,7 +5747,7 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     }
   }
 
-#if XLAT && XLAT_LOG
+#if (XLAT && XLAT_LOG) || XLAT_PAGING_LOG
   xlat_log_child(start->child_psp);
 #endif
   exec_leave_child(saved_linear, start->child_psp);

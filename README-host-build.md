@@ -217,6 +217,17 @@ On Windows the same `-D` options are used; only shell quoting differs.
 
 Fresh CMake configurations default to `NO_PAGING=OFF` and `XLAT_PM32=ON`. This enables PM32 translation when guest RAM uses the pager.
 
+For `NO_PAGING=OFF`, `XLAT_LOG` defaults to `ON`. It appends a compact
+summary to `386/xlat.log` on DOS program exit. The `PAGING` line identifies
+the RAM backend and guest page count. `PAGE` counts pager misses and SD
+pagefile I/O, and `PM32R insns` counts instructions executed as Thumb-2.
+The counters accumulate from boot.
+
+To compare the same firmware with PM32 enabled and disabled, create an empty
+`386/pm32.off` on the SD card for the disabled run. Remove it for the enabled
+run. Reboot between runs and use the same video profile, save and sequence
+of actions. On a board without PSRAM, `backend=sd` confirms SD-backed paging.
+
 ### Native EZ applications without QSPI PSRAM
 
 The `NO_PAGING=OFF` firmware can execute EZ XIP images with paged guest RAM.

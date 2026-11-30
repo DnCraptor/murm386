@@ -36,6 +36,9 @@ uint8_t *ega128_paging_dirty_slots(void);
 
 bool ega128_paging_init(void);
 bool ega128_paging_active(void);
+#if XLAT_PAGING_LOG
+void ega128_paging_log_write(uint16_t psp, const char *name, uint32_t guest_steps);
+#endif
 void *ega128_pin_pages(uint32_t addr, uint32_t bytes);
 void ega128_unpin_pages(const void *ptr, uint32_t bytes);
 const char *ega128_paging_post_label(void);

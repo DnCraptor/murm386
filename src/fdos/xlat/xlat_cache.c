@@ -3735,7 +3735,7 @@ void xlat_log_write(uint16_t psp, const char *name)
     const bool click_samples = false;
 #endif
 #if XLAT_PM32
-    static pm32_stats_t last_pm32;
+    static pm32_stats_t last_pm32 PM32_SRAM_DATA(last_stats) = {0};
     const bool pm32_changed = xlat_memcmp(&last_pm32, &pm32_stats, sizeof(last_pm32)) != 0;
 #else
     const bool pm32_changed = false;
@@ -3761,6 +3761,27 @@ void xlat_log_write(uint16_t psp, const char *name)
     log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
                (unsigned long)pm32_stats.sram_promotions,
                (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);
+    log_printf("PM32C calls=%lu ran=%lu us=%lu gate_skip=%lu cut=%lu side_miss=%lu short=%lu pass_reuse=%lu\r\n",
+               (unsigned long)pm32_stats.ctx_calls, (unsigned long)pm32_stats.ctx_runs,
+               (unsigned long)pm32_stats.ctx_us, (unsigned long)pm32_stats.gate_skips,
+               (unsigned long)pm32_stats.resume_cuts, (unsigned long)pm32_stats.side_misses,
+               (unsigned long)pm32_stats.short_runs, (unsigned long)pm32_stats.pass_reuses);
+    log_printf("PM32E branch=%lu budget_irq=%lu side=%lu stop=%lu mem=%lu code=%lu reject_decode=%lu reject_backend=%lu\r\n",
+               (unsigned long)pm32_stats.exit_count[0], (unsigned long)pm32_stats.exit_count[1],
+               (unsigned long)pm32_stats.exit_count[2], (unsigned long)pm32_stats.exit_count[3],
+               (unsigned long)pm32_stats.side_memory, (unsigned long)pm32_stats.side_code,
+               (unsigned long)pm32_stats.reject_decode, (unsigned long)pm32_stats.reject_native);
+    log_printf("PM32A mode=%lu moment=%lu stack=%lu xrip_steps=%lu profile_lost=%lu\r\n",
+               (unsigned long)pm32_stats.mode_skip, (unsigned long)pm32_stats.moment_skip,
+               (unsigned long)pm32_stats.stack_skip, (unsigned long)pm32_stats.xrip_steps,
+               (unsigned long)pm32_stats.profile_lost);
+    for(unsigned i=0;i<PM32_PROF_SLOTS;i++) {
+        const pm32_prof_t *p=&pm32_prof[i];
+        if(!p->count) continue;
+        log_printf("PM32P kind=%lu eip=%08lX addr=%08lX bytes_le=%08lX count=%lu\r\n",
+                   (unsigned long)p->kind,(unsigned long)p->ip,(unsigned long)p->address,
+                   (unsigned long)p->bytes,(unsigned long)p->count);
+    }
 #endif
     /* in two parts: log_printf() formats at most 255 characters */
     log_printf("S translations=%lu rejects=%lu entries=%lu invalid=%lu flushes=%lu evict=%lu "

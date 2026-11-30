@@ -2642,6 +2642,10 @@ int main(void) {
         }
     }
 
+#if XLAT_PM32_PAGED
+    pm32_paged_enabled = f_stat(SD_DATA_DIR_SLASH "pm32.off", NULL) != FR_OK;
+#endif
+
     /* 256 KiB paged video profiles use RAM_4_EXT for their 40 KiB guest
        page cache. Otherwise the 286 build keeps the existing FatFs arena 0
        there. The 386 build deliberately leaves arena 0 disabled and uses
@@ -2660,7 +2664,7 @@ int main(void) {
         extern uint8_t __ram_4_ext_end__;
         core0_stack_floor_runtime = (uintptr_t)&__ram_4_ext_end__;
 #if XLAT_PM32_PAGED
-        if (ega128_paging_active()) {
+        if (ega128_paging_active() && pm32_paged_enabled) {
             extern uint8_t __ram_4_ext_region_end__;
             core0_stack_floor_runtime = pm32_cache_reserve_sram(
                 core0_stack_floor_runtime, (uintptr_t)&__ram_4_ext_region_end__);

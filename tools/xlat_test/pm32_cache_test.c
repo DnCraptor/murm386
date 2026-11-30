@@ -301,7 +301,7 @@ int main(void)
 #endif
         storage=NULL; sram=NULL;
     }
-    /* INT 3 is not a native root; REP MOVSB is decoded but unsupported.
+    /* INT 3 is not a native root; AAM 0 must fault through XRIP.
      * Neither may publish a native region. A changed root can warm again. */
     const uint32_t rejected_ip=0x170003u;
     ram[rejected_ip]=0xcc;
@@ -309,7 +309,7 @@ int main(void)
     for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
     assert(pm32_stats.rejected==rejects+1u&&pm32_stats.translations==published);
     pm32_cache_flush();
-    ram[rejected_ip]=0xf3; ram[rejected_ip+1]=0xa4;
+    ram[rejected_ip]=0xd4; ram[rejected_ip+1]=0;
     for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
     assert(pm32_stats.rejected==rejects+2u&&pm32_stats.translations==published);
     pm32_cache_flush(); program(rejected_ip,7); warm(rejected_ip); pm32_cache_end();
@@ -321,5 +321,71 @@ int main(void)
 #endif
     storage=NULL;
     puts("PM32 source alignment, mutation and root refusal OK");
+    /* The admission filter consumes exactly the cold samples skipped by
+     * the full entry path. Published hints never authorize execution. */
+    program(a,11); program(b,12); warm(a); pm32_cache_end();
+    assert(pm32_cache_has_entry(a)&&pm32_cache_resume_hint(a));
+    assert(!pm32_cache_has_entry(b)&&!pm32_cache_resume_hint(b));
+    for(unsigned j=0;j<7;j++)
+        assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,b,true));
+    assert(pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,b,true));
+    assert(enter(b,true)); pm32_cache_end();
+    assert(pm32_cache_has_entry(b));
+    assert(enter(a,false));
+    const uint32_t bcode=rt.link_miss(&rt,b); assert(bcode);
+    pm32_cache_end();
+    const uint32_t old_checks=pm32_stats.checks, old_reuse=pm32_stats.pass_reuses;
+    bool allow=false; rt.x.ip=b;
+    assert(pm32_cache_continue(&rt,&allow)==bcode);
+    assert(pm32_stats.checks==old_checks&&pm32_stats.pass_reuses==old_reuse+1u);
+    assert(rt.write_pages[a>>12]&&rt.write_pages[b>>12]);
+    pm32_cache_end();
+    /* Normal begin must recheck after an arbitrary external write. */
+    ram[b+1]^=0x20;
+    assert(pm32_cache_has_entry(b));
+    assert(!enter(b,false));
+    assert(!pm32_cache_has_entry(b)&&!pm32_cache_resume_hint(b));
+    /* Compile between native chains: retain protected pages but clear
+     * pointers before eviction, including on a small arena. */
+    const uint32_t d=0x190003u; program(d,3);
+    for(unsigned j=0;j<7;j++)
+        assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,d,true));
+    assert(enter(a,false)); pm32_cache_end();
+    rt.x.ip=d; allow=true;
+    assert(pm32_cache_continue(&rt,&allow));
+    assert(rt.write_pages[a>>12]&&rt.write_pages[d>>12]);
+    assert(!rt.links[pm32_link_slot(a)].code||pm32_link_slot(a)==pm32_link_slot(d));
+    pm32_cache_end();
+    pm32_cache_rm16_changed(); rt.x.ip=a; allow=false;
+    const uint32_t recheck=pm32_stats.checks;
+    assert(pm32_cache_continue(&rt,&allow));
+    assert(pm32_stats.checks==recheck+1u); pm32_cache_end();
+    pm32_cache_flush(); assert(!pm32_cache_resume_hint(a));
+    /* Repeated adjacent compilation may leave checked pages of evicted
+     * regions in the journal. Force a reset at its capacity. */
+    const uint32_t reuse_before=pm32_stats.pass_reuses;
+    const uint32_t evict_before=pm32_stats.evicted;
+    for(unsigned k=0;k<600;k++) program(0x100000u+k*4096u,k);
+    warm(0x100000u); pm32_cache_end();
+    for(unsigned k=1;k<600;k++) {
+        const uint32_t ip=0x100000u+k*4096u;
+        for(unsigned j=0;j<7;j++)
+            assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,ip,true));
+        rt.x.ip=ip; allow=true;
+        assert(pm32_cache_continue(&rt,&allow));
+        assert(rt.write_pages[ip>>12]);
+        pm32_cache_end();
+    }
+    assert(pm32_stats.pass_reuses>=reuse_before+590u);
+    assert(pm32_stats.evicted>evict_before);
+    assert(pm32_cache_release());
+    assert(!pm32_resume_tags&&!pm32_cache_resume_hint(a));
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+#else
+    free(storage);
+#endif
+    storage=NULL;
+    puts("PM32 admission, continuation, and external-writer boundary OK");
     return 0;
 }

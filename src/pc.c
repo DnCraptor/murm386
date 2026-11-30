@@ -710,7 +710,7 @@ inline static void out_ems(const uint16_t port, const uint8_t data) {
 }
 #endif
 
-#if XLAT
+#if XLAT || XLAT_PM32
 /* Only handlers that cannot write guest RAM or change its mapping. */
 bool pc_xlat_safe_out(void *o, uint16_t port, bool word)
 {
@@ -736,6 +736,19 @@ bool pc_xlat_safe_out(void *o, uint16_t port, bool word)
         return !word;
     default:
         return false;
+    }
+}
+/* pc_io_write32 has its own dispatch, not two generic word writes.
+ * Only its default (no-op) is admitted until individual device handlers
+ * have been audited for guest writes/mapping changes. */
+bool pc_xlat_safe_out32(uint16_t port)
+{
+    switch(port) {
+    case 0x1f0: case 0x170: case 0xcf8: case 0xcfc:
+    case 0xf1f0: case 0xf1f4:
+    case 0x260: case 0x261: case 0x262: case 0x263:
+        return false;
+    default: return true;
     }
 }
 #endif

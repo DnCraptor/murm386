@@ -15,6 +15,9 @@
 #define CAP 32768u
 #define BASE 0x123450u
 #define MEM_SIZE 0x180000u
+#if XLAT_PM32_PAGED
+#define PAGER_SIZE (1u << PM32_PAGER_SHIFT)
+#endif
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"PM32 native test line %d: %s\n",__LINE__,#x); exit(1); } } while(0)
 static pm32_graph_t graph;
 static pm32_native_workspace_t scratch;
@@ -53,6 +56,747 @@ static uint32_t cond(xlat_rt_t *rt,uint32_t cc)
     return t[cc>>1]!=(cc&1u);
 }
 #endif
+/* Run on all hosts: scalar reference follows XRIP's one-step REP model.
+ * Compare full registers, memory, flags, debit and restart reason. */
+static uint32_t string_ref_read(const uint8_t *p,unsigned n)
+{
+    uint32_t v=0;
+    for(unsigned j=0;j<n;j++) v|=(uint32_t)p[j]<<(8*j);
+    return v;
+}
+static unsigned string_ref(pm32_runtime_t *rt,unsigned op,unsigned n,unsigned addr16,unsigned rep)
+{
+    uint32_t *g=rt->x.gpr, am=addr16?65535u:UINT32_MAX;
+    uint32_t dm=(uint32_t)((UINT64_C(1)<<(n*8u))-1u);
+    bool backwards=(rt->x.eflags&1024u)!=0;
+    ++rt->x.budget;
+    while(rt->x.budget>0 && !*rt->x.intr && (int32_t)(*rt->x.clock-rt->x.wall_deadline)<0) {
+        unsigned s=g[6]&am,d=g[7]&am;
+        if(rep&&!(g[1]&am)) { --rt->x.budget; return 0; }
+        bool read_s=op==0xa4||op==0xa6||op==0xac;
+        bool use_d=op!=0xac, wr=op==0xa4||op==0xaa;
+        for(unsigned j=0;j<n;j++) {
+            uint64_t a=(uint64_t)s+j,b=(uint64_t)d+j;
+            if(read_s && !(a<rt->x.mem_size||(a>=PM32_EXT_BASE&&a<rt->ext_end))) return XLAT_EXIT_SIDE;
+            if(use_d && !(b<rt->x.mem_size||(b>=PM32_EXT_BASE&&b<rt->ext_end))) return XLAT_EXIT_SIDE;
+            /* A single access may not bridge two direct ranges. */
+            if(read_s && s<rt->x.mem_size && a>=rt->x.mem_size) return XLAT_EXIT_SIDE;
+            if(use_d && d<rt->x.mem_size && b>=rt->x.mem_size) return XLAT_EXIT_SIDE;
+            if(wr&&rt->write_pages[b>>PM32_PAGE_SHIFT]) return XLAT_EXIT_SIDE;
+        }
+        uint32_t a=read_s?string_ref_read(rt->x.mem+s,n):g[0]&dm;
+        bool stop=false;
+        if(wr) for(unsigned j=0;j<n;j++) rt->x.mem[d+j]=(uint8_t)(a>>(8*j));
+        else if(op==0xac) g[0]=(g[0]&~dm)|a;
+        else {
+            uint32_t b=string_ref_read(rt->x.mem+d,n),r=(a-b)&dm;
+            uint32_t sign=(uint32_t)1<<(n*8-1);
+            uint32_t f=szp_ref(r,n*8)|(a<b)|((a^b^r)&16u)|
+                       (((a^b)&(a^r)&sign)?2048u:0u);
+            rt->x.eflags=(rt->x.eflags&~0x8d5u)|f;
+            rt->x.lazy_op=0;rt->x.lazy_cf=(uint8_t)(f&1u);
+            stop=rep==0xf3?a!=b:rep==0xf2&&a==b;
+        }
+        if(read_s) g[6]=(g[6]&~am)|((backwards?s-n:s+n)&am);
+        if(use_d) g[7]=(g[7]&~am)|((backwards?d-n:d+n)&am);
+        --rt->x.budget;
+        if(!rep) return 0;
+        g[1]=(g[1]&~am)|((g[1]-1)&am);
+        if(stop) return 0;
+    }
+    return XLAT_EXIT_BUDGET;
+}
+static unsigned port_calls,port_limit,port_stop;
+static uint32_t port_ctls[8],port_values[8];
+static uint32_t port_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *rt=runtime;
+    if(port_calls>=port_limit) return 0;
+    CHECK(port_calls<8);
+    port_ctls[port_calls]=ctl;port_values[port_calls]=value;
+    rt->io_value=0x89abcdefu+port_calls++;
+    if(ctl&PM32_IO_CLI) rt->x.eflags&=~0x200u;
+    if(ctl&PM32_IO_STI) rt->x.eflags|=0x200u;
+    return port_stop?2u:1u;
+}
+static void port_string_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    unsigned cases=0;
+    for(unsigned bytes=1;bytes<=4;bytes*=2) for(unsigned a16=0;a16<2;a16++)
+    for(unsigned df=0;df<2;df++) for(unsigned out=0;out<2;out++)
+    for(unsigned repeat=0;repeat<3;repeat++) for(unsigned limit=0;limit<4;limit++) {
+        const unsigned rep=repeat==1?0xf3u:repeat==2?0xf2u:0u;
+        const unsigned count=rep?3u:1u, done=count<limit?count:limit;
+        const uint32_t mask=a16?0xffffu:UINT32_MAX, data=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        const uint32_t base=a16?0x4100u:0x130100u;
+        uint32_t g[8]={0},clk=0;uint8_t irq=0;
+        g[1]=(a16?0xabcd0000u:0u)|3u;g[2]=0x123403c0u;
+        g[6]=(a16?0x43210000u:0u)|base;g[7]=(a16?0x87650000u:0u)|base;
+        const uint32_t si=g[6],di=g[7],cx=g[1];
+        const uint32_t step=df?0u-bytes:bytes;
+        pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+            .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
+            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+        for(unsigned j=0;j<count;j++) {
+            uint32_t v=0x12345678u+j;
+            memcpy(mem+(base+step*j),&v,bytes);
+        }
+        port_calls=0;port_limit=limit;port_stop=0;
+        const uint32_t ctl=(out?0x6eu:0x6cu)|(bytes<<8)|(a16?0x1000u:0u)|(rep<<16)|(PM32_DS<<24);
+        CHECK(pm32_string_exec(&rt,ctl)==(done==count?0u:XLAT_EXIT_SIDE));
+        CHECK(port_calls==done);
+        CHECK(rt.x.budget==10-(int)done-(rep&&done==count?1:0));
+        CHECK(g[6]==(out?((si&~mask)|((si+step*done)&mask)):si));
+        CHECK(g[7]==(out?di:((di&~mask)|((di+step*done)&mask))));
+        CHECK(g[1]==(rep?((cx&~mask)|((cx-done)&mask)):cx));
+        for(unsigned j=0;j<done;j++) {
+            CHECK(port_ctls[j]==(0x3c0u|(bytes<<16)|(out?PM32_IO_OUT:0u)));
+            if(out) CHECK(port_values[j]==((0x12345678u+j)&data));
+            else { uint32_t v=0;memcpy(&v,mem+(base+step*j),bytes);CHECK(v==((0x89abcdefu+j)&data)); }
+        }
+        ++cases;
+    }
+    /* A refused INS destination must not consume a device input. */
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    g[1]=2;g[7]=0x130fffu;g[2]=0x3c0;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+    pages[0x131]=1;port_calls=0;port_limit=8;
+    CHECK(pm32_string_exec(&rt,0x6du|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_SIDE);
+    CHECK(!port_calls&&g[7]==0x130fffu&&g[1]==2&&rt.x.budget==10);
+#if XLAT_LOG
+    CHECK(rt.side_kind==PM32_SIDE_CODE&&rt.side_addr==0x130fffu);
+#endif
+    pages[0x131]=0;++cases;
+    printf("PM32 port string helper: %u cases OK\n",cases);
+}
+
+/* The VGA probe is deliberately separate from guest RAM. A direct host
+ * pointer in the aperture would not produce the expected values/events. */
+static uint8_t vga_probe_mem[0x20000];
+static unsigned vga_reads,vga_writes;
+static uint32_t vga_probe_read(uint32_t addr,unsigned bytes)
+{
+    CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
+    uint32_t v=0;
+    memcpy(&v,vga_probe_mem+addr-0xa0000u,bytes);
+    ++vga_reads; return v;
+}
+static void vga_probe_write(uint32_t addr,uint32_t value,unsigned bytes)
+{
+    CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
+    memcpy(vga_probe_mem+addr-0xa0000u,&value,bytes); ++vga_writes;
+}
+static unsigned vga_port_limit,vga_port_calls;
+static uint32_t vga_port_value;
+static uint32_t vga_port_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *rt=runtime;
+    CHECK((ctl&(PM32_IO_OUT|PM32_IO_VGA_SRC))==(PM32_IO_OUT|PM32_IO_VGA_SRC));
+    if(vga_port_calls==vga_port_limit) return 0;
+    ++vga_port_calls;
+    vga_port_value=rt->vga_read(value,(ctl>>16)&15u);
+    return 1;
+}
+static void vga_rmw_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.resolve=resolve,
+        .vga_read=vga_probe_read,.vga_write=vga_probe_write,.io=vga_port_probe};
+    unsigned cases=0;
+    for(unsigned width=16;width<=32;width*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned bit=0;bit<width;bit++) for(unsigned old=0;old<2;old++) {
+        const uint32_t mask=1u<<bit,value=old?mask:0u;
+        memcpy(vga_probe_mem+0x1000,&value,width/8u);
+        rt.x.eflags=0x8d4u;rt.x.lazy_op=0;rt.x.lazy_cf=0;
+        vga_reads=vga_writes=0;
+        CHECK(pm32_bit_mem(&rt,0xa1000u,bit,width|(op<<8)|(PM32_DS<<12)));
+        uint32_t result=0;memcpy(&result,vga_probe_mem+0x1000,width/8u);
+        CHECK(result==(op==1?value|mask:op==2?value&~mask:op==3?value^mask:value));
+        CHECK(vga_reads==1&&vga_writes==(op!=0)&&rt.x.eflags==(0x8d4u|old));
+        ++cases;
+    }
+    vga_reads=vga_writes=0;rt.vga_write=NULL;
+    CHECK(!pm32_bit_mem(&rt,0xa1000u,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_reads);
+    rt.vga_write=vga_probe_write;rt.vga_read=NULL;
+    CHECK(!pm32_bit_mem(&rt,0xa1000u,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_writes);
+    rt.vga_read=vga_probe_read;
+    CHECK(!pm32_bit_mem(&rt,0xbffffu,0,32|(1u<<8)|(PM32_DS<<12))&&!vga_reads&&!vga_writes);
+    /* signed bit index and FS base: bit -1 is previous dword's bit 31. */
+    rt.fs_gs_base[0]=0xa0000u;vga_probe_mem[0xfff]=0x80;
+    CHECK(pm32_bit_mem(&rt,0x1000u,UINT32_MAX,32|0x400u|(PM32_FS<<12))&&rt.x.lazy_cf==1);
+    cases+=4;
+    for(unsigned bytes=1;bytes<=4;bytes*=2) for(unsigned df=0;df<2;df++)
+    for(unsigned limit=0;limit<=3;limit++) {
+        const uint32_t val=0x12345678u,mask=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        for(unsigned i=0;i<3;i++)memcpy(vga_probe_mem+0x1000+i*bytes,&val,bytes);
+        g[6]=0xa1000u+(df?2u*bytes:0);const uint32_t start=g[6];g[1]=3;g[2]=0x3c0;
+        rt.x.eflags=0x202u|(df?0x400u:0);rt.x.budget=9;vga_reads=0;vga_port_calls=0;vga_port_limit=limit;
+        CHECK(pm32_string_exec(&rt,0x6eu|(bytes<<8)|(0xf3u<<16)|(PM32_DS<<24))==(limit==3?0:XLAT_EXIT_SIDE));
+        CHECK(vga_reads==limit&&vga_port_calls==limit&&g[1]==3-limit);
+        CHECK(g[6]==start+(df?0u-limit*bytes:limit*bytes));
+        CHECK(rt.x.budget==10-(int32_t)limit-(limit==3));
+        if(limit)CHECK(vga_port_value==(val&mask));
+        ++cases;
+    }
+    printf("PM32 VGA bit/OUTS helper: %u cases OK\n",cases);
+}
+
+static void vga_string_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    const unsigned ops[]={0xa4,0xa6,0xaa,0xac,0xae};
+    unsigned cases=0;
+    for(unsigned i=0;i<5;i++) for(unsigned bytes=1;bytes<=4;bytes*=2)
+    for(unsigned df=0;df<2;df++) for(unsigned repeat=0;repeat<3;repeat++)
+    for(unsigned svid=0;svid<2;svid++) for(unsigned dvid=0;dvid<2;dvid++)
+    for(unsigned unequal=0;unequal<2;unequal++) {
+        const unsigned op=ops[i],rep=repeat==1?0xf3u:repeat==2?0xf2u:0;
+        const bool src=op==0xa4||op==0xa6||op==0xac;
+        const bool dst=op!=0xac, write=op==0xa4||op==0xaa, compare=op==0xa6||op==0xae;
+        const uint32_t mask=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        const uint32_t value=0x89abcdefu&mask, other=(value^unequal)&mask;
+        const uint32_t si=svid?0xa1000u:0x130000u,di=dvid?0xb1000u:0x140000u;
+        const uint32_t step=df?0u-bytes:bytes;
+        uint32_t g[8]={0},clk=0;uint8_t irq=0;
+        g[0]=0x89abcdefu;g[1]=3;g[6]=si;g[7]=di;
+        pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+            .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
+            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+            .vga_read=vga_probe_read,.vga_write=vga_probe_write};
+        for(unsigned j=0;j<3;j++) {
+            uint32_t a=si+step*j,b=di+step*j;
+            memcpy(svid?vga_probe_mem+a-0xa0000u:mem+a,&value,bytes);
+            memcpy(dvid?vga_probe_mem+b-0xa0000u:mem+b,&other,bytes);
+        }
+        const unsigned done=rep&&!(compare&&(rep==0xf3u?unequal:!unequal))?3u:1u;
+        vga_reads=vga_writes=0;
+        CHECK(pm32_string_exec(&rt,op|(bytes<<8)|(rep<<16)|(PM32_DS<<24))==0);
+        CHECK(vga_reads==done*((src&&svid)+(compare&&dvid)));
+        CHECK(vga_writes==done*(write&&dvid));
+        CHECK(g[6]==si+(src?step*done:0)&&g[7]==di+(dst?step*done:0));
+        CHECK(g[1]==3u-(rep?done:0u));
+        CHECK(rt.x.budget==10-(int)done-(rep&&done==3?1:0));
+        if(compare) CHECK(((rt.x.eflags&0x40u)!=0)==!unequal);
+        if(write) for(unsigned j=0;j<done;j++) {
+            uint32_t v=0,b=di+step*j;
+            memcpy(&v,dvid?vga_probe_mem+b-0xa0000u:mem+b,bytes);CHECK(v==value);
+        }
+        ++cases;
+    }
+    /* Preflight BOTH operands before reading VGA (which updates latches). */
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    g[1]=3;g[6]=0xa1000u;g[7]=0x130fffu;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+        .vga_read=vga_probe_read,.vga_write=vga_probe_write};
+    pages[0x131]=1;vga_reads=vga_writes=0;
+    const uint32_t movsd=0xa5u|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24);
+    CHECK(pm32_string_exec(&rt,movsd)==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&!vga_writes&&g[1]==3&&g[6]==0xa1000u&&g[7]==0x130fffu&&rt.x.budget==10);
+    pages[0x131]=0;
+    /* Crossing the end of VGA is still refused without a partial element. */
+    g[7]=0xbffffu;rt.x.budget=9;
+    CHECK(pm32_string_exec(&rt,movsd)==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&!vga_writes&&g[1]==3);
+    /* Address16 + FS base, including preservation of the upper ESI/ECX. */
+    rt.fs_gs_base[0]=0xa0000u;g[6]=0xabcd1000u;g[7]=0x12344000u;g[1]=0x98760003u;rt.x.budget=9;
+    CHECK(pm32_string_exec(&rt,0xa4u|(1u<<8)|0x1000u|(0xf3u<<16)|(PM32_FS<<24))==0);
+    CHECK(vga_reads==3&&g[6]==0xabcd1003u&&g[7]==0x12344003u&&g[1]==0x98760000u);
+    /* OUTS must not read a VGA latch before a port refusal. */
+    g[6]=0xa1000u;g[1]=3;rt.x.budget=9;vga_reads=0;
+    CHECK(pm32_string_exec(&rt,0x6eu|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_SIDE);
+    CHECK(!vga_reads&&g[6]==0xa1000u&&g[1]==3);
+    /* INS with an admitted port may write VGA using the normal callback. */
+    g[7]=0xa1000u;g[2]=0x3c0;g[1]=3;rt.x.budget=9;rt.io=port_probe;
+    port_calls=0;port_limit=8;port_stop=0;vga_writes=0;
+    CHECK(pm32_string_exec(&rt,0x6cu|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==0);
+    CHECK(vga_writes==3&&port_calls==3&&g[7]==0xa1003u&&g[1]==0);
+    printf("PM32 VGA string helper: %u cases OK\n",cases+5u);
+}
+
+static void string_check(void)
+{
+    static uint8_t a[MEM_SIZE],b[MEM_SIZE],protected_pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    static const unsigned ops[]={0xa4,0xa6,0xaa,0xac,0xae}, reps[]={0,0xf2,0xf3};
+    unsigned cases=0;
+    for(unsigned o=0;o<5;o++) for(unsigned n=1;n<=4;n*=2)
+    for(unsigned a16=0;a16<2;a16++) for(unsigned r=0;r<3;r++)
+    for(unsigned df=0;df<2;df++) for(unsigned variant=0;variant<12;variant++) {
+        uint32_t g[8]={0},ref[8],clk=0;uint8_t irq=0;
+        const uint32_t base=a16?0x4000u:0x130000u;
+        for(unsigned j=0;j<8;j++) g[j]=rng();
+        g[6]=base+16;g[7]=base+32;
+        if(variant==1) g[7]=g[6]+1; /* forward/backward overlap */
+        if(variant==2) g[7]=g[6]-1;
+        if(variant==3) g[6]=a16?0xffffu:0x9ffffu;
+        if(variant==4) g[7]=a16?0xffffu:MEM_SIZE-1u;
+        if(variant==5) g[7]=base+0xffdu; /* crossing into protected page */
+        if(variant==6) { g[7]=base+0x1000u; }
+        if(variant==7) { g[6]=g[7]; } /* equal comparisons */
+        if(variant==8) { g[7]=a16?1u:0x100001u; }
+        if(variant==9) { irq=1; }
+        if(variant==10) { clk=1000; }
+        g[1]=variant==11?0:9;
+        if(a16) { g[6]|=0x12340000u;g[7]|=0xabcd0000u;g[1]|=0x45670000u; }
+        memcpy(ref,g,sizeof(g));
+        memset(protected_pages,0,sizeof(protected_pages));
+        protected_pages[(base+0x1000u)>>PM32_PAGE_SHIFT]=1;
+        /* Use a repeating, nonuniform pattern, with equal operands in
+         * variant 7. Reset all memory so side-exit writes are observable. */
+        for(unsigned j=0;j<sizeof(a);j+=256u) {
+            for(unsigned k=0;k<256u;k++) a[j+k]=(uint8_t)(k^(j>>8));
+        }
+        memcpy(b,a,sizeof(a));
+        pm32_runtime_t rt={0};rt.x.mem=a;rt.x.mem_size=0xa0000u;rt.ext_end=MEM_SIZE;
+        rt.write_pages=protected_pages;rt.page_count=sizeof(protected_pages);
+        rt.x.gpr=g;rt.x.intr=&irq;rt.x.clock=&clk;rt.x.wall_deadline=1000;
+        rt.x.budget=variant==0?2:15;rt.x.eflags=0x203u|(df?0x400u:0u);
+        rt.x.lazy_cf=1;rt.x.lazy_op=0;
+        pm32_runtime_t rr=rt;rr.x.mem=b;rr.x.gpr=ref;
+        uint32_t ctl=ops[o]|(n<<8)|(a16<<12)|(reps[r]<<16);
+        unsigned expected=string_ref(&rr,ops[o],n,a16,reps[r]);
+        CHECK(pm32_string_exec(&rt,ctl)==expected);
+        CHECK(!memcmp(g,ref,sizeof(g))&&!memcmp(a,b,sizeof(a)));
+        CHECK(rt.x.budget==rr.x.budget&&rt.x.eflags==rr.x.eflags&&rt.x.lazy_op==rr.x.lazy_op&&rt.x.lazy_cf==rr.x.lazy_cf);
+        cases++;
+    }
+    printf("PM32 string helper differential: %u cases OK\n",cases);
+}
+static void arithmetic_check(void)
+{
+    pm32_runtime_t rt={.resolve=resolve};
+    uint32_t g[8]={0}; rt.x.gpr=g;
+    unsigned cases=0, faults=0;
+    /* Exhaust all byte operand pairs and both incoming carry bits;
+     * sample word pairs with the same signed range reference. */
+    for(unsigned w=8;w<=16;w*=2) for(unsigned j=0;j<65536;j++) {
+        const uint32_t mask=(1u<<w)-1u,sign=1u<<(w-1u);
+        const uint32_t a=w==8?j>>8:rng()&mask,b=w==8?j&255u:rng()&mask;
+        const int32_t sa=w==8?(int8_t)a:(int16_t)a,sb=w==8?(int8_t)b:(int16_t)b;
+        for(unsigned sub=0;sub<2;sub++) for(unsigned c=0;c<2;c++) {
+            const uint32_t f=(rng()&0x8d4u)|0x602u|c;
+            const int32_t x=sub?(int32_t)a-b-c:(int32_t)a+b+c;
+            const int32_t sx=sub?sa-sb-(int32_t)c:sa+sb+(int32_t)c;
+            const uint32_t r=(uint32_t)x&mask;
+            const uint32_t af=sub?(a&15u)<(b&15u)+c:(a&15u)+(b&15u)+c>15u;
+            const uint32_t cf=x<0||(uint32_t)x>mask,of=sx<-(int32_t)sign||sx>=(int32_t)sign;
+            rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=(uint8_t)c;
+            CHECK(pm32_carry_value(&rt,a,b,w|(sub<<8))==r);
+            CHECK(rt.x.eflags==((f&~0x8d5u)|szp_ref(r,w)|cf|(of<<11)|(af<<4)));
+            CHECK(!rt.x.lazy_op&&rt.x.lazy_cf==cf); ++cases;
+        }
+    }
+    /* Independent bit-by-bit shifts for every byte value, sampled words,
+     * every masked count, and both initial carries. */
+    for(unsigned w=8;w<=16;w*=2) for(unsigned j=0;j<(w==8?256u:2048u);j++) {
+        const uint32_t mask=(1u<<w)-1u, sign=1u<<(w-1u), a=w==8?j:rng()&mask;
+        for(unsigned n=0;n<32;n++) for(unsigned op=0;op<8;op++) for(unsigned carry=0;carry<2;carry++) {
+            const uint32_t f=(rng()&0x8d4u)|0x602u|carry;
+            uint32_t r=a,c=carry,o=(f>>11)&1u;
+            rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=(uint8_t)c;
+            for(unsigned k=0;k<n;k++) {
+                const uint32_t hi=(r&sign)!=0,lo=r&1u;
+                switch(op) {
+                case 0:r=((r<<1)|hi)&mask;c=hi;break;
+                case 1:r=(r>>1)|(lo*sign);c=lo;break;
+                case 2:r=((r<<1)|c)&mask;c=hi;break;
+                case 3:r=(r>>1)|(c*sign);c=lo;break;
+                case 4:case 6:r=(r<<1)&mask;c=hi;break;
+                case 5:r>>=1;c=lo;break;
+                case 7:r=(r>>1)|(r&sign);c=lo;break;
+                default:abort();
+                }
+            }
+            uint32_t expected=f;
+            if(n) {
+                if(op==0||op==2||op==4||op==6)o=(r>>(w-1u))^c;
+                else if(op==1||op==3)o=((r>>(w-1u))^(r>>(w-2u)))&1u;
+                else if(op==5)o=n==1&&(a&sign);
+                else o=0;
+                expected=(f&~(op>=4?0x8c5u:0x801u))|c|(o<<11)|(op>=4?szp_ref(r,w):0u);
+            }
+            CHECK(pm32_shift_value(&rt,a,0,n|(op<<8)|(w==8?0x2000u:0x1000u))==r);
+            CHECK(rt.x.eflags==expected&&rt.x.lazy_cf==(expected&1u)); ++cases;
+        }
+    }
+    /* Wide accumulator group. Compare against signed/unsigned arithmetic
+     * with independent range checks; include alias operands, upper-half
+     * preservation and all fault paths. */
+    for(unsigned w=8;w<=32;w*=2) for(unsigned op=4;op<=7;op++) for(unsigned j=0;j<20000;j++) {
+        const uint32_t mask=w==32?UINT32_MAX:(1u<<w)-1u;
+        const uint32_t olda=rng(),oldd=rng();
+        uint32_t operand=rng();
+        g[0]=olda;g[2]=oldd;
+        /* Mix arbitrary dividends with sign/zero extended dividends. */
+        if(op>=6&&(j&3u)==1) {
+            if(w==8)g[0]=(g[0]&0xffff0000u)|(g[0]&255u);
+            else g[2]&=~mask;
+        } else if(op>=6&&(j&3u)==2) {
+            uint32_t high=(g[0]>>(w-1u))&1u?mask:0;
+            if(w==8)g[0]=(g[0]&0xffff00ffu)|(high<<8);
+            else g[2]=(g[2]&~mask)|high;
+        }
+        if(op>=6&&j%31u==0)operand=0;
+        if(op==7&&j%31u==1) {
+            operand=mask;
+            if(w==8)g[0]=(g[0]&0xffff0000u)|0x8000u;
+            else {g[0]&=~mask;g[2]=(g[2]&~mask)|(1u<<(w-1u));}
+        }
+        const uint32_t a0=g[0],d0=g[2],a=a0&mask,b=operand&mask;
+        const uint32_t f=(rng()&0x8d5u)|0x602u;
+        rt.x.eflags=f;rt.x.lazy_op=0;rt.x.lazy_cf=f&1u;
+        uint32_t lo=0,hi=0,expected=f; bool ok=true;
+        if(op==4||op==5) {
+            const int64_t sa=w==8?(int8_t)a:w==16?(int16_t)a:(int32_t)a;
+            const int64_t sb=w==8?(int8_t)b:w==16?(int16_t)b:(int32_t)b;
+            const uint64_t p=op==4?(uint64_t)a*b:(uint64_t)(sa*sb);
+            lo=(uint32_t)p&mask;hi=(uint32_t)(p>>w)&mask;
+            const int64_t limit=INT64_C(1)<<(w-1u);
+            bool ov=op==4?hi!=0:sa*sb< -limit||sa*sb>=limit;
+            if(op==4&&w!=32)expected=(expected&~0xc4u)|szp_ref(lo,w);
+            expected=(expected&~0x801u)|(ov?0x801u:0u);
+#ifdef XRIP_CLEAR_ZF_ON_MUL
+            if(w!=32)expected&=~0x40u;
+#endif
+        } else {
+            uint64_t u=w==8?(uint16_t)a0:((uint64_t)(d0&mask)<<w)|a;
+            if(op==6) {
+                ok=b&&u/b<=mask;
+                if(ok){lo=(uint32_t)(u/b);hi=(uint32_t)(u%b);}
+            } else {
+                const int64_t d=w==8?(int16_t)u:w==16?(int32_t)u:(int64_t)u;
+                const int64_t s=w==8?(int8_t)b:w==16?(int16_t)b:(int32_t)b;
+                const int64_t limit=INT64_C(1)<<(w-1u);
+                ok=s&&!(d==INT64_MIN&&s==-1);
+                if(ok){const int64_t q=d/s;ok=q>=-limit&&q<limit;if(ok){lo=(uint32_t)q&mask;hi=(uint32_t)(d%s)&mask;}}
+            }
+        }
+        CHECK(pm32_muldiv_exec(&rt,operand,w|(op<<8))==ok);
+        if(!ok){CHECK(g[0]==a0&&g[2]==d0&&rt.x.eflags==f);++faults;}
+        else if(w==8)CHECK(g[0]==((a0&0xffff0000u)|(hi<<8)|lo)&&g[2]==d0);
+        else CHECK(g[0]==((a0&~mask)|lo)&&g[2]==((d0&~mask)|hi));
+        CHECK(rt.x.eflags==expected&&!rt.x.lazy_op&&rt.x.lazy_cf==(expected&1u));
+        ++cases;
+    }
+    /* A divide fault must not even resolve a pending arithmetic result. */
+    rt.x.lazy_op=32;rt.x.lazy_dst=1;rt.x.lazy_src=2;rt.x.lazy_result=3;rt.x.lazy_cf=0;
+    g[0]=4;g[2]=0; CHECK(!pm32_muldiv_exec(&rt,0,32u|(6u<<8)));
+    CHECK(rt.x.lazy_op==32&&rt.x.lazy_result==3&&g[0]==4&&g[2]==0);
+    CHECK(pm32_muldiv_exec(&rt,2,32u|(6u<<8))&&rt.x.lazy_op==32&&g[0]==2&&g[2]==0);
+    printf("PM32 arithmetic helper differential: %u cases (%u divide faults) OK\n",cases,faults);
+}
+/* Independent scalar stack reference: use byte-wise loads/stores and
+ * execute the architectural push/pop sequence, including overlap. */
+static uint32_t stack_ref_read(const uint8_t *p,unsigned n)
+{
+    uint32_t v=0;
+    for(unsigned i=0;i<n;i++) v|=(uint32_t)p[i]<<(8*i);
+    return v;
+}
+static void stack_ref_push(uint8_t *m,uint32_t *sp,unsigned n,uint32_t v)
+{
+    *sp-=n;
+    for(unsigned i=0;i<n;i++) m[*sp+i]=(uint8_t)(v>>(8*i));
+}
+static uint32_t stack_ref_pop(const uint8_t *m,uint32_t *sp,unsigned n)
+{
+    uint32_t v=stack_ref_read(m+*sp,n); *sp+=n; return v;
+}
+static void stack_check(void)
+{
+    static uint8_t m[0x20000], ref[0x20000], p[0x20000>>PM32_PAGE_SHIFT];
+    uint32_t g[8], r[8];
+    pm32_runtime_t rt={.x={.mem=m,.mem_size=sizeof m,.gpr=g},
+        .ext_end=PM32_EXT_BASE,.write_pages=p,.page_count=sizeof p,.resolve=resolve};
+    unsigned cases=0;
+    for(unsigned n=2;n<=4;n*=2) for(unsigned level=0;level<32;level++)
+    for(unsigned mode=0;mode<4;mode++) for(unsigned trial=0;trial<32;trial++) {
+        uint32_t mask=n==2?0xffffu:UINT32_MAX;
+        /* Both independent source frames and frames overlapping pushes,
+         * with unaligned SP/BP and 16-bit allocation wrap. */
+        unsigned op=mode==0?0x60:mode==1?0x61:0xc8;
+        uint32_t sp=0x9000+(rng()&255u), frame_size=rng()&0xffffu;
+        for(unsigned i=0;i<8;i++) g[i]=rng();
+        g[5]=(mode==3?sp:0x7000)+(rng()&15u);
+        if(n==2) g[5]|=rng()&0xffff0000u;
+        memcpy(r,g,sizeof g);
+        for(unsigned i=0;i<512;i++) m[0x6f00+i]=(uint8_t)rng();
+        for(unsigned i=0;i<768;i++) m[0x8f00+i]=(uint8_t)rng();
+        memcpy(ref,m,sizeof m);
+        rt.x.sp=sp;
+        if(op==0x60) {
+            uint32_t old=sp;
+            for(unsigned i=0;i<8;i++) stack_ref_push(ref,&sp,n,i==4?old:r[i]);
+        } else if(op==0x61) {
+            for(int i=7;i>=0;i--) {
+                uint32_t v=stack_ref_pop(ref,&sp,n);
+                if(i!=4) r[i]=(r[i]&~mask)|(v&mask);
+            }
+        } else {
+            stack_ref_push(ref,&sp,n,r[5]);
+            uint32_t frame=sp;
+            if(level) {
+                for(unsigned i=1;i<level;i++) {
+                    r[5]=(r[5]&~mask)|((r[5]-n)&mask);
+                    stack_ref_push(ref,&sp,n,stack_ref_read(ref+(r[5]&mask),n));
+                }
+                stack_ref_push(ref,&sp,n,frame);
+            }
+            r[5]=(r[5]&~mask)|(frame&mask);
+            sp=(sp&~mask)|((sp-frame_size)&mask);
+        }
+        CHECK(pm32_stack_exec(&rt,op|(n<<8)|(level<<16),frame_size));
+        CHECK(rt.x.sp==sp&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m));
+        ++cases;
+    }
+    /* A rejected multi-access operation must leave even the first write
+     * undone. Also exercise the second destination page and a bad frame. */
+    for(unsigned n=2;n<=4;n*=2) for(unsigned op=0x60;op<=0x61;op++) {
+        rt.x.sp=op==0x60?0x9004:sizeof(m)-n;
+        for(unsigned i=0;i<8;i++) g[i]=rng();
+        memcpy(r,g,sizeof g); memcpy(ref,m,sizeof m);
+        p[8]=1;
+        uint32_t sp=rt.x.sp;
+        CHECK(!pm32_stack_exec(&rt,op|(n<<8),0));
+        CHECK(rt.x.sp==sp&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m));
+        p[8]=0; ++cases;
+    }
+    rt.x.sp=0x9000;g[5]=0x20004;memcpy(r,g,sizeof g);memcpy(ref,m,sizeof m);
+    CHECK(!pm32_stack_exec(&rt,0xc8|(4u<<8)|(2u<<16),0));
+    CHECK(rt.x.sp==0x9000&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m)); ++cases;
+    /* POPF admission is per CPL/IOPL, not an unconditional ring-0 write.
+     * On refusal preserve the unresolved flags as well as the image. */
+    for(unsigned cpl=0;cpl<4;cpl++) for(unsigned iopl=0;iopl<4;iopl++)
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t f=(rng()&0x4ed5u)|2u|(iopl<<12), v=rng();
+        rt.x.cs=(uint16_t)(8u|cpl);rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        uint32_t mask=0x7fd5u;
+        if(cpl) mask&=~0x3000u;
+        if(cpl>iopl) mask&=~0x200u;
+        uint32_t expected=(f&~mask)|(v&mask);
+        bool ok=((f^expected)&0x300u)==0;
+        CHECK(pm32_popf_value(&rt,v)==ok);
+        CHECK(rt.x.eflags==(ok?expected:f)&&rt.x.lazy_cf==(rt.x.eflags&1u));
+        ++cases;
+    }
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t f=rng(), v=rng();rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_flags_value(&rt,0x9c,0)==(2u|(f&0x7fd5u)));
+        CHECK(pm32_flags_value(&rt,0x9f,0)==(2u|(f&0xd5u)));
+        CHECK(rt.x.eflags==f);
+        pm32_flags_value(&rt,0x9e,v); f=(f&~0xd5u)|(v&0xd5u);
+        CHECK(rt.x.eflags==f&&rt.x.lazy_cf==(f&1u));
+        pm32_flags_value(&rt,0xf5,0); f^=1u; CHECK(rt.x.eflags==f&&rt.x.lazy_cf==(f&1u));
+        pm32_flags_value(&rt,0xf8,0); f&=~1u; CHECK(rt.x.eflags==f&&!rt.x.lazy_cf);
+        pm32_flags_value(&rt,0xf9,0); f|=1u; CHECK(rt.x.eflags==f&&rt.x.lazy_cf);
+        cases+=6;
+    }
+    rt.x.eflags=0x202;rt.x.lazy_op=(1u<<5);rt.x.lazy_dst=1;rt.x.lazy_src=1;rt.x.lazy_result=2;rt.x.lazy_cf=0;
+    CHECK(!pm32_popf_value(&rt,0x302));
+    CHECK(rt.x.lazy_op==(1u<<5)&&rt.x.eflags==0x202);
+    CHECK(pm32_flags_value(&rt,0x9f,0)==2u);
+    CHECK(!rt.x.lazy_op); ++cases;
+    printf("PM32 stack/flags helper differential: %u cases OK\n",cases);
+}
+
+static void segment_check(void)
+{
+    static uint8_t data[MEM_SIZE], page_map[MEM_SIZE>>PM32_PAGE_SHIFT];
+    uint32_t g[8]={0}, clock=0;
+    uint8_t irq=0;
+    pm32_runtime_t t={.resolve=resolve,.ext_end=MEM_SIZE,.write_pages=page_map,.page_count=sizeof(page_map)};
+    t.x.mem=data; t.x.mem_size=0xa0000; t.x.gpr=g; t.x.intr=&irq; t.x.clock=&clock; t.x.wall_deadline=1000;
+    unsigned cases=0;
+    for(unsigned i=0;i<65536;i++) for(unsigned rpl=0;rpl<4;rpl++) {
+        const uint32_t f=(rng()&0x8d5u)|0x202u, source=(rng()&0xfffcu)|rpl;
+        t.x.eflags=f; t.x.lazy_cf=f&1u; t.x.lazy_op=0;
+        const bool raise=(i%4)<rpl;
+        CHECK(pm32_arpl_value(&t,i,source)==(raise?(i&~3u)|rpl:i));
+        CHECK(t.x.eflags==((f&~0x40u)|(raise?0x40u:0u))&&t.x.lazy_cf==(f&1u)&&!t.x.lazy_op);
+        ++cases;
+    }
+    for(unsigned seg=PM32_FS;seg<=PM32_GS;seg++) {
+        for(unsigned width=16;width<=32;width*=2) for(unsigned address16=0;address16<2;address16++)
+        for(unsigned j=0;j<2048;j++) {
+            const uint32_t base=0x110000u+(rng()&0x1fffu),off=rng()&0x7fffu;
+            const int32_t bit=(int32_t)(rng()&511u)-256;
+            const unsigned bytes=width/8,op=1u+(rng()%3u);
+            /* Signed floor division, independent of the helper's right shift. */
+            int32_t words=bit/(int32_t)width;
+            if(bit<0 && bit%(int32_t)width) --words;
+            uint32_t addr=off+(uint32_t)(words*(int32_t)bytes);
+            if(address16)addr&=0xffffu;
+            addr+=base;
+            if(addr<PM32_EXT_BASE||addr>MEM_SIZE-bytes) continue;
+            const uint32_t mask=1u<<((uint32_t)bit&(width-1u));
+            uint32_t before=rng()&(width==16?0xffffu:UINT32_MAX),expected=op==1?before|mask:op==2?before&~mask:before^mask;
+            const uint32_t f=(rng()&0x8d5u)|0x202u;
+            t.fs_gs_base[seg-PM32_FS]=base;
+            t.x.eflags=f; t.x.lazy_cf=f&1u; t.x.lazy_op=0;
+            for(unsigned k=0;k<bytes;k++) data[addr+k]=(uint8_t)(before>>(8*k));
+            const uint32_t ctl=width|(op<<8)|0x400u|(address16?0x800u:0u)|(seg<<12);
+            page_map[(addr+bytes-1)>>PM32_PAGE_SHIFT]=1;
+            CHECK(!pm32_bit_mem(&t,off,(uint32_t)bit,ctl)&&t.x.eflags==f);
+            for(unsigned k=0;k<bytes;k++)CHECK(data[addr+k]==(uint8_t)(before>>(8*k)));
+            page_map[(addr+bytes-1)>>PM32_PAGE_SHIFT]=0;
+            CHECK(pm32_bit_mem(&t,off,(uint32_t)bit,ctl));
+            CHECK(t.x.eflags==((f&~1u)|((before&mask)!=0)));
+            for(unsigned k=0;k<bytes;k++)CHECK(data[addr+k]==(uint8_t)(expected>>(8*k)));
+            ++cases;
+        }
+        /* 16-bit SI wraps within its segment, not after adding FS/GS.
+         * ES destination stays flat; a source override does not affect STOS. */
+        t.fs_gs_base[seg-PM32_FS]=0x110000;
+        data[0x11ffff]=0x61; data[0x110000]=0x62;
+        g[6]=0xaaaaFFFF;g[7]=0x200;g[1]=2;t.x.eflags=0x202;t.x.lazy_cf=0;t.x.lazy_op=0;t.x.budget=7;
+        CHECK(!pm32_string_exec(&t,0xa4u|0x1100u|(0xf3u<<16)|(seg<<24)));
+        CHECK(g[6]==0xaaaa0001&&g[7]==0x202&&g[1]==0&&data[0x200]==0x61&&data[0x201]==0x62&&t.x.budget==5);
+        g[0]=0x123456cdu;g[7]=0x201;t.x.budget=7;
+        CHECK(!pm32_string_exec(&t,0xaau|0x100u|(seg<<24))&&data[0x201]==0xcd&&g[7]==0x202&&t.x.budget==7);
+        /* Refuse the first non-direct source without committing the element. */
+        t.fs_gs_base[seg-PM32_FS]=0xa0000;g[6]=0;g[7]=0x201;g[1]=1;t.x.budget=7;
+        CHECK(pm32_string_exec(&t,0xa4u|0x100u|(0xf3u<<16)|(seg<<24))==XLAT_EXIT_SIDE);
+        CHECK(g[6]==0&&g[7]==0x201&&g[1]==1&&data[0x201]==0xcd&&t.x.budget==8);
+        cases+=3;
+    }
+    printf("PM32 segment/ARPL helper checks: %u cases OK\n",cases);
+}
+
+static void bit_check(void)
+{
+    pm32_runtime_t rt={.resolve=resolve};
+    unsigned cases=0;
+    for(unsigned w=16;w<=32;w*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned j=0;j<4096;j++) {
+        const uint32_t mask=w==16?0xffffu:UINT32_MAX;
+        uint32_t value=rng()&mask,bit=rng(),f=(rng()&0x8d5u)|0x202u;
+        const unsigned k=bit%w;
+        unsigned b=(value>>k)&1u;
+        uint32_t expected=value;
+        if(op==1&&!b) expected+=1u<<k;
+        if(op==2&&b) expected-=1u<<k;
+        if(op==3) expected=b?value-(1u<<k):value+(1u<<k);
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_bit_value(&rt,value,bit,w|(op<<8))==expected);
+        CHECK(rt.x.eflags==((f&~1u)|b)&&rt.x.lazy_cf==b&&!rt.x.lazy_op);
+        cases++;
+    }
+    for(unsigned w=16;w<=32;w*=2) for(unsigned rev=0;rev<2;rev++)
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t value=j%17? (rng()&(w==16?0xffffu:UINT32_MAX)):0;
+        uint32_t old=rng(),f=(rng()&0x8d5u)|0x202u,expected=old;
+        if(value) for(unsigned k=0;k<w;k++) {
+            const unsigned b=rev?w-1-k:k;
+            if(value&(1u<<b)) { expected=b; break; }
+        }
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_scan_value(&rt,old,value,rev)==expected);
+        CHECK(rt.x.eflags==((f&~0x40u)|(value?0u:0x40u))&&rt.x.lazy_cf==(f&1u));
+        cases++;
+    }
+    /* Use a small direct window, exercise negative register bit indexes,
+     * immediate masking, 16-bit address wrap and protected cross-page stores. */
+    static uint8_t mem[0x10000],pages[16];
+    rt.x.mem=mem;rt.x.mem_size=sizeof(mem);rt.ext_end=PM32_EXT_BASE;
+    rt.write_pages=pages;rt.page_count=sizeof(pages);
+    for(unsigned w=16;w<=32;w*=2) for(unsigned op=0;op<4;op++)
+    for(unsigned reg=0;reg<2;reg++) for(int off=-128;off<=127;off++) {
+        unsigned bytes=w/8u;
+        uint32_t idx=(uint32_t)off,ctl=w|(op<<8)|(reg?0x400u:0)|0x800u;
+        int word=off/(int)w;
+        if(off<0 && off%(int)w) --word;
+        unsigned base=(uint16_t)(reg?word*(int)bytes:0);
+        if(base>sizeof(mem)-bytes) continue;
+        const uint32_t old=rng()&(w==16?0xffffu:UINT32_MAX);
+        for(unsigned i=0;i<bytes;i++)mem[base+i]=(uint8_t)(old>>(8*i));
+        uint32_t bit=1u<<(idx&(w-1u)),f=(rng()&0x8d5u)|0x202u;
+        uint32_t expect=op==1?old|bit:op==2?old&~bit:op==3?old^bit:old;
+        rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_bit_mem(&rt,0,idx,ctl));
+        uint32_t got=0;for(unsigned i=0;i<bytes;i++)got|=(uint32_t)mem[base+i]<<(8*i);
+        CHECK(got==expect&&rt.x.eflags==((f&~1u)|((old&bit)!=0)));
+        cases++;
+    }
+    pages[1]=1;mem[0xfff]=0xaa;mem[0x1000]=0x55;
+    rt.x.eflags=0x203;rt.x.lazy_cf=1;rt.x.lazy_op=0;
+    CHECK(!pm32_bit_mem(&rt,0xfff,0,16|(1u<<8)));
+    CHECK(mem[0xfff]==0xaa&&mem[0x1000]==0x55&&rt.x.eflags==0x203&&rt.x.lazy_cf==1);
+    CHECK(pm32_bit_mem(&rt,0xfff,0,16)&&rt.x.eflags==0x202);
+    CHECK(!pm32_bit_mem(&rt,0xffff,0,16)&&!pm32_bit_mem(&rt,0,UINT32_MAX,32|0x400u));
+    cases+=4;
+    /* XRIP's DAA/DAS/AAA/AAS policy, all AL/AF/CF combinations. */
+    const unsigned adjust[]={0x27,0x2f,0x37,0x3f};
+    for(unsigned k=0;k<4;k++)for(unsigned al=0;al<256;al++)for(unsigned af=0;af<2;af++)for(unsigned cf=0;cf<2;cf++) {
+        uint16_t ax=(uint16_t)((rng()&0xff00u)|al),r=ax;
+        uint32_t f=(rng()&0x8c4u)|0x202u|(af<<4)|cf,expect=f;
+        unsigned a=af,c=cf;uint8_t b=(uint8_t)al;
+        switch(adjust[k]) {
+        case 0x27: a=((b&15u)>9u)||a;if(a)b+=6;c=al>0x99||c;if(c)b+=0x60;break;
+        case 0x2f: c=0;if((b&15u)>9u||a){c=cf||b<6;b-=6;a=1;}else a=0;if(al>0x99||cf){b-=0x60;c=1;}break;
+        case 0x37: if((b&15u)>9u||a){r+=0x106;a=c=1;}else a=c=0;r&=0xff0f;break;
+        case 0x3f: if((b&15u)>9u||a){r-=6;r=(uint16_t)(r-0x100);a=c=1;}else a=c=0;r&=0xff0f;break;
+        }
+        if(k<2){r=(uint16_t)((ax&0xff00u)|b);expect=(expect&~0xc4u)|szp_ref(b,8);}
+        expect=(expect&~17u)|(a<<4)|c;
+        rt.x.eflags=f;rt.x.lazy_cf=cf;rt.x.lazy_op=0;
+        CHECK(pm32_adjust_value(&rt,ax,adjust[k],0)==r&&rt.x.eflags==expect&&rt.x.lazy_cf==c);
+        cases++;
+    }
+    for(unsigned base=0;base<256;base++)for(unsigned al=0;al<256;al++) {
+        uint32_t ax=(rng()&0xff00u)|al,f=(rng()&0x8d5u)|0x202u;
+        for(unsigned op=0xd4;op<=0xd5;op++) {
+            uint32_t result=op==0xd4?(base?((al/base)<<8)|(al%base):ax):((ax>>8)*base+al)&255u;
+            uint32_t flags=op==0xd4&&!base?f:(f&~0xc4u)|szp_ref(result&255u,8);
+            rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+            CHECK(pm32_adjust_value(&rt,ax,op,base)==result&&rt.x.eflags==flags&&rt.x.lazy_cf==(flags&1u));cases++;
+        }
+    }
+    printf("PM32 bit/adjust helper differential: %u cases OK\n",cases);
+}
+
+#if XLAT_PM32_PAGED
+static void paged_helper_check(void)
+{
+    static uint8_t pool[3 * PAGER_SIZE], resident[MEM_SIZE / PAGER_SIZE], dirty[3];
+    static uint8_t write_pages[MEM_SIZE >> PM32_PAGE_SHIFT];
+    uint32_t regs[8]={0}, clk=0;
+    uint8_t irq=0;
+    const uint32_t src=0x130000u,dst=0x140000u;
+    resident[src/PAGER_SIZE]=1;
+    resident[dst/PAGER_SIZE]=3;
+    pm32_runtime_t t={.x={.mem=pool,.mem_size=0xa0000u,.gpr=regs,.intr=&irq,
+                          .clock=&clk,.wall_deadline=1000,.budget=20,.eflags=0x202},
+        .ext_end=MEM_SIZE,.resident_slots=resident,.dirty_slots=dirty,
+        .write_pages=write_pages,.page_count=sizeof(write_pages),.resolve=resolve};
+    const uint32_t movsd=0xa5u|(4u<<8)|(0xf3u<<16);
+    const uint8_t pattern[]={0x12,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0};
+    memcpy(pool+PAGER_SIZE-4,pattern,sizeof(pattern));
+    regs[1]=2; regs[6]=src+PAGER_SIZE-4; regs[7]=dst;
+    CHECK(pm32_string_exec(&t,movsd)==XLAT_EXIT_SIDE);
+    CHECK(regs[1]==1&&regs[6]==src+PAGER_SIZE&&regs[7]==dst+4&&t.x.budget==20);
+    CHECK(!memcmp(pool+2*PAGER_SIZE,pattern,4)&&!dirty[0]&&!dirty[1]&&dirty[2]);
+    resident[(src+PAGER_SIZE)/PAGER_SIZE]=2;
+    CHECK(!pm32_string_exec(&t,movsd)&&!regs[1]);
+    CHECK(!memcmp(pool+2*PAGER_SIZE,pattern,sizeof(pattern)));
+    /* A split single operand still goes to XRIP before mutation. */
+    regs[1]=1; regs[6]=src+PAGER_SIZE-2; regs[7]=dst+12;
+    CHECK(pm32_string_exec(&t,movsd)==XLAT_EXIT_SIDE&&regs[1]==1&&regs[7]==dst+12);
+    memset(dirty,0,sizeof(dirty));
+    write_pages[dst>>PM32_PAGE_SHIFT]=1;
+    CHECK(!pm32_bit_mem(&t,dst,0,32u|(1u<<8))&&!dirty[2]);
+    write_pages[dst>>PM32_PAGE_SHIFT]=0;
+    CHECK(pm32_bit_mem(&t,dst,0,32u|(1u<<8))&&dirty[2]&&pool[2*PAGER_SIZE]==0x13);
+    puts("PM32 paged helpers: partial REP, remap, split and protected writes OK");
+}
+#endif
+
 static void helper_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -170,8 +914,7 @@ static uint8_t *arena;
 static pm32_trampoline_t tramp;
 static unsigned next;
 #if XLAT_PM32_PAGED
-#define PAGER_SIZE (1u << PM32_PAGER_SHIFT)
-static uint8_t resident[MEM_SIZE / PAGER_SIZE], dirty[8];
+static uint8_t resident[MEM_SIZE / PAGER_SIZE], dirty[12];
 #endif
 static uint8_t *guest_byte(uint32_t a)
 {
@@ -205,6 +948,11 @@ static void reset(void)
     resident[0x130000u >> PM32_PAGER_SHIFT]=6;
     resident[0x13f800u >> PM32_PAGER_SHIFT]=2;
     resident[0x140000u >> PM32_PAGER_SHIFT]=5;
+    resident[0x110000u >> PM32_PAGER_SHIFT]=7;
+    resident[0x111000u >> PM32_PAGER_SHIFT]=9;
+    resident[0x131000u >> PM32_PAGER_SHIFT]=10;
+    resident[0x130800u >> PM32_PAGER_SHIFT]=11;
+    resident[0]=12;
     rt.resident_slots=resident;
     rt.dirty_slots=dirty;
 #endif
@@ -234,6 +982,18 @@ static void run(uint32_t ip,uint32_t native)
     rt.x.ip=ip;
     ((void (*)(pm32_runtime_t *,uint32_t))((uintptr_t)(arena+tramp.entry)|1u))(&rt,native);
 }
+/* Test the emitted callback ABI separately from the FPU arithmetic. */
+static unsigned fpu_calls;
+static bool fpu_allow;
+static uint32_t fpu_ctl[8],fpu_addr[8];
+static uint32_t fpu_probe(xlat_rt_t *x,uint32_t ctl,uint32_t addr)
+{
+    CHECK(fpu_calls<8);
+    fpu_ctl[fpu_calls]=ctl;fpu_addr[fpu_calls++]=addr;
+    if(!fpu_allow) return 0;
+    if(ctl==(7u|(4u<<3))) x->gpr[0]=(x->gpr[0]&0xffff0000u)|0x1234u;
+    return 1;
+}
 static void native_check(void)
 {
     arena=mmap(NULL,CAP*4u,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(arena!=MAP_FAILED);
@@ -245,6 +1005,310 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    {
+        /* PUSH [EBX]; POP [EBX+4]; MUL [EBX]; DIV [EBX]; INT3. */
+        const uint8_t seq[]={0xff,0x33,0x8f,0x43,4,0xf7,0x23,0xf7,0x33,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[3]=0xa1000u;regs[4]=0x140000;regs[0]=7;
+        uint32_t v=3;memcpy(vga_probe_mem+0x1000,&v,4);
+        vga_reads=vga_writes=0;run(BASE,entry);
+        memcpy(&v,vga_probe_mem+0x1004,4);
+        CHECK(v==3&&regs[0]==7&&!regs[2]&&regs[4]==0x140000);
+        CHECK(vga_reads==3&&vga_writes==1&&rt.x.ip==BASE+9&&rt.x.budget==96);
+        /* Stack protection must refuse before the first source latch read. */
+        reset();entry=compile(seq,sizeof(seq),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[4]=0x140000;pages[0x13f]=1;vga_reads=0;
+        run(BASE,entry);
+        CHECK(!vga_reads&&regs[4]==0x140000&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        /* Near CALL/JMP through a VGA operand; RET from direct RAM. */
+        const uint8_t call[]={0xff,0x13,0xcc};
+        const uint8_t ret[]={0xc3};
+        reset();entry=compile(call,sizeof(call),BASE);compile(ret,sizeof(ret),BASE+0x1000);
+        rt.vga_read=vga_probe_read;regs[3]=0xa1000u;regs[4]=0x140000;
+        v=BASE+0x1000;memcpy(vga_probe_mem+0x1000,&v,4);vga_reads=0;
+        run(BASE,entry);
+        CHECK(vga_reads==1&&regs[4]==0x140000&&rd32(0x13fffc)==BASE+2&&rt.x.ip==BASE+2&&rt.x.budget==98);
+        const uint8_t jump[]={0xff,0x23};
+        reset();entry=compile(jump,sizeof(jump),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==1&&rt.x.ip==BASE+0x1000&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
+        /* A faulting divisor is read once; no later INC is executed. */
+        const uint8_t div[]={0xf7,0x33,0x41,0xcc};
+        reset();entry=compile(div,sizeof(div),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[0]=9;v=0;memcpy(vga_probe_mem+0x1000,&v,4);vga_reads=0;
+        run(BASE,entry);
+        CHECK(vga_reads==1&&regs[0]==9&&!regs[2]&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_DE);
+        /* BOUND must not read the second bound when the first fails. */
+        const uint8_t bound[]={0x62,0x03,0x41,0xcc};
+        reset();entry=compile(bound,sizeof(bound),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[0]=1;v=2;memcpy(vga_probe_mem+0x1000,&v,4);
+        v=4;memcpy(vga_probe_mem+0x1004,&v,4);vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==1&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_BR);
+        regs[0]=3;rt.x.budget=100;vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==2&&regs[1]==1&&rt.x.budget==98&&rt.x.ip==BASE+3);
+        /* Full 108-byte FNSAVE extent, same physical address for fpu.c. */
+        const uint8_t save[]={0xdd,0x33,0xcc};
+        reset();entry=compile(save,sizeof(save),BASE);rt.fpu=fpu_probe;
+        rt.vga_write=vga_probe_write;fpu_calls=0;fpu_allow=true;regs[3]=0xc0000u-108u;
+        run(BASE,entry);
+        CHECK(fpu_calls==1&&fpu_addr[0]==0xc0000u-108u&&rt.x.budget==99&&rt.x.ip==BASE+2);
+        regs[3]++;rt.x.budget=100;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    }
+    {
+        /* ADD byte [EBX],1; XCHG AL,[EBX]; CMP byte [EBX],7;
+         * SETE [EBX+1]; NOT byte [EBX]; INT3. */
+        const uint8_t rmw[]={0x80,0x03,1,0x86,0x03,0x80,0x3b,7,0x0f,0x94,0x43,1,0xf6,0x13,0xcc};
+        reset();entry=compile(rmw,sizeof(rmw),BASE);regs[3]=0xa1000u;regs[0]=7;
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        vga_probe_mem[0x1000]=0x7f;vga_probe_mem[0x1001]=0;vga_reads=vga_writes=0;
+        run(BASE,entry);
+        CHECK((regs[0]&255u)==0x80u&&vga_probe_mem[0x1000]==0xf8u&&vga_probe_mem[0x1001]==1u);
+        CHECK(vga_reads==4&&vga_writes==4&&rt.x.ip==BASE+14&&rt.x.budget==95);
+        reset();entry=compile(rmw,sizeof(rmw),BASE);regs[3]=0xa1000u;rt.vga_read=vga_probe_read;
+        vga_reads=vga_writes=0;run(BASE,entry);
+        CHECK(!vga_reads&&!vga_writes&&rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100);
+        /* Zero ordinary shift reads/writes; zero SHLD reads only. */
+        const uint8_t shifts[]={0xc0,0x23,0,0x0f,0xa5,0x03,0xcc};
+        reset();entry=compile(shifts,sizeof(shifts),BASE);regs[3]=0xa1000u;regs[1]=0;
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        vga_probe_mem[0x1000]=0x12;vga_reads=vga_writes=0;run(BASE,entry);
+        CHECK(vga_probe_mem[0x1000]==0x12&&vga_reads==2&&vga_writes==1&&rt.x.ip==BASE+6);
+    }
+    {
+        /* MOV AH,[EBX]; MOV [EBX+4],AX; MOVZX ECX,[EBX+1];
+         * MOVSX EDX,[EBX+2]; MOV [EBX+8],ES; XLAT; INT3. */
+        const uint8_t seq[]={0x8a,0x23,0x66,0x89,0x43,0x04,0x0f,0xb6,0x4b,0x01,
+            0x0f,0xbe,0x53,0x02,0x8c,0x43,0x08,0xd7,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[0]=0x12340003u;regs[3]=0xa1000u;rt.segment_selectors[PM32_ES]=0x1234u;
+        for(unsigned i=0;i<4;i++) vga_probe_mem[0x1000+i]=(uint8_t)(0x81u+i);
+        vga_reads=vga_writes=0;
+        run(BASE,entry);
+        CHECK(regs[0]==0x12348184u&&regs[1]==0x82u&&regs[2]==0xffffff83u);
+        CHECK(vga_probe_mem[0x1004]==3&&vga_probe_mem[0x1005]==0x81);
+        CHECK(vga_probe_mem[0x1008]==0x34&&vga_probe_mem[0x1009]==0x12);
+        CHECK(vga_reads==4&&vga_writes==2&&rt.x.ip==BASE+18&&rt.x.budget==94);
+        /* Reuse the same compiled sequence on direct RAM. */
+        regs[0]=0x12340003u;regs[3]=0x130000u;rt.x.budget=100;
+        for(unsigned i=0;i<4;i++) *guest_byte(0x130000+i)=(uint8_t)(0x81u+i);
+        run(BASE,entry);
+        CHECK(regs[0]==0x12348184u&&regs[1]==0x82u&&regs[2]==0xffffff83u);
+        CHECK(*guest_byte(0x130004)==3&&*guest_byte(0x130005)==0x81&&vga_reads==4&&vga_writes==2);
+        /* A protected direct write may never fall through to VGA. */
+        const uint8_t storeseq[]={0x89,0x03,0x40,0xcc};
+        reset();entry=compile(storeseq,sizeof(storeseq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[0]=0x89abcdefu;regs[3]=0x130000u;pages[0x130]=1;
+        run(BASE,entry);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100&&vga_writes==2);
+        /* No callback or a width crossing the VGA end is a side exit. */
+        reset();entry=compile(storeseq,sizeof(storeseq),BASE);regs[3]=0xa1000u;
+        run(BASE,entry);CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&rt.x.budget==100);
+        rt.vga_write=vga_probe_write;regs[3]=0xbffffu;rt.x.budget=100;
+        run(BASE,entry);CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE&&vga_writes==2);
+    }
+    {
+        const uint8_t ioseq[]={0xe4,0x61,0x66,0xe7,0x80,0xed,0xef,0xcc};
+        reset();entry=compile(ioseq,sizeof(ioseq),BASE);rt.io=port_probe;
+        regs[0]=0xabcd1234u;regs[2]=0x456789abu;port_calls=0;port_limit=8;port_stop=0;
+        run(BASE,entry);
+        CHECK(port_calls==4&&regs[0]==0x89abcdf1u&&rt.x.ip==BASE+7&&rt.x.budget==96);
+        CHECK(port_ctls[0]==(0x61u|(1u<<16))&&port_ctls[1]==(0x80u|(2u<<16)|PM32_IO_OUT));
+        CHECK(port_values[1]==0x12efu&&port_values[3]==0x89abcdf1u);
+        CHECK(port_ctls[2]==(0x89abu|(4u<<16))&&port_ctls[3]==(0x89abu|(4u<<16)|PM32_IO_OUT));
+        const uint8_t ifseq[]={0xfb,0x40,0xcc};
+        reset();entry=compile(ifseq,sizeof(ifseq),BASE);rt.io=port_probe;
+        rt.x.eflags=2;port_calls=0;port_limit=8;port_stop=1;
+        run(BASE,entry);
+        CHECK(port_calls==1&&regs[0]==0&&rt.x.ip==BASE+1&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_STOP);
+        CHECK((rt.x.eflags&0x200u)!=0);
+        port_stop=0;
+    }
+    {
+        /* FLD1; FSTP m64 via FS; FNSTSW AX; FWAIT; unsupported INT3. */
+        const uint8_t fpseq[]={0xd9,0xe8,0x64,0xdd,0x1b,0xdf,0xe0,0x9b,0xcc};
+        reset();entry=compile(fpseq,sizeof(fpseq),BASE);
+        rt.fpu=fpu_probe;fpu_calls=0;fpu_allow=true;
+        rt.fs_gs_base[0]=0x100000u;regs[3]=0x30000u;regs[0]=0xabcd5678u;
+        run(BASE,entry);
+        CHECK(fpu_calls==4&&fpu_ctl[0]==(1u|(5u<<3)));
+        CHECK(fpu_ctl[1]==(5u|(3u<<3)|PM32_FPU_CTL_MEM)&&fpu_addr[1]==0x130000u);
+        CHECK(fpu_ctl[2]==(7u|(4u<<3))&&fpu_ctl[3]==PM32_FPU_CTL_WAIT);
+        CHECK(regs[0]==0xabcd1234u&&regs[3]==0x30000u&&rt.x.budget==96&&rt.x.ip==BASE+8);
+        /* FNSAVE must guard all 108 (or 94) bytes before the first write. */
+        const uint8_t save[]={0xdd,0x33,0xcc},save16[]={0x66,0xdd,0x33,0xcc};
+        for(unsigned wide=0;wide<2;wide++) {
+            const uint8_t *prog=wide?save:save16;
+            reset();entry=compile(prog,wide?sizeof(save):sizeof(save16),BASE);
+            rt.fpu=fpu_probe;fpu_calls=0;regs[3]=0x130fc0u;pages[0x131]=1;
+            run(BASE,entry);
+            CHECK(!fpu_calls&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+#if XLAT_PM32_PAGED
+            pages[0x131]=0;rt.x.budget=100;run(BASE,entry);
+            CHECK(!fpu_calls&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+            regs[3]=0x130840u;
+#endif
+            pages[0x131]=0;rt.x.budget=100;run(BASE,entry);
+            CHECK(fpu_calls==1&&fpu_addr[0]==regs[3]);
+            CHECK(fpu_ctl[0]==(5u|(6u<<3)|PM32_FPU_CTL_MEM|(wide?0:PM32_FPU_CTL_OP16)));
+        }
+        /* #NM/WAIT refusal or missing callback must refund the instruction. */
+        const uint8_t fpone[]={0xd9,0xe8,0xcc};
+        reset();entry=compile(fpone,sizeof(fpone),BASE);
+        fpu_calls=0;fpu_allow=false;rt.fpu=fpu_probe;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        rt.fpu=NULL;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    }
+    {
+        /* One region, two different FS/GS contexts. LEA ignores overrides,
+         * selector reads are dynamic, memory MOV Sreg remains a word store. */
+        const uint8_t segs[]={0x64,0x8b,0x03,0x65,0x8d,0x13,0x8c,0xe1,
+            0x65,0x8c,0x23,0x0f,0xa8,0x5e,0xcc};
+        reset();entry=compile(segs,sizeof(segs),BASE);
+        for(unsigned pass=0;pass<2;pass++) {
+            rt.fs_gs_base[0]=0x110000+pass*0x1000u;rt.fs_gs_base[1]=0x130000+pass*0x1000u;
+            rt.segment_selectors[PM32_FS]=(uint16_t)(0x23+pass*8);rt.segment_selectors[PM32_GS]=0x3b;
+            regs[3]=0x21;regs[4]=0x140000;rt.x.budget=100;
+            wr32(rt.fs_gs_base[0]+0x21,0x76543210u+pass);wr32(rt.fs_gs_base[1]+0x21,0xaabbccdd);
+            run(BASE,entry);
+            CHECK(regs[0]==0x76543210u+pass&&regs[2]==0x21&&regs[1]==rt.segment_selectors[PM32_FS]&&regs[6]==0x3b);
+            CHECK(rd32(rt.fs_gs_base[1]+0x21)==(0xaabb0000u|rt.segment_selectors[PM32_FS]));
+            CHECK(regs[4]==0x140000&&rt.x.budget==94&&rt.x.ip==BASE+sizeof(segs)-1);
+        }
+        /* Post-pop ESP offset plus FS, including the protected destination. */
+        const uint8_t popfs[]={0x64,0x8f,0x04,0x24,0xcc};
+        reset();entry=compile(popfs,sizeof(popfs),BASE);regs[4]=0x130000;rt.fs_gs_base[0]=0x10000;
+        wr32(0x130000,0xdeadbeef);wr32(0x140004,0xaabbccdd);pages[0x140000>>12]=1;run(BASE,entry);
+        CHECK(regs[4]==0x130000&&rd32(0x140004)==0xaabbccdd&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        pages[0x140000>>12]=0;run(BASE,entry);
+        CHECK(regs[4]==0x130004&&rd32(0x140004)==0xdeadbeef&&rt.x.budget==99);
+        /* FS XLAT and GS REP MOVSB: only the offset is truncated. */
+        const uint8_t segstr[]={0x64,0x67,0xd7,0x65,0x67,0xf3,0xa4,0xcc};
+        reset();entry=compile(segstr,sizeof(segstr),BASE);rt.fs_gs_base[0]=0x110000;rt.fs_gs_base[1]=0x130000;
+        regs[0]=2;regs[3]=0x1234ffff;regs[6]=0xffff;regs[7]=0x200;regs[1]=2;
+        *guest_byte(0x110001)=0x7a;*guest_byte(0x13ffff)=0x12;*guest_byte(0x130000)=0x34;run(BASE,entry);
+        CHECK(regs[0]==0x7a&&regs[6]==1&&regs[7]==0x202&&regs[1]==0&&
+              *guest_byte(0x200)==0x12&&*guest_byte(0x201)==0x34);
+        CHECK(rt.x.budget==96&&rt.x.ip==BASE+sizeof(segstr)-1);
+        const uint8_t arpl[]={0x65,0x63,0x0b,0x63,0xc1,0xcc};
+        reset();entry=compile(arpl,sizeof(arpl),BASE);rt.fs_gs_base[1]=0x130000;regs[3]=1;regs[0]=0x12340003;regs[1]=0x56780000;
+        wr32(0x130001,0xaabb0010);run(BASE,entry);
+        CHECK(rd32(0x130001)==0xaabb0010&&regs[1]==0x56780003&&(resolve(&rt.x)&0x40u)&&rt.x.budget==98);
+    }
+    {
+        /* Signed bit-string index, immediate masking, BSF/BSR and CF/ZF. */
+        const uint8_t bits[]={0x0f,0xab,0x0b,0x0f,0xba,0x33,0x21,0x0f,0xbc,0xc0,0x0f,0xbd,0xd0,0xcc};
+        reset();entry=compile(bits,sizeof(bits),BASE);
+        regs[0]=0x1004;regs[1]=UINT32_MAX;regs[3]=0x130004;
+        wr32(0x130000,0);wr32(0x130004,2);run(BASE,entry);
+        CHECK(rd32(0x130000)==0x80000000u&&rd32(0x130004)==0&&regs[0]==2&&regs[2]==1);
+        CHECK(rt.x.ip==BASE+13&&rt.x.budget==96&&(resolve(&rt.x)&0x41u)==1);
+        reset();entry=compile(bits,sizeof(bits),BASE);
+        regs[0]=0x1004;regs[1]=UINT32_MAX;regs[3]=0x130004;pages[0x130000>>12]=1;
+        wr32(0x130000,0);run(BASE,entry);
+        CHECK(rd32(0x130000)==0&&regs[0]==0x1004&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        const uint8_t scans[]={0x66,0x0f,0xbd,0xc3,0xcc};
+        reset();entry=compile(scans,sizeof(scans),BASE);regs[0]=0x76543210;regs[3]=0x12340000;
+        run(BASE,entry);CHECK(regs[0]==0x76543210&&(resolve(&rt.x)&0x40u)&&rt.x.budget==99);
+        const uint8_t table[]={0xd7,0x67,0xd7,0xcc};
+        reset();entry=compile(table,sizeof(table),BASE);regs[0]=0x12340001;regs[3]=0x12ffff;
+        *guest_byte(0x130000)=2;*guest_byte(1)=0x77;run(BASE,entry);
+        CHECK(regs[0]==0x12340077&&rt.x.ip==BASE+3&&rt.x.budget==98);
+        const uint8_t exchange[]={0x87,0x1b,0xcc}; /* XCHG [EBX], EBX */
+        reset();entry=compile(exchange,sizeof(exchange),BASE);regs[3]=0x130000;
+        wr32(0x130000,0x55667788);run(BASE,entry);
+        CHECK(regs[3]==0x55667788&&rd32(0x130000)==0x130000&&rt.x.budget==99&&rt.x.eflags==0x202);
+        reset();entry=compile(exchange,sizeof(exchange),BASE);regs[3]=0x130000;pages[0x130000>>12]=1;
+        wr32(0x130000,0x55667788);run(BASE,entry);
+        CHECK(regs[3]==0x130000&&rd32(0x130000)==0x55667788&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        const uint8_t bound[]={0x62,0x03,0x41,0xcc};
+        reset();entry=compile(bound,sizeof(bound),BASE);regs[0]=(uint32_t)-2;regs[3]=0x130000;
+        wr32(0x130000,(uint32_t)-5);wr32(0x130004,4);run(BASE,entry);
+        CHECK(regs[0]==(uint32_t)-2&&regs[1]==1&&rt.x.budget==98&&rt.x.ip==BASE+3);
+        reset();entry=compile(bound,sizeof(bound),BASE);regs[0]=5;regs[3]=0x130000;
+        run(BASE,entry);CHECK(regs[0]==5&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_BR);
+        const uint8_t decimal[]={0xd4,10,0xd5,10,0xcc};
+        reset();entry=compile(decimal,sizeof(decimal),BASE);regs[0]=0x12340063;
+        run(BASE,entry);CHECK(regs[0]==0x12340063&&rt.x.budget==98&&rt.x.ip==BASE+4);
+    }
+    /* Grouped stack/flags helper ABI, ordinary continuation, and refusal
+     * of a write after a successful stack read without changing ESP. */
+    const uint8_t allregs[]={0x60,0xb8,0,0,0,0,0x61,0xcc};
+    reset();entry=compile(allregs,sizeof(allregs),BASE);
+    uint32_t before_regs[8];
+    for(unsigned i=0;i<8;i++) regs[i]=0x12345678u+i;
+    const uint32_t all_stack_top=XLAT_PM32_PAGED?0x140023u:0x140003u;
+    regs[4]=all_stack_top;memcpy(before_regs,regs,sizeof regs);
+    run(BASE,entry);
+    CHECK(!memcmp(before_regs,regs,sizeof regs)&&rt.x.budget==97&&rt.x.ip==BASE+7);
+    CHECK(rd32(all_stack_top-5*4)==all_stack_top);
+    const uint8_t frame_ops[]={0xc8,0x10,0,0,0xc9,0xcc};
+    reset();entry=compile(frame_ops,sizeof(frame_ops),BASE);
+    regs[4]=0x140000;regs[5]=0x130003;run(BASE,entry);
+    CHECK(regs[4]==0x140000&&regs[5]==0x130003&&rt.x.ip==BASE+5&&rt.x.budget==98);
+    const uint8_t popmem[]={0x8f,0x04,0x24,0xcc}; /* POP [ESP] */
+    reset();entry=compile(popmem,sizeof(popmem),BASE);regs[4]=0x12fffc;
+    wr32(regs[4],0xaabbccddu);wr32(0x130000,0x99887766u);pages[0x130000>>12]=1;
+    run(BASE,entry);
+    CHECK(regs[4]==0x12fffc&&rd32(0x130000)==0x99887766u&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    pages[0x130000>>12]=0;run(BASE,entry);
+    CHECK(regs[4]==0x130000&&rd32(0x130000)==0xaabbccddu&&rt.x.ip==BASE+3&&rt.x.budget==99);
+    const uint8_t flag_ops[]={0x9c,0xf8,0x9d,0x9f,0xf5,0x9e,0xcc};
+    reset();entry=compile(flag_ops,sizeof(flag_ops),BASE);
+    regs[0]=0x12345678;regs[4]=0x140000;rt.x.eflags=0x203;rt.x.lazy_cf=1;
+    run(BASE,entry);
+    CHECK(regs[0]==0x12340378&&regs[4]==0x140000&&rt.x.eflags==0x203&&rt.x.lazy_cf==1&&rt.x.ip==BASE+6&&rt.x.budget==94);
+    const uint8_t popflags[]={0x9d,0xcc};
+    reset();entry=compile(popflags,sizeof(popflags),BASE);regs[4]=0x140000;
+    wr32(regs[4],0x302);run(BASE,entry);
+    CHECK(regs[4]==0x140000&&rt.x.eflags==0x202&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    /* Implicit accumulator pair, source aliases and memory operands. */
+    const uint8_t muldiv[]={0xf7,0xe1,0xf7,0xf1,0x40,0xcc}; /* MUL ECX; DIV ECX; INC EAX */
+    reset();entry=compile(muldiv,sizeof(muldiv),BASE);
+    regs[0]=0xf0000000u;regs[1]=3;regs[3]=0x76543210;regs[4]=0x140000;
+    run(BASE,entry);
+    CHECK(regs[0]==0xf0000001u&&regs[2]==0&&regs[1]==3&&regs[3]==0x76543210&&regs[4]==0x140000);
+    CHECK(rt.x.budget==97&&rt.x.ip==BASE+5);
+    const uint8_t divide[]={0x40,0xf7,0x33,0x41,0xcc}; /* INC EAX; DIV [EBX]; INC ECX */
+    reset();entry=compile(divide,sizeof(divide),BASE);
+    regs[0]=9;regs[2]=0;regs[3]=0x130001;wr32(regs[3],0);
+    run(BASE,entry);
+    CHECK(regs[0]==10&&regs[2]==0&&regs[1]==0&&rt.x.budget==98&&rt.x.ip==BASE+1&&rt.x.exit_kind==PM32_EXIT_DE);
+    wr32(regs[3],3);reset();entry=compile(divide,sizeof(divide),BASE);
+    regs[0]=9;regs[3]=0x130001;run(BASE,entry);
+    CHECK(regs[0]==3&&regs[2]==1&&regs[1]==1&&rt.x.budget==97&&rt.x.ip==BASE+4);
+    const uint8_t alias[]={0xf6,0xe4,0xcc}; /* MUL AH, AL=7 AH=3 */
+    reset();entry=compile(alias,sizeof(alias),BASE);regs[0]=0xdead0307;regs[2]=0xabcd1234;run(BASE,entry);
+    CHECK(regs[0]==0xdead0015&&regs[2]==0xabcd1234&&rt.x.budget==99&&rt.x.ip==BASE+2);
+    const uint8_t narrow[]={0x10,0x13,0x66,0xd1,0x2b,0xcc}; /* ADC [EBX],DL; SHR word [EBX],1 */
+    reset();entry=compile(narrow,sizeof(narrow),BASE);regs[3]=0x130001;regs[2]=1;
+    *guest_byte(regs[3])=0xfe;*guest_byte(regs[3]+1)=0x12;rt.x.eflags=0x203;rt.x.lazy_cf=1;
+    run(BASE,entry);
+    CHECK(*guest_byte(regs[3])==0&&*guest_byte(regs[3]+1)==9&&regs[2]==1&&rt.x.budget==98&&rt.x.ip==BASE+5);
+    /* A REP block can run adjacent to ordinary native code in one frame.
+     * Verify actual emitted helper ABI and partial progress/restart. */
+    const uint8_t strings[]={0xb9,3,0,0,0,0xf3,0xa5,0x40,0xcc};
+    reset(); entry=compile(strings,sizeof(strings),BASE);
+    regs[0]=7;regs[2]=0x12345678;regs[3]=0x23456789;regs[4]=0x140000;
+    regs[5]=0x34567890;regs[6]=0x130001;regs[7]=0x140001;
+    for(unsigned j=0;j<12;j++) *guest_byte(regs[6]+j)=(uint8_t)(0x20+j);
+    run(BASE,entry);
+    CHECK(regs[0]==8&&regs[1]==0&&regs[6]==0x13000d&&regs[7]==0x14000d);
+    CHECK(regs[2]==0x12345678&&regs[3]==0x23456789&&regs[4]==0x140000&&regs[5]==0x34567890);
+    CHECK(!memcmp(guest_byte(0x130001),guest_byte(0x140001),12)&&rt.x.ip==BASE+8&&rt.x.budget==94);
+    const uint8_t repmov[]={0xf3,0xa4,0xcc};
+    reset();entry=compile(repmov,sizeof(repmov),BASE);regs[1]=4;regs[6]=0x130000;regs[7]=0x140000;
+    rt.x.budget=2;run(BASE,entry);
+    CHECK(regs[1]==2&&regs[6]==0x130002&&regs[7]==0x140002&&rt.x.ip==BASE&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+    rt.x.budget=10;run(BASE,entry);
+    CHECK(regs[1]==0&&rt.x.ip==BASE+2&&rt.x.budget==7);
+    reset();entry=compile(repmov,sizeof(repmov),BASE);regs[1]=3;regs[6]=0x130000;regs[7]=0x13ffff;
+    pages[0x140000>>PM32_PAGE_SHIFT]=1;run(BASE,entry);
+    CHECK(regs[1]==2&&regs[6]==0x130001&&regs[7]==0x140000&&rt.x.ip==BASE&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_SIDE);
     /* CALL -> independently compiled B -> independently compiled return
      * continuation -> indirect miss. One native frame for the whole chain. */
     const uint32_t a=0x110000,b=0x112000; uint32_t rel=b-(a+5);
@@ -322,7 +1386,6 @@ static void native_check(void)
      * ADC/SBB. All arithmetic flag bits and untouched register halves. */
     unsigned cases=0;
     for(unsigned w=8;w<=32;w*=2)for(unsigned op=0;op<9;op++) {
-        if(w!=32&&(op==2||op==3))continue;
         uint8_t p[4];unsigned n=0;if(w==16)p[n++]=0x66;
         p[n++]=op==8?(w==8?0x84:0x85):(uint8_t)(op*8+(w!=8));
         p[n++]=w==8?0xd4:0xd0; /* AH or EAX/AX, source DL or EDX/DX */
@@ -350,7 +1413,15 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    helper_check();compiler_check();
+    if(!XLAT_PM32_PAGED) {
+        /* These reference fixtures use a contiguous guest address space. */
+        vga_rmw_check();vga_string_check();port_string_check();segment_check();
+        bit_check();stack_check();string_check();
+    }
+#if XLAT_PM32_PAGED
+    paged_helper_check();
+#endif
+    arithmetic_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

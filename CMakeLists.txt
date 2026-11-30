@@ -45,8 +45,8 @@ if (NO_PAGING)
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-    option(XLAT_LOG "Log translated regions to the SD card" ON)
-    option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" ON)
+    option(XLAT_LOG "Log translated regions to the SD card" OFF)
+    option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" OFF)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
 # (docs/FDOS-JIT-architecture.md, 28)
@@ -54,6 +54,7 @@ if (NO_PAGING)
 else()
     set(VIDEO_MODE "RUNTIME" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
     set(XLAT_PM32_PAGED_ARENA_KB 12 CACHE STRING "PM32 paged code/source ring in SRAM, KiB")
+    option(XLAT_LOG "Append paging and PM32 counters after DOS program exit" ON)
 endif()
 # CPU overclock configuration (252, 378, 504 MHz)
 # 252 - very basic overclock, 378 = stable overclock, 504 = high overclock
@@ -733,6 +734,10 @@ if(XLAT AND NO_PAGING)
     else()
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_TRACES=0)
     endif()
+endif()
+
+if(XLAT_LOG AND NOT NO_PAGING)
+    target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PAGING_LOG=1)
 endif()
 
 if(XLAT_PM32 AND (XLAT OR NOT NO_PAGING))

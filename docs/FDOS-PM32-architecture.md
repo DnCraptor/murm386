@@ -55,13 +55,14 @@ operand size (or actual string element size); individual operands carry
 their own width. LOOP/JCXZ use `addr_width` for the counter. POP memory
 operands using ESP require the post-pop effective address in the backend.
 
-Decoded families: MOV, MOVZX/SX, LEA, register XCHG, ADD/OR/ADC/SBB/AND/SUB/
+Decoded families: MOV, MOVZX/SX, LEA, XCHG, ADD/OR/ADC/SBB/AND/SUB/
 XOR/CMP/TEST, INC/DEC, NOT/NEG, shifts/rotates, SHLD/SHRD, MUL/DIV/IMUL,
-PUSH/POP, near CALL/JMP/RET (including indirect forms), Jcc/SETcc, LOOP,
-MOVS/CMPS/STOS/LODS/SCAS, sign extension, LEAVE, CLD/STD, NOP. These are
+PUSH/POP, PUSHA/POPA, ENTER/LEAVE, near CALL/JMP/RET (including indirect forms),
+Jcc/SETcc, LOOP, MOVS/CMPS/STOS/LODS/SCAS, sign extension, flag operations,
+BT/BTS/BTR/BTC, BSF/BSR, XLAT, BOUND, decimal/ASCII adjust and NOP. These are
 IR forms, not claims of native support. System instructions, segment loads,
-far transfers, INT/IRET, x87, LOCK, implicit locked memory XCHG and unknown
-forms are rejected. Repeated prefixes are conservatively rejected. Decoder
+far transfers, INT/IRET, x87, explicit LOCK and unknown forms are rejected.
+Repeated prefixes are conservatively rejected. Decoder
 never reads beyond the provided direct window or 15 bytes, and on refusal
 leaves the output untouched. No guessing lengths of unsupported instructions.
 
@@ -533,3 +534,282 @@ only the redundant page_count check after direct bounds validation;
 runtime_ready still validates the table extent. Combine block budget
 compare/debit and use direct ARM MOV for 32-bit register copies. No new
 SRAM allocation or changes to mode admission or arena lifetimes.
+
+### PM32 context handoff and adjacent native sessions
+
+The 2026-11-30 02:04:53 GEOSCAPE exit (subtracting the preceding COMMAND
+exit for cumulative PM32 counters) reports 347,840,124 instructions,
+3,797,233 trampoline entries, 2,325,901 missed external links, 4,343,561
+source checks and 536,077,328 checked bytes, without a PM32 invalidation.
+Native-chain time was 63,256,324 us and compiler time 12,780,702 us.
+M describes mixed bursts only, not all CPU time; B xrip describes XRIP-only
+bursts. Link misses and trampoline entries are not full context switches.
+
+Use a non-authoritative direct-mapped tag table (4 KiB in the shared
+PSRAM metadata) to cut XRIP at known published branch/call/return targets.
+A matching tag must also have a live index entry. A collision only loses
+an early cut; bounded periodic probes continue to discover new entries.
+The admission gate counts cold samples before marshalling CPU state. Only
+actual side exits request one scalar instruction; a branch miss runs a
+normal interpreter chunk. A cold continuation after the scalar fallback
+is sampled by the admission gate without full native entry. Four failed
+or short (fewer than eight instructions) attempts disarm the early cuts
+and scalar retry for the rest of the CPU slice, as in RM16; ordinary chunk
+probes remain available. The eight-instruction floor is a heuristic, not
+a measured break-even threshold.
+
+Within one pm32_enter() invocation, adjacent native chains may reuse the
+validation pass and published links, because checked source pages cannot
+be written and no external code runs between these chains. Compilation
+clears published links before possible eviction, and SRAM replacement
+clears links before overwriting a live slot. The bounded page journal
+refuses publication on exhaustion; the next continuation can reset it.
+An ordinary begin after XRIP or device/DOS service always starts a fresh
+validation pass. No assumption of globally instrumented host writes.
+
+PM32C logs full PM32 entry attempts (calls), successful outer CPU context
+runs (ran), total time spent inside these attempts (us), admission skips,
+early cuts, scalar continuation misses, short native runs and reused
+validation passes. Subtract PM32R us and compile_us from PM32C us for the aggregate
+outside-trampoline and outside-compilation overhead, not the register
+save/restore cost alone. Counters are cumulative; compare process deltas.
+No FPS prediction; hardware measurement is required.
+
+### PM32 instruction coverage: string operations
+
+Prioritize instruction coverage before further cache tuning. MOVS, STOS,
+LODS, CMPS and SCAS use one native helper call for an entire string, with
+8/16/32-bit operands, 16/32-bit address size, DF in both directions, and
+F2/F3 repetition. Source FS/GS overrides still leave to XRIP; destination
+is ES regardless of override. Port strings INS/OUTS remain in XRIP.
+An isolated basic block gives the helper its own initial budget debit;
+it refunds that debit and charges each XRIP-style REP step, including
+zero-count completion when no comparison terminated repetition. Checks
+for IRQ and wall deadline occur between elements. Each memory element
+is fully checked before any mutation, including both destination pages.
+A non-direct or protected access resumes at the original prefix with
+all completed elements committed and the unexecuted element uncharged.
+Comparisons replace the six arithmetic flags, preserving other flags.
+The helper marshals only EAX/ECX/ESI/EDI and returns to the same native
+frame on completion. No new cache state, arena or mode admission change.
+This is coverage, not an optimized bulk-copy or VGA path. Device memory
+and FS/GS source operands keep their existing XRIP semantics.
+The native test suite includes scalar differential helper tests and
+emitted ARM execution tests for REP completion, budget and protected
+page restart; actual ARM execution requires an ARM host or qemu-arm.
+
+### PM32 instruction coverage: integer arithmetic
+
+F6/F7 MUL, IMUL, DIV and IDIV accept register or checked direct-memory
+sources at 8/16/32 bits. The helper uses the implicit AX or DX:AX / EDX:EAX
+pair; the generated code marshals EAX/EDX only and continues in the same
+native frame. Division by zero or an out-of-range quotient changes no
+guest registers or flags, refunds the unexecuted instructions and leaves
+at the faulting EIP for XRIP to deliver #DE. Signed minimum / -1 is checked
+before division to avoid C overflow. Byte and word unsigned MUL reproduce
+XRIP's SZP updates; signed MUL and dword MUL preserve SZP. DIV/IDIV preserve
+both resolved and lazy flags.
+
+ADC/SBB now accept narrow operands using a native arithmetic helper with
+carry at the guest least-significant bit; the original 32-bit ALU path
+is unchanged. Ordinary shifts and rotates accept 8/16/32 bits, preserve
+flags at a masked count of zero, and reproduce XRIP's deterministic CF/OF
+for large counts. The XRIP /6 SHL alias is normalized to /4 at decode.
+Existing double shifts and multi-operand IMUL retain their semantics.
+Register, memory and immediate variants use the same operand machinery.
+No new cache state, arena or mode admission changes.
+
+### PM32 instruction coverage: stack and flags
+
+PUSHA/PUSHAD, POPA/POPAD and ENTER (both operand sizes, all nesting
+levels) execute inside the native frame. Preflight every direct memory
+access before changing any registers or memory; an overlapping ENTER
+frame is copied in architectural push order. Preserve XRIP's 16-bit
+ENTER BP traversal and SP local allocation on a 32-bit stack. POPA
+ignores the saved SP/ESP slot. POP r/m16/32 checks the stack source and
+post-pop destination before publishing ESP, including XRIP's no-index
+SIB base scaling. Existing PUSH/POP register and LEAVE paths remain.
+
+PUSHF/PUSHFD and LAHF use XRIP's 7FD5/D5 flag image with bit 1 set.
+SAHF, CLC, STC and CMC preserve other flags and synchronize lazy CF.
+POPF/POPFD apply the same CPL/IOPL mask as XRIP; CS.RPL equals CPL in
+admitted protected-mode code. A change of IF or TF is refused before
+any stack consumption, so XRIP updates its IRQ source/debug policy.
+CLI/STI and other privilege or mode changes remain in XRIP.
+No new cache state, arena or mode admission changes.
+
+### PM32 instruction coverage: bit strings and remaining integer operations
+
+BT/BTS/BTR/BTC cover both operand widths, registers and memory, and both
+register and immediate indices. Signed register indices in memory adjust
+the word/dword address before validation; immediate indices only select a
+bit of that operand. Address-size 16 wraps the adjusted offset. Check the
+actual destination and both pages before any flags or memory change.
+BSF/BSR keep the destination at zero source and update ZF only, like XRIP.
+XLAT supports both address sizes; FS/GS sources still leave to XRIP.
+BOUND checks both signed bounds after validating the entire read, and
+hands off at the original EIP for #BR without consuming the instruction.
+DAA/DAS/AAA/AAS/AAM/AAD reproduce XRIP flags, including undefined-bit
+policy; AAM zero remains a #DE side exit. The XRIP 82h and F6/F7 /1 aliases
+are accepted. Memory XCHG uses the existing guarded direct-memory path,
+completes the store before changing the address register, and retains
+XRIP's single guest CPU semantics (no new inter-core bus-lock protocol).
+Explicit LOCK prefixes stay in XRIP; the native direct-memory ABI already
+excludes asynchronous writers. Match XRIP's no-index SIB base scaling in
+the common EA generator, not just POP. No cache or scheduler changes.
+486 BSWAP/XADD/CMPXCHG are not implemented by the current XRIP decoder;
+do not enable them only in PM32. Their future implementation must change
+both engines together. SALC remains in XRIP as an optional undocumented
+opcode. Segment and x87 coverage are separate work.
+
+### PM32 instruction coverage: segment addressing and selector reads
+
+The PM32 runtime carries the two current FS/GS bases and all six selectors
+(20 additional bytes before possible struct tail padding). The adapter
+refreshes them at every entry from XRIP. The code-cache key remains EIP;
+no segment base or selector value is embedded in compiled regions. CS,
+SS, DS and ES must still have zero bases. Ordinary memory operands, XLAT,
+post-pop memory destinations, signed memory bit indices and string sources
+now use FS/GS. Add the base after address-size wrapping and signed bit
+index adjustment. LEA remains an offset-only operation. String ES
+addresses are unchanged; STOS/SCAS ignore source overrides. All accesses
+retain the existing direct-memory and protected-page checks.
+MOV r/m,Sreg reads the current selector (word in memory, zero-extended
+in a 32-bit register). PUSH Sreg uses the operand-size stack slot for
+all six selectors. ARPL matches XRIP: only ZF changes and RPL is raised
+when needed. A memory ARPL uses the conservative write guard before
+checking RPL. Segment loads (including POP Sreg, MOV Sreg,r/m, LDS/LES/
+LFS/LGS/LSS), far transfers and descriptor operations remain in XRIP:
+these can fault, alter hidden descriptor state, or change IRQ/mode rules.
+The new coverage matches XRIP's existing memory semantics; it does not
+add segment limit or descriptor access-right enforcement. No paging,
+cache, dispatcher, or arena policy changes. x87 remains separate.
+
+### PM32 instruction coverage: x87
+
+D8..DF register and memory forms use the existing FPU object and
+fpu_exec1/2, not a second floating-point implementation. Standalone
+FWAIT checks the same CR0.MP/TS condition as XRIP; ESC checks EM/TS
+before accessing the FPU. An unavailable helper or insufficient native
+stack causes a precise side exit. The decoder admits only implemented
+forms that cannot call cpu_setexc; the full direct memory extent is
+validated before the helper, including source-code page protection for
+stores. 66h selects the 14/94-byte rather than 28/108-byte environment
+or state image. FS/GS and address-size overrides use ordinary PM32 EA.
+FNSTSW AX marshals only EAX, preserving its high half. FCMOV and FCOMI/
+FUCOMI (including pop variants) synchronize only the lazy/EFLAGS state
+needed by the original CPU callbacks. All other GPRs remain resident.
+No full XRIP handoff on successful x87 execution. Unsupported forms,
+non-direct memory, protected writes and #NM are handled by XRIP.
+The current FPU implementation's precision, exception and tag-word
+limitations are unchanged. No new cache, dispatcher or arena policy.
+The adapter callback is in HIGH_FLASH_AREA; the native emitter and
+front end already reside there. Native ARM tests use a callback probe;
+these test the emitted ABI and guard/side-exit semantics, not FPU math.
+
+### PM32 instruction coverage: port I/O and IF
+
+IN/OUT cover immediate and DX ports, byte/word/dword widths. INS/OUTS
+use the existing isolated string path, including REP, address-size and
+source segment overrides. Before INS reads a device, check the entire
+RAM destination and its write pages; OUTS checks the direct source.
+Successful elements update CX/SI/DI and debit budget exactly as XRIP.
+IOPL violations leave to XRIP for TSS permissions or #GP. The audited
+RM16 byte/word output whitelist is reused. Dword writes have their own
+PC dispatch; only the default no-op is admitted here. Device writes
+that can change guest memory or mapping stay on the synchronized path.
+IDE PIO data reads and Emulink data reads are also left to XRIP, since
+these can perform transfer-completion or storage callbacks.
+CLI updates IF and IRQ source in the live runtime. STI with an IF
+transition completes, publishes the shadow and returns at the next EIP.
+No cache or scheduling policy change. The IO adapter is in high flash.
+
+### PM32 profiling
+
+With XLAT_LOG, PM32E counts actual native trampoline returns by exit
+kind, including no-progress returns, and separates guarded address and
+code-page failures. Other helper refusals are the remaining side exits.
+Root decoder/backend refusals are separate from other compile failures.
+PM32A counts admission skips and XRIP steps in chunks starting in PM32
+(excluding nested/service execution). PM32P is a bounded 32-slot sample
+(16 exit, 8 reject, 8 XRIP slots)
+of full EIPs: kind 1 helper/other side, 2 memory, 3 protected code, 4
+root decode refusal, 5 backend refusal, 6 XRIP chunk START. Memory
+address is the most recent one; bytes_le is up to four guest bytes in
+little-endian order. Counts are exact for the current retained key;
+collisions lose the previous key (profile_lost). Kind 6 counts samples,
+not executions of that opcode. The old RM16 P/X summaries no longer
+attribute a PM32-containing burst to its truncated final IP. PM32E/A
+are cumulative like PM32R/C. No logging in every native instruction.
+
+### PM32 diagnostic SRAM placement
+
+The v1.30 IO/profile map has 19,860 bytes between __end__ and
+__HeapLimit before runtime allocations, versus 20,720 in the working
+v1.29 map. These are different revisions, not a measurement of free
+runtime heap. On direct-QSPI VGA256/HSTX builds, SCRATCH_Y has 2,032
+bytes unused after VGA data and the PC sampler's NOLOAD histogram.
+Place the PM32 runtime, counters, previous counter snapshot and profile
+in the initialized scratch_y section. The supplied v1.30 map gives a
+combined size of 1,184 bytes. Expected heap capacity: about 21,044
+bytes, with 848 bytes remaining in SCRATCH_Y, before alignment/stub
+changes. The startup copy preserves zero initialization on every boot.
+Other builds keep BSS; no change to cache capacity or opcode coverage.
+
+### PM32 VGA aperture access
+
+MOV/MOVZX/MOVSX, XLAT and segment-selector stores now have an out-of-line
+VGA branch on direct-address failure. It admits a whole byte/word/dword
+access in A0000..BFFFF and invokes the same physical bus callbacks used
+by RM16 and XRIP. Direct RAM execution is unchanged, including the JIT
+write-page guard. No GPR spill or XRIP decoder is needed for these forms.
+
+MOVS/STOS/LODS/CMPS/SCAS and INS use the bus callbacks per element when a
+source or destination lies in VGA. Both operands are validated before
+reading a VGA latch; the original REP budget, interrupt and DF rules
+remain. Source segment and 16-bit index wrapping still apply. OUTS from
+VGA passes the source address to the port adapter, which preflights IOPL,
+stack space and port admission before reading the latch. An access crossing
+a mapping boundary, a protected RAM write or a missing callback remains
+XRIP. Two callback pointers add eight bytes to the RP2350 runtime;
+no additional main-heap allocation, cache tables or arenas.
+
+### PM32 VGA scalar RMW
+
+ALU, INC/DEC, NEG/NOT, shifts/rotates, SHLD/SHRD, XCHG, SETcc, ARPL,
+BSF/BSR and two/three-operand IMUL now use the same scalar emitter on
+VGA and RAM. On the VGA branch the complete aperture and both necessary
+callbacks are admitted before any read. Eight bytes of aligned host stack
+stage the address and operand; no additional static SRAM or heap. The
+existing flag emitter and helpers operate on this staged operand. The
+bus store is performed only for write forms (ARPL only on ZF, double
+shifts only for nonzero counts). Ordinary shifts match XRIP's VGA
+read/write even at zero count. BT/BTS/BTR/BTC use their existing signed
+bit-index helper and the same aperture checks. RAM write guards remain.
+The memory scalar join discards ARM NZCV provenance, so a following Jcc
+uses the guest lazy flags rather than stale callback flags. Register-only
+flag fusion is unchanged. No policy or cache-size changes.
+
+### PM32 VGA compound operands and precise faults
+
+PUSH/POP r/m, near indirect CALL/JMP, MUL/IMUL/DIV/IDIV and BOUND now
+admit explicit VGA memory operands. PUSH/CALL preflight the direct stack
+write before reading a VGA latch; POP keeps ESP unchanged until the
+checked destination write completes. The implicit stack remains direct
+RAM only. Ordinary stack groups are unchanged. BOUND reads the upper
+VGA bound only after the lower bound succeeds, as in XRIP.
+
+For DIV/IDIV and BOUND, PM32_EXIT_DE/PM32_EXIT_BR return through the
+normal trampoline, charging the faulting instruction (as XRIP does)
+and refunding only later unexecuted instructions. No result or guest
+flags are committed on fault. The synchronized CPU loop delivers the
+vector through its installed fault point before any new instruction,
+IRQ or deadline check; the original EIP and ESP are preserved. Thus
+faulting VGA operands are not read twice. PM32E counts these as STOP,
+not memory side exits. No new runtime fields or allocations.
+
+The x87 memory guard admits whole VGA operands, including 14/28-byte
+and 94/108-byte images. The existing fpu_exec2 path performs the actual
+bus accesses and retains its #NM preflight. Crossing mapping boundaries,
+protected RAM writes, absent callbacks, implicit VGA stacks and far
+control transfers remain synchronized XRIP operations.

@@ -47,7 +47,41 @@ typedef struct {
     /* Optional: validate a cached target and publish its link. Must NOT
      * compile, execute guest code, evict live code, or modify guest state. */
     uint32_t (*link_miss)(void *runtime, uint32_t eip);
+    /* Refreshed on each XRIP -> PM32 entry; never embedded in cached code.
+     * CS/SS/DS/ES bases stay zero under the existing admission rules. */
+    uint32_t fs_gs_base[2];
+    uint16_t segment_selectors[6];
+    /* Execute one prevalidated x87 form. False: no guest change, XRIP
+     * must execute at the original EIP. AX status output uses x.gpr[0]. */
+    uint32_t (*fpu)(xlat_rt_t *,uint32_t ctl,uint32_t linear);
+    /* IO callback: 0 refuses before effects; 1 completed; 2 completed,
+     * leave at next EIP (IRQ/shadow). IN returns all 32 bits in io_value.
+     * PM32_IO_VGA_SRC: value is a VGA address, not data; the callback
+     * must preflight the OUT before reading the source latch. */
+    uint32_t (*io)(void *runtime,uint32_t ctl,uint32_t value);
+    uint32_t io_value;
+    /* Physical VGA aperture callbacks; never an ordinary RAM pointer.
+     * Both are optional (host tests and other backends may omit them). */
+    uint32_t (*vga_read)(uint32_t address,unsigned bytes);
+    void (*vga_write)(uint32_t address,uint32_t value,unsigned bytes);
+#if XLAT_LOG
+    uint32_t side_kind, side_addr;
+#endif
 } pm32_runtime_t;
+#define PM32_IO_OUT 0x100000u
+#define PM32_IO_CLI 0x200000u
+#define PM32_IO_STI 0x400000u
+#define PM32_IO_VGA_SRC 0x800000u
+/* ctl: port | bytes<<16 | OUT [| VGA_SRC], or CLI/STI. */
+enum { PM32_SIDE_OTHER, PM32_SIDE_MEMORY, PM32_SIDE_CODE };
+/* PM32-only exit kinds. One faulting instruction is charged, EIP remains
+ * at its start. XRIP delivers the vector after the native frame has left. */
+enum { PM32_EXIT_DE=0x100, PM32_EXIT_BR=0x105 };
+/* ctl: op | group<<3 | ST(i)<<6, or MEM/WAIT; OP16 selects 14/94-byte
+ * environment/state format. The memory extent is guarded by the emitter. */
+#define PM32_FPU_CTL_MEM   0x200u
+#define PM32_FPU_CTL_WAIT  0x400u
+#define PM32_FPU_CTL_OP16  0x800u
 
 typedef struct { uint32_t entry, dispatch, leave, size; } pm32_trampoline_t;
 typedef struct {
@@ -84,7 +118,28 @@ bool pm32_emit_trampoline(uint8_t *buf, uint32_t cap, pm32_trampoline_t *out);
 bool pm32_emit_region(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
                       pm32_native_workspace_t *ws, pm32_native_region_t *out);
 bool pm32_runtime_ready(const pm32_runtime_t *rt);
-/* Helpers for precisely defined flag semantics, no guest memory accesses. */
+/* Arithmetic helpers, no guest memory accesses. */
 uint32_t pm32_shift_value(pm32_runtime_t *rt, uint32_t dst, uint32_t src, uint32_t ctl);
 uint32_t pm32_imul_value(pm32_runtime_t *rt, uint32_t a, uint32_t b, uint32_t width);
+/* width | subtract<<8, for 8/16-bit ADC/SBB. */
+uint32_t pm32_carry_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t ctl);
+/* width | F6/F7 group<<8. EAX/EDX supplied in gpr; false is #DE with
+ * unchanged registers/flags, delivered by XRIP at the original EIP. */
+bool pm32_muldiv_exec(pm32_runtime_t *rt,uint32_t operand,uint32_t ctl);
+/* String helper: opcode | bytes<<8 | addr16<<12 | rep<<16 | src_seg<<24.
+ * Called with one isolated block debit already made. Returns zero on
+ * completion, XLAT_EXIT_BUDGET/SIDE on restart at original EIP. */
+uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl);
+/* Stack group: opcode | bytes<<8 | ENTER level<<16. Live ESP in x.sp;
+ * other GPRs in x.gpr. False leaves all guest state and memory intact. */
+bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size);
+uint32_t pm32_flags_value(pm32_runtime_t *rt,uint32_t opcode,uint32_t value);
+/* Refuse IF/TF transitions before changing flags or consuming the stack. */
+bool pm32_popf_value(pm32_runtime_t *rt,uint32_t value);
+/* Bit ctl: width | op<<8 | register_index<<10 | address16<<11 | seg<<12. */
+uint32_t pm32_bit_value(pm32_runtime_t *rt,uint32_t value,uint32_t bit,uint32_t ctl);
+bool pm32_bit_mem(pm32_runtime_t *rt,uint32_t base,uint32_t bit,uint32_t ctl);
+uint32_t pm32_arpl_value(pm32_runtime_t *rt,uint32_t selector,uint32_t source);
+uint32_t pm32_scan_value(pm32_runtime_t *rt,uint32_t old,uint32_t value,uint32_t reverse);
+uint32_t pm32_adjust_value(pm32_runtime_t *rt,uint32_t ax,uint32_t op,uint32_t base);
 #endif
