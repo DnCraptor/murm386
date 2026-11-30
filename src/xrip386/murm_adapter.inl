@@ -838,6 +838,8 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         pm32_cache_end();
 #if XLAT_LOG
         if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
+        else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR)
+            ++pm32_stats.exit_count[XLAT_EXIT_STOP];
         if(rt->exit_kind==XLAT_EXIT_SIDE) {
             unsigned kind=PM32_PROF_SIDE;
             if(p->side_kind==PM32_SIDE_MEMORY) { ++pm32_stats.side_memory; kind=PM32_PROF_MEMORY; }
@@ -1083,6 +1085,17 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
         for (;;) {
 #if XLAT_PM32
+            /* Faults discovered by native DIV/BOUND must be delivered
+             * before any IRQ, deadline check or new guest instruction.
+             * The native trampoline has saved GPRs, pm32_enter has saved
+             * EIP/flags and released the cache; fault_point is installed. */
+            if(xlat_used && protected_mode && code32 &&
+               (pm32_state.x.exit_kind==PM32_EXIT_DE||pm32_state.x.exit_kind==PM32_EXIT_BR)) {
+                const uint8_t vector=pm32_state.x.exit_kind==PM32_EXIT_DE?0u:5u;
+                pm32_state.x.exit_kind=XLAT_EXIT_STOP;
+                xlat_prepare_insn();
+                cpu_fault(vector);
+            }
             /* Only a genuine side exit needs a single refused instruction.
              * A branch miss has already tried the target; let XRIP run. */
             const bool pm32_resume = xlat_used && protected_mode && code32 &&

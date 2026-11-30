@@ -163,6 +163,18 @@ static uint32_t segment_base_value(const pm32_runtime_t *rt,unsigned seg)
 /* The same scalar emitter is used on direct RAM and on a checked VGA
  * operand staged on the aligned host stack. No duplicate flag semantics. */
 static unsigned scalar_body(arm_emit_t *e,const pm32_insn_t *in,bool dead);
+/* BOUND uses short-circuit reads, just like XRIP. In VGA even a read is
+ * observable: do not touch the upper bound when the lower bound fails. */
+static bool vga_bound(pm32_runtime_t *rt,uint32_t at,uint32_t index,unsigned bytes)
+{
+    const uint32_t lo=rt->vga_read(at,bytes);
+    if(bytes==2) {
+        if((int16_t)index<(int16_t)lo) return false;
+        return (int16_t)index<=(int16_t)rt->vga_read(at+bytes,bytes);
+    }
+    if((int32_t)index<(int32_t)lo) return false;
+    return (int32_t)index<=(int32_t)rt->vga_read(at+bytes,bytes);
+}
 static bool vga_scalar(unsigned op)
 {
     switch(op) {
@@ -224,7 +236,32 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
         }
         /* Callback ABI: address, [value,] bytes. AAPCS preserves live
          * x86 registers. RMW validates BOTH callbacks before reading. */
-        if(scalar) {
+        if(move->op==PM32_FPU) {
+            /* fpu_exec2 already uses XRIP's memory callbacks. Keep the
+             * checked linear address in R0, not a staged RAM pointer. */
+        } else if(move->op==PM32_BOUND) {
+            arm_mov(e,A_R1,A_R0); getop(e,&move->a,A_R2);
+            arm_mov32(e,A_R3,bytes/2u); arm_mov(e,A_R0,A_R11);
+            arm_mov32(e,A_R12,(uint32_t)(uintptr_t)&vga_bound); arm_blx(e,A_R12);
+            cmpi(e,A_R0,0); uint32_t ok=arm_branch_slot(e);
+            refund(e,remaining-1u); exit_at(e,ip,PM32_EXIT_BR);
+            patch(e,ok,e->pos,C_NE);
+        } else if(move->op==PM32_POP) {
+            /* Popped value in R3. The guest stack has not advanced yet. */
+            arm_mov(e,A_R1,A_R3); arm_mov32(e,A_R2,bytes); arm_blx(e,A_R12);
+        } else if(move->op==PM32_PUSH||move->op==PM32_CALL_IND||
+                  move->op==PM32_JMP_IND||move->op==PM32_MULDIV) {
+            if(move->op==PM32_PUSH||move->op==PM32_CALL_IND) {
+                /* Preflight the destination stack BEFORE the VGA read.
+                 * The nested guard has no bus arm and preserves R3. The
+                 * normal stack_write will recheck this same direct span. */
+                arm_mov(e,A_R3,A_R0);
+                load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,move->width/8u);
+                (void)guard_ex(e,move->width/8u,true,ip,remaining,NULL);
+                arm_mov(e,A_R0,A_R3); load(e,A_R12,POFF(vga_read));
+            }
+            arm_mov32(e,A_R1,bytes); arm_blx(e,A_R12); arm_mov(e,A_R3,A_R0);
+        } else if(scalar) {
             /* Eight bytes on host stack: address, operand. No SRAM/heap
              * allocation. LR points to the operand just like direct RAM.
              * All scalar_body forms are nonfaulting and have no exits. */
@@ -1006,8 +1043,9 @@ static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
         if(a->base==4) arm_addw(e,A_R0,A_R0,bytes);
     }
     add_segment(e,a->seg);
-    guard(e,bytes,true,in->ip,left);
+    const uint32_t done=guard_ex(e,bytes,true,in->ip,left,in);
     arm_ls_imm(e,memop(true,in->width),A_R3,A_LR,0);
+    if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
     load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
 }
 
@@ -1028,14 +1066,21 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         effective(e,in); add_segment(e,in->ea.seg);
         memory_move(e,in,left); return 0;
     }
-    if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT&&in->op!=PM32_FPU) {
+    if(ma&&(in->op==PM32_PUSH||in->op==PM32_CALL_IND||in->op==PM32_JMP_IND||in->op==PM32_MULDIV)) {
+        /* Both RAM and VGA paths deliver the operand in R3. In the bus
+         * arm PUSH/CALL have already preflighted the stack destination. */
+        effective(e,in); add_segment(e,in->ea.seg);
+        const uint32_t done=guard_ex(e,in->a.width/8u,false,in->ip,left,in);
+        getop(e,&in->a,A_R3);
+        if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+    } else if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT&&in->op!=PM32_FPU&&in->op!=PM32_BOUND) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||in->op==PM32_XCHG||
             in->op==PM32_SEG_READ||in->op==PM32_ARPL||
             (in->op==PM32_ALU&&in->sub!=7&&in->sub!=8));
         const unsigned bytes=(ma?in->a.width:in->b.width)/8u;
         effective(e,in); add_segment(e,in->ea.seg);
-        guard(e,in->op==PM32_BOUND?2u*bytes:bytes,write,in->ip,left);
+        guard(e,bytes,write,in->ip,left);
     }
     switch(in->op) {
     case PM32_IO: case PM32_IF: {
@@ -1073,7 +1118,8 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
             const unsigned bytes=pm32_fpu_mem_bytes(in->sub,in->width,&write);
             if(!bytes) { e->full=true; break; }
             effective(e,in); add_segment(e,in->ea.seg);
-            guard(e,bytes,write,in->ip,left);
+            const uint32_t done=guard_ex(e,bytes,write,in->ip,left,in);
+            if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
             arm_mov(e,A_R2,A_R0); /* checked linear address */
             ctl|=PM32_FPU_CTL_MEM;
         } else {
@@ -1141,6 +1187,8 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         memory_move(e,in,left); break;
     case PM32_BOUND: {
         const unsigned w=in->a.width;
+        effective(e,in); add_segment(e,in->ea.seg);
+        const uint32_t done=guard_ex(e,w/4u,false,in->ip,left,in);
         arm_ls_imm(e,memop(false,w),A_R1,A_LR,0);
         arm_ls_imm(e,memop(false,w),A_R2,A_LR,w/8u);
         getop(e,&in->a,A_R3);
@@ -1149,8 +1197,10 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         cmp(e,A_R3,A_R2); uint32_t above=arm_branch_slot(e);
         uint32_t ok=arm_branch_slot(e);
         patch(e,below,e->pos,C_LT); patch(e,above,e->pos,C_GT);
-        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE); /* XRIP raises #BR */
-        patch(e,ok,e->pos,C_AL); break;
+        refund(e,left-1u); exit_at(e,in->ip,PM32_EXIT_BR);
+        patch(e,ok,e->pos,C_AL);
+        if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+        break;
     }
     case PM32_ADJUST:
         getreg(e,0,16,A_R1); arm_mov32(e,A_R2,in->sub); arm_mov32(e,A_R3,in->a.imm);
@@ -1187,16 +1237,16 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     case PM32_MULDIV: {
         /* Read the original source, including AH/AX/EAX or DX/EDX aliases,
          * before the helper modifies the implicit accumulator pair. */
-        getop(e,&in->a,A_R1);
+        if(ma) arm_mov(e,A_R1,A_R3); else getop(e,&in->a,A_R1);
         load(e,A_R12,XOFF(gpr));
         arm_ls_imm(e,LS_STR,A_R4,A_R12,0);
         arm_ls_imm(e,LS_STR,A_R6,A_R12,8);
         arm_mov32(e,A_R2,in->a.width|((uint32_t)in->sub<<8));
         call_helper(e,(uintptr_t)&pm32_muldiv_exec,false);
         cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
-        /* The helper has not touched registers or flags. Refund this
-         * instruction and all following unexecuted instructions. */
-        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        /* No architectural change on #DE. Charge the faulting instruction
+         * as XRIP does, and deliver the vector without reading it again. */
+        refund(e,left-1u); exit_at(e,in->ip,PM32_EXIT_DE);
         patch(e,ok,e->pos,C_NE);
         load(e,A_R12,XOFF(gpr));
         arm_ls_imm(e,LS_LDR,A_R4,A_R12,0);
@@ -1204,7 +1254,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         break;
     }
     case PM32_IMUL: return scalar_body(e,in,dead);
-    case PM32_PUSH: getop(e,&in->a,A_R3); stack_write(e,in->width,in->ip,left); break;
+    case PM32_PUSH: if(!ma) getop(e,&in->a,A_R3); stack_write(e,in->width,in->ip,left); break;
     case PM32_STACK: {
         /* No full XRIP handoff. The native helper consumes the checked
          * group and returns in the same AAPCS frame. ESP stays in x.sp. */
@@ -1230,7 +1280,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     case PM32_CALL: case PM32_CALL_IND:
         /* Indirect target must survive the checked stack write. Store it in
          * scratch ip (not observable on a refusal: exit_at restores EIP). */
-        if(in->op==PM32_CALL_IND) { getop(e,&in->a,A_R1); store(e,A_R1,XOFF(ip)); }
+        if(in->op==PM32_CALL_IND) { if(!ma) getop(e,&in->a,A_R3); store(e,A_R3,XOFF(ip)); }
         arm_mov32(e,A_R3,in->ip+in->len); stack_write(e,in->width,in->ip,left);
         if(in->op==PM32_CALL_IND) { load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1); }
         else edge(c,PM32_NO_EDGE,in->target);
@@ -1239,7 +1289,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         stack_read(e,in->width,in->ip,left,false);
         if(in->a.imm) { load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,in->a.imm); store(e,A_R0,XOFF(sp)); }
         dynamic_edge(e,A_R3); break;
-    case PM32_JMP_IND: getop(e,&in->a,A_R3); dynamic_edge(e,A_R3); break;
+    case PM32_JMP_IND: if(!ma) getop(e,&in->a,A_R3); dynamic_edge(e,A_R3); break;
     case PM32_JMP: edge(c,node->taken,in->target); break;
     case PM32_JCC: case PM32_LOOP: {
         int cc=-1; uint32_t skip=NO_LABEL;

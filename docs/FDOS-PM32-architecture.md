@@ -788,6 +788,28 @@ read/write even at zero count. BT/BTS/BTR/BTC use their existing signed
 bit-index helper and the same aperture checks. RAM write guards remain.
 The memory scalar join discards ARM NZCV provenance, so a following Jcc
 uses the guest lazy flags rather than stale callback flags. Register-only
-flag fusion is unchanged. No policy or cache-size changes. Faultable
-operations involving multiple operands (stack, division, BOUND, far
-control transfers, and FPU memory) retain the synchronized fallback.
+flag fusion is unchanged. No policy or cache-size changes.
+
+### PM32 VGA compound operands and precise faults
+
+PUSH/POP r/m, near indirect CALL/JMP, MUL/IMUL/DIV/IDIV and BOUND now
+admit explicit VGA memory operands. PUSH/CALL preflight the direct stack
+write before reading a VGA latch; POP keeps ESP unchanged until the
+checked destination write completes. The implicit stack remains direct
+RAM only. Ordinary stack groups are unchanged. BOUND reads the upper
+VGA bound only after the lower bound succeeds, as in XRIP.
+
+For DIV/IDIV and BOUND, PM32_EXIT_DE/PM32_EXIT_BR return through the
+normal trampoline, charging the faulting instruction (as XRIP does)
+and refunding only later unexecuted instructions. No result or guest
+flags are committed on fault. The synchronized CPU loop delivers the
+vector through its installed fault point before any new instruction,
+IRQ or deadline check; the original EIP and ESP are preserved. Thus
+faulting VGA operands are not read twice. PM32E counts these as STOP,
+not memory side exits. No new runtime fields or allocations.
+
+The x87 memory guard admits whole VGA operands, including 14/28-byte
+and 94/108-byte images. The existing fpu_exec2 path performs the actual
+bus accesses and retains its #NM preflight. Crossing mapping boundaries,
+protected RAM writes, absent callbacks, implicit VGA stacks and far
+control transfers remain synchronized XRIP operations.

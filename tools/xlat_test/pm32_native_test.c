@@ -930,6 +930,57 @@ static void native_check(void)
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
     {
+        /* PUSH [EBX]; POP [EBX+4]; MUL [EBX]; DIV [EBX]; INT3. */
+        const uint8_t seq[]={0xff,0x33,0x8f,0x43,4,0xf7,0x23,0xf7,0x33,0xcc};
+        reset();entry=compile(seq,sizeof(seq),BASE);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[3]=0xa1000u;regs[4]=0x140000;regs[0]=7;
+        uint32_t v=3;memcpy(vga_probe_mem+0x1000,&v,4);
+        vga_reads=vga_writes=0;run(BASE,entry);
+        memcpy(&v,vga_probe_mem+0x1004,4);
+        CHECK(v==3&&regs[0]==7&&!regs[2]&&regs[4]==0x140000);
+        CHECK(vga_reads==3&&vga_writes==1&&rt.x.ip==BASE+9&&rt.x.budget==96);
+        /* Stack protection must refuse before the first source latch read. */
+        reset();entry=compile(seq,sizeof(seq),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[4]=0x140000;pages[0x13f]=1;vga_reads=0;
+        run(BASE,entry);
+        CHECK(!vga_reads&&regs[4]==0x140000&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        /* Near CALL/JMP through a VGA operand; RET from direct RAM. */
+        const uint8_t call[]={0xff,0x13,0xcc};
+        const uint8_t ret[]={0xc3};
+        reset();entry=compile(call,sizeof(call),BASE);compile(ret,sizeof(ret),BASE+0x1000);
+        rt.vga_read=vga_probe_read;regs[3]=0xa1000u;regs[4]=0x140000;
+        v=BASE+0x1000;memcpy(vga_probe_mem+0x1000,&v,4);vga_reads=0;
+        run(BASE,entry);
+        CHECK(vga_reads==1&&regs[4]==0x140000&&rd32(0x13fffc)==BASE+2&&rt.x.ip==BASE+2&&rt.x.budget==98);
+        const uint8_t jump[]={0xff,0x23};
+        reset();entry=compile(jump,sizeof(jump),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==1&&rt.x.ip==BASE+0x1000&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
+        /* A faulting divisor is read once; no later INC is executed. */
+        const uint8_t div[]={0xf7,0x33,0x41,0xcc};
+        reset();entry=compile(div,sizeof(div),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[0]=9;v=0;memcpy(vga_probe_mem+0x1000,&v,4);vga_reads=0;
+        run(BASE,entry);
+        CHECK(vga_reads==1&&regs[0]==9&&!regs[2]&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_DE);
+        /* BOUND must not read the second bound when the first fails. */
+        const uint8_t bound[]={0x62,0x03,0x41,0xcc};
+        reset();entry=compile(bound,sizeof(bound),BASE);rt.vga_read=vga_probe_read;
+        regs[3]=0xa1000u;regs[0]=1;v=2;memcpy(vga_probe_mem+0x1000,&v,4);
+        v=4;memcpy(vga_probe_mem+0x1004,&v,4);vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==1&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_BR);
+        regs[0]=3;rt.x.budget=100;vga_reads=0;run(BASE,entry);
+        CHECK(vga_reads==2&&regs[1]==1&&rt.x.budget==98&&rt.x.ip==BASE+3);
+        /* Full 108-byte FNSAVE extent, same physical address for fpu.c. */
+        const uint8_t save[]={0xdd,0x33,0xcc};
+        reset();entry=compile(save,sizeof(save),BASE);rt.fpu=fpu_probe;
+        rt.vga_write=vga_probe_write;fpu_calls=0;fpu_allow=true;regs[3]=0xc0000u-108u;
+        run(BASE,entry);
+        CHECK(fpu_calls==1&&fpu_addr[0]==0xc0000u-108u&&rt.x.budget==99&&rt.x.ip==BASE+2);
+        regs[3]++;rt.x.budget=100;run(BASE,entry);
+        CHECK(fpu_calls==1&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    }
+    {
         /* ADD byte [EBX],1; XCHG AL,[EBX]; CMP byte [EBX],7;
          * SETE [EBX+1]; NOT byte [EBX]; INT3. */
         const uint8_t rmw[]={0x80,0x03,1,0x86,0x03,0x80,0x3b,7,0x0f,0x94,0x43,1,0xf6,0x13,0xcc};
@@ -1097,7 +1148,7 @@ static void native_check(void)
         wr32(0x130000,(uint32_t)-5);wr32(0x130004,4);run(BASE,entry);
         CHECK(regs[0]==(uint32_t)-2&&regs[1]==1&&rt.x.budget==98&&rt.x.ip==BASE+3);
         reset();entry=compile(bound,sizeof(bound),BASE);regs[0]=5;regs[3]=0x130000;
-        run(BASE,entry);CHECK(regs[0]==5&&!regs[1]&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        run(BASE,entry);CHECK(regs[0]==5&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&rt.x.exit_kind==PM32_EXIT_BR);
         const uint8_t decimal[]={0xd4,10,0xd5,10,0xcc};
         reset();entry=compile(decimal,sizeof(decimal),BASE);regs[0]=0x12340063;
         run(BASE,entry);CHECK(regs[0]==0x12340063&&rt.x.budget==98&&rt.x.ip==BASE+4);
@@ -1143,7 +1194,7 @@ static void native_check(void)
     reset();entry=compile(divide,sizeof(divide),BASE);
     regs[0]=9;regs[2]=0;regs[3]=0x130001;wr32(regs[3],0);
     run(BASE,entry);
-    CHECK(regs[0]==10&&regs[2]==0&&regs[1]==0&&rt.x.budget==99&&rt.x.ip==BASE+1&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    CHECK(regs[0]==10&&regs[2]==0&&regs[1]==0&&rt.x.budget==98&&rt.x.ip==BASE+1&&rt.x.exit_kind==PM32_EXIT_DE);
     wr32(regs[3],3);reset();entry=compile(divide,sizeof(divide),BASE);
     regs[0]=9;regs[3]=0x130001;run(BASE,entry);
     CHECK(regs[0]==3&&regs[2]==1&&regs[1]==1&&rt.x.budget==97&&rt.x.ip==BASE+4);
