@@ -49,6 +49,9 @@ extern volatile uint32_t dos_diag_kernel_code;
 #if XLAT
 #include "xlat/xlat.h"
 #endif
+#if XLAT_PM32_PAGED
+#include "xlat/pm32_cache.h"
+#endif
 
 /*
  * Keep this dependency narrow.  Including ../pc.h here pulls host stdio
@@ -4892,6 +4895,9 @@ static void exec_enter_child(uint32_t saved_linear,
 
 static void exec_release_child(UWORD child_psp_seg)
 {
+#if XLAT_PM32_PAGED
+  pm32_cache_release();
+#endif
   setvec(0x22, fdos_psp_vector(child_psp_seg, 0x22));
   setvec(0x23, fdos_psp_vector(child_psp_seg, 0x23));
   setvec(0x24, fdos_psp_vector(child_psp_seg, 0x24));

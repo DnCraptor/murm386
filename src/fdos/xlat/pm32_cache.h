@@ -7,6 +7,11 @@
 #define XLAT_PM32 0
 #endif
 #if XLAT_PM32
+#if XLAT_PM32_PAGED
+/* Reserve the bottom of unused RAM_4_EXT before extending the core0 stack.
+ * Returns the new stack floor. The cache is initialized on first PM32 use. */
+uintptr_t pm32_cache_reserve_sram(uintptr_t base, uintptr_t limit);
+#endif
 /* Reserve metadata + a ring of at least minimum bytes, not exceeding
  * *arena_size. On success report the actual ring size in *arena_size. */
 void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size);

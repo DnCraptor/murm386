@@ -148,7 +148,7 @@ void xrip_reset_cpu(CPU *cpu)
 {
     active_cpu = cpu;
 #if XLAT_PM32_PAGED
-    pm32_cache_flush();
+    pm32_cache_release();
 #endif
     reset86();
 }

@@ -86,6 +86,9 @@ bool ega128_paging_flush(void);
 #if XLAT
 #include "fdos/xlat/xlat.h"
 #endif
+#if XLAT_PM32_PAGED
+#include "fdos/xlat/pm32_cache.h"
+#endif
 #include "codeprofile.h"
 #include "pcsample.h"
 #include "autotype.h"
@@ -2656,6 +2659,13 @@ int main(void) {
     {
         extern uint8_t __ram_4_ext_end__;
         core0_stack_floor_runtime = (uintptr_t)&__ram_4_ext_end__;
+#if XLAT_PM32_PAGED
+        if (ega128_paging_active()) {
+            extern uint8_t __ram_4_ext_region_end__;
+            core0_stack_floor_runtime = pm32_cache_reserve_sram(
+                core0_stack_floor_runtime, (uintptr_t)&__ram_4_ext_region_end__);
+        }
+#endif
     }
 #else
 #if defined(NO_PAGING)

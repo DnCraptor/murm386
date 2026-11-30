@@ -8,6 +8,7 @@
 #if XLAT_PM32
 #include "xlat_internal.h"
 #if XLAT_PM32_PAGED
+#include <stdlib.h>
 #include "ega128_paging.h"
 #include "xlat_flags.inl"
 #include "xlat_platform.inl"
@@ -25,6 +26,7 @@
 #define REGION_SLOTS 32u
 #define INDEX_SLOTS 128u
 #define HOT_SLOTS 128u
+#define PAGED_HEAP_HEADROOM (8u*1024u)
 _Static_assert(WINDOW==(1u<<PM32_PAGER_SHIFT),"resident slot ABI");
 #else
 #ifndef XLAT_PM32_ARENA_SIZE
@@ -86,14 +88,46 @@ typedef struct {
     uint32_t sram_serial[SRAM_SLOTS];
     uint16_t sram_region[SRAM_SLOTS];
     unsigned sram_next;
-#if XLAT_PM32_PAGED
-    _Alignas(4) uint8_t arena[XLAT_PM32_ARENA_SIZE];
-#else
     _Alignas(4) uint8_t arena[];
-#endif
 } cache_t;
 #if XLAT_PM32_PAGED
-static cache_t paged_cache;
+static cache_t *paged_sram;
+static uint32_t paged_sram_arena_size;
+
+uintptr_t pm32_cache_reserve_sram(uintptr_t base, uintptr_t limit)
+{
+    const uintptr_t start=(base+7u)&~(uintptr_t)7u;
+    limit&=~(uintptr_t)7u;
+    if(start>=limit||limit-start<sizeof(cache_t)+MIN_ARENA)
+        return base;
+
+    const uint32_t room=(uint32_t)(limit-start-sizeof(cache_t))&~7u;
+    paged_sram_arena_size=room<XLAT_PM32_ARENA_SIZE ? room : XLAT_PM32_ARENA_SIZE;
+    paged_sram=(cache_t *)start;
+    return (start+sizeof(cache_t)+paged_sram_arena_size+7u)&~(uintptr_t)7u;
+}
+
+static cache_t *alloc_paged_cache(uint32_t *arena_size)
+{
+    if(paged_sram) {
+        *arena_size=paged_sram_arena_size;
+        return paged_sram;
+    }
+
+    /* The 256 KiB video profiles use RAM_4_EXT for their page cache.
+     * Try the heap on the first eligible PM32 entry, after PC devices have
+     * started. Hold a separate allocation so JIT leaves room for DOS/OSD. */
+    void *headroom=malloc(PAGED_HEAP_HEADROOM);
+    if(!headroom)
+        return NULL;
+    cache_t *storage=malloc(sizeof(cache_t)+*arena_size);
+    if(!storage&&*arena_size>MIN_ARENA) {
+        *arena_size=MIN_ARENA;
+        storage=malloc(sizeof(cache_t)+*arena_size);
+    }
+    free(headroom);
+    return storage;
+}
 #endif
 static cache_t *cache;
 static bool disabled, active, flush_pending;
@@ -148,6 +182,9 @@ bool pm32_cache_release(void)
 {
     /* No native return addresses may point into memory returned to RM16. */
     if(active) { flush_pending=true; return false; }
+#if XLAT_PM32_PAGED
+    if(cache&&cache!=paged_sram) free(cache);
+#endif
     cache=NULL; disabled=flush_pending=false;
     return true;
 }
@@ -161,14 +198,18 @@ static bool ready(void)
     if(!pm32_emit_trampoline(trampoline,sizeof(trampoline),&tramp)) {
         disabled=true; ++pm32_stats.init_failed; return false;
     }
-#if XLAT_PM32_PAGED
-    cache=&paged_cache;
-    cache->arena_size=sizeof(cache->arena);
-#else
     uint32_t arena_size=XLAT_PM32_ARENA_SIZE;
+#if XLAT_PM32_PAGED
+    cache=alloc_paged_cache(&arena_size);
+#else
     cache=xlat_pm32_alloc(sizeof(*cache),MIN_ARENA,&arena_size);
+#endif
     if(!cache) { disabled=true; ++pm32_stats.alloc_failed; return false; }
     cache->arena_size=arena_size;
+#if XLAT_PM32_PAGED
+    cache->sram=NULL;
+    cache->sram_slot_size=0;
+#else
     uint32_t sram_size=0;
     cache->sram=xlat_pm32_sram(&sram_size);
     if(sram_size<SRAM_TRAMP_BYTES+SRAM_SLOTS*128u) cache->sram=NULL;
