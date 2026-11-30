@@ -77,7 +77,29 @@ typedef struct {
 static cache_t *cache;
 const uint32_t *pm32_resume_tags;
 static bool disabled, active, flush_pending;
-pm32_stats_t pm32_stats;
+pm32_stats_t pm32_stats PM32_SRAM_DATA(stats) = {0};
+#if XLAT_LOG
+pm32_prof_t pm32_prof[PM32_PROF_SLOTS] PM32_SRAM_DATA(profile) = {0};
+void pm32_profile_note(unsigned kind,uint32_t ip,uint32_t address,
+                       const uint8_t *mem,uint32_t low_end,uint32_t ext_end)
+{
+    /* Do not let frequent XRIP chunk samples displace rare exit/reject keys. */
+    const unsigned h=ip^(ip>>8)^(ip>>16)^kind;
+    const unsigned slot=kind<=PM32_PROF_CODE?(h&15u):
+                        kind==PM32_PROF_XRIP?24u+(h&7u):16u+(h&7u);
+    pm32_prof_t *p=&pm32_prof[slot];
+    if(!p->count||p->ip!=ip||p->kind!=kind) {
+        pm32_stats.profile_lost+=p->count;
+        uint32_t bytes=0;
+        const uint32_t end=ip<low_end?low_end:ip>=PM32_EXT_BASE?ext_end:0;
+        if(mem&&ip<end) for(unsigned i=0;i<4&&i<end-ip;i++)
+            bytes|=(uint32_t)mem[ip+i]<<(8u*i);
+        *p=(pm32_prof_t){.ip=ip,.address=address,.bytes=bytes,.kind=kind};
+    }
+    p->address=address; /* most recent access at this EIP */
+    ++p->count;
+}
+#endif
 
 static uint32_t thumb(const void *p) { return (uint32_t)(uintptr_t)p|1u; }
 static bool expired(const pm32_runtime_t *rt)
@@ -354,8 +376,20 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     pm32_insn_t first;
     size_t available=end-ip;
     if(available>15u) available=15u;
-    if(!pm32_decode(rt->x.mem+ip,available,ip,&first) ||
-       !pm32_native_supported(&first)) return false;
+    if(!pm32_decode(rt->x.mem+ip,available,ip,&first)) {
+#if XLAT_LOG
+        ++pm32_stats.reject_decode;
+        pm32_profile_note(PM32_PROF_DECODE,ip,0,rt->x.mem,rt->x.mem_size,rt->ext_end);
+#endif
+        return false;
+    }
+    if(!pm32_native_supported(&first)) {
+#if XLAT_LOG
+        ++pm32_stats.reject_native;
+        pm32_profile_note(PM32_PROF_BACKEND,ip,0,rt->x.mem,rt->x.mem_size,rt->ext_end);
+#endif
+        return false;
+    }
     const uint32_t base=ip&~(PAGE_SIZE-1u);
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);

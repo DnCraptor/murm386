@@ -203,6 +203,15 @@ static void check_graph(void)
 int main(void)
 {
     check_ea();check_ops();check_graph();check_fpu();
+    pm32_insn_t io;
+    io=CHECK(PM32_IO,0xe4,0x61);assert(io.width==8&&!io.sub&&io.a.imm==0x61);
+    io=CHECK(PM32_IO,0x66,0xe7,0x80);assert(io.width==16&&io.sub&&io.a.imm==0x80);
+    io=CHECK(PM32_IO,0xed);assert(io.width==32&&!io.sub&&io.a.reg==2&&io.a.width==16);
+    io=CHECK(PM32_IO,0xef);assert(io.width==32&&io.sub&&io.a.reg==2);
+    io=CHECK(PM32_STRING,0xf3,0x67,0x6d);assert(io.width==32&&io.rep==0xf3&&io.addr_width==16);
+    io=CHECK(PM32_STRING,0x65,0x66,0xf2,0x6f);assert(io.width==16&&io.segment==PM32_GS&&io.rep==0xf2);
+    io=CHECK(PM32_IF,0xfa);assert(!io.sub);
+    io=CHECK(PM32_IF,0xfb);assert(io.sub==1);
     printf("PM32: %u exact decode cases (with all truncated prefixes) OK\n",cases);
     unsigned admitted=0;
     for(unsigned i=0;i<1000000;i++){

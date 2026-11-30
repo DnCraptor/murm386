@@ -47,7 +47,19 @@ typedef struct {
     /* Execute one prevalidated x87 form. False: no guest change, XRIP
      * must execute at the original EIP. AX status output uses x.gpr[0]. */
     uint32_t (*fpu)(xlat_rt_t *,uint32_t ctl,uint32_t linear);
+    /* IO callback: 0 refuses before effects; 1 completed; 2 completed,
+     * leave at next EIP (IRQ/shadow). IN returns all 32 bits in io_value. */
+    uint32_t (*io)(void *runtime,uint32_t ctl,uint32_t value);
+    uint32_t io_value;
+#if XLAT_LOG
+    uint32_t side_kind, side_addr;
+#endif
 } pm32_runtime_t;
+#define PM32_IO_OUT 0x100000u
+#define PM32_IO_CLI 0x200000u
+#define PM32_IO_STI 0x400000u
+/* ctl: port | bytes<<16 | OUT, or CLI/STI. */
+enum { PM32_SIDE_OTHER, PM32_SIDE_MEMORY, PM32_SIDE_CODE };
 /* ctl: op | group<<3 | ST(i)<<6, or MEM/WAIT; OP16 selects 14/94-byte
  * environment/state format. The memory extent is guarded by the emitter. */
 #define PM32_FPU_CTL_MEM   0x200u

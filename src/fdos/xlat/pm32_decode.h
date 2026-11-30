@@ -20,7 +20,7 @@ enum {
     PM32_CBW, PM32_CWD, PM32_CLD, PM32_STD,
     PM32_STACK, PM32_FLAGS, /* sub: original opcode */
     PM32_BIT, PM32_SCAN, PM32_XLAT, PM32_BOUND, PM32_ADJUST,
-    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL, PM32_FPU
+    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL, PM32_FPU, PM32_IO, PM32_IF
 };
 /* FPU sub: ESC opcode - D8 | ModR/M group << 3, or standalone WAIT.
  * Operand size is still in width; a.reg is ST(i), not a GPR.

@@ -103,6 +103,73 @@ static unsigned string_ref(pm32_runtime_t *rt,unsigned op,unsigned n,unsigned ad
     }
     return XLAT_EXIT_BUDGET;
 }
+static unsigned port_calls,port_limit,port_stop;
+static uint32_t port_ctls[8],port_values[8];
+static uint32_t port_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *rt=runtime;
+    if(port_calls>=port_limit) return 0;
+    CHECK(port_calls<8);
+    port_ctls[port_calls]=ctl;port_values[port_calls]=value;
+    rt->io_value=0x89abcdefu+port_calls++;
+    if(ctl&PM32_IO_CLI) rt->x.eflags&=~0x200u;
+    if(ctl&PM32_IO_STI) rt->x.eflags|=0x200u;
+    return port_stop?2u:1u;
+}
+static void port_string_check(void)
+{
+    static uint8_t mem[MEM_SIZE],pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    unsigned cases=0;
+    for(unsigned bytes=1;bytes<=4;bytes*=2) for(unsigned a16=0;a16<2;a16++)
+    for(unsigned df=0;df<2;df++) for(unsigned out=0;out<2;out++)
+    for(unsigned repeat=0;repeat<3;repeat++) for(unsigned limit=0;limit<4;limit++) {
+        const unsigned rep=repeat==1?0xf3u:repeat==2?0xf2u:0u;
+        const unsigned count=rep?3u:1u, done=count<limit?count:limit;
+        const uint32_t mask=a16?0xffffu:UINT32_MAX, data=bytes==1?255u:bytes==2?65535u:UINT32_MAX;
+        const uint32_t base=a16?0x4100u:0x130100u;
+        uint32_t g[8]={0},clk=0;uint8_t irq=0;
+        g[1]=(a16?0xabcd0000u:0u)|3u;g[2]=0x123403c0u;
+        g[6]=(a16?0x43210000u:0u)|base;g[7]=(a16?0x87650000u:0u)|base;
+        const uint32_t si=g[6],di=g[7],cx=g[1];
+        const uint32_t step=df?0u-bytes:bytes;
+        pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+            .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
+            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+        for(unsigned j=0;j<count;j++) {
+            uint32_t v=0x12345678u+j;
+            memcpy(mem+(base+step*j),&v,bytes);
+        }
+        port_calls=0;port_limit=limit;port_stop=0;
+        const uint32_t ctl=(out?0x6eu:0x6cu)|(bytes<<8)|(a16?0x1000u:0u)|(rep<<16)|(PM32_DS<<24);
+        CHECK(pm32_string_exec(&rt,ctl)==(done==count?0u:XLAT_EXIT_SIDE));
+        CHECK(port_calls==done);
+        CHECK(rt.x.budget==10-(int)done-(rep&&done==count?1:0));
+        CHECK(g[6]==(out?((si&~mask)|((si+step*done)&mask)):si));
+        CHECK(g[7]==(out?di:((di&~mask)|((di+step*done)&mask))));
+        CHECK(g[1]==(rep?((cx&~mask)|((cx-done)&mask)):cx));
+        for(unsigned j=0;j<done;j++) {
+            CHECK(port_ctls[j]==(0x3c0u|(bytes<<16)|(out?PM32_IO_OUT:0u)));
+            if(out) CHECK(port_values[j]==((0x12345678u+j)&data));
+            else { uint32_t v=0;memcpy(&v,mem+(base+step*j),bytes);CHECK(v==((0x89abcdefu+j)&data)); }
+        }
+        ++cases;
+    }
+    /* A refused INS destination must not consume a device input. */
+    uint32_t g[8]={0},clk=0;uint8_t irq=0;
+    g[1]=2;g[7]=0x130fffu;g[2]=0x3c0;
+    pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
+        .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
+        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+    pages[0x131]=1;port_calls=0;port_limit=8;
+    CHECK(pm32_string_exec(&rt,0x6du|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_SIDE);
+    CHECK(!port_calls&&g[7]==0x130fffu&&g[1]==2&&rt.x.budget==10);
+#if XLAT_LOG
+    CHECK(rt.side_kind==PM32_SIDE_CODE&&rt.side_addr==0x130fffu);
+#endif
+    pages[0x131]=0;++cases;
+    printf("PM32 port string helper: %u cases OK\n",cases);
+}
+
 static void string_check(void)
 {
     static uint8_t a[MEM_SIZE],b[MEM_SIZE],protected_pages[MEM_SIZE>>PM32_PAGE_SHIFT];
@@ -715,6 +782,23 @@ static void native_check(void)
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
     {
+        const uint8_t ioseq[]={0xe4,0x61,0x66,0xe7,0x80,0xed,0xef,0xcc};
+        reset();entry=compile(ioseq,sizeof(ioseq),BASE);rt.io=port_probe;
+        regs[0]=0xabcd1234u;regs[2]=0x456789abu;port_calls=0;port_limit=8;port_stop=0;
+        run(BASE,entry);
+        CHECK(port_calls==4&&regs[0]==0x89abcdf1u&&rt.x.ip==BASE+7&&rt.x.budget==96);
+        CHECK(port_ctls[0]==(0x61u|(1u<<16))&&port_ctls[1]==(0x80u|(2u<<16)|PM32_IO_OUT));
+        CHECK(port_values[1]==0x12efu&&port_values[3]==0x89abcdf1u);
+        CHECK(port_ctls[2]==(0x89abu|(4u<<16))&&port_ctls[3]==(0x89abu|(4u<<16)|PM32_IO_OUT));
+        const uint8_t ifseq[]={0xfb,0x40,0xcc};
+        reset();entry=compile(ifseq,sizeof(ifseq),BASE);rt.io=port_probe;
+        rt.x.eflags=2;port_calls=0;port_limit=8;port_stop=1;
+        run(BASE,entry);
+        CHECK(port_calls==1&&regs[0]==0&&rt.x.ip==BASE+1&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_STOP);
+        CHECK((rt.x.eflags&0x200u)!=0);
+        port_stop=0;
+    }
+    {
         /* FLD1; FSTP m64 via FS; FNSTSW AX; FWAIT; unsupported INT3. */
         const uint8_t fpseq[]={0xd9,0xe8,0x64,0xdd,0x1b,0xdf,0xe0,0x9b,0xcc};
         reset();entry=compile(fpseq,sizeof(fpseq),BASE);
@@ -965,7 +1049,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
+    port_string_check();segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

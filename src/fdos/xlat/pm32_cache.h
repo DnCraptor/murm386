@@ -52,7 +52,30 @@ typedef struct {
     uint32_t sram_promotions, sram_hits, sram_copy_us;
     uint32_t ctx_calls, ctx_runs, ctx_us, gate_skips, resume_cuts, side_misses, pass_reuses;
     uint32_t short_runs;
+#if XLAT_LOG
+    uint32_t exit_count[4], side_memory, side_code, reject_decode, reject_native;
+    uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
+#endif
 } pm32_stats_t;
+/* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These
+ * objects have static zero initialization: use the crt0-copied scratch_y
+ * section, not scratch_y_noinit. Other builds retain ordinary BSS. */
+#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO) && !defined(XLAT_HOST_TEST)
+#define PM32_SRAM_DATA(name) __attribute__((section(".scratch_y.pm32_" #name)))
+#else
+#define PM32_SRAM_DATA(name)
+#endif
 extern pm32_stats_t pm32_stats;
+#if XLAT_LOG
+/* Bounded full-EIP samples: exact counts for retained keys; collisions
+ * discard previous keys, counted in profile_lost. Bytes are little-endian. */
+enum { PM32_PROF_SIDE=1, PM32_PROF_MEMORY, PM32_PROF_CODE,
+       PM32_PROF_DECODE, PM32_PROF_BACKEND, PM32_PROF_XRIP };
+#define PM32_PROF_SLOTS 32u
+typedef struct { uint32_t ip, address, bytes, count, kind; } pm32_prof_t;
+extern pm32_prof_t pm32_prof[PM32_PROF_SLOTS];
+void pm32_profile_note(unsigned kind,uint32_t ip,uint32_t address,
+                       const uint8_t *mem,uint32_t low_end,uint32_t ext_end);
+#endif
 #endif
 #endif

@@ -171,6 +171,9 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     cmpi(e,A_R0,PM32_EXT_BASE); BAD(C_CC);
     load(e,A_R2,POFF(ext_end)); cmp(e,A_R1,A_R2); BAD(C_CS);
     patch(e,low,e->pos,C_CC);
+#if XLAT_LOG
+    const unsigned address_bad=n;
+#endif
     if(write) {
         arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
         /* runtime_ready guarantees page_count covers ext_end; the direct
@@ -184,7 +187,17 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     }
     load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
     uint32_t pass=arm_branch_slot(e);
+#if XLAT_LOG
+    for(unsigned i=0;i<address_bad;i++) patch(e,bad[i],e->pos,cc[i]);
+    arm_mov32(e,A_R1,PM32_SIDE_MEMORY);
+    uint32_t reason=arm_branch_slot(e);
+    for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+    arm_mov32(e,A_R1,PM32_SIDE_CODE);
+    patch(e,reason,e->pos,C_AL);
+    store(e,A_R1,POFF(side_kind)); store(e,A_R0,POFF(side_addr));
+#else
     for(unsigned i=0;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+#endif
     refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
     patch(e,pass,e->pos,C_AL);
 #undef BAD
@@ -397,12 +410,22 @@ uint32_t pm32_imul_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t width
  * The compiler isolates this instruction in a one-instruction block.
  * Refund its initial debit and charge the same REP steps as XRIP, including
  * the zero-count dispatch when repetition did not stop on a comparison. */
-static bool string_direct(const pm32_runtime_t *rt,uint32_t at,unsigned bytes,bool write)
+static bool string_direct(pm32_runtime_t *rt,uint32_t at,unsigned bytes,bool write)
 {
     if(!((at<rt->x.mem_size && bytes<=rt->x.mem_size-at) ||
-         (at>=PM32_EXT_BASE && at<rt->ext_end && bytes<=rt->ext_end-at))) return false;
+         (at>=PM32_EXT_BASE && at<rt->ext_end && bytes<=rt->ext_end-at))) {
+#if XLAT_LOG
+        rt->side_kind=PM32_SIDE_MEMORY; rt->side_addr=at;
+#endif
+        return false;
+    }
     if(write && (rt->write_pages[at>>PM32_PAGE_SHIFT] ||
-                 rt->write_pages[(at+bytes-1u)>>PM32_PAGE_SHIFT])) return false;
+                 rt->write_pages[(at+bytes-1u)>>PM32_PAGE_SHIFT])) {
+#if XLAT_LOG
+        rt->side_kind=PM32_SIDE_CODE; rt->side_addr=at;
+#endif
+        return false;
+    }
     return true;
 }
 static uint32_t string_read(const uint8_t *p,unsigned bytes)
@@ -592,9 +615,10 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
     const unsigned width=bytes*8u;
     const uint32_t data_mask=bytes==1?0xffu:bytes==2?0xffffu:UINT32_MAX;
     const uint32_t delta=(rt->x.eflags&0x400u)?0u-bytes:bytes;
-    const bool src=op==0xa4||op==0xa6||op==0xac;
-    const bool dst=op!=0xac;
-    const bool write=op==0xa4||op==0xaa;
+    const bool ins=op==0x6cu, outs=op==0x6eu;
+    const bool src=outs||op==0xa4||op==0xa6||op==0xac;
+    const bool dst=!outs&&op!=0xac;
+    const bool write=ins||op==0xa4||op==0xaa;
     const bool compare=op==0xa6||op==0xae;
     const uint32_t src_base=segment_base_value(rt,(ctl>>24)&7u);
     uint32_t *const g=rt->x.gpr;
@@ -607,6 +631,13 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
         if((src&&!string_direct(rt,si,bytes,false)) ||
            (dst&&!string_direct(rt,di,bytes,write))) return XLAT_EXIT_SIDE;
         uint32_t a=src?string_read(rt->x.mem+si,bytes):g[0]&data_mask;
+        /* INS validates the destination before reading the device; OUTS
+         * validates its source before the device write. No partial element. */
+        if(ins||outs) {
+            const uint32_t io=(g[2]&0xffffu)|(bytes<<16)|(outs?PM32_IO_OUT:0u);
+            if(!rt->io||!rt->io(rt,io,a)) return XLAT_EXIT_SIDE;
+            if(ins) a=rt->io_value;
+        }
         bool equal=false;
         if(write) string_write(rt->x.mem+di,bytes,a);
         else if(op==0xac) g[0]=(g[0]&~data_mask)|a;
@@ -653,7 +684,7 @@ static bool supported(const pm32_insn_t *in)
     if(in->rep) return false;
     switch(in->op) {
     case PM32_SEG_READ: case PM32_SEG_PUSH: return in->sub<=PM32_GS;
-    case PM32_ARPL: case PM32_FPU: return true;
+    case PM32_ARPL: case PM32_FPU: case PM32_IO: case PM32_IF: return true;
     case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX:
@@ -807,6 +838,31 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         guard(e,in->op==PM32_BOUND?2u*bytes:bytes,write,in->ip,left);
     }
     switch(in->op) {
+    case PM32_IO: case PM32_IF: {
+        const bool port=in->op==PM32_IO, output=port&&in->sub;
+        if(port) {
+            getop(e,&in->a,A_R1);
+            arm_mov32(e,A_R3,((uint32_t)(in->width/8u)<<16)|(output?PM32_IO_OUT:0u));
+            dp(e,DP_ORR,0,A_R1,A_R1,A_R3);
+            if(output) getreg(e,0,in->width,A_R2); else arm_mov32(e,A_R2,0);
+        } else {
+            arm_mov32(e,A_R1,in->sub?PM32_IO_STI:PM32_IO_CLI);
+            arm_mov32(e,A_R2,0);
+        }
+        load(e,A_R12,POFF(io)); cmpi(e,A_R12,0); uint32_t missing=arm_branch_slot(e);
+        arm_mov(e,A_R0,A_R11); arm_blx(e,A_R12);
+        cmpi(e,A_R0,0); uint32_t ok=arm_branch_slot(e);
+        patch(e,missing,e->pos,C_EQ);
+        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        patch(e,ok,e->pos,C_NE);
+        if(port&&!output) { load(e,A_R1,POFF(io_value)); putreg(e,0,in->width,A_R1); }
+        cmpi(e,A_R0,2); uint32_t done=arm_branch_slot(e);
+        /* Completed I/O, IRQ pending, or STI shadow: do not execute
+         * the remainder of this basic block. */
+        refund(e,left-1u); exit_at(e,in->ip+in->len,XLAT_EXIT_STOP);
+        patch(e,done,e->pos,C_NE);
+        break;
+    }
     case PM32_FPU: {
         const bool wait=in->sub==PM32_FPU_WAIT;
         const bool status_ax=!wait&&!ma&&in->sub==(7u|(4u<<3))&&in->a.reg==0u;
@@ -939,6 +995,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         load(e,A_R12,XOFF(gpr));
         arm_ls_imm(e,LS_STR,A_R4,A_R12,0);
         arm_ls_imm(e,LS_STR,A_R5,A_R12,4);
+        if(in->sub<0x70u) arm_ls_imm(e,LS_STR,A_R6,A_R12,8); /* DX for port strings */
         arm_ls_imm(e,LS_STR,A_R9,A_R12,24);
         arm_ls_imm(e,LS_STR,A_R10,A_R12,28);
         arm_mov(e,A_R0,A_R11);

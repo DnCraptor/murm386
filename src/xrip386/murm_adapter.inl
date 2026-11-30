@@ -661,8 +661,51 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
 #if XLAT_PM32
 /* PM32 never reloads real-mode selectors. The currently implemented XRIP
  * ordinary memory semantics use segment bases, not cached access limits. */
-static pm32_runtime_t pm32_state;
+static pm32_runtime_t pm32_state PM32_SRAM_DATA(runtime) = {0};
 static bool pm32_compile_allowed;
+/* Protected-mode port access cannot call check_io_permission here: it can
+ * fault, and a native frame has not installed XRIP's fault point. Refuse
+ * CPL>IOPL so XRIP performs the TSS bitmap check or raises #GP. */
+extern bool pc_xlat_safe_out32(uint16_t port);
+static __attribute__((noinline,section(".hfa.pm32_io"))) uint32_t
+pm32_rt_io(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *const p=runtime;
+    xlat_rt_t *const rt=&p->x;
+    CPU *const cpu=active_cpu;
+    if(cpl>((rt->eflags>>12)&3u)) return 0;
+    if(ctl&(PM32_IO_CLI|PM32_IO_STI)) {
+        const bool enable=(ctl&PM32_IO_STI)!=0;
+        const bool shadow=enable&&!(rt->eflags&0x200u);
+        rt->eflags=(rt->eflags&~0x200u)|(enable?0x200u:0u);
+        rt->intr=enable?(const volatile uint8_t *)&cpu->intr:&xlat_no_irq;
+        if(shadow) cpu->i286_irq_shadow=true;
+        return (shadow||*rt->intr)?2u:1u;
+    }
+    if(xlat_stack_free()<XLAT_STACK_NEEDED) return 0;
+    const uint16_t port=(uint16_t)ctl;
+    const unsigned bytes=(ctl>>16)&15u;
+    if(ctl&PM32_IO_OUT) {
+        if(bytes==4) {
+            if(!pc_xlat_safe_out32(port)) return 0;
+            cpu->cb.io_write32(cpu->cb.io,port,value);
+        } else {
+            if(!pc_xlat_safe_out(cpu->cb.io,port,bytes==2)) return 0;
+            if(bytes==2) portout16(port,(uint16_t)value);
+            else portout(port,(uint8_t)value);
+        }
+    } else {
+        /* PIO data reads may invoke a transfer-completion callback. Keep
+         * these and the Emulink data stream on the synchronized path. */
+        if(port==0x1f0u||port==0x170u||port==0xf1f4u) return 0;
+        /* Otherwise use the same read path as RM16, including the distinct
+         * dword callback without truncation. */
+        p->io_value=bytes==1?(uint8_t)portin(port):bytes==2?portin16(port):
+                    cpu->cb.io_read32(cpu->cb.io,port);
+    }
+    return *rt->intr?2u:1u;
+}
+
 /* All admitted forms are known not to call cpu_setexc. The generated
  * guard validates the full direct memory range, including every write
  * page, before invoking fpu.c; no guest exception/longjmp is legal here. */
@@ -707,8 +750,19 @@ static bool pm32_mode_ok(const CPU *cpu)
 }
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
-    if (!count || !pm32_mode_ok(cpu) || !xlat_moment_ok(cpu))
+    if (!count) return 0;
+    if (!pm32_mode_ok(cpu)) {
+#if XLAT_LOG
+        ++pm32_stats.mode_skip;
+#endif
         return 0;
+    }
+    if (!xlat_moment_ok(cpu)) {
+#if XLAT_LOG
+        ++pm32_stats.moment_skip;
+#endif
+        return 0;
+    }
     if (!pm32_cache_probe(fast_memory, fast_memory_size,
                           PM32_EXT_BASE + extended_memory_size, XRIP_IP,
                           pm32_compile_allowed && ifl)) {
@@ -717,8 +771,12 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #endif
         return 0;
     }
-    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u)
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u) {
+#if XLAT_LOG
+        ++pm32_stats.stack_skip;
+#endif
         return 0;
+    }
     pm32_runtime_t *const p = &pm32_state;
     xlat_rt_t *const rt = &p->x;
     rt->mem = fast_memory;
@@ -749,6 +807,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     p->condition = xlat_rt_cond;
     p->resolve = xlat_rt_resolve;
     p->fpu = pm32_rt_fpu;
+    p->io = pm32_rt_io;
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;
@@ -764,10 +823,22 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         uint32_t start = timer_hw->timerawl;
         void (*tramp)(pm32_runtime_t *, uint32_t) =
             (void (*)(pm32_runtime_t *, uint32_t))(uintptr_t)pm32_cache_entry();
+#if XLAT_LOG
+        p->side_kind=PM32_SIDE_OTHER; p->side_addr=0;
+#endif
         tramp(p, entry);
         const uint32_t elapsed = timer_hw->timerawl - start;
         pm32_stats.us += elapsed;
         pm32_cache_end();
+#if XLAT_LOG
+        if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
+        if(rt->exit_kind==XLAT_EXIT_SIDE) {
+            unsigned kind=PM32_PROF_SIDE;
+            if(p->side_kind==PM32_SIDE_MEMORY) { ++pm32_stats.side_memory; kind=PM32_PROF_MEMORY; }
+            if(p->side_kind==PM32_SIDE_CODE) { ++pm32_stats.side_code; kind=PM32_PROF_CODE; }
+            pm32_profile_note(kind,rt->ip,p->side_addr,rt->mem,rt->mem_size,p->ext_end);
+        }
+#endif
         if ((uint32_t)rt->budget != before)
             pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
         /* A missing external target may now be compiled without first
@@ -1000,6 +1071,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
         uint32_t left = (uint32_t)count;
 #if XLAT_LOG
         uint32_t xrip_ran = 0, xrip_us = 0;
+#if XLAT_PM32
+        bool pm32_sampled=false;
+#endif
 #endif
         for (;;) {
 #if XLAT_PM32
@@ -1033,6 +1107,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             pm32_cut_armed = pm32_credit && pm32_mode_ok(cpu) &&
                 xlat_cut_misses < XLAT_CUT_MISSES;
             const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;
+#if XLAT_LOG
+            if(pm32_credit) {
+                pm32_sampled=true;
+                /* Sample the chunk START at full EIP, not its end weighted
+                 * by all retired instructions. Nonflat CS is not direct. */
+                pm32_profile_note(PM32_PROF_XRIP,XRIP_IP,CS_BASE+XRIP_IP,
+                    pm32_mode_ok(cpu)?fast_memory:NULL,fast_memory_size,PM32_EXT_BASE+extended_memory_size);
+            }
+#endif
 #endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
@@ -1041,6 +1124,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             if (pm32_credit && ran && burst_seq == seq0) {
                 const uint32_t elapsed = timer_hw->timerawl - pm32_t;
                 pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
+#if XLAT_LOG
+                if(xlat_stats.svc_n==svc0) pm32_stats.xrip_steps+=ran;
+#endif
             }
 #endif
 #if XLAT_LOG
@@ -1099,10 +1185,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
         /* Do not charge nested guest execution to the outer caller's PC.
          * Use the same exclusion as the burst totals below. */
         if (xrip_ran && burst_seq == seq0 && xlat_stats.svc_n == svc0) {
-            xlat_prof_note(XLAT_PROF_XRIP, (uint32_t)segregs[regcs] << 16 | (XRIP_IP & 0xffffu),
-                           segment_base[regcs] + (XRIP_IP & 0xffffu), fast_memory,
-                           fast_memory_size, xrip_ran);
-            xlat_prof_page(segment_base[regcs] + (XRIP_IP & 0xffffu), xrip_ran);
+#if XLAT_PM32
+            if(!pm32_sampled && !(protected_mode && code32))
+#endif
+            {
+                xlat_prof_note(XLAT_PROF_XRIP, (uint32_t)segregs[regcs] << 16 | (XRIP_IP & 0xffffu),
+                               segment_base[regcs] + (XRIP_IP & 0xffffu), fast_memory,
+                               fast_memory_size, xrip_ran);
+                xlat_prof_page(segment_base[regcs] + (XRIP_IP & 0xffffu), xrip_ran);
+            }
             if (xlat_burst_native)
                 xlat_stats.xrip_tail += xrip_ran;
         }

@@ -706,3 +706,52 @@ limitations are unchanged. No new cache, dispatcher or arena policy.
 The adapter callback is in HIGH_FLASH_AREA; the native emitter and
 front end already reside there. Native ARM tests use a callback probe;
 these test the emitted ABI and guard/side-exit semantics, not FPU math.
+
+### PM32 instruction coverage: port I/O and IF
+
+IN/OUT cover immediate and DX ports, byte/word/dword widths. INS/OUTS
+use the existing isolated string path, including REP, address-size and
+source segment overrides. Before INS reads a device, check the entire
+RAM destination and its write pages; OUTS checks the direct source.
+Successful elements update CX/SI/DI and debit budget exactly as XRIP.
+IOPL violations leave to XRIP for TSS permissions or #GP. The audited
+RM16 byte/word output whitelist is reused. Dword writes have their own
+PC dispatch; only the default no-op is admitted here. Device writes
+that can change guest memory or mapping stay on the synchronized path.
+IDE PIO data reads and Emulink data reads are also left to XRIP, since
+these can perform transfer-completion or storage callbacks.
+CLI updates IF and IRQ source in the live runtime. STI with an IF
+transition completes, publishes the shadow and returns at the next EIP.
+No cache or scheduling policy change. The IO adapter is in high flash.
+
+### PM32 profiling
+
+With XLAT_LOG, PM32E counts actual native trampoline returns by exit
+kind, including no-progress returns, and separates guarded address and
+code-page failures. Other helper refusals are the remaining side exits.
+Root decoder/backend refusals are separate from other compile failures.
+PM32A counts admission skips and XRIP steps in chunks starting in PM32
+(excluding nested/service execution). PM32P is a bounded 32-slot sample
+(16 exit, 8 reject, 8 XRIP slots)
+of full EIPs: kind 1 helper/other side, 2 memory, 3 protected code, 4
+root decode refusal, 5 backend refusal, 6 XRIP chunk START. Memory
+address is the most recent one; bytes_le is up to four guest bytes in
+little-endian order. Counts are exact for the current retained key;
+collisions lose the previous key (profile_lost). Kind 6 counts samples,
+not executions of that opcode. The old RM16 P/X summaries no longer
+attribute a PM32-containing burst to its truncated final IP. PM32E/A
+are cumulative like PM32R/C. No logging in every native instruction.
+
+### PM32 diagnostic SRAM placement
+
+The v1.30 IO/profile map has 19,860 bytes between __end__ and
+__HeapLimit before runtime allocations, versus 20,720 in the working
+v1.29 map. These are different revisions, not a measurement of free
+runtime heap. On direct-QSPI VGA256/HSTX builds, SCRATCH_Y has 2,032
+bytes unused after VGA data and the PC sampler's NOLOAD histogram.
+Place the PM32 runtime, counters, previous counter snapshot and profile
+in the initialized scratch_y section. The supplied v1.30 map gives a
+combined size of 1,184 bytes. Expected heap capacity: about 21,044
+bytes, with 848 bytes remaining in SCRATCH_Y, before alignment/stub
+changes. The startup copy preserves zero initialization on every boot.
+Other builds keep BSS; no change to cache capacity or opcode coverage.
