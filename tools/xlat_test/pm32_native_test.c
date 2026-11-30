@@ -274,6 +274,120 @@ static void arithmetic_check(void)
     CHECK(pm32_muldiv_exec(&rt,2,32u|(6u<<8))&&rt.x.lazy_op==32&&g[0]==2&&g[2]==0);
     printf("PM32 arithmetic helper differential: %u cases (%u divide faults) OK\n",cases,faults);
 }
+/* Independent scalar stack reference: use byte-wise loads/stores and
+ * execute the architectural push/pop sequence, including overlap. */
+static uint32_t stack_ref_read(const uint8_t *p,unsigned n)
+{
+    uint32_t v=0;
+    for(unsigned i=0;i<n;i++) v|=(uint32_t)p[i]<<(8*i);
+    return v;
+}
+static void stack_ref_push(uint8_t *m,uint32_t *sp,unsigned n,uint32_t v)
+{
+    *sp-=n;
+    for(unsigned i=0;i<n;i++) m[*sp+i]=(uint8_t)(v>>(8*i));
+}
+static uint32_t stack_ref_pop(const uint8_t *m,uint32_t *sp,unsigned n)
+{
+    uint32_t v=stack_ref_read(m+*sp,n); *sp+=n; return v;
+}
+static void stack_check(void)
+{
+    static uint8_t m[0x20000], ref[0x20000], p[0x20000>>PM32_PAGE_SHIFT];
+    uint32_t g[8], r[8];
+    pm32_runtime_t rt={.x={.mem=m,.mem_size=sizeof m,.gpr=g},
+        .ext_end=PM32_EXT_BASE,.write_pages=p,.page_count=sizeof p,.resolve=resolve};
+    unsigned cases=0;
+    for(unsigned n=2;n<=4;n*=2) for(unsigned level=0;level<32;level++)
+    for(unsigned mode=0;mode<4;mode++) for(unsigned trial=0;trial<32;trial++) {
+        uint32_t mask=n==2?0xffffu:UINT32_MAX;
+        /* Both independent source frames and frames overlapping pushes,
+         * with unaligned SP/BP and 16-bit allocation wrap. */
+        unsigned op=mode==0?0x60:mode==1?0x61:0xc8;
+        uint32_t sp=0x9000+(rng()&255u), frame_size=rng()&0xffffu;
+        for(unsigned i=0;i<8;i++) g[i]=rng();
+        g[5]=(mode==3?sp:0x7000)+(rng()&15u);
+        if(n==2) g[5]|=rng()&0xffff0000u;
+        memcpy(r,g,sizeof g);
+        for(unsigned i=0;i<512;i++) m[0x6f00+i]=(uint8_t)rng();
+        for(unsigned i=0;i<768;i++) m[0x8f00+i]=(uint8_t)rng();
+        memcpy(ref,m,sizeof m);
+        rt.x.sp=sp;
+        if(op==0x60) {
+            uint32_t old=sp;
+            for(unsigned i=0;i<8;i++) stack_ref_push(ref,&sp,n,i==4?old:r[i]);
+        } else if(op==0x61) {
+            for(int i=7;i>=0;i--) {
+                uint32_t v=stack_ref_pop(ref,&sp,n);
+                if(i!=4) r[i]=(r[i]&~mask)|(v&mask);
+            }
+        } else {
+            stack_ref_push(ref,&sp,n,r[5]);
+            uint32_t frame=sp;
+            if(level) {
+                for(unsigned i=1;i<level;i++) {
+                    r[5]=(r[5]&~mask)|((r[5]-n)&mask);
+                    stack_ref_push(ref,&sp,n,stack_ref_read(ref+(r[5]&mask),n));
+                }
+                stack_ref_push(ref,&sp,n,frame);
+            }
+            r[5]=(r[5]&~mask)|(frame&mask);
+            sp=(sp&~mask)|((sp-frame_size)&mask);
+        }
+        CHECK(pm32_stack_exec(&rt,op|(n<<8)|(level<<16),frame_size));
+        CHECK(rt.x.sp==sp&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m));
+        ++cases;
+    }
+    /* A rejected multi-access operation must leave even the first write
+     * undone. Also exercise the second destination page and a bad frame. */
+    for(unsigned n=2;n<=4;n*=2) for(unsigned op=0x60;op<=0x61;op++) {
+        rt.x.sp=op==0x60?0x9004:sizeof(m)-n;
+        for(unsigned i=0;i<8;i++) g[i]=rng();
+        memcpy(r,g,sizeof g); memcpy(ref,m,sizeof m);
+        p[8]=1;
+        uint32_t sp=rt.x.sp;
+        CHECK(!pm32_stack_exec(&rt,op|(n<<8),0));
+        CHECK(rt.x.sp==sp&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m));
+        p[8]=0; ++cases;
+    }
+    rt.x.sp=0x9000;g[5]=0x20004;memcpy(r,g,sizeof g);memcpy(ref,m,sizeof m);
+    CHECK(!pm32_stack_exec(&rt,0xc8|(4u<<8)|(2u<<16),0));
+    CHECK(rt.x.sp==0x9000&&!memcmp(g,r,sizeof g)&&!memcmp(m,ref,sizeof m)); ++cases;
+    /* POPF admission is per CPL/IOPL, not an unconditional ring-0 write.
+     * On refusal preserve the unresolved flags as well as the image. */
+    for(unsigned cpl=0;cpl<4;cpl++) for(unsigned iopl=0;iopl<4;iopl++)
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t f=(rng()&0x4ed5u)|2u|(iopl<<12), v=rng();
+        rt.x.cs=(uint16_t)(8u|cpl);rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        uint32_t mask=0x7fd5u;
+        if(cpl) mask&=~0x3000u;
+        if(cpl>iopl) mask&=~0x200u;
+        uint32_t expected=(f&~mask)|(v&mask);
+        bool ok=((f^expected)&0x300u)==0;
+        CHECK(pm32_popf_value(&rt,v)==ok);
+        CHECK(rt.x.eflags==(ok?expected:f)&&rt.x.lazy_cf==(rt.x.eflags&1u));
+        ++cases;
+    }
+    for(unsigned j=0;j<4096;j++) {
+        uint32_t f=rng(), v=rng();rt.x.eflags=f;rt.x.lazy_cf=f&1u;rt.x.lazy_op=0;
+        CHECK(pm32_flags_value(&rt,0x9c,0)==(2u|(f&0x7fd5u)));
+        CHECK(pm32_flags_value(&rt,0x9f,0)==(2u|(f&0xd5u)));
+        CHECK(rt.x.eflags==f);
+        pm32_flags_value(&rt,0x9e,v); f=(f&~0xd5u)|(v&0xd5u);
+        CHECK(rt.x.eflags==f&&rt.x.lazy_cf==(f&1u));
+        pm32_flags_value(&rt,0xf5,0); f^=1u; CHECK(rt.x.eflags==f&&rt.x.lazy_cf==(f&1u));
+        pm32_flags_value(&rt,0xf8,0); f&=~1u; CHECK(rt.x.eflags==f&&!rt.x.lazy_cf);
+        pm32_flags_value(&rt,0xf9,0); f|=1u; CHECK(rt.x.eflags==f&&rt.x.lazy_cf);
+        cases+=6;
+    }
+    rt.x.eflags=0x202;rt.x.lazy_op=(1u<<5);rt.x.lazy_dst=1;rt.x.lazy_src=1;rt.x.lazy_result=2;rt.x.lazy_cf=0;
+    CHECK(!pm32_popf_value(&rt,0x302));
+    CHECK(rt.x.lazy_op==(1u<<5)&&rt.x.eflags==0x202);
+    CHECK(pm32_flags_value(&rt,0x9f,0)==2u);
+    CHECK(!rt.x.lazy_op); ++cases;
+    printf("PM32 stack/flags helper differential: %u cases OK\n",cases);
+}
+
 static void helper_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -433,6 +547,36 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    /* Grouped stack/flags helper ABI, ordinary continuation, and refusal
+     * of a write after a successful stack read without changing ESP. */
+    const uint8_t allregs[]={0x60,0xb8,0,0,0,0,0x61,0xcc};
+    reset();entry=compile(allregs,sizeof(allregs),BASE);
+    uint32_t before_regs[8];
+    for(unsigned i=0;i<8;i++) regs[i]=0x12345678u+i;
+    regs[4]=0x140003;memcpy(before_regs,regs,sizeof regs);
+    run(BASE,entry);
+    CHECK(!memcmp(before_regs,regs,sizeof regs)&&rt.x.budget==97&&rt.x.ip==BASE+7);
+    CHECK(rd32(0x140003-5*4)==0x140003);
+    const uint8_t frame_ops[]={0xc8,0x10,0,0,0xc9,0xcc};
+    reset();entry=compile(frame_ops,sizeof(frame_ops),BASE);
+    regs[4]=0x140000;regs[5]=0x130003;run(BASE,entry);
+    CHECK(regs[4]==0x140000&&regs[5]==0x130003&&rt.x.ip==BASE+5&&rt.x.budget==98);
+    const uint8_t popmem[]={0x8f,0x04,0x24,0xcc}; /* POP [ESP] */
+    reset();entry=compile(popmem,sizeof(popmem),BASE);regs[4]=0x12fffc;
+    wr32(regs[4],0xaabbccddu);wr32(0x130000,0x99887766u);pages[0x130000>>12]=1;
+    run(BASE,entry);
+    CHECK(regs[4]==0x12fffc&&rd32(0x130000)==0x99887766u&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    pages[0x130000>>12]=0;run(BASE,entry);
+    CHECK(regs[4]==0x130000&&rd32(0x130000)==0xaabbccddu&&rt.x.ip==BASE+3&&rt.x.budget==99);
+    const uint8_t flag_ops[]={0x9c,0xf8,0x9d,0x9f,0xf5,0x9e,0xcc};
+    reset();entry=compile(flag_ops,sizeof(flag_ops),BASE);
+    regs[0]=0x12345678;regs[4]=0x140000;rt.x.eflags=0x203;rt.x.lazy_cf=1;
+    run(BASE,entry);
+    CHECK(regs[0]==0x12340378&&regs[4]==0x140000&&rt.x.eflags==0x203&&rt.x.lazy_cf==1&&rt.x.ip==BASE+6&&rt.x.budget==94);
+    const uint8_t popflags[]={0x9d,0xcc};
+    reset();entry=compile(popflags,sizeof(popflags),BASE);regs[4]=0x140000;
+    wr32(regs[4],0x302);run(BASE,entry);
+    CHECK(regs[4]==0x140000&&rt.x.eflags==0x202&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
     /* Implicit accumulator pair, source aliases and memory operands. */
     const uint8_t muldiv[]={0xf7,0xe1,0xf7,0xf1,0x40,0xcc}; /* MUL ECX; DIV ECX; INC EAX */
     reset();entry=compile(muldiv,sizeof(muldiv),BASE);
@@ -552,7 +696,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    arithmetic_check();string_check();helper_check();compiler_check();
+    stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

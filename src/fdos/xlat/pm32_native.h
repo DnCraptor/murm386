@@ -89,4 +89,10 @@ bool pm32_muldiv_exec(pm32_runtime_t *rt,uint32_t operand,uint32_t ctl);
  * Called with one isolated block debit already made. Returns zero on
  * completion, XLAT_EXIT_BUDGET/SIDE on restart at original EIP. */
 uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl);
+/* Stack group: opcode | bytes<<8 | ENTER level<<16. Live ESP in x.sp;
+ * other GPRs in x.gpr. False leaves all guest state and memory intact. */
+bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size);
+uint32_t pm32_flags_value(pm32_runtime_t *rt,uint32_t opcode,uint32_t value);
+/* Refuse IF/TF transitions before changing flags or consuming the stack. */
+bool pm32_popf_value(pm32_runtime_t *rt,uint32_t value);
 #endif

@@ -617,3 +617,22 @@ for large counts. The XRIP /6 SHL alias is normalized to /4 at decode.
 Existing double shifts and multi-operand IMUL retain their semantics.
 Register, memory and immediate variants use the same operand machinery.
 No new cache state, arena or mode admission changes.
+
+### PM32 instruction coverage: stack and flags
+
+PUSHA/PUSHAD, POPA/POPAD and ENTER (both operand sizes, all nesting
+levels) execute inside the native frame. Preflight every direct memory
+access before changing any registers or memory; an overlapping ENTER
+frame is copied in architectural push order. Preserve XRIP's 16-bit
+ENTER BP traversal and SP local allocation on a 32-bit stack. POPA
+ignores the saved SP/ESP slot. POP r/m16/32 checks the stack source and
+post-pop destination before publishing ESP, including XRIP's no-index
+SIB base scaling. Existing PUSH/POP register and LEAVE paths remain.
+
+PUSHF/PUSHFD and LAHF use XRIP's 7FD5/D5 flag image with bit 1 set.
+SAHF, CLC, STC and CMC preserve other flags and synchronize lazy CF.
+POPF/POPFD apply the same CPL/IOPL mask as XRIP; CS.RPL equals CPL in
+admitted protected-mode code. A change of IF or TF is refused before
+any stack consumption, so XRIP updates its IRQ source/debug policy.
+CLI/STI and other privilege or mode changes remain in XRIP.
+No new cache state, arena or mode admission changes.

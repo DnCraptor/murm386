@@ -91,6 +91,17 @@ static void check_ops(void)
     in=CHECK(PM32_STRING,0xf3,0x66,0x67,0xa5);assert(in.rep==0xf3&&in.width==16&&in.addr_width==16&&in.sub==0xa5);
     in=CHECK(PM32_STRING,0xf2,0xae);assert(in.rep==0xf2&&in.width==8);
     in=CHECK(PM32_PUSH,0x6a,0x80);assert(in.a.imm==0xffffff80u&&in.a.width==32);
+    in=CHECK(PM32_STACK,0x60);assert(in.sub==0x60&&in.width==32);
+    in=CHECK(PM32_STACK,0x66,0x61);assert(in.sub==0x61&&in.width==16);
+    in=CHECK(PM32_STACK,0xc8,0x34,0x12,0xff);assert(in.sub==0xc8&&in.a.imm==0x1234&&in.b.imm==31&&in.width==32);
+    in=CHECK(PM32_STACK,0x66,0xc8,0,0,0);assert(in.width==16&&in.b.imm==0);
+    in=CHECK(PM32_FLAGS,0x9c);assert(in.sub==0x9c&&in.width==32);
+    in=CHECK(PM32_FLAGS,0x66,0x9d);assert(in.sub==0x9d&&in.width==16);
+    in=CHECK(PM32_FLAGS,0x9e);assert(in.sub==0x9e);
+    in=CHECK(PM32_FLAGS,0x9f);assert(in.sub==0x9f);
+    in=CHECK(PM32_FLAGS,0xf5);assert(in.sub==0xf5);
+    in=CHECK(PM32_FLAGS,0xf8);assert(in.sub==0xf8);
+    in=CHECK(PM32_FLAGS,0xf9);assert(in.sub==0xf9);
     in=CHECK(PM32_SETCC,0x0f,0x95,0xc4);assert(in.a.reg==4&&in.a.width==8&&in.sub==5);
     const uint8_t forbidden[][8]={{0xcd,0x21},{0xcf},{0x8e,0xd8},{0x0f,0x22,0xc0},{0xf0,0x01,0x00},{0x87,0x00},{0xf3,0x90},{0xea},{0xff,0x18},{0x8d,0xc0},{0xc7,0xc8},{0x66,0x66,0x90},{0x0f,0x01,0x10}};
     for(unsigned i=0;i<sizeof forbidden/sizeof forbidden[0];i++)assert(!pm32_decode(forbidden[i],8,0x100000,&in));

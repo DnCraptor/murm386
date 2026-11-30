@@ -100,6 +100,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     if(o>=0xb0 && o<=0xbf) { z=o<0xb8?8u:w; in->op=PM32_MOV; in->a=regop(o&7u,z); in->b=immop(readn(r,z/8u),z); return true; }
     if(o>=0x90 && o<=0x97) { in->op=o==0x90?PM32_NOP:PM32_XCHG; if(o!=0x90){in->a=regop(0,w);in->b=regop(o&7u,w);} return true; }
     switch(o) {
+    case 0x60: case 0x61:
+        in->op=PM32_STACK; in->sub=(uint8_t)o; return true;
     case 0x68: case 0x6a:
         in->op=PM32_PUSH; in->a=immop(o==0x68?readn(r,n):sign8(readn(r,1)),w); return true;
     case 0x69: case 0x6b:
@@ -122,6 +124,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->op=PM32_POP; in->a=rmop(r,in,m,w); return true;
     case 0x98: in->op=PM32_CBW; return true;
     case 0x99: in->op=PM32_CWD; return true;
+    case 0x9c: case 0x9d: case 0x9e: case 0x9f:
+        in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
     case 0xa0: case 0xa1: case 0xa2: case 0xa3:
         z=(o&1u)?w:8u; in->op=PM32_MOV;
         in->ea.disp=readn(r,in->addr_width/8u); in->ea.seg=in->segment==PM32_NO_REG?PM32_DS:in->segment;
@@ -140,11 +144,16 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0xc6: case 0xc7:
         z=(o&1u)?w:8u; m=readn(r,1); if(m&0x38u) return false;
         in->op=PM32_MOV; in->a=rmop(r,in,m,z); in->b=immop(readn(r,z/8u),z); return true;
+    case 0xc8:
+        in->op=PM32_STACK; in->sub=(uint8_t)o;
+        in->a=immop(readn(r,2),16); in->b=immop(readn(r,1)&31u,8); return true;
     case 0xc9: in->op=PM32_LEAVE; return true;
     case 0xe0: case 0xe1: case 0xe2: case 0xe3:
         in->op=PM32_LOOP; in->sub=(uint8_t)(o&3u); rel(r,in,1); return true;
     case 0xe8: case 0xe9: case 0xeb:
         in->op=o==0xe8?PM32_CALL:PM32_JMP; rel(r,in,o==0xeb?1u:n); return true;
+    case 0xf5: case 0xf8: case 0xf9:
+        in->op=PM32_FLAGS; in->sub=(uint8_t)o; return true;
     case 0xf6: case 0xf7:
         z=(o&1u)?w:8u; m=readn(r,1); sub=(m>>3)&7u; if(sub==1u) return false;
         in->a=rmop(r,in,m,z); in->sub=(uint8_t)sub;

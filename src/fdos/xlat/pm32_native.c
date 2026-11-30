@@ -401,6 +401,86 @@ static void string_write(uint8_t *p,unsigned bytes,uint32_t v)
     else if(bytes==2) { const uint16_t w=(uint16_t)v; __builtin_memcpy(p,&w,2); }
     else __builtin_memcpy(p,&v,4);
 }
+/* Stack operations share the flat direct-memory contract with strings.
+ * All accesses are checked before the first mutation. x.sp is the live
+ * ESP; the emitter marshals the other seven registers into x.gpr. */
+bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size)
+{
+    const unsigned op=ctl&255u, bytes=(ctl>>8)&15u, level=(ctl>>16)&31u;
+    const uint32_t mask=bytes==2?0xffffu:UINT32_MAX;
+    uint32_t *const g=rt->x.gpr;
+    const uint32_t old=rt->x.sp;
+    if(op==0x60 || op==0x61) {
+        const bool push=op==0x60;
+        const uint32_t base=push?old-8u*bytes:old;
+        /* The span is at most 32 bytes, so endpoint page tests suffice. */
+        if(!string_direct(rt,base,8u*bytes,push)) return false;
+        for(unsigned i=0;i<8;i++) {
+            if(push) string_write(rt->x.mem+base+(7u-i)*bytes,bytes,i==4?old:g[i]);
+            else if(i!=4) g[i]=(g[i]&~mask)|string_read(rt->x.mem+base+(7u-i)*bytes,bytes);
+        }
+        rt->x.sp=push?base:old+8u*bytes;
+        return true;
+    }
+    if(op!=0xc8) return false;
+    const unsigned slots=level?level+1u:1u;
+    const uint32_t base=old-slots*bytes, frame=old-bytes;
+    if(!string_direct(rt,base,slots*bytes,true)) return false;
+    uint32_t bp=g[5];
+    /* XRIP's operand-size16 ENTER walks BP (even with a 32-bit stack). */
+    for(unsigned i=1;i<level;i++) {
+        bp=(bp-bytes)&mask;
+        if(!string_direct(rt,bp,bytes,false)) return false;
+    }
+    /* Read the frame chain AFTER earlier pushes: overlapping frames have
+     * sequential x86 semantics, not a snapshot of the source words. */
+    string_write(rt->x.mem+frame,bytes,g[5]);
+    bp=g[5];
+    for(unsigned i=1;i<level;i++) {
+        bp=(bp-bytes)&mask;
+        const uint32_t v=string_read(rt->x.mem+bp,bytes);
+        string_write(rt->x.mem+frame-i*bytes,bytes,v);
+    }
+    if(level) string_write(rt->x.mem+base,bytes,frame);
+    g[5]=(g[5]&~mask)|(frame&mask);
+    /* Match XRIP: ENTER16 allocates its locals through SP, ENTER32
+     * through stack_add (ESP in the admitted PM32 mode). */
+    rt->x.sp=(base&~mask)|((base-frame_size)&mask);
+    return true;
+}
+
+/* makeflagsword() and the five arithmetic flag operations in XRIP. */
+uint32_t pm32_flags_value(pm32_runtime_t *rt,uint32_t opcode,uint32_t value)
+{
+    uint32_t f=rt->resolve(&rt->x);
+    switch(opcode) {
+    case 0x9c: return 2u|(f&0x7fd5u);
+    case 0x9f: return 2u|(f&0xd5u);
+    case 0x9e: f=(f&~0xd5u)|(value&0xd5u); break;
+    case 0xf5: f^=1u; break;
+    case 0xf8: f&=~1u; break;
+    case 0xf9: f|=1u; break;
+    default: return 0;
+    }
+    rt->x.eflags=f; rt->x.lazy_op=0; rt->x.lazy_cf=f&1u;
+    return 0;
+}
+
+bool pm32_popf_value(pm32_runtime_t *rt,uint32_t value)
+{
+    uint32_t mask=0x7fd5u;
+    const unsigned cpl=rt->x.cs&3u, iopl=(rt->x.eflags>>12)&3u;
+    if(cpl) mask&=~0x3000u;
+    if(cpl>iopl) mask&=~0x200u;
+    /* The entry's IRQ source and debug stepping policy are fixed. Refuse
+     * changes to IF/TF before resolving flags or consuming the stack. */
+    if((rt->x.eflags^value)&mask&0x300u) return false;
+    const uint32_t f=rt->resolve(&rt->x);
+    rt->x.eflags=(f&~mask)|(value&mask);
+    rt->x.lazy_op=0; rt->x.lazy_cf=rt->x.eflags&1u;
+    return true;
+}
+
 static void string_add(uint32_t *r,uint32_t delta,uint32_t mask)
 {
     *r=(*r&~mask)|((*r+delta)&mask);
@@ -488,8 +568,8 @@ static bool supported(const pm32_insn_t *in)
     case PM32_JMP_IND: case PM32_CALL_IND: case PM32_PUSH: case PM32_LEAVE:
     case PM32_SETCC: case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_STD:
     case PM32_IMUL: case PM32_SHLD: case PM32_SHRD:
-    case PM32_ALU: case PM32_SHIFT: case PM32_MULDIV: return true;
-    case PM32_POP: return in->a.kind==PM32_REG; /* post-pop ESP EA deferred */
+    case PM32_ALU: case PM32_SHIFT: case PM32_MULDIV:
+    case PM32_STACK: case PM32_FLAGS: case PM32_POP: return true;
     default: return false;
     }
 }
@@ -595,11 +675,34 @@ static int fused(unsigned cc,unsigned kind)
     return -1;
 }
 
+static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
+{
+    const unsigned bytes=in->width/8u;
+    const pm32_ea_t *a=&in->ea;
+    load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+    arm_ls_imm(e,memop(false,in->width),A_R3,A_LR,0);
+    /* R3 keeps the popped value. Compute the destination using post-pop
+     * ESP, but do not publish ESP until its write guard passes. Match
+     * XRIP getea32/fix_pop_ea for the no-index SIB scaling case. */
+    if(in->addr_width==32 && a->index==PM32_NO_REG && a->scale && a->base!=PM32_NO_REG) {
+        getreg(e,a->base,32,A_R0);
+        if(a->base==4) arm_addw(e,A_R0,A_R0,bytes);
+        arm_lsl(e,A_R0,A_R0,a->scale);
+        if(a->disp) arm_addw(e,A_R0,A_R0,a->disp);
+    } else {
+        effective(e,in);
+        if(a->base==4) arm_addw(e,A_R0,A_R0,bytes);
+    }
+    guard(e,bytes,true,in->ip,left);
+    arm_ls_imm(e,memop(true,in->width),A_R3,A_LR,0);
+    load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
+}
+
 static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,unsigned prev,bool dead)
 {
     arm_emit_t *e=&c->e; const pm32_insn_t *in=&node->insn;
     bool ma=in->a.kind==PM32_MEM, mb=in->b.kind==PM32_MEM;
-    if((ma||mb)&&in->op!=PM32_LEA) {
+    if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||
             (in->op==PM32_ALU&&in->sub!=7&&in->sub!=8));
@@ -688,7 +791,25 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         else { getop(e,&in->a,A_R1); getop(e,&in->b,A_R2); }
         arm_mov32(e,A_R3,in->a.width); call_helper(e,(uintptr_t)&pm32_imul_value,false); putop(e,&in->a,A_R1); break;
     case PM32_PUSH: getop(e,&in->a,A_R3); stack_write(e,in->width,in->ip,left); break;
+    case PM32_STACK: {
+        /* No full XRIP handoff. The native helper consumes the checked
+         * group and returns in the same AAPCS frame. ESP stays in x.sp. */
+        load(e,A_R12,XOFF(gpr));
+        for(unsigned r=0;r<8;r++) if(r!=4)
+            arm_ls_imm(e,LS_STR,hostreg(r),A_R12,r*4u);
+        arm_mov32(e,A_R1,in->sub|((uint32_t)(in->width/8u)<<8)|(in->b.imm<<16));
+        arm_mov32(e,A_R2,in->a.imm);
+        call_helper(e,(uintptr_t)&pm32_stack_exec,false);
+        cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
+        refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+        patch(e,ok,e->pos,C_NE);
+        load(e,A_R12,XOFF(gpr));
+        for(unsigned r=0;r<8;r++) if(r!=4)
+            arm_ls_imm(e,LS_LDR,hostreg(r),A_R12,r*4u);
+        break;
+    }
     case PM32_POP: case PM32_LEAVE:
+        if(ma) { pop_memory(e,in,left); break; }
         stack_read(e,in->width,in->ip,left,in->op==PM32_LEAVE);
         if(in->op==PM32_LEAVE) putreg(e,5,in->width,A_R3); else putop(e,&in->a,A_R3);
         break;
@@ -730,6 +851,25 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         putop(e,&in->a,A_R1); break;
     case PM32_CBW: getreg(e,0,in->width==32?16u:8u,A_R1); arm_sbfx(e,A_R1,A_R1,0,in->width==32?16:8); putreg(e,0,in->width,A_R1); break;
     case PM32_CWD: getreg(e,0,in->width,A_R1); arm_sbfx(e,A_R1,A_R1,in->width-1u,1); putreg(e,2,in->width,A_R1); break;
+    case PM32_FLAGS: {
+        if(in->sub==0x9d) {
+            const unsigned bytes=in->width/8u;
+            load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+            arm_ls_imm(e,memop(false,in->width),A_R1,A_LR,0);
+            call_helper(e,(uintptr_t)&pm32_popf_value,false);
+            cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
+            refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
+            patch(e,ok,e->pos,C_NE);
+            load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
+        } else {
+            arm_mov32(e,A_R1,in->sub);
+            if(in->sub==0x9e) getreg(e,4,8,A_R2); else arm_mov32(e,A_R2,0);
+            call_helper(e,(uintptr_t)&pm32_flags_value,false);
+            if(in->sub==0x9c) { arm_mov(e,A_R3,A_R1); stack_write(e,in->width,in->ip,left); }
+            else if(in->sub==0x9f) putreg(e,4,8,A_R1);
+        }
+        break;
+    }
     case PM32_CLD: case PM32_STD:
         load(e,A_R1,XOFF(eflags)); imm(e,in->op==PM32_CLD?DP_BIC:DP_ORR,0,A_R1,A_R1,0x400u); store(e,A_R1,XOFF(eflags)); break;
     case PM32_NOP: break;
