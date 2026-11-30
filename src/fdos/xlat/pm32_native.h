@@ -80,4 +80,8 @@ bool pm32_runtime_ready(const pm32_runtime_t *rt);
 /* Helpers for precisely defined flag semantics, no guest memory accesses. */
 uint32_t pm32_shift_value(pm32_runtime_t *rt, uint32_t dst, uint32_t src, uint32_t ctl);
 uint32_t pm32_imul_value(pm32_runtime_t *rt, uint32_t a, uint32_t b, uint32_t width);
+/* Flat string helper: original opcode | bytes<<8 | addr16<<12 | rep<<16.
+ * Called with one isolated block debit already made. Returns zero on
+ * completion, XLAT_EXIT_BUDGET/SIDE on restart at original EIP. */
+uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl);
 #endif

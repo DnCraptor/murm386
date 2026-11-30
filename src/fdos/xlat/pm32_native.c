@@ -276,6 +276,84 @@ uint32_t pm32_imul_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t width
     return (uint32_t)p;
 }
 
+/* Direct flat-memory string operations. An element is indivisible here:
+ * validate every operand before changing memory, registers or flags.
+ * The compiler isolates this instruction in a one-instruction block.
+ * Refund its initial debit and charge the same REP steps as XRIP, including
+ * the zero-count dispatch when repetition did not stop on a comparison. */
+static bool string_direct(const pm32_runtime_t *rt,uint32_t at,unsigned bytes,bool write)
+{
+    if(!((at<rt->x.mem_size && bytes<=rt->x.mem_size-at) ||
+         (at>=PM32_EXT_BASE && at<rt->ext_end && bytes<=rt->ext_end-at))) return false;
+    if(write && (rt->write_pages[at>>PM32_PAGE_SHIFT] ||
+                 rt->write_pages[(at+bytes-1u)>>PM32_PAGE_SHIFT])) return false;
+    return true;
+}
+static uint32_t string_read(const uint8_t *p,unsigned bytes)
+{
+    if(bytes==1) return *p;
+    if(bytes==2) { uint16_t v; __builtin_memcpy(&v,p,2); return v; }
+    uint32_t v; __builtin_memcpy(&v,p,4); return v;
+}
+static void string_write(uint8_t *p,unsigned bytes,uint32_t v)
+{
+    if(bytes==1) *p=(uint8_t)v;
+    else if(bytes==2) { const uint16_t w=(uint16_t)v; __builtin_memcpy(p,&w,2); }
+    else __builtin_memcpy(p,&v,4);
+}
+static void string_add(uint32_t *r,uint32_t delta,uint32_t mask)
+{
+    *r=(*r&~mask)|((*r+delta)&mask);
+}
+/* ctl: original opcode in bits 7:0, byte size in 11:8,
+ * address-size16 in bit 12, repeat prefix in 23:16. Zero means completed;
+ * XLAT_EXIT_BUDGET/SIDE means retry at the first prefix. Only EAX, ECX,
+ * ESI and EDI are shared with the emitted helper call. */
+uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
+{
+    const unsigned op=ctl&0xfeu, bytes=(ctl>>8)&15u, rep=(ctl>>16)&255u;
+    const uint32_t mask=(ctl&0x1000u)?0xffffu:UINT32_MAX;
+    const unsigned width=bytes*8u;
+    const uint32_t data_mask=bytes==1?0xffu:bytes==2?0xffffu:UINT32_MAX;
+    const uint32_t delta=(rt->x.eflags&0x400u)?0u-bytes:bytes;
+    const bool src=op==0xa4||op==0xa6||op==0xac;
+    const bool dst=op!=0xac;
+    const bool write=op==0xa4||op==0xaa;
+    const bool compare=op==0xa6||op==0xae;
+    uint32_t *const g=rt->x.gpr;
+    ++rt->x.budget; /* undo the isolated block's single debit */
+    for(;;) {
+        if(rt->x.budget<=0||*rt->x.intr||
+           (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
+        if(rep && !(g[1]&mask)) { --rt->x.budget; return 0; }
+        const uint32_t si=g[6]&mask, di=g[7]&mask;
+        if((src&&!string_direct(rt,si,bytes,false)) ||
+           (dst&&!string_direct(rt,di,bytes,write))) return XLAT_EXIT_SIDE;
+        uint32_t a=src?string_read(rt->x.mem+si,bytes):g[0]&data_mask;
+        bool equal=false;
+        if(write) string_write(rt->x.mem+di,bytes,a);
+        else if(op==0xac) g[0]=(g[0]&~data_mask)|a;
+        else if(compare) {
+            const uint32_t b=string_read(rt->x.mem+di,bytes);
+            const uint32_t r=(a-b)&data_mask;
+            const uint32_t cf=a<b;
+            const uint32_t of=(((a^b)&(a^r))>>(width-1u))&1u;
+            /* CMP replaces every arithmetic flag; DF/IF and other flags
+             * come from the old EFLAGS image even when arithmetic is lazy. */
+            rt->x.eflags=(rt->x.eflags&~0x8d5u)|szp(r,width)|cf|
+                         (of<<11)|((a^b^r)&16u);
+            rt->x.lazy_op=0; rt->x.lazy_cf=(uint8_t)cf;
+            equal=a==b;
+        }
+        if(src) string_add(&g[6],delta,mask);
+        if(dst) string_add(&g[7],delta,mask);
+        --rt->x.budget;
+        if(!rep) return 0;
+        string_add(&g[1],UINT32_MAX,mask);
+        if(compare && (rep==0xf3u?!equal:equal)) return 0;
+    }
+}
+
 static void call_helper(arm_emit_t *e,uintptr_t fn,bool mem)
 {
     if(mem) arm_push(e,0x4001u); /* preserve direct operand pointer LR, aligned */
@@ -294,6 +372,13 @@ static bool is_control(unsigned op)
 }
 static bool supported(const pm32_insn_t *in)
 {
+    if(in->op==PM32_STRING) {
+        const unsigned op=in->sub&0xfeu;
+        /* Segment overrides affect the source only. ES is always the
+         * destination; FS/GS source bases are not in the flat ABI yet. */
+        return !((op==0xa4||op==0xa6||op==0xac) &&
+                 (in->segment==PM32_FS||in->segment==PM32_GS));
+    }
     if(in->rep || (in->op!=PM32_LEA && (in->a.kind==PM32_MEM||in->b.kind==PM32_MEM) && in->ea.seg>=PM32_FS)) return false;
     switch(in->op) {
     case PM32_XCHG: return in->a.kind==PM32_REG && in->b.kind==PM32_REG;
@@ -446,6 +531,31 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         imm(e,DP_ORR,0,A_R3,A_R3,((dbl?(in->op==PM32_SHLD?8u:9u):in->sub)<<8)|(in->a.width==16?0x1000u:0u));
         call_helper(e,(uintptr_t)&pm32_shift_value,ma); putop(e,&in->a,A_R1); break;
     }
+    case PM32_STRING: {
+        /* One AAPCS call for the whole string, not one XRIP entry per
+         * element. Marshal only the four registers the helper may use. */
+        load(e,A_R12,XOFF(gpr));
+        arm_ls_imm(e,LS_STR,A_R4,A_R12,0);
+        arm_ls_imm(e,LS_STR,A_R5,A_R12,4);
+        arm_ls_imm(e,LS_STR,A_R9,A_R12,24);
+        arm_ls_imm(e,LS_STR,A_R10,A_R12,28);
+        arm_mov(e,A_R0,A_R11);
+        arm_mov32(e,A_R1,in->sub|((uint32_t)(in->width/8u)<<8)|
+                  (in->addr_width==16?0x1000u:0u)|((uint32_t)in->rep<<16));
+        arm_mov32(e,A_R12,(uint32_t)(uintptr_t)&pm32_string_exec);
+        arm_blx(e,A_R12);
+        load(e,A_R12,XOFF(gpr));
+        arm_ls_imm(e,LS_LDR,A_R4,A_R12,0);
+        arm_ls_imm(e,LS_LDR,A_R5,A_R12,4);
+        arm_ls_imm(e,LS_LDR,A_R9,A_R12,24);
+        arm_ls_imm(e,LS_LDR,A_R10,A_R12,28);
+        cmpi(e,A_R0,0); uint32_t done=arm_branch_slot(e);
+        store(e,A_R0,XOFF(exit_kind));
+        arm_mov32(e,A_R1,in->ip); store(e,A_R1,XOFF(ip));
+        tail(e,POFF(leave));
+        patch(e,done,e->pos,C_EQ);
+        break;
+    }
     case PM32_IMUL:
         if(in->c.kind!=PM32_NONE) { getop(e,&in->b,A_R1); getop(e,&in->c,A_R2); }
         else { getop(e,&in->a,A_R1); getop(e,&in->b,A_R2); }
@@ -536,11 +646,13 @@ bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
     for(unsigned i=0;i<g->count;i++) {
         const pm32_node_t *p=&g->nodes[i];
         if(!p->insn.len||p->insn.len>15) return false;
-        if(!supported(&p->insn)) ws->leader[i]=1;
+        /* REP charges a variable number of steps. Isolate strings so
+         * their helper owns exactly one block debit and no later op. */
+        if(!supported(&p->insn)||p->insn.op==PM32_STRING) ws->leader[i]=1;
         if(p->fall!=PM32_NO_EDGE) {
             if(p->fall>=g->count||g->nodes[p->fall].insn.ip!=p->insn.ip+p->insn.len) return false;
             ws->preds[p->fall]++;
-            if(is_control(p->insn.op)||!supported(&p->insn)) ws->leader[p->fall]=1;
+            if(is_control(p->insn.op)||!supported(&p->insn)||p->insn.op==PM32_STRING) ws->leader[p->fall]=1;
         }
         if(p->taken!=PM32_NO_EDGE) {
             if(p->taken>=g->count||g->nodes[p->taken].insn.ip!=p->insn.target) return false;

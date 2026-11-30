@@ -573,3 +573,26 @@ validation passes. Subtract PM32R us and compile_us from PM32C us for the aggreg
 outside-trampoline and outside-compilation overhead, not the register
 save/restore cost alone. Counters are cumulative; compare process deltas.
 No FPS prediction; hardware measurement is required.
+
+### PM32 instruction coverage: string operations
+
+Prioritize instruction coverage before further cache tuning. MOVS, STOS,
+LODS, CMPS and SCAS use one native helper call for an entire string, with
+8/16/32-bit operands, 16/32-bit address size, DF in both directions, and
+F2/F3 repetition. Source FS/GS overrides still leave to XRIP; destination
+is ES regardless of override. Port strings INS/OUTS remain in XRIP.
+An isolated basic block gives the helper its own initial budget debit;
+it refunds that debit and charges each XRIP-style REP step, including
+zero-count completion when no comparison terminated repetition. Checks
+for IRQ and wall deadline occur between elements. Each memory element
+is fully checked before any mutation, including both destination pages.
+A non-direct or protected access resumes at the original prefix with
+all completed elements committed and the unexecuted element uncharged.
+Comparisons replace the six arithmetic flags, preserving other flags.
+The helper marshals only EAX/ECX/ESI/EDI and returns to the same native
+frame on completion. No new cache state, arena or mode admission change.
+This is coverage, not an optimized bulk-copy or VGA path. Device memory
+and FS/GS source operands keep their existing XRIP semantics.
+The native test suite includes scalar differential helper tests and
+emitted ARM execution tests for REP completion, budget and protected
+page restart; actual ARM execution requires an ARM host or qemu-arm.

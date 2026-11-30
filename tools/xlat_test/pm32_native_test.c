@@ -53,6 +53,104 @@ static uint32_t cond(xlat_rt_t *rt,uint32_t cc)
     return t[cc>>1]!=(cc&1u);
 }
 #endif
+/* Run on all hosts: scalar reference follows XRIP's one-step REP model.
+ * Compare full registers, memory, flags, debit and restart reason. */
+static uint32_t string_ref_read(const uint8_t *p,unsigned n)
+{
+    uint32_t v=0;
+    for(unsigned j=0;j<n;j++) v|=(uint32_t)p[j]<<(8*j);
+    return v;
+}
+static unsigned string_ref(pm32_runtime_t *rt,unsigned op,unsigned n,unsigned addr16,unsigned rep)
+{
+    uint32_t *g=rt->x.gpr, am=addr16?65535u:UINT32_MAX;
+    uint32_t dm=(uint32_t)((UINT64_C(1)<<(n*8u))-1u);
+    bool backwards=(rt->x.eflags&1024u)!=0;
+    ++rt->x.budget;
+    while(rt->x.budget>0 && !*rt->x.intr && (int32_t)(*rt->x.clock-rt->x.wall_deadline)<0) {
+        unsigned s=g[6]&am,d=g[7]&am;
+        if(rep&&!(g[1]&am)) { --rt->x.budget; return 0; }
+        bool read_s=op==0xa4||op==0xa6||op==0xac;
+        bool use_d=op!=0xac, wr=op==0xa4||op==0xaa;
+        for(unsigned j=0;j<n;j++) {
+            uint64_t a=(uint64_t)s+j,b=(uint64_t)d+j;
+            if(read_s && !(a<rt->x.mem_size||(a>=PM32_EXT_BASE&&a<rt->ext_end))) return XLAT_EXIT_SIDE;
+            if(use_d && !(b<rt->x.mem_size||(b>=PM32_EXT_BASE&&b<rt->ext_end))) return XLAT_EXIT_SIDE;
+            /* A single access may not bridge two direct ranges. */
+            if(read_s && s<rt->x.mem_size && a>=rt->x.mem_size) return XLAT_EXIT_SIDE;
+            if(use_d && d<rt->x.mem_size && b>=rt->x.mem_size) return XLAT_EXIT_SIDE;
+            if(wr&&rt->write_pages[b>>PM32_PAGE_SHIFT]) return XLAT_EXIT_SIDE;
+        }
+        uint32_t a=read_s?string_ref_read(rt->x.mem+s,n):g[0]&dm;
+        bool stop=false;
+        if(wr) for(unsigned j=0;j<n;j++) rt->x.mem[d+j]=(uint8_t)(a>>(8*j));
+        else if(op==0xac) g[0]=(g[0]&~dm)|a;
+        else {
+            uint32_t b=string_ref_read(rt->x.mem+d,n),r=(a-b)&dm;
+            uint32_t sign=(uint32_t)1<<(n*8-1);
+            uint32_t f=szp_ref(r,n*8)|(a<b)|((a^b^r)&16u)|
+                       (((a^b)&(a^r)&sign)?2048u:0u);
+            rt->x.eflags=(rt->x.eflags&~0x8d5u)|f;
+            rt->x.lazy_op=0;rt->x.lazy_cf=(uint8_t)(f&1u);
+            stop=rep==0xf3?a!=b:rep==0xf2&&a==b;
+        }
+        if(read_s) g[6]=(g[6]&~am)|((backwards?s-n:s+n)&am);
+        if(use_d) g[7]=(g[7]&~am)|((backwards?d-n:d+n)&am);
+        --rt->x.budget;
+        if(!rep) return 0;
+        g[1]=(g[1]&~am)|((g[1]-1)&am);
+        if(stop) return 0;
+    }
+    return XLAT_EXIT_BUDGET;
+}
+static void string_check(void)
+{
+    static uint8_t a[MEM_SIZE],b[MEM_SIZE],protected_pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+    static const unsigned ops[]={0xa4,0xa6,0xaa,0xac,0xae}, reps[]={0,0xf2,0xf3};
+    unsigned cases=0;
+    for(unsigned o=0;o<5;o++) for(unsigned n=1;n<=4;n*=2)
+    for(unsigned a16=0;a16<2;a16++) for(unsigned r=0;r<3;r++)
+    for(unsigned df=0;df<2;df++) for(unsigned variant=0;variant<12;variant++) {
+        uint32_t g[8]={0},ref[8],clk=0;uint8_t irq=0;
+        const uint32_t base=a16?0x4000u:0x130000u;
+        for(unsigned j=0;j<8;j++) g[j]=rng();
+        g[6]=base+16;g[7]=base+32;
+        if(variant==1) g[7]=g[6]+1; /* forward/backward overlap */
+        if(variant==2) g[7]=g[6]-1;
+        if(variant==3) g[6]=a16?0xffffu:0x9ffffu;
+        if(variant==4) g[7]=a16?0xffffu:MEM_SIZE-1u;
+        if(variant==5) g[7]=base+0xffdu; /* crossing into protected page */
+        if(variant==6) { g[7]=base+0x1000u; }
+        if(variant==7) { g[6]=g[7]; } /* equal comparisons */
+        if(variant==8) { g[7]=a16?1u:0x100001u; }
+        if(variant==9) { irq=1; }
+        if(variant==10) { clk=1000; }
+        g[1]=variant==11?0:9;
+        if(a16) { g[6]|=0x12340000u;g[7]|=0xabcd0000u;g[1]|=0x45670000u; }
+        memcpy(ref,g,sizeof(g));
+        memset(protected_pages,0,sizeof(protected_pages));
+        protected_pages[(base+0x1000u)>>PM32_PAGE_SHIFT]=1;
+        /* Use a repeating, nonuniform pattern, with equal operands in
+         * variant 7. Reset all memory so side-exit writes are observable. */
+        for(unsigned j=0;j<sizeof(a);j+=256u) {
+            for(unsigned k=0;k<256u;k++) a[j+k]=(uint8_t)(k^(j>>8));
+        }
+        memcpy(b,a,sizeof(a));
+        pm32_runtime_t rt={0};rt.x.mem=a;rt.x.mem_size=0xa0000u;rt.ext_end=MEM_SIZE;
+        rt.write_pages=protected_pages;rt.page_count=sizeof(protected_pages);
+        rt.x.gpr=g;rt.x.intr=&irq;rt.x.clock=&clk;rt.x.wall_deadline=1000;
+        rt.x.budget=variant==0?2:15;rt.x.eflags=0x203u|(df?0x400u:0u);
+        rt.x.lazy_cf=1;rt.x.lazy_op=0;
+        pm32_runtime_t rr=rt;rr.x.mem=b;rr.x.gpr=ref;
+        uint32_t ctl=ops[o]|(n<<8)|(a16<<12)|(reps[r]<<16);
+        unsigned expected=string_ref(&rr,ops[o],n,a16,reps[r]);
+        CHECK(pm32_string_exec(&rt,ctl)==expected);
+        CHECK(!memcmp(g,ref,sizeof(g))&&!memcmp(a,b,sizeof(a)));
+        CHECK(rt.x.budget==rr.x.budget&&rt.x.eflags==rr.x.eflags&&rt.x.lazy_op==rr.x.lazy_op&&rt.x.lazy_cf==rr.x.lazy_cf);
+        cases++;
+    }
+    printf("PM32 string helper differential: %u cases OK\n",cases);
+}
 static void helper_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -212,6 +310,26 @@ static void native_check(void)
     CHECK(regs[0]==0x7f0fu&&regs[1]==0&&(regs[2]&255u)==15&&regs[7]==127&&regs[4]==0x140004);
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+    /* A REP block can run adjacent to ordinary native code in one frame.
+     * Verify actual emitted helper ABI and partial progress/restart. */
+    const uint8_t strings[]={0xb9,3,0,0,0,0xf3,0xa5,0x40,0xcc};
+    reset(); entry=compile(strings,sizeof(strings),BASE);
+    regs[0]=7;regs[2]=0x12345678;regs[3]=0x23456789;regs[4]=0x140000;
+    regs[5]=0x34567890;regs[6]=0x130001;regs[7]=0x140001;
+    for(unsigned j=0;j<12;j++) mem[regs[6]+j]=(uint8_t)(0x20+j);
+    run(BASE,entry);
+    CHECK(regs[0]==8&&regs[1]==0&&regs[6]==0x13000d&&regs[7]==0x14000d);
+    CHECK(regs[2]==0x12345678&&regs[3]==0x23456789&&regs[4]==0x140000&&regs[5]==0x34567890);
+    CHECK(!memcmp(mem+0x130001,mem+0x140001,12)&&rt.x.ip==BASE+8&&rt.x.budget==94);
+    const uint8_t repmov[]={0xf3,0xa4,0xcc};
+    reset();entry=compile(repmov,sizeof(repmov),BASE);regs[1]=4;regs[6]=0x130000;regs[7]=0x140000;
+    rt.x.budget=2;run(BASE,entry);
+    CHECK(regs[1]==2&&regs[6]==0x130002&&regs[7]==0x140002&&rt.x.ip==BASE&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+    rt.x.budget=10;run(BASE,entry);
+    CHECK(regs[1]==0&&rt.x.ip==BASE+2&&rt.x.budget==7);
+    reset();entry=compile(repmov,sizeof(repmov),BASE);regs[1]=3;regs[6]=0x130000;regs[7]=0x13ffff;
+    pages[0x140000>>PM32_PAGE_SHIFT]=1;run(BASE,entry);
+    CHECK(regs[1]==2&&regs[6]==0x130001&&regs[7]==0x140000&&rt.x.ip==BASE&&rt.x.budget==99&&rt.x.exit_kind==XLAT_EXIT_SIDE);
     /* CALL -> independently compiled B -> independently compiled return
      * continuation -> indirect miss. One native frame for the whole chain. */
     const uint32_t a=0x110000,b=0x112000; uint32_t rel=b-(a+5);
@@ -289,7 +407,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    helper_check();compiler_check();
+    string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else
