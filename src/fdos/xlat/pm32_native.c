@@ -44,6 +44,9 @@ bool pm32_runtime_ready(const pm32_runtime_t *rt)
 {
     return rt && rt->x.mem && rt->x.mem_size && rt->x.mem_size<=0xa0000u &&
         rt->ext_end>=PM32_EXT_BASE && rt->ext_end<=UINT32_MAX-3u &&
+#if XLAT_PM32_PAGED
+        rt->resident_slots && rt->dirty_slots &&
+#endif
         rt->write_pages && rt->page_count>=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u &&
         rt->links && (rt->dispatch&1u) && (rt->leave&1u) && rt->condition && rt->resolve &&
         rt->x.gpr && rt->x.intr && rt->x.clock && rt->x.wall_deadline &&
@@ -155,6 +158,34 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
     cmpi(e,A_R0,PM32_EXT_BASE); BAD(C_CC);
     load(e,A_R2,POFF(ext_end)); cmp(e,A_R1,A_R2); BAD(C_CS);
     patch(e,low,e->pos,C_CC);
+#if XLAT_PM32_PAGED
+    /* Pager entries are read at the access. A miss or an access split
+     * over two slots resumes in XRIP at the original instruction. */
+    arm_lsr(e,A_R2,A_R0,PM32_PAGER_SHIFT);
+    if(bytes>1) {
+        arm_lsr(e,A_R12,A_R1,PM32_PAGER_SHIFT);
+        cmp(e,A_R2,A_R12); BAD(C_NE);
+    }
+    if(write) {
+        arm_lsr(e,A_R1,A_R0,PM32_PAGE_SHIFT);
+        load(e,A_R12,POFF(write_pages));
+        arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R1);
+        cmpi(e,A_R1,0); BAD(C_NE);
+    }
+    load(e,A_R12,POFF(resident_slots));
+    arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2);
+    cmpi(e,A_R1,0); BAD(C_EQ);
+    arm_subw(e,A_R1,A_R1,1);
+    if(write) {
+        load(e,A_R12,POFF(dirty_slots));
+        arm_mov32(e,A_R2,1);
+        arm_ls_reg(e,LS_STRB,A_R2,A_R12,A_R1);
+    }
+    load(e,A_R12,XOFF(mem));
+    arm_dp_reg(e,DP_ADD,0,A_R12,A_R12,A_R1,SH_LSL,PM32_PAGER_SHIFT);
+    arm_ubfx(e,A_R2,A_R0,0,PM32_PAGER_SHIFT);
+    dp(e,DP_ADD,0,A_LR,A_R12,A_R2);
+#else
     if(write) {
         arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
         /* runtime_ready guarantees page_count covers ext_end; the direct
@@ -167,6 +198,7 @@ static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned r
         }
     }
     load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
+#endif
     uint32_t pass=arm_branch_slot(e);
     for(unsigned i=0;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
     refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);

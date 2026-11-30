@@ -18,7 +18,9 @@ cmake_minimum_required(VERSION 3.13)
 set(BOARD "M2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
 # Enable LTEMM support (performance degradation is expected)
 option(EMM "Enable LTEMM support" OFF)
-option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)
+option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" OFF)
+option(XLAT_PM32 "Translate flat protected-mode 32-bit x86 to Thumb-2" ${NO_PAGING})
+set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
 if (NO_PAGING)
 # Video adapter profile: one mutually exclusive build mode.
     set(VIDEO_MODE "VGA256" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
@@ -28,7 +30,6 @@ if (NO_PAGING)
 # docs/FDOS-JIT-architecture.md). The arena and tables are allocated from
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
-    option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
     set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16")
     option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
     option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
@@ -50,10 +51,9 @@ if (NO_PAGING)
 # (return sites...), linked to the regions that reach them
 # (docs/FDOS-JIT-architecture.md, 28)
     option(XLAT_TRACES "Translate hot code without loops (traces)" ON)
-# Real-time length of a CPU burst with translated code (XRIP: 4096 instructions).
-    set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
 else()
     set(VIDEO_MODE "RUNTIME" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
+    set(XLAT_PM32_PAGED_ARENA_KB 12 CACHE STRING "PM32 paged code/source ring in SRAM, KiB")
 endif()
 # CPU overclock configuration (252, 378, 504 MHz)
 # 252 - very basic overclock, 378 = stable overclock, 504 = high overclock
@@ -685,14 +685,11 @@ if(XRIP_IRQ_BRIDGE)
     target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_IRQ_BRIDGE=1)
 endif()
 
-if(XLAT)
+if(XLAT AND NO_PAGING)
     math(EXPR XLAT_ARENA_BYTES "${XLAT_ARENA_KB} * 1024")
-    set(XLAT_SRAM_ARENA_BYTES 0)
-    if(NO_PAGING)
-        math(EXPR XLAT_SRAM_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
-        if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
-            message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for RAM_4_EXT")
-        endif()
+    math(EXPR XLAT_SRAM_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
+    if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
+        message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for RAM_4_EXT")
     endif()
     target_sources(${BUILD_NAME} PRIVATE
         src/fdos/xlat/arm_emit.c
@@ -700,18 +697,6 @@ if(XLAT)
         src/fdos/xlat/x86_translate.c
         src/fdos/xlat/xlat_cache.c
     )
-    if(XLAT_PM32 AND NO_PAGING)
-        math(EXPR XLAT_PM32_ARENA_BYTES "${XLAT_PM32_ARENA_KB} * 1024")
-        if(XLAT_PM32_ARENA_BYTES LESS 32768 OR XLAT_PM32_ARENA_BYTES GREATER 1048576)
-            message(FATAL_ERROR "XLAT_PM32_ARENA_KB must be 32..1024")
-        endif()
-        target_sources(${BUILD_NAME} PRIVATE
-            src/fdos/xlat/pm32_decode.c
-            src/fdos/xlat/pm32_native.c
-            src/fdos/xlat/pm32_cache.c)
-        target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32=1
-            XLAT_PM32_ARENA_SIZE=${XLAT_PM32_ARENA_BYTES}u)
-    endif()
     target_compile_definitions(${BUILD_NAME} PRIVATE XLAT=1 XLAT_ARENA_SIZE=${XLAT_ARENA_BYTES}u
                                XLAT_SLICE_US=${XLAT_SLICE_US}u)
     if(NOT XLAT_LINK_STAMPS_SRAM)
@@ -748,6 +733,29 @@ if(XLAT)
     else()
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_TRACES=0)
     endif()
+endif()
+
+if(XLAT_PM32 AND (XLAT OR NOT NO_PAGING))
+    if(NO_PAGING)
+        math(EXPR XLAT_PM32_ARENA_BYTES "${XLAT_PM32_ARENA_KB} * 1024")
+        if(XLAT_PM32_ARENA_BYTES LESS 32768 OR XLAT_PM32_ARENA_BYTES GREATER 1048576)
+            message(FATAL_ERROR "XLAT_PM32_ARENA_KB must be 32..1024")
+        endif()
+    else()
+        math(EXPR XLAT_PM32_ARENA_BYTES "${XLAT_PM32_PAGED_ARENA_KB} * 1024")
+        if(XLAT_PM32_ARENA_BYTES LESS 8192 OR XLAT_PM32_ARENA_BYTES GREATER 32768)
+            message(FATAL_ERROR "XLAT_PM32_PAGED_ARENA_KB must be 8..32")
+        endif()
+        target_sources(${BUILD_NAME} PRIVATE src/fdos/xlat/arm_emit.c)
+        target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32_PAGED=1
+            XLAT_SLICE_US=${XLAT_SLICE_US}u)
+    endif()
+    target_sources(${BUILD_NAME} PRIVATE
+        src/fdos/xlat/pm32_decode.c
+        src/fdos/xlat/pm32_native.c
+        src/fdos/xlat/pm32_cache.c)
+    target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32=1
+        XLAT_PM32_ARENA_SIZE=${XLAT_PM32_ARENA_BYTES}u)
 endif()
 
 # Statistical PC sampling of core 0 via SysTick. See src/pcsample.c.

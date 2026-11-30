@@ -32,6 +32,7 @@ void ega128_select_direct_backend(void);
  * Only the core-0 pager updates this table. A resolved SRAM pointer
  * expires at the next access that can evict or pin a page. */
 extern uint8_t ega128_resident_slots[EGA128_VIRTUAL_RAM_SIZE / EGA128_PAGE_SIZE];
+uint8_t *ega128_paging_dirty_slots(void);
 
 bool ega128_paging_init(void);
 bool ega128_paging_active(void);

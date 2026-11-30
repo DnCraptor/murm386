@@ -404,6 +404,11 @@ bool ega128_paging_active(void)
     return active;
 }
 
+uint8_t *ega128_paging_dirty_slots(void)
+{
+    return cache_dirty;
+}
+
 const char *ega128_paging_post_label(void)
 {
     static char label[48];

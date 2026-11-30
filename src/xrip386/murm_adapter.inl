@@ -147,18 +147,29 @@ static void reset86(void)
 void xrip_reset_cpu(CPU *cpu)
 {
     active_cpu = cpu;
+#if XLAT_PM32_PAGED
+    pm32_cache_flush();
+#endif
     reset86();
 }
 
-#if XLAT
+#if XLAT || XLAT_PM32
 #include "../fdos/xlat/xlat.h"
 #include "hardware/structs/timer.h"   /* timer_hw->timerawl: time_us_32(), get_uticks() */
 
 static uint8_t xlat_no_irq;   /* stays 0; RAM, read by generated code */
-static xlat_rt_t xlat_state;
-/* xlat_state is in use: a native handler run by an interpreted instruction
- * may run nested bursts; those stay in XRIP. */
+/* A native handler run by an interpreted instruction may run nested bursts. */
 static bool xlat_busy;
+
+/* Enter only at an x86 instruction boundary where no IRQ or trap is due. */
+static __time_critical_func() bool xlat_moment_ok(const CPU *cpu)
+{
+    return !(halted || pending_trap || cpu->i286_irq_shadow || (cpu->intr && ifl));
+}
+#endif
+
+#if XLAT
+static xlat_rt_t xlat_state;
 /* This burst ran translated code (statistics). */
 static bool xlat_burst_native;
 /* After this many consecutive cuts without a region, XRIP keeps the burst. */
@@ -182,13 +193,6 @@ static __force_inline bool xlat_real_mode_ok(const CPU *cpu, uint32_t ip)
 static __time_critical_func() bool xlat_mode_ok(const CPU *cpu)
 {
     return xlat_real_mode_ok(cpu, XRIP_IP);
-}
-
-/* XRIP must run the next instruction first (an IRQ to take, the STI / MOV SS
- * shadow, HLT, a trap): over after an instruction or the ISR. */
-static __time_critical_func() bool xlat_moment_ok(const CPU *cpu)
-{
-    return !(halted || pending_trap || cpu->i286_irq_shadow || (cpu->intr && ifl));
 }
 
 static __time_critical_func() bool xlat_state_ok(const CPU *cpu)
@@ -667,6 +671,7 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
                       (uint32_t)segregs[regcs] << 16 | ip, &timer_hw->timerawl);
 }
 #endif
+#endif
 
 /* Translated code is entered only here, at the start of a burst: one lookup
  * per burst, nothing in run_instructions(). Returns the guest instructions
@@ -682,9 +687,14 @@ static bool pm32_mode_ok(const CPU *cpu)
 {
     return protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
            code32 && stack32 && a20_enabled && !tf && !cpu->native_done &&
+#if XLAT_PM32_PAGED
+           phys_mem_size >= PM32_EXT_BASE && phys_mem_size <= EGA128_VIRTUAL_RAM_SIZE &&
+           ega128_paging_active() &&
+#else
            fast_memory && fast_memory_size && extended_memory_size &&
            extended_memory_size <= 0xf00000u &&
            extended_memory == fast_memory + PM32_EXT_BASE &&
+#endif
            !segment_base[reges] && !segment_base[regcs] &&
            !segment_base[regss] && !segment_base[regds];
 }
@@ -695,9 +705,17 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
         return 0;
     pm32_runtime_t *const p = &pm32_state;
     xlat_rt_t *const rt = &p->x;
+#if XLAT_PM32_PAGED
+    rt->mem = ram_pages;
+    rt->mem_size = 0xa0000u;
+    p->ext_end = phys_mem_size;
+    p->resident_slots = ega128_resident_slots;
+    p->dirty_slots = ega128_paging_dirty_slots();
+#else
     rt->mem = fast_memory;
     rt->mem_size = fast_memory_size;
     p->ext_end = PM32_EXT_BASE + extended_memory_size;
+#endif
     rt->seg_base[0] = rt->seg_base[1] = rt->seg_base[2] = rt->seg_base[3] = 0;
     /* Unlimited mode runs to the same wall deadline as RM16. Limited
      * mode cannot consume more than the caller's remaining credit. */
@@ -718,8 +736,10 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     rt->ip = XRIP_IP;
     p->condition = xlat_rt_cond;
     p->resolve = xlat_rt_resolve;
+#if XLAT
     xlat_armed = false;
     xlat_cut = false;
+#endif
     xlat_busy = true;
     for (;;) {
         uint32_t entry = pm32_cache_begin(p, &pm32_compile_allowed);
@@ -759,6 +779,43 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 }
 #endif
 
+#if XLAT_PM32_PAGED
+static void pm32_paged_burst(CPU *cpu, uint32_t left)
+{
+    const uint32_t t0 = timer_hw->timerawl;
+    pm32_compile_allowed = true;
+    while (left && !cpu->native_done && !halted) {
+        const uint32_t used = pm32_enter(cpu, left, t0);
+        if (used >= left)
+            break;
+        left -= used;
+        uint32_t elapsed = timer_hw->timerawl - t0;
+        if (elapsed >= XLAT_SLICE_US)
+            break;
+        /* XRIP handles a refused access using the existing pager/bus.
+         * Re-enter promptly after a native side exit. */
+        const uint32_t chunk = used ? 1u : left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+        const unsigned long before = retired;
+        const uint32_t start = timer_hw->timerawl;
+        run_instructions(chunk);
+        const uint32_t ran = retired - before;
+        if (!ran || ran >= left || !pm32_mode_ok(cpu))
+            break;
+        elapsed = timer_hw->timerawl - start;
+        pm32_cache_credit(elapsed < XLAT_SLICE_US ? elapsed : XLAT_SLICE_US);
+        left -= ran;
+    }
+    if (cpu->intr && ifl && !cpu->i286_irq_shadow && !cpu->native_done && !pending_trap) {
+#if XRIP_HW_IRQ_BRIDGE
+        xrip_irq_boundary(cpu, xrip_bridge_begin());
+#else
+        xrip_irq_boundary(cpu, false);
+#endif
+    }
+}
+#endif
+
+#if XLAT
 static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint32_t t0,
                                                   bool at_start)
 {
@@ -1041,6 +1098,10 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
     }
     xlat_armed = false;
 #else
+#if XLAT_PM32_PAGED
+    else if (!xlat_busy && pm32_mode_ok(cpu))
+        pm32_paged_burst(cpu, (uint32_t)count);
+#endif
     else
         run_instructions((uint32_t)count);
 #endif

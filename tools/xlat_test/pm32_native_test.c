@@ -169,12 +169,45 @@ static uint32_t clock_value;
 static uint8_t *arena;
 static pm32_trampoline_t tramp;
 static unsigned next;
-static void wr32(uint32_t a,uint32_t v) { for(unsigned i=0;i<4;i++)mem[a+i]=(uint8_t)(v>>(8*i)); }
-static uint32_t rd32(uint32_t a) { return (uint32_t)mem[a]|(uint32_t)mem[a+1]<<8|(uint32_t)mem[a+2]<<16|(uint32_t)mem[a+3]<<24; }
+#if XLAT_PM32_PAGED
+#define PAGER_SIZE (1u << PM32_PAGER_SHIFT)
+static uint8_t resident[MEM_SIZE / PAGER_SIZE], dirty[8];
+#endif
+static uint8_t *guest_byte(uint32_t a)
+{
+#if XLAT_PM32_PAGED
+    const uint32_t slot = resident[a >> PM32_PAGER_SHIFT];
+    CHECK(slot && slot <= sizeof(dirty));
+    return mem + (slot - 1u) * PAGER_SIZE + (a & (PAGER_SIZE - 1u));
+#else
+    return mem + a;
+#endif
+}
+static void wr32(uint32_t a,uint32_t v)
+{
+    for(unsigned i=0;i<4;i++) *guest_byte(a+i)=(uint8_t)(v>>(8*i));
+}
+static uint32_t rd32(uint32_t a)
+{
+    uint32_t v=0;
+    for(unsigned i=0;i<4;i++) v|=(uint32_t)*guest_byte(a+i)<<(8*i);
+    return v;
+}
 static void reset(void)
 {
     memset(&rt,0,sizeof(rt)); memset(regs,0,sizeof(regs)); memset(pages,0,sizeof(pages));memset(links,0,sizeof(links));
     rt.x.mem=mem;rt.x.mem_size=0xa0000;rt.ext_end=MEM_SIZE;rt.write_pages=pages;rt.page_count=sizeof(pages);
+#if XLAT_PM32_PAGED
+    memset(resident,0,sizeof(resident));
+    memset(dirty,0,sizeof(dirty));
+    resident[0x120000u >> PM32_PAGER_SHIFT]=4;
+    resident[0x12f800u >> PM32_PAGER_SHIFT]=1;
+    resident[0x130000u >> PM32_PAGER_SHIFT]=6;
+    resident[0x13f800u >> PM32_PAGER_SHIFT]=2;
+    resident[0x140000u >> PM32_PAGER_SHIFT]=5;
+    rt.resident_slots=resident;
+    rt.dirty_slots=dirty;
+#endif
     rt.links=links;rt.x.gpr=regs;rt.x.intr=&intr;rt.x.clock=&clock_value;rt.x.wall_deadline=1000;rt.x.budget=100;
     rt.x.eflags=0x202;rt.x.lazy_cf=0;rt.condition=cond;rt.resolve=resolve;intr=0;clock_value=0;
     rt.dispatch=(uint32_t)(uintptr_t)(arena+tramp.dispatch)|1u;rt.leave=(uint32_t)(uintptr_t)(arena+tramp.leave)|1u;
@@ -224,11 +257,12 @@ static void native_check(void)
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xcc};
     reset();entry=compile(grouped,sizeof(grouped),BASE);
-    regs[0]=0x12345678;regs[1]=0x98765432;regs[4]=0x140003;
+    const uint32_t stack_top=XLAT_PM32_PAGED?0x140013u:0x140003u;
+    regs[0]=0x12345678;regs[1]=0x98765432;regs[4]=stack_top;
     rt.x.eflags=0x203;rt.x.lazy_cf=1;
     run(BASE,entry);
     CHECK(regs[2]==UINT32_MAX&&regs[3]==0x98765432&&regs[6]==0x12345678);
-    CHECK(regs[4]==0x140003&&rt.x.ip==BASE+7&&rt.x.budget==94&&rt.x.eflags==0x203);
+    CHECK(regs[4]==stack_top&&rt.x.ip==BASE+7&&rt.x.budget==94&&rt.x.eflags==0x203);
     const uint8_t push_pair[]={0x50,0x51,0xcc};
     reset();entry=compile(push_pair,sizeof(push_pair),BASE);
     regs[4]=0x130004;regs[0]=1;regs[1]=2;pages[0x12f000>>12]=1;
@@ -236,7 +270,13 @@ static void native_check(void)
     CHECK(regs[4]==0x130004&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
     CHECK(rd32(0x130000)==0xdeadbeef&&rd32(0x12fffc)==0xdeadbeef);
     pages[0x12f000>>12]=0;run(BASE,entry);
+#if XLAT_PM32_PAGED
+    /* Both pages are resident in different slots. Resume on the first PUSH. */
+    CHECK(regs[4]==0x130004&&rt.x.ip==BASE&&rt.x.budget==100&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+    CHECK(rd32(0x130000)==0xdeadbeef&&rd32(0x12fffc)==0xdeadbeef&&!dirty[0]&&!dirty[5]);
+#else
     CHECK(regs[4]==0x12fffc&&rd32(0x130000)==1&&rd32(0x12fffc)==2&&rt.x.budget==98);
+#endif
     /* A failed store refunds the remaining block, preserves previous
      * successful work and stops at the full EIP before the write. */
     const uint8_t write[]={0xb8,0x78,0x56,0x34,0x12,0x89,0x03,0x41,0xcc};
@@ -250,6 +290,27 @@ static void native_check(void)
     }
     reset();entry=compile(write,sizeof(write),BASE);regs[3]=0x130000;run(BASE,entry);
     CHECK(rd32(regs[3])==0x12345678&&regs[1]==1&&rt.x.budget==97&&rt.x.ip==BASE+8);
+#if XLAT_PM32_PAGED
+    CHECK(dirty[5] && !dirty[3]);
+    const uint8_t read[]={0x8b,0x03,0xcc}; /* MOV EAX,[EBX] */
+    reset();
+    entry=compile(read,sizeof(read),BASE);
+    regs[3]=0x130001u;
+    wr32(regs[3],0x12345678u);
+    run(BASE,entry);
+    CHECK(regs[0]==0x12345678u && rt.x.ip==BASE+2 && !dirty[5]);
+
+    uint8_t *mapping=&resident[regs[3] >> PM32_PAGER_SHIFT];
+    rt.x.budget=100;
+    *mapping=0;
+    run(BASE,entry);
+    CHECK(regs[0]==0x12345678u && rt.x.ip==BASE && rt.x.budget==100 &&
+          rt.x.exit_kind==XLAT_EXIT_SIDE);
+    *mapping=8;
+    wr32(regs[3],0x78563412u);
+    run(BASE,entry);
+    CHECK(regs[0]==0x78563412u && rt.x.ip==BASE+2 && !dirty[7]);
+#endif
     for(unsigned j=0;j<3;j++) {
         reset();entry=compile(write,sizeof(write),BASE);regs[3]=0x130000;regs[0]=123;
         if(j==0)rt.x.budget=2;

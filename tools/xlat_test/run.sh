@@ -57,6 +57,11 @@ arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall 
     src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-arm"
 "${run[@]}" "$out-pm32-native-arm"
 arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
+    -DXLAT_HOST_TEST -DXLAT_PM32_PAGED=1 -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/pm32_native_test.c src/fdos/xlat/pm32_native.c \
+    src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-paged-arm"
+"${run[@]}" "$out-pm32-paged-arm"
+arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     -DXLAT_HOST_TEST -DXLAT_PM32=1 -Isrc/fdos/xlat -Isrc \
     tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
     src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \

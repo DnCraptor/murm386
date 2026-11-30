@@ -8,6 +8,7 @@
 #define PM32_PAGE_SHIFT 12u
 #define PM32_BLOCK_INSNS 16u
 #define PM32_EXT_BASE 0x100000u
+#define PM32_PAGER_SHIFT 11u
 
 typedef struct {
     uint32_t eip, code; /* code=0: absent; otherwise a live Thumb entry */
@@ -17,12 +18,14 @@ static inline unsigned pm32_link_slot(uint32_t ip)
     return (ip ^ (ip >> 8) ^ (ip >> 16)) & (PM32_LINK_SLOTS - 1u);
 }
 
-/* Only the flat, direct, unpaged context may enter. The owner guarantees
+/* Only the flat x86 context with CR0.PG clear may enter. The owner guarantees
  * that all source pages (both RM16 and PM32) are protected in write_pages,
  * all links remain live for the duration of the call, and no asynchronous
  * writer can modify them. Nonzero page byte means native store must exit
  * BEFORE the instruction; the caller invalidates code before reentry.
- * mem+linear is valid in [0, x.mem_size) and [1 MiB, ext_end), nowhere else.
+ * Guest RAM covers [0, x.mem_size) and [1 MiB, ext_end).
+ * In a paging build x.mem is the SRAM slot pool, and the current
+ * resident map must stay valid while native code is running.
  * x.lazy_op must be resolved or a completed XRIP lazy operation, not pending.
  * x.lazy_cf must mirror EFLAGS.CF when lazy_op=0. x.wall_deadline is required.
  * Helpers are ordinary AAPCS calls; they cannot run guest code or change mode.
@@ -31,6 +34,10 @@ static inline unsigned pm32_link_slot(uint32_t ip)
 typedef struct {
     xlat_rt_t x; /* must be first, for existing flag helper ABI */
     uint32_t ext_end;
+#if XLAT_PM32_PAGED
+    const uint8_t *resident_slots; /* guest page -> SRAM slot plus one */
+    uint8_t *dirty_slots;           /* one byte per SRAM slot */
+#endif
     const uint8_t *write_pages;
     uint32_t page_count;
     const pm32_link_t *links;

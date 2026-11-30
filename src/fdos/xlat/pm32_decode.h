@@ -45,7 +45,14 @@ typedef struct {
  * False means stop BEFORE this instruction, not skip an unknown length. */
 bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn_t *out);
 
+#ifndef XLAT_PM32_PAGED
+#define XLAT_PM32_PAGED 0
+#endif
+#if XLAT_PM32_PAGED
+#define PM32_REGION_INSNS 32u
+#else
 #define PM32_REGION_INSNS 96u
+#endif
 typedef struct {
     pm32_insn_t insn;
     uint16_t fall, taken; /* indices in nodes, or PM32_NO_EDGE (external) */

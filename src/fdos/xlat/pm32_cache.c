@@ -7,19 +7,39 @@
 #include "pm32_cache.h"
 #if XLAT_PM32
 #include "xlat_internal.h"
+#if XLAT_PM32_PAGED
+#include "ega128_paging.h"
+#include "xlat_flags.inl"
+#include "xlat_platform.inl"
+#else
 #include "xlat_write.h"
+#endif
+#define PAGE_SIZE (1u<<PM32_PAGE_SHIFT)
+#if XLAT_PM32_PAGED
+#ifndef XLAT_PM32_ARENA_SIZE
+#define XLAT_PM32_ARENA_SIZE (12u*1024u)
+#endif
+#define PM32_MAX_PHYS EGA128_VIRTUAL_RAM_SIZE
+#define WINDOW EGA128_PAGE_SIZE
+#define MAX_CODE 6144u
+#define REGION_SLOTS 32u
+#define INDEX_SLOTS 128u
+#define HOT_SLOTS 128u
+_Static_assert(WINDOW==(1u<<PM32_PAGER_SHIFT),"resident slot ABI");
+#else
 #ifndef XLAT_PM32_ARENA_SIZE
 #define XLAT_PM32_ARENA_SIZE (256u*1024u)
 #endif
 #define PM32_MAX_PHYS (16u*1024u*1024u)
-#define PAGE_SIZE (1u<<PM32_PAGE_SHIFT)
 #define WINDOW (2u*PAGE_SIZE)
 #define MAX_CODE (24u*1024u)
-#define MIN_ARENA (MAX_CODE+WINDOW)
 #define REGION_SLOTS 256u
 #define INDEX_SLOTS 2048u
-#define INDEX_WAYS 4u
 #define HOT_SLOTS 1024u
+_Static_assert(XLAT_CODE_BLOCK_SHIFT==6u && PM32_PAGE_SHIFT==12u,"RM16 page union");
+#endif
+#define MIN_ARENA (MAX_CODE+WINDOW)
+#define INDEX_WAYS 4u
 #define HOT_THRESHOLD 8u
 #define COMPILE_IDLE_MULTIPLIER 9u
 #define COMPILE_CREDIT_MAX 32768
@@ -28,11 +48,9 @@
 #define SRAM_TRAMP_BYTES 256u
 #define PAGE_RM16 1u
 #define PAGE_PM32 2u
-/* A region is confined to WINDOW (two pages). At most REGION_SLOTS
- * distinct regions can be validated during one native chain. */
-#define PASS_PAGES (REGION_SLOTS*2u)
+/* At most REGION_SLOTS windows are validated during a native chain. */
+#define PASS_PAGES (REGION_SLOTS*((WINDOW+PAGE_SIZE-1u)/PAGE_SIZE))
 #define ALIGN4(n) (((n)+3u)&~3u)
-_Static_assert(XLAT_CODE_BLOCK_SHIFT==6u && PM32_PAGE_SHIFT==12u,"RM16 page union");
 _Static_assert(XLAT_PM32_ARENA_SIZE>=MIN_ARENA,"PM32 arena too small");
 
 typedef struct {
@@ -68,8 +86,15 @@ typedef struct {
     uint32_t sram_serial[SRAM_SLOTS];
     uint16_t sram_region[SRAM_SLOTS];
     unsigned sram_next;
+#if XLAT_PM32_PAGED
+    _Alignas(4) uint8_t arena[XLAT_PM32_ARENA_SIZE];
+#else
     _Alignas(4) uint8_t arena[];
+#endif
 } cache_t;
+#if XLAT_PM32_PAGED
+static cache_t paged_cache;
+#endif
 static cache_t *cache;
 static bool disabled, active, flush_pending;
 pm32_stats_t pm32_stats;
@@ -87,10 +112,18 @@ static unsigned hot_hash(uint32_t ip)
 {
     return (ip^(ip>>10)^(ip>>20))&(HOT_SLOTS-1u);
 }
-static bool direct(const pm32_runtime_t *rt,uint32_t lo,uint32_t n)
+static const uint8_t *source_span(const pm32_runtime_t *rt,uint32_t lo,uint32_t n)
 {
-    return n && ((lo<rt->x.mem_size && n<=rt->x.mem_size-lo) ||
-                 (lo>=PM32_EXT_BASE && lo<rt->ext_end && n<=rt->ext_end-lo));
+    if(!n || !((lo<rt->x.mem_size && n<=rt->x.mem_size-lo) ||
+               (lo>=PM32_EXT_BASE && lo<rt->ext_end && n<=rt->ext_end-lo))) return NULL;
+#if XLAT_PM32_PAGED
+    const uint32_t off=lo&(WINDOW-1u);
+    const uint32_t slot=rt->resident_slots[lo>>PM32_PAGER_SHIFT];
+    if(!slot || n>WINDOW-off) return NULL;
+    return rt->x.mem+(slot-1u)*WINDOW+off;
+#else
+    return rt->x.mem+lo;
+#endif
 }
 static void clear_cache(void)
 {
@@ -128,15 +161,20 @@ static bool ready(void)
     if(!pm32_emit_trampoline(trampoline,sizeof(trampoline),&tramp)) {
         disabled=true; ++pm32_stats.init_failed; return false;
     }
+#if XLAT_PM32_PAGED
+    cache=&paged_cache;
+    cache->arena_size=sizeof(cache->arena);
+#else
     uint32_t arena_size=XLAT_PM32_ARENA_SIZE;
     cache=xlat_pm32_alloc(sizeof(*cache),MIN_ARENA,&arena_size);
     if(!cache) { disabled=true; ++pm32_stats.alloc_failed; return false; }
     cache->arena_size=arena_size;
-    cache->compile_credit=0;
     uint32_t sram_size=0;
     cache->sram=xlat_pm32_sram(&sram_size);
     if(sram_size<SRAM_TRAMP_BYTES+SRAM_SLOTS*128u) cache->sram=NULL;
     cache->sram_slot_size=cache->sram?((sram_size-SRAM_TRAMP_BYTES)/SRAM_SLOTS)&~3u:0;
+#endif
+    cache->compile_credit=0;
     clear_cache(); cache->mem=NULL;
     cache->tramp=tramp;
     uint8_t *dst=cache->sram?cache->sram:cache->trampoline;
@@ -183,6 +221,7 @@ static void begin_pass(void)
     for(unsigned i=0;i<cache->n_pages;i++)
         cache->pages[cache->touched_pages[i]]&=(uint8_t)~PAGE_PM32;
     cache->n_links=cache->n_pages=0;
+#if !XLAT_PM32_PAGED
     if(!cache->rm16_dirty) return;
     /* Eight RM16 bitmap bytes cover one 4 KiB page, including HLE. */
     for(unsigned p=0;p<XLAT_CODE_MAP_BYTES/8u;p++) {
@@ -190,6 +229,7 @@ static void begin_pass(void)
         cache->pages[p]=(m[0]|m[1]|m[2]|m[3]|m[4]|m[5]|m[6]|m[7])?PAGE_RM16:0;
     }
     cache->rm16_dirty=false;
+#endif
 }
 static bool index_live(const index_t *e)
 {
@@ -253,11 +293,17 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
     if(!e) return 0;
     region_t *r=&cache->regions[e->slot];
     if(r->pass!=cache->pass) {
+        const uint8_t *src=source_span(rt,r->lo,r->len);
+#if XLAT_PM32_PAGED
+        /* A guest-page eviction only removes its SRAM address. Keep the
+         * translation until resident source bytes prove it has changed. */
+        if(!src) return 0;
+#endif
         ++pm32_stats.checks; pm32_stats.checked_bytes+=r->len;
         const uint8_t *source=r->sram_slot
             ? sram_slot_base(r->sram_slot-1u)+(r->source-r->offset)
             : cache->arena+r->source;
-        if(!direct(rt,r->lo,r->len) || xlat_memcmp(rt->x.mem+r->lo,source,r->len)) {
+        if(!src || xlat_memcmp(src,source,r->len)) {
             r->serial=0; ++pm32_stats.invalid; return 0;
         }
         mark_source(r->lo,r->len);
@@ -290,19 +336,22 @@ static void evict(region_t *r)
  * addresses. Compilation uses a private snapshot, not live x86 bytes. */
 static bool compile(pm32_runtime_t *rt,uint32_t ip)
 {
-    uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
-    if(!direct(rt,ip,1)) return false;
+    const uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
+    if(ip>=end) return false;
+    const uint32_t base=ip&~((XLAT_PM32_PAGED?WINDOW:PAGE_SIZE)-1u);
+    uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
+    const uint8_t *src=source_span(rt,base,n);
+    if(!src) return false;
     /* A root which cannot enter the native backend must not copy a full
-     * two-page window or build an otherwise unreachable instruction graph.
+     * window or build an otherwise unreachable instruction graph.
      * Decode again from the snapshot below before publishing any code. */
     pm32_insn_t first;
-    size_t available=end-ip;
+    const uint32_t offset=ip-base;
+    size_t available=n-offset;
     if(available>15u) available=15u;
-    if(!pm32_decode(rt->x.mem+ip,available,ip,&first) ||
+    if(!pm32_decode(src+offset,available,ip,&first) ||
        !pm32_native_supported(&first)) return false;
-    const uint32_t base=ip&~(PAGE_SIZE-1u);
-    uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
-    xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
+    xlat_memcpy(cache->snapshot,src,n);
     if(!pm32_discover(cache->snapshot,n,base,ip,&cache->graph) ||
        !pm32_emit_region(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output)) return false;
     uint32_t lo=ip,hi=ip;
@@ -312,13 +361,15 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         if(in->ip+in->len>hi)hi=in->ip+in->len;
     }
     const uint32_t len=hi-lo,code_size=ALIGN4(cache->output.size);
+    src=source_span(rt,lo,len);
+    if(!src) return false;
     /* dos_api_memcmp uses its word loop only when both pointers have the
      * same low two bits. Preserve the guest source alignment in PSRAM and
      * in any aligned SRAM mirror; leave the ARM entry four-byte aligned. */
-    const uint32_t source_off=code_size+((uintptr_t)(rt->x.mem+lo)&3u);
+    const uint32_t source_off=code_size+((uintptr_t)src&3u);
     const uint32_t need=ALIGN4(source_off+len);
-    if(need>cache->arena_size||!direct(rt,lo,len)||
-       xlat_memcmp(rt->x.mem+lo,cache->snapshot+(lo-base),len)) return false;
+    if(need>cache->arena_size||
+       xlat_memcmp(src,cache->snapshot+(lo-base),len)) return false;
     /* Serial wrap is practically unreachable, but never allow stale index
      * entries to become live again. No links have been executed yet. */
     if(cache->serial==UINT32_MAX) { clear_cache(); cache->pass=1; }
@@ -352,8 +403,11 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
 uint32_t pm32_cache_begin(pm32_runtime_t *rt,bool *compile_allowed)
 {
     if(active||!rt||!rt->x.mem||!rt->x.mem_size||rt->x.mem_size>0xa0000u||
+#if XLAT_PM32_PAGED
+       !rt->resident_slots||!rt->dirty_slots||
+#endif
        rt->ext_end<PM32_EXT_BASE||rt->ext_end>PM32_MAX_PHYS||!rt->x.clock||!rt->x.intr||
-       expired(rt)||!direct(rt,rt->x.ip,1)||
+       expired(rt)||!source_span(rt,rt->x.ip,1)||
        (rt->x.lazy_op&XLAT_LAZY_PENDING)||!ready()) return 0;
     if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end) {
         clear_cache(); cache->mem=rt->x.mem; cache->low_end=rt->x.mem_size; cache->ext_end=rt->ext_end;
