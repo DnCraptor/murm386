@@ -9,6 +9,15 @@ _Static_assert(sizeof(pm32_link_t)==8, "native link table ABI");
 _Static_assert(sizeof(pm32_runtime_t)<=4096, "runtime offsets fit Thumb-2");
 #define NO_LABEL UINT32_MAX
 
+/* Only region-emission helpers downcast e to its enclosing compiler;
+ * the separate trampoline emitter does not use those helpers. */
+typedef struct {
+    arm_emit_t e;
+    pm32_native_workspace_t *ws;
+    unsigned nf;
+    bool segmented;
+} compiler_t;
+
 static void load(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_LDR,rd,A_R11,off); }
 static void store(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_STR,rd,A_R11,off); }
 static void dp(arm_emit_t *e,int op,int s,int rd,int a,int b) { arm_dp_reg(e,op,s,rd,a,b,SH_LSL,0); }
@@ -48,8 +57,7 @@ bool pm32_runtime_ready(const pm32_runtime_t *rt)
         rt->links && (rt->dispatch&1u) && (rt->leave&1u) && rt->condition && rt->resolve &&
         rt->x.gpr && rt->x.intr && rt->x.clock && rt->x.wall_deadline &&
         rt->x.budget>0 && !(rt->x.lazy_op&XLAT_LAZY_PENDING) &&
-        rt->x.seg_base[0]==0 && rt->x.seg_base[1]==0 &&
-        rt->x.seg_base[2]==0 && rt->x.seg_base[3]==0 &&
+        rt->x.seg_base[PM32_CS]==0 &&
         !(rt->x.eflags&0x20100u) && rt->x.lazy_cf<=1u &&
         (rt->x.lazy_op || rt->x.lazy_cf==(rt->x.eflags&1u));
 }
@@ -150,10 +158,22 @@ static void add_segment(arm_emit_t *e,unsigned seg)
     if(seg==PM32_FS||seg==PM32_GS) {
         load(e,A_R1,POFF(fs_gs_base)+(seg-PM32_FS)*4u);
         dp(e,DP_ADD,0,A_R0,A_R0,A_R1);
+    } else if(((const compiler_t *)e)->segmented && seg<4u && seg!=PM32_CS) {
+        load(e,A_R1,XOFF(seg_base)+seg*4u);
+        dp(e,DP_ADD,0,A_R0,A_R0,A_R1);
+    }
+}
+/* A checked linear stack address is not an architectural ESP. */
+static void stack_offset(arm_emit_t *e)
+{
+    if(((const compiler_t *)e)->segmented) {
+        load(e,A_R1,XOFF(seg_base)+PM32_SS*4u);
+        dp(e,DP_SUB,0,A_R0,A_R0,A_R1);
     }
 }
 static uint32_t segment_base_value(const pm32_runtime_t *rt,unsigned seg)
 {
+    if(seg<4u) return rt->x.seg_base[seg];
     return seg==PM32_FS||seg==PM32_GS?rt->fs_gs_base[seg-PM32_FS]:0u;
 }
 /* r0=linear, r3 preserved (e.g. PUSH value). r1/r2/r12/LR scratch.
@@ -257,6 +277,7 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
                  * normal stack_write will recheck this same direct span. */
                 arm_mov(e,A_R3,A_R0);
                 load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,move->width/8u);
+                add_segment(e,PM32_SS);
                 (void)guard_ex(e,move->width/8u,true,ip,remaining,NULL);
                 arm_mov(e,A_R0,A_R3); load(e,A_R12,POFF(vga_read));
             }
@@ -690,15 +711,15 @@ bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size)
     const unsigned op=ctl&255u, bytes=(ctl>>8)&15u, level=(ctl>>16)&31u;
     const uint32_t mask=bytes==2?0xffffu:UINT32_MAX;
     uint32_t *const g=rt->x.gpr;
-    const uint32_t old=rt->x.sp;
+    const uint32_t old=rt->x.sp, ss_base=rt->x.seg_base[PM32_SS];
     if(op==0x60 || op==0x61) {
         const bool push=op==0x60;
         const uint32_t base=push?old-8u*bytes:old;
         /* The span is at most 32 bytes, so endpoint page tests suffice. */
-        if(!string_direct(rt,base,8u*bytes,push)) return false;
+        if(!string_direct(rt,ss_base+base,8u*bytes,push)) return false;
         for(unsigned i=0;i<8;i++) {
-            if(push) string_write(rt->x.mem+base+(7u-i)*bytes,bytes,i==4?old:g[i]);
-            else if(i!=4) g[i]=(g[i]&~mask)|string_read(rt->x.mem+base+(7u-i)*bytes,bytes);
+            if(push) string_write(rt->x.mem+(ss_base+base)+(7u-i)*bytes,bytes,i==4?old:g[i]);
+            else if(i!=4) g[i]=(g[i]&~mask)|string_read(rt->x.mem+(ss_base+base)+(7u-i)*bytes,bytes);
         }
         rt->x.sp=push?base:old+8u*bytes;
         return true;
@@ -706,23 +727,23 @@ bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size)
     if(op!=0xc8) return false;
     const unsigned slots=level?level+1u:1u;
     const uint32_t base=old-slots*bytes, frame=old-bytes;
-    if(!string_direct(rt,base,slots*bytes,true)) return false;
+    if(!string_direct(rt,ss_base+base,slots*bytes,true)) return false;
     uint32_t bp=g[5];
     /* XRIP's operand-size16 ENTER walks BP (even with a 32-bit stack). */
     for(unsigned i=1;i<level;i++) {
         bp=(bp-bytes)&mask;
-        if(!string_direct(rt,bp,bytes,false)) return false;
+        if(!string_direct(rt,ss_base+bp,bytes,false)) return false;
     }
     /* Read the frame chain AFTER earlier pushes: overlapping frames have
      * sequential x86 semantics, not a snapshot of the source words. */
-    string_write(rt->x.mem+frame,bytes,g[5]);
+    string_write(rt->x.mem+(ss_base+frame),bytes,g[5]);
     bp=g[5];
     for(unsigned i=1;i<level;i++) {
         bp=(bp-bytes)&mask;
-        const uint32_t v=string_read(rt->x.mem+bp,bytes);
-        string_write(rt->x.mem+frame-i*bytes,bytes,v);
+        const uint32_t v=string_read(rt->x.mem+(ss_base+bp),bytes);
+        string_write(rt->x.mem+(ss_base+frame-i*bytes),bytes,v);
     }
-    if(level) string_write(rt->x.mem+base,bytes,frame);
+    if(level) string_write(rt->x.mem+(ss_base+base),bytes,frame);
     g[5]=(g[5]&~mask)|(frame&mask);
     /* Match XRIP: ENTER16 allocates its locals through SP, ENTER32
      * through stack_add (ESP in the admitted PM32 mode). */
@@ -784,13 +805,14 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
     const bool write=ins||op==0xa4||op==0xaa;
     const bool compare=op==0xa6||op==0xae;
     const uint32_t src_base=segment_base_value(rt,(ctl>>24)&7u);
+    const uint32_t dst_base=rt->x.seg_base[PM32_ES];
     uint32_t *const g=rt->x.gpr;
     ++rt->x.budget; /* undo the isolated block's single debit */
     for(;;) {
         if(rt->x.budget<=0||*rt->x.intr||
            (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
         if(rep && !(g[1]&mask)) { --rt->x.budget; return 0; }
-        const uint32_t si=src_base+(g[6]&mask), di=g[7]&mask;
+        const uint32_t si=src_base+(g[6]&mask), di=dst_base+(g[7]&mask);
         bool sv=false,dv=false;
         if((src&&!string_operand(rt,si,bytes,false,true,&sv)) ||
            (dst&&!string_operand(rt,di,bytes,write,true,&dv))) return XLAT_EXIT_SIDE;
@@ -932,12 +954,6 @@ bool pm32_native_supported(const pm32_insn_t *in)
 {
     return supported(in);
 }
-
-typedef struct {
-    arm_emit_t e;
-    pm32_native_workspace_t *ws;
-    unsigned nf;
-} compiler_t;
 static void edge(compiler_t *c,uint16_t node,uint32_t ip)
 {
     if(node==PM32_NO_EDGE) exit_at(&c->e,ip,XLAT_EXIT_BRANCH);
@@ -963,14 +979,14 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
 static void stack_write(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
 {
     /* R3=value, including original ESP in PUSH ESP. Guard preserves R3. */
-    load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,width/8u); guard(e,width/8u,true,ip,left);
-    arm_ls_imm(e,memop(true,width),A_R3,A_LR,0); store(e,A_R0,XOFF(sp));
+    load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,width/8u); add_segment(e,PM32_SS); guard(e,width/8u,true,ip,left);
+    arm_ls_imm(e,memop(true,width),A_R3,A_LR,0); stack_offset(e); store(e,A_R0,XOFF(sp));
 }
 static void stack_read(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left,bool leave)
 {
     if(leave) arm_mov(e,A_R0,A_R8); else load(e,A_R0,XOFF(sp));
-    guard(e,width/8u,false,ip,left); arm_ls_imm(e,memop(false,width),A_R3,A_LR,0);
-    arm_addw(e,A_R0,A_R0,width/8u); store(e,A_R0,XOFF(sp));
+    add_segment(e,PM32_SS); guard(e,width/8u,false,ip,left); arm_ls_imm(e,memop(false,width),A_R3,A_LR,0);
+    stack_offset(e); arm_addw(e,A_R0,A_R0,width/8u); store(e,A_R0,XOFF(sp));
 }
 /* Consecutive 32-bit register/immediate PUSHes or register POPs share a
  * checked stack span. No guest mutation until the entire span is admitted.
@@ -996,6 +1012,7 @@ static unsigned stack_group(arm_emit_t *e,const pm32_graph_t *g,
     const unsigned bytes=k*4u; /* <= PM32_BLOCK_INSNS*4, at most two pages */
     load(e,A_R0,XOFF(sp));
     if(push) arm_subw(e,A_R0,A_R0,bytes);
+    add_segment(e,PM32_SS);
     guard(e,bytes,push,first->ip,n-at);
     for(unsigned j=0;j<k;j++) {
         const pm32_operand_t *a=&g->nodes[block[at+j]].insn.a;
@@ -1006,6 +1023,7 @@ static unsigned stack_group(arm_emit_t *e,const pm32_graph_t *g,
             arm_ls_imm(e,LS_STR,r,A_LR,(k-1u-j)*4u);
         } else arm_ls_imm(e,LS_LDR,hostreg(a->reg),A_LR,j*4u);
     }
+    stack_offset(e);
     if(!push) arm_addw(e,A_R0,A_R0,bytes);
     store(e,A_R0,XOFF(sp));
     return k;
@@ -1033,7 +1051,7 @@ static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
 {
     const unsigned bytes=in->width/8u;
     const pm32_ea_t *a=&in->ea;
-    load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+    load(e,A_R0,XOFF(sp)); add_segment(e,PM32_SS); guard(e,bytes,false,in->ip,left);
     arm_ls_imm(e,memop(false,in->width),A_R3,A_LR,0);
     /* R3 keeps the popped value. Compute the destination using post-pop
      * ESP, but do not publish ESP until its write guard passes. Match
@@ -1077,7 +1095,7 @@ static bool system_insn(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
     switch(op) {
     case PM32_SEG_LOAD: case PM32_SEG_POP: case PM32_SEG_PTR:
         if(op==PM32_SEG_POP) {
-            load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+            load(e,A_R0,XOFF(sp)); add_segment(e,PM32_SS); guard(e,bytes,false,in->ip,left);
             arm_ls_imm(e,LS_LDRH,A_R2,A_LR,0);
         } else if(op==PM32_SEG_PTR) {
             effective(e,in); add_segment(e,in->ea.seg);
@@ -1096,7 +1114,7 @@ static bool system_insn(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
             load(e,A_R1,XOFF(sp)); arm_addw(e,A_R1,A_R1,bytes); store(e,A_R1,XOFF(sp));
         } else if(op==PM32_SEG_PTR) putop(e,&in->a,A_R3);
         /* All effects committed, including destination GPR and ESP, before
-         * a non-flat segment or SS shadow leaves this chain. */
+         * an address-model change or SS shadow leaves this chain. */
         cmpi(e,A_R0,2); { uint32_t go=arm_branch_slot(e);
             refund(e,left-1u); exit_at(e,in->ip+in->len,XLAT_EXIT_STOP);
             patch(e,go,e->pos,C_NE); }
@@ -1437,7 +1455,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     case PM32_FLAGS: {
         if(in->sub==0x9d) {
             const unsigned bytes=in->width/8u;
-            load(e,A_R0,XOFF(sp)); guard(e,bytes,false,in->ip,left);
+            load(e,A_R0,XOFF(sp)); add_segment(e,PM32_SS); guard(e,bytes,false,in->ip,left);
             arm_ls_imm(e,memop(false,in->width),A_R1,A_LR,0);
             call_helper(e,(uintptr_t)&pm32_popf_value,false);
             cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
@@ -1485,10 +1503,17 @@ static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned i,un
 bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
                       pm32_native_workspace_t *ws,pm32_native_region_t *out)
 {
+    return pm32_emit_region_mode(buf,cap,g,ws,out,false);
+}
+
+bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
+                           pm32_native_workspace_t *ws,pm32_native_region_t *out,
+                           bool segmented)
+{
     if(!out) return false;
     out->count=0; out->size=0;
     if(!buf||((uintptr_t)buf&3u)||!g||!ws||!g->count||g->count>PM32_REGION_INSNS||!supported(&g->nodes[0].insn)) return false;
-    compiler_t c={.e={.buf=buf,.cap=cap},.ws=ws};
+    compiler_t c={.e={.buf=buf,.cap=cap},.ws=ws,.segmented=segmented};
     for(unsigned i=0;i<g->count;i++) {
         ws->label[i]=NO_LABEL; ws->preds[i]=ws->leader[i]=ws->emitted[i]=0;
     }

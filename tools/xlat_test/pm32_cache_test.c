@@ -301,15 +301,15 @@ int main(void)
 #endif
         storage=NULL; sram=NULL;
     }
-    /* INT 3 is not a native root; REP MOVSB is decoded but unsupported.
+    /* F1 and 0F 0B are unsupported roots in this XRIP decoder.
      * Neither may publish a native region. A changed root can warm again. */
     const uint32_t rejected_ip=0x170003u;
-    ram[rejected_ip]=0xcc;
+    ram[rejected_ip]=0xf1;
     const uint32_t rejects=pm32_stats.rejected, published=pm32_stats.translations;
     for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
     assert(pm32_stats.rejected==rejects+1u&&pm32_stats.translations==published);
     pm32_cache_flush();
-    ram[rejected_ip]=0xf3; ram[rejected_ip+1]=0xa4;
+    ram[rejected_ip]=0x0f; ram[rejected_ip+1]=0x0b;
     for(unsigned i=0;i<8;i++) assert(!enter(rejected_ip,true));
     assert(pm32_stats.rejected==rejects+2u&&pm32_stats.translations==published);
     pm32_cache_flush(); program(rejected_ip,7); warm(rejected_ip); pm32_cache_end();
@@ -378,6 +378,20 @@ int main(void)
     }
     assert(pm32_stats.pass_reuses>=reuse_before+590u);
     assert(pm32_stats.evicted>evict_before);
+    /* Model changes invalidate old flat/segmented ARM entries, but
+     * nonzero base changes do not. This also exercises continuation. */
+    pm32_cache_flush();
+    pm32_cache_credit(32768u);
+    program(a,1); warm(a); pm32_cache_end();
+    rt.x.seg_base[PM32_DS]=0x100000u;
+    assert(pm32_cache_probe_mode(ram,rt.x.mem_size,rt.ext_end,a,false,true));
+    assert(!enter(a,false)&&!pm32_cache_has_entry(a));
+    uint32_t segmented_code=warm(a); pm32_cache_end();
+    rt.x.seg_base[PM32_DS]=0x200000u;
+    assert(enter(a,false)==segmented_code); pm32_cache_end();
+    rt.x.seg_base[PM32_DS]=0;
+    assert(!enter(a,false)&&!pm32_cache_has_entry(a));
+    warm(a); pm32_cache_end();
     assert(pm32_cache_release());
     assert(!pm32_resume_tags&&!pm32_cache_resume_hint(a));
 #if RUN_NATIVE

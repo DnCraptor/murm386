@@ -903,3 +903,25 @@ proof of native semantic equivalence. Runtime guards, paging, non-flat
 CS/SS/DS/ES, PM16, VGA/system memory restrictions, IRQ shadows and
 unimplemented CPU features remain separate execution-coverage tasks.
 No runtime ABI, arena, SRAM or heap change.
+
+### PM32 non-flat data and stack bases
+
+PM32 admits nonzero ES, DS and SS bases with flat CS, code32, stack32,
+no paging and the existing direct-memory and IRQ admission rules. The
+cache specializes for zero versus nonzero ES/DS/SS as a group. Flat
+regions emit exactly the former scalar address and stack code. Segmented
+regions add live bases after effective-offset wrapping. No base value is
+embedded in ARM code. A change of model resets the PM32 cache at begin(),
+after the prior native chain has left; changing nonzero bases within the
+segmented model does not require recompilation. A segment load that makes
+an all-zero data/stack model non-flat stops after committing its effects.
+
+LEA and architectural ESP/EBP/ESI/EDI remain offsets. Implicit stack
+accesses, grouped pushes/pops, ENTER, segment pops and POPF use SS;
+far CALL/RETF and INT/IRET fast paths use the same linear stack addresses.
+Strings use live source base and ES destination, including addr16 wrap.
+Guard and code-page checks apply to linear addresses, not offsets. Like
+XRIP, ordinary accesses do not gain descriptor-limit checks here.
+Non-flat CS, stack16, PM16, paging and unsupported memory stay XRIP.
+There is no extra runtime state or arena allocation; a cache model bit
+shares the existing metadata flags. Switching models discards warm blocks.

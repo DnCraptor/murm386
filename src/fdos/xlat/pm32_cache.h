@@ -25,6 +25,8 @@ uint32_t pm32_cache_continue(pm32_runtime_t *rt, bool *compile_allowed);
  * sample; true still requires begin() and full source validation. */
 bool pm32_cache_probe(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
                       uint32_t ip,bool can_compile);
+bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
+                           uint32_t ip,bool can_compile,bool segmented);
 /* Published target hints for XRIP. Keep the common negative branch probe
  * inline: one tag load, with a live-index call only on a matching EIP. */
 #define PM32_RESUME_SLOTS 1024u

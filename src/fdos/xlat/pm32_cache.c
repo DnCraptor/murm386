@@ -54,7 +54,7 @@ typedef struct {
     uint16_t touched_pages[PASS_PAGES];
     uint8_t touched_links[PM32_LINK_SLOTS];
     unsigned n_pages, n_links;
-    bool rm16_dirty;
+    bool rm16_dirty, segmented;
     pm32_graph_t graph;
     pm32_native_workspace_t ws;
     pm32_native_region_t output;
@@ -260,9 +260,15 @@ bool pm32_cache_has_entry(uint32_t ip)
 bool pm32_cache_probe(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
                       uint32_t ip,bool can_compile)
 {
+    return pm32_cache_probe_mode(mem,low_end,ext_end,ip,can_compile,false);
+}
+bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
+                           uint32_t ip,bool can_compile,bool segmented)
+{
     if(active||disabled) return false;
     if(ip>=low_end&&(ip<PM32_EXT_BASE||ip>=ext_end)) return false;
-    if(!cache||cache->mem!=mem||cache->low_end!=low_end||cache->ext_end!=ext_end)
+    if(!cache||cache->mem!=mem||cache->low_end!=low_end||cache->ext_end!=ext_end||
+       cache->segmented!=segmented)
         return true; /* normal begin owns allocation/rebinding */
     const unsigned hash=hot_hash(ip);
     if(cache->resume_tags[hash]==ip+1u) return true; /* begin checks liveness */
@@ -394,7 +400,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
     if(!pm32_discover(cache->snapshot,n,base,ip,&cache->graph) ||
-       !pm32_emit_region(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output)) return false;
+       !pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented)) return false;
     uint32_t lo=ip,hi=ip;
     for(unsigned i=0;i<cache->graph.count;i++) {
         const pm32_insn_t *in=&cache->graph.nodes[i].insn;
@@ -443,10 +449,13 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
 {
     if(active||!rt||!rt->x.mem||!rt->x.mem_size||rt->x.mem_size>0xa0000u||
        rt->ext_end<PM32_EXT_BASE||rt->ext_end>PM32_MAX_PHYS||!rt->x.clock||!rt->x.intr||
-       expired(rt)||!direct(rt,rt->x.ip,1)||
+       rt->x.seg_base[PM32_CS]||expired(rt)||!direct(rt,rt->x.ip,1)||
        (rt->x.lazy_op&XLAT_LAZY_PENDING)||!ready()) return 0;
-    if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end) {
+    const bool segmented=pm32_nonflat(rt);
+    if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end||
+       cache->segmented!=segmented) {
         clear_cache(); cache->mem=rt->x.mem; cache->low_end=rt->x.mem_size; cache->ext_end=rt->ext_end;
+        cache->segmented=segmented;
         continuation=false;
     }
     /* Do not clear 2 KiB of links or rebuild the page map on a cold miss. */

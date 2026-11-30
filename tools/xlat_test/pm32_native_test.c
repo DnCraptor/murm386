@@ -891,7 +891,7 @@ static uint32_t compile(const uint8_t *p,unsigned n,uint32_t ip)
     CHECK(ip<MEM_SIZE&&n<=MEM_SIZE-ip); memcpy(mem+ip,p,n);
     for(unsigned i=ip>>PM32_PAGE_SHIFT;i<=(ip+n-1)>>PM32_PAGE_SHIFT;i++)pages[i]=1;
     CHECK(pm32_discover(mem+ip,n,ip,ip,&graph));
-    CHECK(next<CAP*4u&&pm32_emit_region(arena+next,CAP*4u-next,&graph,&scratch,&region));
+    CHECK(next<CAP*4u&&pm32_emit_region_mode(arena+next,CAP*4u-next,&graph,&scratch,&region,pm32_nonflat(&rt)));
     uint32_t root=(uint32_t)(uintptr_t)(arena+next+region.entries[0].offset)|1u;
     for(unsigned i=0;i<region.count;i++) {
         pm32_native_entry_t ent=region.entries[i];
@@ -954,6 +954,33 @@ static void native_check(void)
 {
     arena=mmap(NULL,CAP*4u,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(arena!=MAP_FAILED);
     CHECK(pm32_emit_trampoline(arena,CAP,&tramp));
+    {
+        /* DS load, ES store, SS default, LEA, grouped PUSH/POP and REP MOVSB. */
+        const uint8_t seq[]={0x8b,0x03,0x26,0x89,0x07,0x8b,0x55,4,0x8d,0x6d,4,
+            0x50,0x52,0x59,0x58,0xf3,0xa4,0xf1};
+        reset();
+        rt.x.seg_base[PM32_DS]=0x110000u;
+        rt.x.seg_base[PM32_ES]=0x120000u;
+        rt.x.seg_base[PM32_SS]=0x130000u;
+        regs[3]=0x100;regs[7]=0x200;regs[5]=0x300;regs[4]=0x800;
+        regs[6]=0x400;regs[1]=3;
+        wr32(0x110100,0x11223344);wr32(0x130304,3);
+        mem[0x110400]=0xa1;mem[0x110401]=0xb2;mem[0x110402]=0xc3;
+        uint32_t entry=compile(seq,sizeof(seq),BASE);run(BASE,entry);
+        CHECK(regs[0]==0x11223344&&regs[1]==0&&regs[2]==3&&regs[5]==0x304);
+        CHECK(regs[4]==0x800&&regs[6]==0x403&&regs[7]==0x203);
+        CHECK(rd32(0x1307fc)==0x11223344&&rd32(0x1307f8)==3);
+        CHECK(mem[0x120200]==0xa1&&mem[0x120201]==0xb2&&mem[0x120202]==0xc3);
+        CHECK(rt.x.ip==BASE+sizeof(seq)-1);
+    }
+    {
+        /* POP [ESP] uses the post-pop offset, with SS applied exactly once. */
+        const uint8_t seq[]={0x8f,0x04,0x24,0xf1};
+        reset();rt.x.seg_base[PM32_SS]=0x130000;regs[4]=0x800;
+        wr32(0x130800,0x12345678);wr32(0x130804,0);
+        uint32_t entry=compile(seq,sizeof(seq),BASE);run(BASE,entry);
+        CHECK(regs[4]==0x804&&rd32(0x130804)==0x12345678);
+    }
     static const uint8_t loop[]={0xb9,5,0,0,0,0x31,0xc0,0x01,0xc8,0x49,0x75,0xfb,
         0x89,0x44,0xb3,0x10,0x8a,0x54,0xb3,0x10,0xb4,0x7f,0x0f,0xb6,0xfc,0xc3};
     reset(); uint32_t entry=compile(loop,sizeof(loop),BASE);regs[3]=0x120000;regs[6]=3;regs[4]=0x140000;wr32(regs[4],0xabcdef01);

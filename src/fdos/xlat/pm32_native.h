@@ -41,7 +41,7 @@ typedef struct {
      * compile, execute guest code, evict live code, or modify guest state. */
     uint32_t (*link_miss)(void *runtime, uint32_t eip);
     /* Refreshed on each XRIP -> PM32 entry; never embedded in cached code.
-     * CS/SS/DS/ES bases stay zero under the existing admission rules. */
+     * CS stays zero; ES/SS/DS use x.seg_base, FS/GS use this pair. */
     uint32_t fs_gs_base[2];
     uint16_t segment_selectors[6];
     /* Execute one prevalidated x87 form. False: no guest change, XRIP
@@ -123,6 +123,16 @@ bool pm32_native_supported(const pm32_insn_t *in);
 bool pm32_emit_trampoline(uint8_t *buf, uint32_t cap, pm32_trampoline_t *out);
 bool pm32_emit_region(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
                       pm32_native_workspace_t *ws, pm32_native_region_t *out);
+/* The cache owns the address-model specialization for the entire chain.
+ * Flat blocks omit ES/DS/SS base loads; segmented blocks read live bases. */
+bool pm32_emit_region_mode(uint8_t *buf, uint32_t cap, const pm32_graph_t *g,
+                           pm32_native_workspace_t *ws, pm32_native_region_t *out,
+                           bool segmented);
+static inline bool pm32_nonflat(const pm32_runtime_t *rt)
+{
+    return (rt->x.seg_base[PM32_ES] | rt->x.seg_base[PM32_SS] |
+            rt->x.seg_base[PM32_DS]) != 0u;
+}
 bool pm32_runtime_ready(const pm32_runtime_t *rt);
 /* Arithmetic helpers, no guest memory accesses. */
 uint32_t pm32_shift_value(pm32_runtime_t *rt, uint32_t dst, uint32_t src, uint32_t ctl);

@@ -763,10 +763,11 @@ pm32_rt_far(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
     const bool call=op==PM32_SYS_FAR_CALL, ret=op==PM32_SYS_FAR_RET;
     uint32_t target=value, sp=rt->sp;
     uint16_t selector=(uint16_t)(ctl>>16);
+    const uint32_t ss_base=rt->seg_base[PM32_SS];
     if(ret) {
-        if(!pm32_system_span(p,sp,2u*bytes,false)) return 0;
-        target=bytes==2?mem_read16(sp):mem_read32(sp);
-        selector=(uint16_t)(bytes==2?mem_read16(sp+bytes):mem_read32(sp+bytes));
+        if(!pm32_system_span(p,ss_base+sp,2u*bytes,false)) return 0;
+        target=bytes==2?mem_read16(ss_base+sp):mem_read32(ss_base+sp);
+        selector=(uint16_t)(bytes==2?mem_read16(ss_base+sp+bytes):mem_read32(ss_base+sp+bytes));
         if((selector&3u)!=cpl) return 0;
     } else if(ctl&PM32_SYS_INDIRECT) {
         if(!pm32_system_span(p,value,bytes+2u,false)) return 0;
@@ -783,12 +784,12 @@ pm32_rt_far(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
     if(!(d.high&0x100u)&&!pm32_system_span(p,at+4u,4,true)) return 0;
     if(call) {
         const uint32_t dst=sp-2u*bytes;
-        if(!pm32_system_span(p,dst,2u*bytes,true)) return 0;
+        if(!pm32_system_span(p,ss_base+dst,2u*bytes,true)) return 0;
         /* XRIP pushes CS, then return offset, at the operand size. */
         if(bytes==2) {
-            mem_write16(sp-2u,rt->cs); mem_write16(dst,(uint16_t)rt->ip);
+            mem_write16(ss_base+sp-2u,rt->cs); mem_write16(ss_base+dst,(uint16_t)rt->ip);
         } else {
-            mem_write32(sp-4u,rt->cs); mem_write32(dst,rt->ip);
+            mem_write32(ss_base+sp-4u,rt->cs); mem_write32(ss_base+dst,rt->ip);
         }
         rt->sp=dst;
     } else if(ret) rt->sp=sp+2u*bytes+(uint16_t)value;
@@ -814,13 +815,14 @@ pm32_rt_interrupt(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
     descriptor_t code;
     const bool returning=op==PM32_SYS_IRET;
     if(op==PM32_SYS_INTO && !(saved_flags&0x800u)) return 1;
+    const uint32_t ss_base=rt->seg_base[PM32_SS];
     if(returning) {
         if(saved_flags&0x4000u) return 0; /* NT: task return */
         bytes=(ctl&PM32_SYS_OP16)?2u:4u;
-        if(!pm32_system_span(p,rt->sp,3u*bytes,false)) return 0;
-        target=bytes==2u?mem_read16(rt->sp):mem_read32(rt->sp);
-        selector=(uint16_t)(bytes==2u?mem_read16(rt->sp+bytes):mem_read32(rt->sp+bytes));
-        const uint32_t popped=bytes==2u?mem_read16(rt->sp+2u*bytes):mem_read32(rt->sp+2u*bytes);
+        if(!pm32_system_span(p,ss_base+rt->sp,3u*bytes,false)) return 0;
+        target=bytes==2u?mem_read16(ss_base+rt->sp):mem_read32(ss_base+rt->sp);
+        selector=(uint16_t)(bytes==2u?mem_read16(ss_base+rt->sp+bytes):mem_read32(ss_base+rt->sp+bytes));
+        const uint32_t popped=bytes==2u?mem_read16(ss_base+rt->sp+2u*bytes):mem_read32(ss_base+rt->sp+2u*bytes);
         if((selector&3u)!=cpl || (bytes==4u&&!cpl&&(popped&0x20000u))) return 0;
         /* Same mask and old-CPL/IOPL rules as set_flags(). */
         uint32_t mask=bytes==4u?0x17fd5u:0x7fd5u;
@@ -840,7 +842,7 @@ pm32_rt_interrupt(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
         selector=(uint16_t)(gate.low>>16);
         target=gate_offset(gate);
         next_sp=rt->sp-3u*bytes;
-        if(!pm32_system_span(p,next_sp,3u*bytes,true)) return 0;
+        if(!pm32_system_span(p,ss_base+next_sp,3u*bytes,true)) return 0;
         new_flags=saved_flags&~0x34100u;
         if(!(gate_type&1u)) new_flags&=~0x200u;
     }
@@ -853,13 +855,13 @@ pm32_rt_interrupt(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
     if(!returning) {
         const uint32_t pushed=(2u|(saved_flags&0x7fd5u))|(saved_flags&0x30000u);
         if(bytes==2u) {
-            mem_write16(rt->sp-2u,(uint16_t)pushed);
-            mem_write16(rt->sp-4u,rt->cs);
-            mem_write16(next_sp,(uint16_t)rt->ip);
+            mem_write16(ss_base+rt->sp-2u,(uint16_t)pushed);
+            mem_write16(ss_base+rt->sp-4u,rt->cs);
+            mem_write16(ss_base+next_sp,(uint16_t)rt->ip);
         } else {
-            mem_write32(rt->sp-4u,pushed);
-            mem_write32(rt->sp-8u,rt->cs);
-            mem_write32(next_sp,rt->ip);
+            mem_write32(ss_base+rt->sp-4u,pushed);
+            mem_write32(ss_base+rt->sp-8u,rt->cs);
+            mem_write32(ss_base+next_sp,rt->ip);
         }
     }
     mark_accessed(selector,&code);
@@ -953,6 +955,7 @@ pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
         return 1;
     }
     if(segment) {
+        const bool was_segmented=pm32_nonflat(p);
         if(!(selector&~3u)) {
             if(op==PM32_SS) return 0;
             segregs[op]=selector; segment_base[op]=0;
@@ -963,11 +966,15 @@ pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
         }
         p->segment_selectors[op]=selector;
         if(op==PM32_FS||op==PM32_GS) p->fs_gs_base[op-PM32_FS]=segment_base[op];
+        else rt->seg_base[op]=segment_base[op];
         if(op==PM32_SS&&(ctl&PM32_SYS_SHADOW)) {
             active_cpu->i286_irq_shadow=true; pending_trap=false;
             return 2;
         }
-        return ((op==PM32_DS||op==PM32_ES||op==PM32_SS)&&segment_base[op])||
+        /* A flat block cannot use a newly nonzero base. Stop only after
+         * committing the instruction; begin() selects the new model.
+         * A segmented block remains correct even when a base becomes zero. */
+        return (!was_segmented&&pm32_nonflat(p))||
                (op==PM32_SS&&!stack32)?2u:1u;
     }
     if(ldt&&!(selector&~3u)) {
@@ -1030,8 +1037,7 @@ static bool pm32_mode_ok(const CPU *cpu)
            fast_memory && fast_memory_size && extended_memory_size &&
            extended_memory_size <= 0xf00000u &&
            extended_memory == fast_memory + PM32_EXT_BASE &&
-           !segment_base[reges] && !segment_base[regcs] &&
-           !segment_base[regss] && !segment_base[regds];
+           !segment_base[regcs];
 }
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
@@ -1048,9 +1054,10 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #endif
         return 0;
     }
-    if (!pm32_cache_probe(fast_memory, fast_memory_size,
+    const bool segmented=(segment_base[reges]|segment_base[regss]|segment_base[regds])!=0u;
+    if (!pm32_cache_probe_mode(fast_memory, fast_memory_size,
                           PM32_EXT_BASE + extended_memory_size, XRIP_IP,
-                          pm32_compile_allowed && ifl)) {
+                          pm32_compile_allowed && ifl, segmented)) {
 #if XLAT_LOG
         ++pm32_stats.gate_skips;
 #endif
@@ -1067,7 +1074,10 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     rt->mem = fast_memory;
     rt->mem_size = fast_memory_size;
     p->ext_end = PM32_EXT_BASE + extended_memory_size;
-    rt->seg_base[0] = rt->seg_base[1] = rt->seg_base[2] = rt->seg_base[3] = 0;
+    rt->seg_base[PM32_ES] = segment_base[reges];
+    rt->seg_base[PM32_CS] = 0;
+    rt->seg_base[PM32_SS] = segment_base[regss];
+    rt->seg_base[PM32_DS] = segment_base[regds];
     p->fs_gs_base[0] = segment_base[regfs];
     p->fs_gs_base[1] = segment_base[reggs];
     for (unsigned i = 0; i < 6; ++i)
