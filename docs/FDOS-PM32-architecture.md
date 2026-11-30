@@ -880,3 +880,26 @@ No opcode fetch/decode or duplicate guest instruction charge is needed.
 HLT is completed at this same boundary, including its CPL check. Four
 bytes in the PM32 runtime store transfer_ctl; io_value is reused. No
 heap allocations or arena changes.
+
+### PM32 opcode coverage audit (b4ef89d)
+
+The primary instruction families implemented by XRIP have corresponding
+PM32 decoding. The 0F system and integer groups are covered except the
+private BIOS escape 0F FF, which XRIP rejects in protected mode. BSWAP,
+XADD, CMPXCHG and test-register moves are not implemented by this XRIP;
+adding them would extend the underlying CPU, not just the translator.
+
+Match existing XRIP behavior for repeated size prefixes (idempotent),
+last segment and REP prefix, ignored REP on non-string instructions,
+SETcc's unused ModR/M reg field, word-to-word MOVZX/MOVSX aliases and
+D9 /2 FNOP aliases. Mixed LOCK/REP and invalid LOCK operands still exit.
+AAM 0 now emits a precise #DE with the existing fault exit, charging one
+instruction and retaining original EIP, registers and flags.
+
+The decoder test enumerates a canonical instance of each primary family
+and all 256 second bytes x 256 ModR/M bytes x four size combinations
+for 0F, including truncations. This establishes decoder admission, not
+proof of native semantic equivalence. Runtime guards, paging, non-flat
+CS/SS/DS/ES, PM16, VGA/system memory restrictions, IRQ shadows and
+unimplemented CPU features remain separate execution-coverage tasks.
+No runtime ABI, arena, SRAM or heap change.

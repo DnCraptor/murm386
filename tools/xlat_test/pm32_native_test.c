@@ -1273,6 +1273,12 @@ static void native_check(void)
         const uint8_t decimal[]={0xd4,10,0xd5,10,0xf1};
         reset();entry=compile(decimal,sizeof(decimal),BASE);regs[0]=0x12340063;
         run(BASE,entry);CHECK(regs[0]==0x12340063&&rt.x.budget==98&&rt.x.ip==BASE+4);
+        /* AAM 0 is charged once, with original EIP and no AX/flag change. */
+        const uint8_t aam0[]={0xd4,0,0x41,0xf1};
+        reset();entry=compile(aam0,sizeof(aam0),BASE);regs[0]=0x12345678;
+        rt.x.eflags=0x203;rt.x.lazy_cf=1;run(BASE,entry);
+        CHECK(regs[0]==0x12345678&&!regs[1]&&rt.x.budget==99&&rt.x.ip==BASE&&
+              rt.x.exit_kind==PM32_EXIT_DE&&resolve(&rt.x)==0x203);
     }
     /* Grouped stack/flags helper ABI, ordinary continuation, and refusal
      * of a write after a successful stack read without changing ESP. */

@@ -169,7 +169,18 @@ static void check_ops(void)
     in=CHECK(PM32_TRAP,0xcf);assert(in.sub==PM32_SYS_IRET&&in.width==32);
     in=CHECK(PM32_TRAP,0x66,0xcf);assert(in.sub==PM32_SYS_IRET&&in.width==16);
     in=CHECK(PM32_TRAP,0xf4);assert(in.sub==PM32_SYS_HLT);
-    const uint8_t forbidden[][8]={{0x8e,0xc8},{0x8e,0xf0},{0x0f,0x22,0xc8},{0x0f,0x20,0x00},{0xf0,0x01,0xc0},{0xf0,0x39,0x00},{0xf0,0xa4},{0xf0,0xf3,0x01,0x00},{0xf3,0x90},{0xff,0xd8},{0x8d,0xc0},{0xc7,0xc8},{0x66,0x66,0x90},{0x0f,0x01,0xd0},{0x62,0xc0},{0x0f,0xba,0xc0,1},{0x0f,0xc8},{0x0f,0xc1,0xc0},{0x0f,0xb1,0xc0},{0x8c,0xf0},{0x8c,0xf8},{0x0f,0xb2,0xc0},{0xc4,0xc0},{0x0f,0x00,0xf0}};
+    in=CHECK(PM32_NOP,0xf3,0x90);assert(!in.rep);
+    in=CHECK(PM32_NOP,0x66,0x66,0x90);assert(in.width==16);
+    in=CHECK(PM32_MOV,0x64,0x65,0x67,0x67,0x8b,0x00);
+    assert(in.ea.seg==PM32_GS&&in.addr_width==16);
+    in=CHECK(PM32_STRING,0xf2,0xf3,0xa7);assert(in.rep==0xf3);
+    in=CHECK(PM32_STRING,0xf3,0xf2,0xa7);assert(in.rep==0xf2);
+    in=CHECK(PM32_ALU,0xf0,0xf0,0x01,0x00);assert(!in.rep);
+    in=CHECK(PM32_MOV,0x66,0x0f,0xb7,0xc3);assert(in.a.width==16&&in.b.width==16);
+    in=CHECK(PM32_MOV,0x66,0x0f,0xbf,0x03);assert(in.b.kind==PM32_MEM);
+    in=CHECK(PM32_SETCC,0x0f,0x95,0xfc);assert(in.a.reg==4&&in.sub==5);
+    in=CHECK(PM32_FPU,0xd9,0xd7);assert(in.sub==(1u|(2u<<3)));
+    const uint8_t forbidden[][8]={{0x8e,0xc8},{0x8e,0xf0},{0x0f,0x22,0xc8},{0x0f,0x20,0x00},{0xf0,0x01,0xc0},{0xf0,0x39,0x00},{0xf0,0xa4},{0xf0,0xf3,0x01,0x00},{0xf3,0xf0,0x01,0x00},{0xff,0xd8},{0x8d,0xc0},{0xc7,0xc8},{0x0f,0x01,0xd0},{0x62,0xc0},{0x0f,0xba,0xc0,1},{0x0f,0xc8},{0x0f,0xc1,0xc0},{0x0f,0xb1,0xc0},{0x8c,0xf0},{0x8c,0xf8},{0x0f,0xb2,0xc0},{0xc4,0xc0},{0x0f,0x00,0xf0}};
     for(unsigned i=0;i<sizeof forbidden/sizeof forbidden[0];i++)assert(!pm32_decode(forbidden[i],8,0x100000,&in));
 }
 /* Enumerate every ESC + ModR/M encoding with both operand sizes and
@@ -179,7 +190,7 @@ static void check_fpu(void)
 {
     static const uint8_t reg_mask[8][8]={
         {255,255,255,255,255,255,255,255},
-        {255,255,1,255,0x33,0x7f,255,255},
+        {255,255,255,255,0x33,0x7f,255,255},
         {255,255,255,255,0,2,0,0},
         {255,255,255,255,0x3f,255,255,0},
         {255,255,255,255,255,255,255,255},
@@ -244,9 +255,76 @@ static void check_graph(void)
     assert(pm32_discover(nop,2,0xfffffffeu,0xfffffffeu,&g)&&g.count==2&&g.nodes[1].fall==PM32_NO_EDGE);
     assert(!pm32_discover(loop,sizeof loop,0x200000,0x1fffff,&g));
 }
+/* Audit against the instruction families in cpu.c, op_0f_386 and
+ * op_0f_system, not against a modern x86 opcode table. 0F FF is a BIOS
+ * escape which bios_escape_impl explicitly refuses in protected mode.
+ * Test all 0F second bytes and ModR/M bytes for each size combination. */
+static bool expected_0f(unsigned op,unsigned m)
+{
+    const unsigned group=(m>>3)&7u;
+    const bool memory=m<192u;
+    if(op>=0x80u&&op<=0x9fu) return true;
+    switch(op) {
+    case 0x00: return group<=5u;
+    case 0x01: return (group<4u&&memory)||group==4u||group==6u;
+    case 0x20: case 0x22: return !memory&&(group==0u||group==2u||group==3u);
+    case 0x21: case 0x23: return !memory;
+    case 0xb2: case 0xb4: case 0xb5: return memory;
+    case 0xba: return group>=4u;
+    case 0x02: case 0x03: case 0x06:
+    case 0xa0: case 0xa1: case 0xa3: case 0xa4: case 0xa5:
+    case 0xa8: case 0xa9: case 0xab: case 0xac: case 0xad: case 0xaf:
+    case 0xb3: case 0xb6: case 0xb7: case 0xbb: case 0xbc: case 0xbd:
+    case 0xbe: case 0xbf: return true;
+    default: return false;
+    }
+}
+static void check_opcode_coverage(void)
+{
+    unsigned primary=0, extended=0;
+    pm32_insn_t in;
+    for(unsigned sizes=0;sizes<4;sizes++) {
+        uint8_t p[15]={0}; unsigned n=0;
+        if(sizes&1u) p[n++]=0x66;
+        if(sizes&2u) p[n++]=0x67;
+        for(unsigned op=0;op<256;op++) {
+            /* Prefix bytes are not standalone instruction families. */
+            switch(op) {
+            case 0x26: case 0x2e: case 0x36: case 0x3e: case 0x64: case 0x65:
+            case 0x66: case 0x67: case 0xf0: case 0xf2: case 0xf3: continue;
+            }
+            memset(p+n,0,sizeof p-n);p[n]=(uint8_t)op;
+            bool expected=op!=0xf1u;
+#ifdef XRIP_NO_SALC
+            if(op==0xd6u) expected=false;
+#endif
+            assert(pm32_decode(p,sizeof p,0x12345678u,&in)==expected);
+            if(expected) { assert(in.len>n&&in.len<=15u); primary++; }
+        }
+        for(unsigned op=0;op<256;op++) for(unsigned m=0;m<256;m++) {
+            memset(p+n,0,sizeof p-n);p[n]=0x0f;p[n+1]=(uint8_t)op;p[n+2]=(uint8_t)m;
+            bool ok=pm32_decode(p,sizeof p,0x12345678u,&in);
+            assert(ok==expected_0f(op,m));
+            if(ok) {
+                assert(in.len>=n+2u&&in.len<=15u);
+                for(unsigned k=0;k<in.len;k++) {
+                    pm32_insn_t out;
+                    assert(!pm32_decode(p,k,0x12345678u,&out));
+                }
+            }
+            extended++;
+        }
+    }
+    uint8_t p[16]; memset(p,0x66,sizeof p);p[14]=0x90;
+    assert(pm32_decode(p,15,0,&in)&&in.len==15&&in.width==16);
+    for(unsigned k=0;k<15;k++) assert(!pm32_decode(p,k,0,&in));
+    p[14]=0x66;p[15]=0x90;
+    assert(!pm32_decode(p,sizeof p,0,&in));
+    printf("PM32 opcode audit: %u canonical primary cases, %u extended cases OK\n",primary,extended);
+}
 int main(void)
 {
-    check_ea();check_ops();check_graph();check_fpu();
+    check_ea();check_ops();check_graph();check_fpu();check_opcode_coverage();
     pm32_insn_t io;
     io=CHECK(PM32_IO,0xe4,0x61);assert(io.width==8&&!io.sub&&io.a.imm==0x61);
     io=CHECK(PM32_IO,0x66,0xe7,0x80);assert(io.width==16&&io.sub&&io.a.imm==0x80);

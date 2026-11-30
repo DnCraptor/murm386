@@ -45,7 +45,7 @@ static bool fpu_reg_ok(unsigned op,unsigned group,unsigned rm)
     switch(op) {
     case 0: case 4: case 6: return true;
     case 1:
-        if(group==2u) return rm==0u;
+        /* fpu_exec1 treats all D9 /2 register encodings as FNOP. */
         if(group==4u) return rm==0u||rm==1u||rm==4u||rm==5u;
         if(group==5u) return rm!=7u;
         return true;
@@ -108,7 +108,7 @@ static void rel(reader_t *r, pm32_insn_t *in, unsigned n)
 }
 static bool decode(reader_t *r, pm32_insn_t *in)
 {
-    unsigned o, seen=0;
+    unsigned o;
     for (;;) {
         o=readn(r,1);
         if (r->bad) return false;
@@ -116,17 +116,21 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         switch(o) {
         case 0x66: group=1; in->width=16; break;
         case 0x67: group=2; in->addr_width=16; break;
-        case 0xf2: case 0xf3: group=4; in->rep=(uint8_t)o; break;
+        case 0xf2: case 0xf3:
+            if(in->rep==0xf0u) return false;
+            group=4; in->rep=(uint8_t)o; break;
         case 0x26: s=PM32_ES; break; case 0x2e: s=PM32_CS; break;
         case 0x36: s=PM32_SS; break; case 0x3e: s=PM32_DS; break;
         case 0x64: s=PM32_FS; break; case 0x65: s=PM32_GS; break;
-        case 0xf0: group=4; in->rep=0xf0; break; /* validate after decoding */
+        case 0xf0:
+            if(in->rep&&in->rep!=0xf0u) return false;
+            group=4; in->rep=0xf0; break; /* validate after decoding */
         default: break;
         }
         if (s!=PM32_NO_REG) { group=8; in->segment=(uint8_t)s; }
         if (!group) break;
-        if (seen&group) return false; /* repeated prefixes conservatively refused */
-        seen|=group;
+        /* XRIP: size overrides are idempotent; last segment/REP wins.
+         * readn() still enforces the architectural 15-byte bound. */
     }
     const unsigned w=in->width, n=w/8u;
     unsigned m, sub, z;
@@ -282,7 +286,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     case 0x0f:
         o=readn(r,1);
         if(o>=0x80 && o<=0x8f){in->op=PM32_JCC;in->sub=(uint8_t)(o&15u);rel(r,in,n);return true;}
-        if(o>=0x90 && o<=0x9f){m=readn(r,1);if(m&0x38u)return false;in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
+        /* SETcc ignores the ModR/M reg field, as op_0f_386 does. */
+        if(o>=0x90 && o<=0x9f){m=readn(r,1);in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
         if(o==0xa0 || o==0xa8){in->op=PM32_SEG_PUSH;in->sub=o==0xa0?PM32_FS:PM32_GS;return true;}
         if(o==0xa1 || o==0xa9){in->op=PM32_SEG_POP;in->sub=o==0xa1?PM32_FS:PM32_GS;return true;}
         if(o==0xb2 || o==0xb4 || o==0xb5){
@@ -333,7 +338,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         }
         if(o==0xaf){m=readn(r,1);in->op=PM32_IMUL;in->a=regop((m>>3)&7u,w);in->b=rmop(r,in,m,w);return true;}
         if(o==0xb6 || o==0xb7 || o==0xbe || o==0xbf){
-            z=(o&1u)?16u:8u; if(z>=w)return false; m=readn(r,1);in->op=o<0xbe?PM32_MOVZX:PM32_MOVSX;
+            z=(o&1u)?16u:8u; m=readn(r,1);
+            /* XRIP accepts the word-to-word aliases as ordinary MOV. */
+            in->op=z==w?PM32_MOV:o<0xbe?PM32_MOVZX:PM32_MOVSX;
             in->a=regop((m>>3)&7u,w);in->b=rmop(r,in,m,z);return true;
         }
         return false;
@@ -364,7 +371,10 @@ bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn
     if(in.rep==0xf0u) {
         if(!lockable(&in)) return false;
         in.rep=0; /* existing RMW emitter; no interrupt inside an instruction */
-    } else if(in.rep&&in.op!=PM32_STRING) return false;
+    } else if(in.op!=PM32_STRING) {
+        /* XRIP ignores REP/REPNE on non-string instructions (F3 90 too). */
+        in.rep=0;
+    }
     in.len=(uint8_t)r.pos;
     *out=in;return true;
 }

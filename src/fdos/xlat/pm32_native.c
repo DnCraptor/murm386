@@ -656,7 +656,7 @@ uint32_t pm32_arpl_value(pm32_runtime_t *rt,uint32_t selector,uint32_t source)
     return raise?(selector&~3u)|(source&3u):selector;
 }
 /* Decimal/ASCII adjusts follow the current XRIP implementation, including
- * its treatment of undefined flag bits. AAM 0 is refused by the emitter. */
+ * its treatment of undefined flag bits. The emitter handles AAM 0 as #DE. */
 uint32_t pm32_adjust_value(pm32_runtime_t *rt,uint32_t ax,uint32_t op,uint32_t base)
 {
     ax&=0xffffu; base&=255u;
@@ -914,7 +914,7 @@ static bool supported(const pm32_insn_t *in)
     case PM32_SYS_TABLE: case PM32_SYS_CLTS:
     case PM32_SALC: case PM32_FAR: case PM32_TRAP:
     case PM32_ARPL: case PM32_FPU: case PM32_IO: case PM32_IF: return true;
-    case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
+    case PM32_ADJUST:
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX:
     case PM32_INCDEC: case PM32_NOT: case PM32_NEG: case PM32_NOP:
@@ -1322,6 +1322,10 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         arm_mov32(e,A_R2,0); dp(e,DP_SUB,0,A_R1,A_R2,A_R1);
         putreg(e,0,8,A_R1); break;
     case PM32_ADJUST:
+        if(in->sub==0xd4u&&!in->a.imm) {
+            /* AAM 0: same precise fault boundary as DIV/IDIV. */
+            refund(e,left-1u); exit_at(e,in->ip,PM32_EXIT_DE); return 0;
+        }
         getreg(e,0,16,A_R1); arm_mov32(e,A_R2,in->sub); arm_mov32(e,A_R3,in->a.imm);
         call_helper(e,(uintptr_t)&pm32_adjust_value,false); putreg(e,0,16,A_R1); break;
     case PM32_ALU: case PM32_INCDEC: case PM32_NEG: case PM32_NOT:
