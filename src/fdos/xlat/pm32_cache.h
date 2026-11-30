@@ -30,13 +30,30 @@ bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
 /* Published target hints for XRIP. Keep the common negative branch probe
  * inline: one tag load, with a live-index call only on a matching EIP. */
 #define PM32_RESUME_SLOTS 1024u
+#define PM32_HINT_FLAT 0x40000000u
+#define PM32_HINT_SEGMENTED 0x80000000u
+#define PM32_HINT_IP_MASK 0x3fffffffu
 extern const uint32_t *pm32_resume_tags;
 bool pm32_cache_resume_live(uint32_t ip);
-static inline bool pm32_cache_resume_hint(uint32_t ip)
+bool pm32_cache_resume_live_mode(uint32_t ip,bool segmented);
+/* One raw tag load on the common negative branch path. Only a matching
+ * EIP needs the caller to inspect the segment bases. */
+static inline uint32_t pm32_cache_resume_candidate(uint32_t ip)
 {
     const uint32_t *tags=pm32_resume_tags;
-    return tags && tags[(ip^(ip>>10)^(ip>>20))&(PM32_RESUME_SLOTS-1u)]==ip+1u &&
-           pm32_cache_resume_live(ip);
+    if(!tags||ip>=0x1000000u) return 0;
+    const uint32_t tag=tags[(ip^(ip>>10)^(ip>>20))&(PM32_RESUME_SLOTS-1u)];
+    return (tag&PM32_HINT_IP_MASK)==ip+1u?tag:0u;
+}
+static inline bool pm32_cache_resume_hint_mode(uint32_t ip,bool segmented)
+{
+    const uint32_t tag=pm32_cache_resume_candidate(ip);
+    return (tag&(segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT)) &&
+           pm32_cache_resume_live_mode(ip,segmented);
+}
+static inline bool pm32_cache_resume_hint(uint32_t ip)
+{
+    return pm32_cache_resume_hint_mode(ip,false);
 }
 bool pm32_cache_has_entry(uint32_t ip);
 uint32_t pm32_cache_entry(void);

@@ -378,20 +378,37 @@ int main(void)
     }
     assert(pm32_stats.pass_reuses>=reuse_before+590u);
     assert(pm32_stats.evicted>evict_before);
-    /* Model changes invalidate old flat/segmented ARM entries, but
-     * nonzero base changes do not. This also exercises continuation. */
+    /* Both models coexist; EIP-only links must not survive a switch.
+     * Alternate real entries, including native continuations, without
+     * recompilation, and revalidate both variants after guest mutation. */
     pm32_cache_flush();
     pm32_cache_credit(32768u);
-    program(a,1); warm(a); pm32_cache_end();
+    program(a,1); const uint32_t flat_code=warm(a); pm32_cache_end();
     rt.x.seg_base[PM32_DS]=0x100000u;
-    assert(pm32_cache_probe_mode(ram,rt.x.mem_size,rt.ext_end,a,false,true));
+    assert(!pm32_cache_probe_mode(ram,rt.x.mem_size,rt.ext_end,a,false,true));
     assert(!enter(a,false)&&!pm32_cache_has_entry(a));
-    uint32_t segmented_code=warm(a); pm32_cache_end();
-    rt.x.seg_base[PM32_DS]=0x200000u;
-    assert(enter(a,false)==segmented_code); pm32_cache_end();
+    assert(pm32_cache_resume_hint(a));
+    assert(!pm32_cache_resume_hint_mode(a,true));
+    const uint32_t segmented_code=warm(a); pm32_cache_end();
+    assert(segmented_code!=flat_code);
+    assert(pm32_cache_resume_hint(a)&&pm32_cache_resume_hint_mode(a,true));
+    const uint32_t model_translations=pm32_stats.translations;
+    for(unsigned i=0;i<16;i++) {
+        rt.x.seg_base[PM32_DS]=0;
+        assert(enter(a,false)==flat_code); pm32_cache_end();
+        rt.x.seg_base[PM32_DS]=0x100000u+(i<<12);
+        rt.x.ip=a; allow=false;
+        assert(pm32_cache_continue(&rt,&allow)==segmented_code);
+        assert(rt.links[pm32_link_slot(a)].code==segmented_code);
+        pm32_cache_end();
+    }
+    assert(pm32_stats.translations==model_translations);
+    ram[a+1]^=0x20;
     rt.x.seg_base[PM32_DS]=0;
-    assert(!enter(a,false)&&!pm32_cache_has_entry(a));
-    warm(a); pm32_cache_end();
+    assert(!enter(a,false)&&!pm32_cache_resume_hint(a));
+    rt.x.seg_base[PM32_DS]=0x100000u;
+    assert(!enter(a,false)&&!pm32_cache_resume_hint_mode(a,true));
+    rt.x.seg_base[PM32_DS]=0;
     assert(pm32_cache_release());
     assert(!pm32_resume_tags&&!pm32_cache_resume_hint(a));
 #if RUN_NATIVE

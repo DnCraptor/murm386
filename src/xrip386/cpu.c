@@ -405,8 +405,12 @@ static uint32_t xlat_fn_key = UINT32_MAX;
 #if XLAT_PM32
 static __time_critical_func() INLINE void pm32_branch_seen(void)
 {
-    if (pm32_cut_armed && protected_mode && code32 && !segment_base[regcs] &&
-        pm32_cache_resume_hint(xrip_ip)) {
+    if (pm32_cut_armed && protected_mode && code32 && !segment_base[regcs]) {
+        const uint32_t tag=pm32_cache_resume_candidate(xrip_ip);
+        if(!tag) return;
+        const bool segmented=(segment_base[reges]|segment_base[regss]|segment_base[regds])!=0u;
+        if(!(tag&(segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT))||
+           !pm32_cache_resume_live_mode(xrip_ip,segmented)) return;
         xlat_cut = true;
 #if XLAT_LOG
         ++pm32_stats.resume_cuts;

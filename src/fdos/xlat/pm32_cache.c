@@ -235,23 +235,50 @@ static bool index_live(const index_t *e)
     return e->serial && e->slot<REGION_SLOTS &&
            cache->regions[e->slot].serial==e->serial;
 }
+/* Physical PM32 code addresses are below 16 MiB. Bit 24 belongs only
+ * to cache keys, never to EIP, source addresses or native dispatch. */
+static uint32_t model_key(uint32_t ip,bool segmented)
+{
+    return ip|(segmented?PM32_MAX_PHYS:0u);
+}
+static index_t *find_entry_mode(uint32_t ip,bool segmented)
+{
+    const uint32_t key=model_key(ip,segmented);
+    index_t *set=&cache->index[index_hash(key)];
+    for(unsigned i=0;i<INDEX_WAYS;i++)
+        if(set[i].ip==key && index_live(&set[i])) return &set[i];
+    return NULL;
+}
 static index_t *find_entry(uint32_t ip)
 {
-    index_t *set=&cache->index[index_hash(ip)];
-    for(unsigned i=0;i<INDEX_WAYS;i++)
-        if(set[i].ip==ip && index_live(&set[i])) return &set[i];
-    return NULL;
+    return find_entry_mode(ip,cache->segmented);
+}
+static void publish_hint(uint32_t ip,bool segmented)
+{
+    uint32_t *tag=&cache->resume_tags[hot_hash(ip)];
+    const uint32_t base=ip+1u;
+    const uint32_t flag=segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT;
+    *tag=((*tag&PM32_HINT_IP_MASK)==base?*tag:base)|flag;
+}
+static void drop_hint(uint32_t ip,bool segmented)
+{
+    uint32_t *tag=&cache->resume_tags[hot_hash(ip)];
+    if((*tag&PM32_HINT_IP_MASK)!=ip+1u) return;
+    *tag&=~(segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT);
+    if(!(*tag&~PM32_HINT_IP_MASK)) *tag=0;
 }
 /* The hint is cheap on a negative branch probe, and must still be backed
  * by the live index. Neither this nor the admission probe validates bytes. */
-bool pm32_cache_resume_live(uint32_t ip)
+bool pm32_cache_resume_live_mode(uint32_t ip,bool segmented)
 {
     if(!cache||active||ip>=PM32_MAX_PHYS) return false;
-    uint32_t *tag=&cache->resume_tags[hot_hash(ip)];
-    if(*tag!=ip+1u) return false;
-    if(find_entry(ip)) return true;
-    *tag=0;
+    if(find_entry_mode(ip,segmented)) return true;
+    drop_hint(ip,segmented);
     return false;
+}
+bool pm32_cache_resume_live(uint32_t ip)
+{
+    return pm32_cache_resume_live_mode(ip,false);
 }
 bool pm32_cache_has_entry(uint32_t ip)
 {
@@ -267,14 +294,15 @@ bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
 {
     if(active||disabled) return false;
     if(ip>=low_end&&(ip<PM32_EXT_BASE||ip>=ext_end)) return false;
-    if(!cache||cache->mem!=mem||cache->low_end!=low_end||cache->ext_end!=ext_end||
-       cache->segmented!=segmented)
+    if(!cache||cache->mem!=mem||cache->low_end!=low_end||cache->ext_end!=ext_end)
         return true; /* normal begin owns allocation/rebinding */
-    const unsigned hash=hot_hash(ip);
-    if(cache->resume_tags[hash]==ip+1u) return true; /* begin checks liveness */
-    if(find_entry(ip)) { cache->resume_tags[hash]=ip+1u; return true; }
-    hot_t *h=&cache->hot[hash];
-    if(h->ip!=ip) *h=(hot_t){.ip=ip};
+    const uint32_t tag=cache->resume_tags[hot_hash(ip)];
+    const uint32_t flag=segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT;
+    if((tag&PM32_HINT_IP_MASK)==ip+1u&&(tag&flag)) return true;
+    if(find_entry_mode(ip,segmented)) { publish_hint(ip,segmented); return true; }
+    const uint32_t key=model_key(ip,segmented);
+    hot_t *h=&cache->hot[hot_hash(key)];
+    if(h->ip!=key) *h=(hot_t){.ip=key};
     if(h->wait) { --h->wait; return false; }
     if(h->hits+1u<HOT_THRESHOLD||!can_compile||cache->compile_credit<0) {
         if(h->hits<HOT_THRESHOLD) ++h->hits;
@@ -285,7 +313,8 @@ bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
 }
 static void put_entry(index_t value)
 {
-    cache->resume_tags[hot_hash(value.ip)]=value.ip+1u;
+    publish_hint(value.ip,cache->segmented);
+    value.ip=model_key(value.ip,cache->segmented);
     index_t *set=&cache->index[index_hash(value.ip)], *free_slot=NULL, *oldest=set;
     for(unsigned i=0;i<INDEX_WAYS;i++) {
         index_t *e=&set[i];
@@ -452,19 +481,25 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
        rt->x.seg_base[PM32_CS]||expired(rt)||!direct(rt,rt->x.ip,1)||
        (rt->x.lazy_op&XLAT_LAZY_PENDING)||!ready()) return 0;
     const bool segmented=pm32_nonflat(rt);
-    if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end||
-       cache->segmented!=segmented) {
+    if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end) {
         clear_cache(); cache->mem=rt->x.mem; cache->low_end=rt->x.mem_size; cache->ext_end=rt->ext_end;
+        cache->segmented=segmented;
+        continuation=false;
+    }
+    if(cache->segmented!=segmented) {
+        /* No live native frame here. Published EIP-only links cannot cross
+         * model boundaries, but indexed code, heat and SRAM copies can. */
+        clear_published_links();
         cache->segmented=segmented;
         continuation=false;
     }
     /* Do not clear 2 KiB of links or rebuild the page map on a cold miss. */
     index_t *root=find_entry(rt->x.ip);
     if(!root) {
-        const unsigned hash=hot_hash(rt->x.ip);
-        if(cache->resume_tags[hash]==rt->x.ip+1u) cache->resume_tags[hash]=0;
-        hot_t *h=&cache->hot[hash];
-        if(h->ip!=rt->x.ip) *h=(hot_t){.ip=rt->x.ip};
+        const uint32_t key=model_key(rt->x.ip,segmented);
+        drop_hint(rt->x.ip,segmented);
+        hot_t *h=&cache->hot[hot_hash(key)];
+        if(h->ip!=key) *h=(hot_t){.ip=key};
         if(h->wait) { --h->wait; return 0; }
         if(h->hits<HOT_THRESHOLD) ++h->hits;
         if(h->hits<HOT_THRESHOLD||!compile_allowed||!*compile_allowed||

@@ -911,10 +911,13 @@ no paging and the existing direct-memory and IRQ admission rules. The
 cache specializes for zero versus nonzero ES/DS/SS as a group. Flat
 regions emit exactly the former scalar address and stack code. Segmented
 regions add live bases after effective-offset wrapping. No base value is
-embedded in ARM code. A change of model resets the PM32 cache at begin(),
-after the prior native chain has left; changing nonzero bases within the
-segmented model does not require recompilation. A segment load that makes
-an all-zero data/stack model non-flat stops after committing its effects.
+embedded in ARM code. Flat and segmented regions share the same arena,
+with distinct model-tagged index and heat keys. Resume hints distinguish
+both models. A model switch at begin() drops published EIP-only links and
+starts a fresh validation pass, but preserves compiled regions and SRAM
+copies. Changing nonzero bases within the segmented model does not require
+recompilation. A segment load that makes an all-zero data/stack model
+non-flat stops after committing its effects.
 
 LEA and architectural ESP/EBP/ESI/EDI remain offsets. Implicit stack
 accesses, grouped pushes/pops, ENTER, segment pops and POPF use SS;
@@ -923,5 +926,6 @@ Strings use live source base and ES destination, including addr16 wrap.
 Guard and code-page checks apply to linear addresses, not offsets. Like
 XRIP, ordinary accesses do not gain descriptor-limit checks here.
 Non-flat CS, stack16, PM16, paging and unsupported memory stay XRIP.
-There is no extra runtime state or arena allocation; a cache model bit
-shares the existing metadata flags. Switching models discards warm blocks.
+There is no extra runtime state or arena allocation; the model bit shares
+existing cache keys and hint flags. Switching models preserves warm blocks
+subject to the normal shared arena eviction and source validation rules.
