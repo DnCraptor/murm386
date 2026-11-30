@@ -19,7 +19,7 @@ set(BOARD "M2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
 # Enable LTEMM support (performance degradation is expected)
 option(EMM "Enable LTEMM support" OFF)
 option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" OFF)
-option(XLAT_PM32 "Translate flat protected-mode 32-bit x86 to Thumb-2" ${NO_PAGING})
+option(XLAT_PM32 "Translate flat protected-mode 32-bit x86 to Thumb-2" ON)
 set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
 if (NO_PAGING)
 # Video adapter profile: one mutually exclusive build mode.
