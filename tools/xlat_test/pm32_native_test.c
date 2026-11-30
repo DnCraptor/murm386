@@ -388,6 +388,69 @@ static void stack_check(void)
     printf("PM32 stack/flags helper differential: %u cases OK\n",cases);
 }
 
+static void segment_check(void)
+{
+    static uint8_t data[MEM_SIZE], page_map[MEM_SIZE>>PM32_PAGE_SHIFT];
+    uint32_t g[8]={0}, clock=0;
+    uint8_t irq=0;
+    pm32_runtime_t t={.resolve=resolve,.ext_end=MEM_SIZE,.write_pages=page_map,.page_count=sizeof(page_map)};
+    t.x.mem=data; t.x.mem_size=0xa0000; t.x.gpr=g; t.x.intr=&irq; t.x.clock=&clock; t.x.wall_deadline=1000;
+    unsigned cases=0;
+    for(unsigned i=0;i<65536;i++) for(unsigned rpl=0;rpl<4;rpl++) {
+        const uint32_t f=(rng()&0x8d5u)|0x202u, source=(rng()&0xfffcu)|rpl;
+        t.x.eflags=f; t.x.lazy_cf=f&1u; t.x.lazy_op=0;
+        const bool raise=(i%4)<rpl;
+        CHECK(pm32_arpl_value(&t,i,source)==(raise?(i&~3u)|rpl:i));
+        CHECK(t.x.eflags==((f&~0x40u)|(raise?0x40u:0u))&&t.x.lazy_cf==(f&1u)&&!t.x.lazy_op);
+        ++cases;
+    }
+    for(unsigned seg=PM32_FS;seg<=PM32_GS;seg++) {
+        for(unsigned width=16;width<=32;width*=2) for(unsigned address16=0;address16<2;address16++)
+        for(unsigned j=0;j<2048;j++) {
+            const uint32_t base=0x110000u+(rng()&0x1fffu),off=rng()&0x7fffu;
+            const int32_t bit=(int32_t)(rng()&511u)-256;
+            const unsigned bytes=width/8,op=1u+(rng()%3u);
+            /* Signed floor division, independent of the helper's right shift. */
+            int32_t words=bit/(int32_t)width;
+            if(bit<0 && bit%(int32_t)width) --words;
+            uint32_t addr=off+(uint32_t)(words*(int32_t)bytes);
+            if(address16)addr&=0xffffu;
+            addr+=base;
+            if(addr<PM32_EXT_BASE||addr>MEM_SIZE-bytes) continue;
+            const uint32_t mask=1u<<((uint32_t)bit&(width-1u));
+            uint32_t before=rng()&(width==16?0xffffu:UINT32_MAX),expected=op==1?before|mask:op==2?before&~mask:before^mask;
+            const uint32_t f=(rng()&0x8d5u)|0x202u;
+            t.fs_gs_base[seg-PM32_FS]=base;
+            t.x.eflags=f; t.x.lazy_cf=f&1u; t.x.lazy_op=0;
+            for(unsigned k=0;k<bytes;k++) data[addr+k]=(uint8_t)(before>>(8*k));
+            const uint32_t ctl=width|(op<<8)|0x400u|(address16?0x800u:0u)|(seg<<12);
+            page_map[(addr+bytes-1)>>PM32_PAGE_SHIFT]=1;
+            CHECK(!pm32_bit_mem(&t,off,(uint32_t)bit,ctl)&&t.x.eflags==f);
+            for(unsigned k=0;k<bytes;k++)CHECK(data[addr+k]==(uint8_t)(before>>(8*k)));
+            page_map[(addr+bytes-1)>>PM32_PAGE_SHIFT]=0;
+            CHECK(pm32_bit_mem(&t,off,(uint32_t)bit,ctl));
+            CHECK(t.x.eflags==((f&~1u)|((before&mask)!=0)));
+            for(unsigned k=0;k<bytes;k++)CHECK(data[addr+k]==(uint8_t)(expected>>(8*k)));
+            ++cases;
+        }
+        /* 16-bit SI wraps within its segment, not after adding FS/GS.
+         * ES destination stays flat; a source override does not affect STOS. */
+        t.fs_gs_base[seg-PM32_FS]=0x110000;
+        data[0x11ffff]=0x61; data[0x110000]=0x62;
+        g[6]=0xaaaaFFFF;g[7]=0x200;g[1]=2;t.x.eflags=0x202;t.x.lazy_cf=0;t.x.lazy_op=0;t.x.budget=7;
+        CHECK(!pm32_string_exec(&t,0xa4u|0x1100u|(0xf3u<<16)|(seg<<24)));
+        CHECK(g[6]==0xaaaa0001&&g[7]==0x202&&g[1]==0&&data[0x200]==0x61&&data[0x201]==0x62&&t.x.budget==5);
+        g[0]=0x123456cdu;g[7]=0x201;t.x.budget=7;
+        CHECK(!pm32_string_exec(&t,0xaau|0x100u|(seg<<24))&&data[0x201]==0xcd&&g[7]==0x202&&t.x.budget==7);
+        /* Refuse the first non-direct source without committing the element. */
+        t.fs_gs_base[seg-PM32_FS]=0xa0000;g[6]=0;g[7]=0x201;g[1]=1;t.x.budget=7;
+        CHECK(pm32_string_exec(&t,0xa4u|0x100u|(0xf3u<<16)|(seg<<24))==XLAT_EXIT_SIDE);
+        CHECK(g[6]==0&&g[7]==0x201&&g[1]==1&&data[0x201]==0xcd&&t.x.budget==8);
+        cases+=3;
+    }
+    printf("PM32 segment/ARPL helper checks: %u cases OK\n",cases);
+}
+
 static void bit_check(void)
 {
     pm32_runtime_t rt={.resolve=resolve};
@@ -640,6 +703,41 @@ static void native_check(void)
     CHECK(rd32(0x12001c)==15&&rt.x.ip==0xabcdef01&&rt.x.budget==78&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
     {
+        /* One region, two different FS/GS contexts. LEA ignores overrides,
+         * selector reads are dynamic, memory MOV Sreg remains a word store. */
+        const uint8_t segs[]={0x64,0x8b,0x03,0x65,0x8d,0x13,0x8c,0xe1,
+            0x65,0x8c,0x23,0x0f,0xa8,0x5e,0xcc};
+        reset();entry=compile(segs,sizeof(segs),BASE);
+        for(unsigned pass=0;pass<2;pass++) {
+            rt.fs_gs_base[0]=0x110000+pass*0x1000u;rt.fs_gs_base[1]=0x130000+pass*0x1000u;
+            rt.segment_selectors[PM32_FS]=(uint16_t)(0x23+pass*8);rt.segment_selectors[PM32_GS]=0x3b;
+            regs[3]=0x21;regs[4]=0x140000;rt.x.budget=100;
+            wr32(rt.fs_gs_base[0]+0x21,0x76543210u+pass);wr32(rt.fs_gs_base[1]+0x21,0xaabbccdd);
+            run(BASE,entry);
+            CHECK(regs[0]==0x76543210u+pass&&regs[2]==0x21&&regs[1]==rt.segment_selectors[PM32_FS]&&regs[6]==0x3b);
+            CHECK(rd32(rt.fs_gs_base[1]+0x21)==(0xaabb0000u|rt.segment_selectors[PM32_FS]));
+            CHECK(regs[4]==0x140000&&rt.x.budget==94&&rt.x.ip==BASE+sizeof(segs)-1);
+        }
+        /* Post-pop ESP offset plus FS, including the protected destination. */
+        const uint8_t popfs[]={0x64,0x8f,0x04,0x24,0xcc};
+        reset();entry=compile(popfs,sizeof(popfs),BASE);regs[4]=0x130000;rt.fs_gs_base[0]=0x10000;
+        wr32(0x130000,0xdeadbeef);wr32(0x140004,0xaabbccdd);pages[0x140000>>12]=1;run(BASE,entry);
+        CHECK(regs[4]==0x130000&&rd32(0x140004)==0xaabbccdd&&rt.x.budget==100&&rt.x.ip==BASE&&rt.x.exit_kind==XLAT_EXIT_SIDE);
+        pages[0x140000>>12]=0;run(BASE,entry);
+        CHECK(regs[4]==0x130004&&rd32(0x140004)==0xdeadbeef&&rt.x.budget==99);
+        /* FS XLAT and GS REP MOVSB: only the offset is truncated. */
+        const uint8_t segstr[]={0x64,0x67,0xd7,0x65,0x67,0xf3,0xa4,0xcc};
+        reset();entry=compile(segstr,sizeof(segstr),BASE);rt.fs_gs_base[0]=0x110000;rt.fs_gs_base[1]=0x130000;
+        regs[0]=2;regs[3]=0x1234ffff;regs[6]=0xffff;regs[7]=0x200;regs[1]=2;
+        mem[0x110001]=0x7a;mem[0x13ffff]=0x12;mem[0x130000]=0x34;run(BASE,entry);
+        CHECK(regs[0]==0x7a&&regs[6]==1&&regs[7]==0x202&&regs[1]==0&&mem[0x200]==0x12&&mem[0x201]==0x34);
+        CHECK(rt.x.budget==96&&rt.x.ip==BASE+sizeof(segstr)-1);
+        const uint8_t arpl[]={0x65,0x63,0x0b,0x63,0xc1,0xcc};
+        reset();entry=compile(arpl,sizeof(arpl),BASE);rt.fs_gs_base[1]=0x130000;regs[3]=1;regs[0]=0x12340003;regs[1]=0x56780000;
+        wr32(0x130001,0xaabb0010);run(BASE,entry);
+        CHECK(rd32(0x130001)==0xaabb0010&&regs[1]==0x56780003&&(resolve(&rt.x)&0x40u)&&rt.x.budget==98);
+    }
+    {
         /* Signed bit-string index, immediate masking, BSF/BSR and CF/ZF. */
         const uint8_t bits[]={0x0f,0xab,0x0b,0x0f,0xba,0x33,0x21,0x0f,0xbc,0xc0,0x0f,0xbd,0xd0,0xcc};
         reset();entry=compile(bits,sizeof(bits),BASE);
@@ -824,7 +922,7 @@ static void native_check(void)
 #endif
 int main(void)
 {
-    bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
+    segment_check();bit_check();stack_check();arithmetic_check();string_check();helper_check();compiler_check();
 #if RUN_NATIVE
     native_check();
 #else

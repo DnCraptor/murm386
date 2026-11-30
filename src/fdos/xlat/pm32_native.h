@@ -40,6 +40,10 @@ typedef struct {
     /* Optional: validate a cached target and publish its link. Must NOT
      * compile, execute guest code, evict live code, or modify guest state. */
     uint32_t (*link_miss)(void *runtime, uint32_t eip);
+    /* Refreshed on each XRIP -> PM32 entry; never embedded in cached code.
+     * CS/SS/DS/ES bases stay zero under the existing admission rules. */
+    uint32_t fs_gs_base[2];
+    uint16_t segment_selectors[6];
 } pm32_runtime_t;
 
 typedef struct { uint32_t entry, dispatch, leave, size; } pm32_trampoline_t;
@@ -85,7 +89,7 @@ uint32_t pm32_carry_value(pm32_runtime_t *rt,uint32_t a,uint32_t b,uint32_t ctl)
 /* width | F6/F7 group<<8. EAX/EDX supplied in gpr; false is #DE with
  * unchanged registers/flags, delivered by XRIP at the original EIP. */
 bool pm32_muldiv_exec(pm32_runtime_t *rt,uint32_t operand,uint32_t ctl);
-/* Flat string helper: original opcode | bytes<<8 | addr16<<12 | rep<<16.
+/* String helper: opcode | bytes<<8 | addr16<<12 | rep<<16 | src_seg<<24.
  * Called with one isolated block debit already made. Returns zero on
  * completion, XLAT_EXIT_BUDGET/SIDE on restart at original EIP. */
 uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl);
@@ -95,9 +99,10 @@ bool pm32_stack_exec(pm32_runtime_t *rt,uint32_t ctl,uint32_t frame_size);
 uint32_t pm32_flags_value(pm32_runtime_t *rt,uint32_t opcode,uint32_t value);
 /* Refuse IF/TF transitions before changing flags or consuming the stack. */
 bool pm32_popf_value(pm32_runtime_t *rt,uint32_t value);
-/* Bit ctl: width | op<<8 | register_index<<10 | address16<<11. */
+/* Bit ctl: width | op<<8 | register_index<<10 | address16<<11 | seg<<12. */
 uint32_t pm32_bit_value(pm32_runtime_t *rt,uint32_t value,uint32_t bit,uint32_t ctl);
 bool pm32_bit_mem(pm32_runtime_t *rt,uint32_t base,uint32_t bit,uint32_t ctl);
+uint32_t pm32_arpl_value(pm32_runtime_t *rt,uint32_t selector,uint32_t source);
 uint32_t pm32_scan_value(pm32_runtime_t *rt,uint32_t old,uint32_t value,uint32_t reverse);
 uint32_t pm32_adjust_value(pm32_runtime_t *rt,uint32_t ax,uint32_t op,uint32_t base);
 #endif

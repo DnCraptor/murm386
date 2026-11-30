@@ -143,6 +143,19 @@ static void effective(arm_emit_t *e,const pm32_insn_t *in)
     if(a->disp) arm_addw(e,A_R0,A_R0,a->disp);
     if(in->addr_width==16) arm_uxth(e,A_R0,A_R0);
 }
+/* Add the dynamic segment base only after all offset arithmetic/wrapping.
+ * Keep R3 intact for POP memory. LEA never calls this. */
+static void add_segment(arm_emit_t *e,unsigned seg)
+{
+    if(seg==PM32_FS||seg==PM32_GS) {
+        load(e,A_R1,POFF(fs_gs_base)+(seg-PM32_FS)*4u);
+        dp(e,DP_ADD,0,A_R0,A_R0,A_R1);
+    }
+}
+static uint32_t segment_base_value(const pm32_runtime_t *rt,unsigned seg)
+{
+    return seg==PM32_FS||seg==PM32_GS?rt->fs_gs_base[seg-PM32_FS]:0u;
+}
 /* r0=linear, r3 preserved (e.g. PUSH value). r1/r2/r12/LR scratch.
  * On success LR=direct pointer. On failure guest state is unchanged.
  * Check BOTH pages of the entire access, including wrap at UINT32_MAX.
@@ -430,6 +443,7 @@ bool pm32_bit_mem(pm32_runtime_t *rt,uint32_t base,uint32_t bit,uint32_t ctl)
         base+=(uint32_t)((offset>>(width==16?4:5))*(int32_t)bytes);
     }
     if(ctl&0x800u) base&=0xffffu;
+    base+=segment_base_value(rt,(ctl>>12)&7u);
     if(!string_direct(rt,base,bytes,op!=0)) return false;
     uint32_t value=string_read(rt->x.mem+base,bytes);
     value=pm32_bit_value(rt,value,bit,ctl);
@@ -444,6 +458,16 @@ uint32_t pm32_scan_value(pm32_runtime_t *rt,uint32_t old,uint32_t value,uint32_t
     rt->x.lazy_op=0;
     if(!value) return old;
     return reverse?31u-(unsigned)__builtin_clz(value):(unsigned)__builtin_ctz(value);
+}
+/* ARPL is legal in the already admitted protected-mode context. Only ZF
+ * changes; segment registers and descriptor caches are untouched. */
+uint32_t pm32_arpl_value(pm32_runtime_t *rt,uint32_t selector,uint32_t source)
+{
+    const uint32_t f=rt->resolve(&rt->x);
+    const bool raise=(selector&3u)<(source&3u);
+    rt->x.eflags=(f&~0x40u)|(raise?0x40u:0u);
+    rt->x.lazy_cf=(uint8_t)(f&1u); rt->x.lazy_op=0;
+    return raise?(selector&~3u)|(source&3u):selector;
 }
 /* Decimal/ASCII adjusts follow the current XRIP implementation, including
  * its treatment of undefined flag bits. AAM 0 is refused by the emitter. */
@@ -557,8 +581,9 @@ static void string_add(uint32_t *r,uint32_t delta,uint32_t mask)
     *r=(*r&~mask)|((*r+delta)&mask);
 }
 /* ctl: original opcode in bits 7:0, byte size in 11:8,
- * address-size16 in bit 12, repeat prefix in 23:16. Zero means completed;
- * XLAT_EXIT_BUDGET/SIDE means retry at the first prefix. Only EAX, ECX,
+ * address-size16 in bit 12, repeat prefix in 23:16, source segment in
+ * 26:24. Zero means completed; XLAT_EXIT_BUDGET/SIDE means retry at the
+ * first prefix. Only EAX, ECX,
  * ESI and EDI are shared with the emitted helper call. */
 uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
 {
@@ -571,13 +596,14 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
     const bool dst=op!=0xac;
     const bool write=op==0xa4||op==0xaa;
     const bool compare=op==0xa6||op==0xae;
+    const uint32_t src_base=segment_base_value(rt,(ctl>>24)&7u);
     uint32_t *const g=rt->x.gpr;
     ++rt->x.budget; /* undo the isolated block's single debit */
     for(;;) {
         if(rt->x.budget<=0||*rt->x.intr||
            (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
         if(rep && !(g[1]&mask)) { --rt->x.budget; return 0; }
-        const uint32_t si=g[6]&mask, di=g[7]&mask;
+        const uint32_t si=src_base+(g[6]&mask), di=g[7]&mask;
         if((src&&!string_direct(rt,si,bytes,false)) ||
            (dst&&!string_direct(rt,di,bytes,write))) return XLAT_EXIT_SIDE;
         uint32_t a=src?string_read(rt->x.mem+si,bytes):g[0]&data_mask;
@@ -623,15 +649,11 @@ static bool is_control(unsigned op)
 }
 static bool supported(const pm32_insn_t *in)
 {
-    if(in->op==PM32_STRING) {
-        const unsigned op=in->sub&0xfeu;
-        /* Segment overrides affect the source only. ES is always the
-         * destination; FS/GS source bases are not in the flat ABI yet. */
-        return !((op==0xa4||op==0xa6||op==0xac) &&
-                 (in->segment==PM32_FS||in->segment==PM32_GS));
-    }
-    if(in->rep || (in->op!=PM32_LEA && (in->a.kind==PM32_MEM||in->b.kind==PM32_MEM) && in->ea.seg>=PM32_FS)) return false;
+    if(in->op==PM32_STRING) return true;
+    if(in->rep) return false;
     switch(in->op) {
+    case PM32_SEG_READ: case PM32_SEG_PUSH: return in->sub<=PM32_GS;
+    case PM32_ARPL: return true;
     case PM32_ADJUST: return in->sub!=0xd4 || in->a.imm!=0; /* AAM 0 -> #DE */
     case PM32_XCHG: case PM32_BIT: case PM32_SCAN: case PM32_XLAT: case PM32_BOUND:
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX:
@@ -765,6 +787,7 @@ static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
         effective(e,in);
         if(a->base==4) arm_addw(e,A_R0,A_R0,bytes);
     }
+    add_segment(e,a->seg);
     guard(e,bytes,true,in->ip,left);
     arm_ls_imm(e,memop(true,in->width),A_R3,A_LR,0);
     load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
@@ -777,11 +800,27 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||in->op==PM32_XCHG||
+            in->op==PM32_SEG_READ||in->op==PM32_ARPL||
             (in->op==PM32_ALU&&in->sub!=7&&in->sub!=8));
         const unsigned bytes=(ma?in->a.width:in->b.width)/8u;
-        effective(e,in); guard(e,in->op==PM32_BOUND?2u*bytes:bytes,write,in->ip,left);
+        effective(e,in); add_segment(e,in->ea.seg);
+        guard(e,in->op==PM32_BOUND?2u*bytes:bytes,write,in->ip,left);
     }
     switch(in->op) {
+    case PM32_SEG_READ:
+        arm_ls_imm(e,LS_LDRH,A_R1,A_R11,POFF(segment_selectors)+2u*in->sub);
+        putop(e,&in->a,A_R1); break;
+    case PM32_SEG_PUSH:
+        arm_ls_imm(e,LS_LDRH,A_R3,A_R11,POFF(segment_selectors)+2u*in->sub);
+        stack_write(e,in->width,in->ip,left); break;
+    case PM32_ARPL: {
+        getop(e,&in->a,A_R1); getop(e,&in->b,A_R2);
+        call_helper(e,(uintptr_t)&pm32_arpl_value,ma);
+        /* No destination store when the selector already has sufficient RPL. */
+        load(e,A_R2,XOFF(eflags)); imm(e,DP_AND,0,A_R2,A_R2,0x40u);
+        cmpi(e,A_R2,0); uint32_t skip=arm_branch_slot(e);
+        putop(e,&in->a,A_R1); patch(e,skip,e->pos,C_EQ); break;
+    }
     case PM32_MOV:
         if(in->a.kind==PM32_REG && in->b.kind==PM32_REG &&
            in->a.width==32u && in->b.width==32u && in->a.reg!=4u && in->b.reg!=4u) {
@@ -802,7 +841,8 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         const uint32_t ctl=in->a.width|((uint32_t)in->sub<<8);
         if(ma) {
             effective(e,in); arm_mov(e,A_R1,A_R0); getop(e,&in->b,A_R2);
-            arm_mov32(e,A_R3,ctl|(in->b.kind==PM32_REG?0x400u:0u)|(in->addr_width==16?0x800u:0u));
+            arm_mov32(e,A_R3,ctl|(in->b.kind==PM32_REG?0x400u:0u)|(in->addr_width==16?0x800u:0u)|
+                      ((uint32_t)in->ea.seg<<12));
             call_helper(e,(uintptr_t)&pm32_bit_mem,false);
             cmpi(e,A_R1,0); uint32_t ok=arm_branch_slot(e);
             refund(e,left); exit_at(e,in->ip,XLAT_EXIT_SIDE);
@@ -820,6 +860,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     case PM32_XLAT:
         getreg(e,3,32,A_R0); getreg(e,0,8,A_R1); dp(e,DP_ADD,0,A_R0,A_R0,A_R1);
         if(in->addr_width==16) arm_uxth(e,A_R0,A_R0);
+        add_segment(e,in->ea.seg);
         guard(e,1,false,in->ip,left); getop(e,&in->b,A_R1); putop(e,&in->a,A_R1); break;
     case PM32_BOUND: {
         const unsigned w=in->a.width;
@@ -868,7 +909,8 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         arm_ls_imm(e,LS_STR,A_R10,A_R12,28);
         arm_mov(e,A_R0,A_R11);
         arm_mov32(e,A_R1,in->sub|((uint32_t)(in->width/8u)<<8)|
-                  (in->addr_width==16?0x1000u:0u)|((uint32_t)in->rep<<16));
+                  (in->addr_width==16?0x1000u:0u)|((uint32_t)in->rep<<16)|
+                  ((uint32_t)(in->segment==PM32_NO_REG?PM32_DS:in->segment)<<24));
         arm_mov32(e,A_R12,(uint32_t)(uintptr_t)&pm32_string_exec);
         arm_blx(e,A_R12);
         load(e,A_R12,XOFF(gpr));

@@ -100,6 +100,8 @@ static bool decode(reader_t *r, pm32_insn_t *in)
     if(o>=0xb0 && o<=0xbf) { z=o<0xb8?8u:w; in->op=PM32_MOV; in->a=regop(o&7u,z); in->b=immop(readn(r,z/8u),z); return true; }
     if(o>=0x90 && o<=0x97) { in->op=o==0x90?PM32_NOP:PM32_XCHG; if(o!=0x90){in->a=regop(0,w);in->b=regop(o&7u,w);} return true; }
     switch(o) {
+    case 0x06: case 0x0e: case 0x16: case 0x1e:
+        in->op=PM32_SEG_PUSH; in->sub=(uint8_t)(o>>3); return true;
     case 0x27: case 0x2f: case 0x37: case 0x3f:
         in->op=PM32_ADJUST; in->sub=(uint8_t)o; return true;
     case 0x60: case 0x61:
@@ -108,6 +110,9 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         m=readn(r,1); in->op=PM32_BOUND;
         in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w);
         return in->b.kind==PM32_MEM;
+    case 0x63:
+        m=readn(r,1); in->op=PM32_ARPL;
+        in->a=rmop(r,in,m,16); in->b=regop((m>>3)&7u,16); return true;
     case 0x68: case 0x6a:
         in->op=PM32_PUSH; in->a=immop(o==0x68?readn(r,n):sign8(readn(r,1)),w); return true;
     case 0x69: case 0x6b:
@@ -121,6 +126,10 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         in->op=o<0x86?PM32_ALU:o<0x88?PM32_XCHG:PM32_MOV;
         in->sub=o<0x86?8:0;
         in->a=o>=0x8a?b:a; in->b=o>=0x8a?a:b; return true;
+    case 0x8c:
+        m=readn(r,1); sub=(m>>3)&7u; if(sub>PM32_GS) return false;
+        in->op=PM32_SEG_READ; in->sub=(uint8_t)sub;
+        in->a=rmop(r,in,m,(m>>6)==3?w:16u); return true;
     case 0x8d:
         m=readn(r,1); in->op=PM32_LEA; in->a=regop((m>>3)&7u,w); in->b=rmop(r,in,m,w); return in->b.kind==PM32_MEM;
     case 0x8f:
@@ -180,6 +189,7 @@ static bool decode(reader_t *r, pm32_insn_t *in)
         o=readn(r,1);
         if(o>=0x80 && o<=0x8f){in->op=PM32_JCC;in->sub=(uint8_t)(o&15u);rel(r,in,n);return true;}
         if(o>=0x90 && o<=0x9f){m=readn(r,1);if(m&0x38u)return false;in->op=PM32_SETCC;in->sub=(uint8_t)(o&15u);in->a=rmop(r,in,m,8);return true;}
+        if(o==0xa0 || o==0xa8){in->op=PM32_SEG_PUSH;in->sub=o==0xa0?PM32_FS:PM32_GS;return true;}
         if(o==0xa3 || o==0xab || o==0xb3 || o==0xbb || o==0xba){
             m=readn(r,1); sub=(m>>3)&7u;
             if(o==0xba && sub<4u) return false;

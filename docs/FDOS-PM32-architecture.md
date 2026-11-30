@@ -661,3 +661,26 @@ the common EA generator, not just POP. No cache or scheduler changes.
 do not enable them only in PM32. Their future implementation must change
 both engines together. SALC remains in XRIP as an optional undocumented
 opcode. Segment and x87 coverage are separate work.
+
+### PM32 instruction coverage: segment addressing and selector reads
+
+The PM32 runtime carries the two current FS/GS bases and all six selectors
+(20 additional bytes before possible struct tail padding). The adapter
+refreshes them at every entry from XRIP. The code-cache key remains EIP;
+no segment base or selector value is embedded in compiled regions. CS,
+SS, DS and ES must still have zero bases. Ordinary memory operands, XLAT,
+post-pop memory destinations, signed memory bit indices and string sources
+now use FS/GS. Add the base after address-size wrapping and signed bit
+index adjustment. LEA remains an offset-only operation. String ES
+addresses are unchanged; STOS/SCAS ignore source overrides. All accesses
+retain the existing direct-memory and protected-page checks.
+MOV r/m,Sreg reads the current selector (word in memory, zero-extended
+in a 32-bit register). PUSH Sreg uses the operand-size stack slot for
+all six selectors. ARPL matches XRIP: only ZF changes and RPL is raised
+when needed. A memory ARPL uses the conservative write guard before
+checking RPL. Segment loads (including POP Sreg, MOV Sreg,r/m, LDS/LES/
+LFS/LGS/LSS), far transfers and descriptor operations remain in XRIP:
+these can fault, alter hidden descriptor state, or change IRQ/mode rules.
+The new coverage matches XRIP's existing memory semantics; it does not
+add segment limit or descriptor access-right enforcement. No paging,
+cache, dispatcher, or arena policy changes. x87 remains separate.

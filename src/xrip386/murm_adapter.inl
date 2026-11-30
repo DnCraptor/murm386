@@ -693,6 +693,10 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     rt->mem_size = fast_memory_size;
     p->ext_end = PM32_EXT_BASE + extended_memory_size;
     rt->seg_base[0] = rt->seg_base[1] = rt->seg_base[2] = rt->seg_base[3] = 0;
+    p->fs_gs_base[0] = segment_base[regfs];
+    p->fs_gs_base[1] = segment_base[reggs];
+    for (unsigned i = 0; i < 6; ++i)
+        p->segment_selectors[i] = segregs[i];
     /* Unlimited mode runs to the same wall deadline as RM16. Limited
      * mode cannot consume more than the caller's remaining credit. */
     const uint32_t initial = config_get_mips_limit() > 0 && count < 0x7fffffffu

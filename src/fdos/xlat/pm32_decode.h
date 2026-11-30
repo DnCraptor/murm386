@@ -19,7 +19,8 @@ enum {
     PM32_SETCC, PM32_STRING, PM32_NOP, PM32_LEAVE,
     PM32_CBW, PM32_CWD, PM32_CLD, PM32_STD,
     PM32_STACK, PM32_FLAGS, /* sub: original opcode */
-    PM32_BIT, PM32_SCAN, PM32_XLAT, PM32_BOUND, PM32_ADJUST
+    PM32_BIT, PM32_SCAN, PM32_XLAT, PM32_BOUND, PM32_ADJUST,
+    PM32_SEG_READ, PM32_SEG_PUSH, PM32_ARPL
 };
 /* ALU sub matches group 1 /reg, plus TEST=8. SHIFT and MULDIV sub
  * match the original /reg. LOOP sub is opcode E0..E3 minus E0.

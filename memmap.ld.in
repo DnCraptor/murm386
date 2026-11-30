@@ -74,6 +74,14 @@ SECTIONS
         __hfa_area__ = .;
         KEEP (*(.hfa))
         KEEP (*(.hfa.*))
+        /* PM32 code and constants are ordinary XIP, but need not occupy the
+         * first MiB. Match CMake's object names before the .lca/.rodata
+         * wildcards; preserve --gc-sections (no KEEP for these objects).
+         * RAM sections and native arenas retain their original placement. */
+        *pm32_decode.c.obj(.text* .rodata*)
+        *pm32_native.c.obj(.text* .rodata*)
+        *pm32_decode.c.o(.text* .rodata*)
+        *pm32_native.c.o(.text* .rodata*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 
