@@ -37,6 +37,9 @@ static int after_eq(uint32_t a, uint32_t b)
 
 #include "i8042.h"
 #include "i386.h"
+#if XLAT_WORKLOAD_PROFILE
+#include "fdos/xlat/pm32_workload.h"
+#endif
 #include "xrip386/click_profile.h"
 
 #ifdef BUILD_ESP32
@@ -551,6 +554,9 @@ static const uint8_t linux_input_to_keycode_set1[INPUT_MAKE_KEY_MAX - INPUT_MAKE
    keycode set 1 */
 void ps2_put_keycode(PS2KbdState *s, int is_down, int keycode)
 {
+#if XLAT_WORKLOAD_PROFILE
+    xlat_workload_input(get_uticks(),PWB_KEY,keycode,is_down,0,0);
+#endif
     int critical = !is_down;
     /* Ctrl state for the Pause key below: on an AT keyboard Ctrl+Pause is a
        different key, Break, with its own scan codes. */
@@ -829,6 +835,10 @@ void ps2_mouse_event(PS2MouseState *s,
     /* check if deltas are recorded when disabled */
     if (!(s->mouse_status & MOUSE_STATUS_ENABLED))
         return;
+#if XLAT_WORKLOAD_PROFILE
+    if(dx||dy||dz||buttons_state!=s->mouse_buttons)
+        xlat_workload_input(get_uticks(),PWB_MOUSE,dx,dy,dz,buttons_state);
+#endif
 
     s->mouse_dx += dx;
     s->mouse_dy -= dy;

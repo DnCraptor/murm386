@@ -38,6 +38,9 @@ int main(void)
     for (unsigned i = 0; i < sizeof(xlat_load_pages); ++i)
         assert(!xlat_load_pages[i]);
     assert(!xlat_load_target(0x33f00) && !xlat_load_exec_pending);
+    /* Counters the cache logs; this test does not read them. */
+    (void)load_consumed; (void)load_deferred; (void)load_attempted;
+    (void)load_regions; (void)load_us;
     puts("loaded range registry: OK");
     return 0;
 }

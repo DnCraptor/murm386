@@ -9,6 +9,9 @@
  * the XRIP instruction-state aliases below. */
 #include "../fdos/xlat/pm32_cache.h"
 #endif
+#if XLAT_WORKLOAD_PROFILE
+#include "../fdos/xlat/pm32_workload.h"
+#endif
 #endif
 
 static CPU *active_cpu;
@@ -1261,6 +1264,25 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
         useseg = DS_BASE;
         firstip = XRIP_IP;
         first_esp = dwordregs[regsp];
+#if XLAT_WORKLOAD_PROFILE
+        /* Reference path: record pre-dispatch EIP and actual guest bytes.
+         * Restrict to the same direct unpaged address model as PM32 JIT.
+         * Do not read an MMIO aperture, page beyond RAM or faulting bus. */
+        if(protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
+           code32 && stack32 && a20_enabled && !tf && !CS_BASE &&
+           fast_memory && fast_memory_size && extended_memory_size &&
+           extended_memory_size<=0xf00000u &&
+           extended_memory==fast_memory+PM32_EXT_BASE) {
+            const uint32_t ip=XRIP_IP;
+            uint32_t end=0;
+            if(ip<fast_memory_size) end=fast_memory_size;
+            else if(ip>=PM32_EXT_BASE && ip-PM32_EXT_BASE<extended_memory_size)
+                end=PM32_EXT_BASE+extended_memory_size;
+            if(end>ip)
+                xlat_workload_note(ip,(uint32_t)retired,fast_memory+ip,end-ip,
+                    (segment_base[reges]|segment_base[regss]|segment_base[regds])!=0u);
+        }
+#endif
         register uint8_t opcode = getmem8(CS_BASE, XRIP_IP);
         StepIP(1);
 

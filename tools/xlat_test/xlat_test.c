@@ -2716,6 +2716,10 @@ static int precompile_check(void)
         xlat_flush();
         memset(mem + entry, 0xcc, 0x100u);
         memcpy(mem + entry, sw, sizeof(sw));
+        /* The default (JA target) leaves the image. INT3 padding there
+         * would fall through into case 0 and put it in the root region. */
+        mem[entry + 0x10u] = 0xe9;
+        wr16(entry + 0x11u, (uint16_t)(0x100u - 0x13u));
         for (unsigned j = 0; j < 2u; ++j) {
             const uint32_t at = entry + 0x30u + j * 0x20u;
             memcpy(mem + at, exec_loop, 6u);
@@ -2730,7 +2734,8 @@ static int precompile_check(void)
             rt = exec_test_rt(cs, (uint16_t)(ip + 0x30u + j * 0x20u));
             const bool ran = xlat_run(&rt);
             if (ran != (pass == 0u) || (ran && R.gpr[0] != 5u)) {
-                puts("precompile switch target or table bounds mismatch");
+                printf("precompile switch target or table bounds mismatch "
+                       "(pass %u case %u ran %d ax %u)\n", pass, j, ran, (unsigned)R.gpr[0]);
                 return 1;
             }
         }

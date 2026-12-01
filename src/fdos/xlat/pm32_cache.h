@@ -7,6 +7,11 @@
 #define XLAT_PM32 0
 #endif
 #if XLAT_PM32
+/* Cold observations of a root before it is compiled (including again after
+ * eviction or invalidation). 1 compiles on the first eligible sample. */
+#ifndef PM32_HOT_THRESHOLD
+#define PM32_HOT_THRESHOLD 1u
+#endif
 /* Reserve metadata + a ring of at least minimum bytes, not exceeding
  * *arena_size. On success report the actual ring size in *arena_size. */
 void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size);

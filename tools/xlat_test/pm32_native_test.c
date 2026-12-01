@@ -1405,6 +1405,28 @@ static void native_check(void)
     CHECK(rd32(0x130000)==0xdeadbeef&&rd32(0x12fffc)==0xdeadbeef);
     pages[0x12f000>>12]=0;run(BASE,entry);
     CHECK(regs[4]==0x12fffc&&rd32(0x130000)==1&&rd32(0x12fffc)==2&&rt.x.budget==98);
+    /* A stack group never spans a basic-block chunk: PM32_BLOCK_INSNS + 6
+     * PUSH imm8 form two groups. Fail the second group's guard on its own
+     * page: the first group's stores, ESP and debit remain; the second
+     * group stores nothing and exits at its first PUSH. */
+    {
+        enum { NPUSH=PM32_BLOCK_INSNS+6u };
+        uint8_t pushes[2u*NPUSH+1u];
+        for(unsigned i=0;i<NPUSH;i++) { pushes[2u*i]=0x6a; pushes[2u*i+1u]=(uint8_t)(i+1u); }
+        pushes[2u*NPUSH]=0xf1;
+        const uint32_t top=0x140000u+4u*PM32_BLOCK_INSNS; /* 2nd group below 0x140000 */
+        reset();entry=compile(pushes,sizeof(pushes),BASE);
+        regs[4]=top;pages[0x13f000>>12]=1;wr32(0x13fffc,0xdeadbeef);
+        run(BASE,entry);
+        CHECK(regs[4]==0x140000u&&rt.x.ip==BASE+2u*PM32_BLOCK_INSNS&&
+              rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.budget==100-(int32_t)PM32_BLOCK_INSNS);
+        for(unsigned i=0;i<PM32_BLOCK_INSNS;i++) CHECK(rd32(top-4u*(i+1u))==i+1u);
+        CHECK(rd32(0x13fffc)==0xdeadbeef);
+        reset();entry=compile(pushes,sizeof(pushes),BASE);
+        regs[4]=top;run(BASE,entry);
+        CHECK(regs[4]==top-4u*NPUSH&&rt.x.ip==BASE+2u*NPUSH&&rt.x.budget==100-(int32_t)NPUSH);
+        for(unsigned i=0;i<NPUSH;i++) CHECK(rd32(top-4u*(i+1u))==i+1u);
+    }
     /* A failed store refunds the remaining block, preserves previous
      * successful work and stops at the full EIP before the write. */
     const uint8_t write[]={0xb8,0x78,0x56,0x34,0x12,0x89,0x03,0x41,0xf1};

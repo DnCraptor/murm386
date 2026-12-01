@@ -27,6 +27,9 @@
 #if XLAT_PM32
 #include "pm32_cache.h"
 #endif
+#if XLAT_WORKLOAD_PROFILE
+#include "pm32_workload.h"
+#endif
 #include "../../xrip386/click_profile.h"
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
 #include "../../pcsample.h"
@@ -219,6 +222,9 @@ typedef struct {
     rej_t rej[XLAT_REJ_SLOTS];
     uint32_t rej_why[XLAT_RJ_COUNT];
     uint32_t page[XLAT_PAGES + 1];  /* xlat_prof_page: 256-byte pages of 1 MiB, then above */
+#if XLAT_WORKLOAD_PROFILE
+    pwb_state_t workload;
+#endif
 #endif
 } state_t;
 
@@ -3843,6 +3849,52 @@ uint64_t XLAT_HOT_FN(xlat_rt_muldiv)(xlat_rt_t *rt, uint32_t ctl, uint32_t opera
 #if XLAT_LOG
 #include "ff.h"
 
+#if XLAT_WORKLOAD_PROFILE
+extern uint32_t get_uticks(void);
+void xlat_workload_note(uint32_t ip,uint32_t retired,const uint8_t *code,
+                        unsigned available,unsigned segmented)
+{
+    if(st) pwb_note(&st->workload,ip,retired,code,available,segmented,get_uticks);
+}
+void xlat_workload_input(uint32_t us,uint32_t kind,int32_t a,int32_t b,int32_t c,int32_t d)
+{
+    if(st) pwb_input(&st->workload,us,kind,a,b,c,d);
+}
+static bool pwb_write(FIL *file,const void *data,UINT size)
+{
+    if(!size) return true;
+    UINT written=0;
+    return f_write(file,data,size,&written)==FR_OK && written==size;
+}
+static void pwb_dump(uint16_t psp,const char *name)
+{
+    pwb_state_t *p=&st->workload;
+    if(p->dispatches) {
+        pwb_header_t h={.magic=PWB_MAGIC,.header_size=sizeof(h),
+            .window_size=sizeof(pwb_window_t),.step_size=sizeof(pwb_step_t),
+            .input_size=sizeof(pwb_input_t),.stride=PWB_STRIDE,
+            .dispatches=p->dispatches,.windows_seen=p->windows_seen,
+            .kept=p->windows_seen<PWB_WINDOWS?p->windows_seen:PWB_WINDOWS,
+            .inputs=p->inputs,.input_lost=p->input_lost,.psp=psp};
+        strncpy(h.name,name,sizeof(h.name)-1u);
+        static FIL file;
+        const FRESULT open=f_open(&file,SD_DATA_DIR_SLASH "pm32-profile.bin",
+                                  FA_WRITE|FA_OPEN_APPEND|FA_OPEN_ALWAYS);
+        bool ok=false;
+        if(open==FR_OK) {
+            ok=pwb_write(&file,&h,sizeof(h)) &&
+               pwb_write(&file,p->windows,h.kept*sizeof(pwb_window_t)) &&
+               pwb_write(&file,p->input,h.inputs*sizeof(pwb_input_t));
+            if(f_close(&file)!=FR_OK) ok=false;
+        }
+        if(!ok) printf("PM32 workload write failed (open=%d); discard partial capture\n",(int)open);
+    }
+    /* Per-exit interval, not attributed exclusively to this PSP when nested.
+     * Never carry failed records into another program's frame. */
+    memset(p,0,sizeof(*p));
+}
+#endif
+
 /* Called by DOS when a program has ended: no guest code and no FatFs call in
  * progress, so the SD card can be written here. Appends what was collected
  * since the previous call to SD_DATA_DIR/xlat.log. */
@@ -3852,6 +3904,9 @@ void xlat_log_write(uint16_t psp, const char *name)
     static uint32_t last_translations, last_entries;
     if (!st)
         return;
+#if XLAT_WORKLOAD_PROFILE
+    pwb_dump(psp,name);
+#endif
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
     const bool sampled = ps_pause();
 #else

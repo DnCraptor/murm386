@@ -6,7 +6,7 @@
 
 #define PM32_LINK_SLOTS 256u
 #define PM32_PAGE_SHIFT 12u
-#define PM32_BLOCK_INSNS 24u
+#define PM32_BLOCK_INSNS 16u
 #define PM32_EXT_BASE 0x100000u
 
 typedef struct {

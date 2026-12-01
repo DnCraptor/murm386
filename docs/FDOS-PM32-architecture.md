@@ -412,7 +412,8 @@ and two-observation admission were inappropriate for this workload.
   native frame; PM32 must also have released its native frame.
 - 256 region descriptors, 2048 index entries in four-way sets, 1024 hot
   counters. Reuse invalid descriptors before evicting a live one.
-- Require eight observations (including after eviction), refuse compilation
+- Require eight observations (including after eviction; reduced to one in
+  `d065326`, see "Admission threshold and block size"), refuse compilation
   with guest IF clear, and charge actual compilation cost including failure:
   nine microseconds of cooldown per microsecond spent compiling. Keep debt
   on ordinary cache flush; native execution and XRIP remain available.
@@ -953,3 +954,23 @@ Admission, compilation credit, SRAM promotion and index replacement policies
 are unchanged. PM32V reports byte-space victims, descriptor-only victims,
 placements without eviction, and placement time in microseconds (included in
 compile_us). These are cumulative counters. Hardware performance is unverified.
+
+### Admission threshold and block size (d065326, 44cbdc1)
+
+`d065326` lowered the cold-root admission threshold from eight observations
+to one: an eligible root (IF set, deadline not expired, compilation credit
+non-negative, no `wait` back-off after a rejection) is compiled on its first
+sample, including again after eviction or invalidation. The rest of the
+admission gate is unchanged; compilation credit still bounds the compiler
+share. The value is `PM32_HOT_THRESHOLD` in `pm32_cache.h` (default `1u`)
+and can be overridden with `-DPM32_HOT_THRESHOLD=...`. `pm32_cache_test`
+derives its expected cold samples from it, and `run.sh` runs the test with
+both the default and 8, so the multi-sample path stays covered.
+
+`44cbdc1` raised `PM32_BLOCK_INSNS` (the longest straight-line chunk emitted
+as one block, and therefore the longest grouped PUSH/POP span) from 16 to 24.
+A stack group never crosses a chunk: 24 pushes span at most 96 bytes, still
+within two pages for the combined guard. `pm32_native_test` executes
+`PM32_BLOCK_INSNS + 6` pushes, with and without a protected page under the
+second group. Hardware performance of both changes is unverified.
+

@@ -23,26 +23,25 @@ ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc \
     tools/xlat_test/pm32_native_test.c src/fdos/xlat/pm32_native.c \
     src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-host"
+# PM32 cache at both arena sizes, with the built-in admission threshold and
+# with eight cold samples (the earlier policy; keeps the cold path tested)
 for arena in 32768 262144; do
-    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
-        -DXLAT_PM32_ARENA_SIZE=${arena}u -Isrc/fdos/xlat -Isrc \
-        tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
-        src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
-        -o "$out-pm32-cache-host"
-    "$out-pm32-cache-host"
+    for hot in "" "-DPM32_HOT_THRESHOLD=8u"; do
+        ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
+            -DXLAT_PM32_ARENA_SIZE=${arena}u $hot -Isrc/fdos/xlat -Isrc \
+            tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
+            src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
+            -o "$out-pm32-cache-host"
+        "$out-pm32-cache-host"
+    done
 done
 "$out-pm32-native-host"
-for arena in 32768 262144; do
-    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
-        -DXLAT_PM32_ARENA_SIZE=${arena}u -Isrc/fdos/xlat -Isrc \
-        tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
-        src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
-        -o "$out-pm32-cache-host"
-    "$out-pm32-cache-host"
-done
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
     tools/xlat_test/pcsample_test.c -o "$out-pcsample"
 "$out-pcsample"
+${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/load_registry_test.c -o "$out-load-registry"
+"$out-load-registry"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/switch_test.c -o "$out-switch"
 "$out-switch"

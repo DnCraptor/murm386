@@ -115,6 +115,9 @@ struct SB16State {
 
     int dma_running;
     bool dma_paused;
+    bool audio_priming; /* delay host playback, not guest DMA */
+    uint32_t dma_clock_us;
+    uint32_t dma_credit;  /* one byte of credit = 1000000 units */
     uint32_t silence_deadline_us;
     bool silence_pending;
     int bytes_per_second;
@@ -125,8 +128,7 @@ struct SB16State {
     unsigned int audio_p, audio_q;
     uint32_t audio_phase;
     int16_t audio_last_l, audio_last_r;
-    /* Last auto-init PCM format: consecutive B6/C6 blocks must not reset
-     * the DAC phase while samples of the previous block are buffered. */
+    /* Format of the PCM queued for the host mixer. */
     int pcm_stream_valid, pcm_stream_rate, pcm_stream_stereo;
     AudioFormat pcm_stream_format;
     void *voice;
@@ -236,10 +238,39 @@ static void speaker (SB16State *s, int on)
     /* AUD_enable (s->voice, on); */
 }
 
+extern uint32_t get_uticks(void);
+
+#define SB16_DMA_CREDIT_SCALE 1000000u
+
+/* Count DSP requests in real time, not guest instructions or FIFO space.
+ * A 64-bit multiply handles long service gaps without overflow. The
+ * saturated credit and its conversion to whole bytes are 32-bit. */
+static void dma_clock_update(SB16State *s, uint32_t now_us)
+{
+    const uint32_t elapsed = now_us - s->dma_clock_us;
+    s->dma_clock_us = now_us;
+    if (!elapsed || s->bytes_per_second <= 0)
+        return;
+    const uint32_t cap = AUDIO_BUF_LEN * SB16_DMA_CREDIT_SCALE;
+    const uint64_t credit = (uint64_t)elapsed *
+                            (uint32_t)s->bytes_per_second + s->dma_credit;
+    s->dma_credit = credit > cap ? cap : (uint32_t)credit;
+}
+
 static void control (SB16State *s, int hold)
 {
     int dma = s->use_hdma ? s->hdma : s->dma;
     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
+    if (hold) {
+        /* Start/resume after a stop; a running stream keeps its clock. */
+        if (!s->dma_running)
+            s->dma_clock_us = get_uticks();
+    } else if (s->dma_running && s->dma_paused) {
+        /* Preserve requests already due when the guest pauses the DSP. */
+        dma_clock_update(s, get_uticks());
+    } else {
+        s->dma_credit = 0;
+    }
     s->dma_running = hold;
 
     ldebug ("hold %d high %d dma %d\n", hold, s->use_hdma, dma);
@@ -275,6 +306,40 @@ static void continue_dma8 (SB16State *s)
     control (s, 1);
 }
 
+/* A host-side playout reserve absorbs batching of DMA requests.  No
+ * extra guest bytes are fetched: the clock budget remains unchanged. */
+#define SB16_PLAYOUT_RESERVE_HZ 250u /* 4 ms */
+
+static void pcm_start(SB16State *s, bool old_auto)
+{
+    const bool same_format = s->pcm_stream_valid &&
+        s->pcm_stream_rate == s->freq &&
+        s->pcm_stream_format == s->fmt &&
+        s->pcm_stream_stereo == s->fmt_stereo;
+    const bool running_auto = same_format && !s->dma_paused &&
+        s->dma_running && old_auto && s->dma_auto;
+    const bool continuous = running_auto || (same_format && !s->dma_paused &&
+        !s->dma_running && s->audio_p != s->audio_q);
+    /* Reissuing auto-init for the running format is not a new clock
+     * epoch. Keep requests accumulated across the previous block's IRQ.
+     * A genuinely new transfer must not inherit old DMA requests. */
+    if (!running_auto) {
+        s->dma_credit = 0;
+        s->dma_clock_us = get_uticks();
+    }
+    if (!continuous) {
+        /* A replaced active transfer or a new format is not a continuation. */
+        s->audio_p = s->audio_q;
+        s->audio_phase = 0;
+        s->audio_last_l = s->audio_last_r = 0;
+        s->audio_priming = true;
+    }
+    s->pcm_stream_valid = 1;
+    s->pcm_stream_rate = s->freq;
+    s->pcm_stream_format = s->fmt;
+    s->pcm_stream_stereo = s->fmt_stereo;
+}
+
 static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 {
     const int stereo = (s->mixer_regs[0x0e] & 2) != 0;
@@ -284,10 +349,8 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
     if (block_size <= 0)
         return;
 
+    const bool old_auto = s->dma_auto;
     s->direct_dac_sample = 0;
-    s->audio_phase = 0;
-    s->audio_last_l = s->audio_last_r = 0;
-    s->pcm_stream_valid = 0;
     s->fmt = AUDIO_FORMAT_U8;
     s->use_hdma = 0;
     s->fmt_bits = 8;
@@ -320,11 +383,7 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
             s->freq, s->fmt_stereo, s->fmt_signed, s->fmt_bits,
             s->block_size, s->dma_auto, s->fifo, s->highspeed);
 
-    /* Flush audio buffer for single-shot mode to prevent replaying old samples */
-    if (!s->dma_auto) {
-        s->audio_p = s->audio_q;
-    }
-
+    pcm_start(s, old_auto);
     continue_dma8 (s);
     s->dma_paused = false;
     speaker (s, 1);
@@ -332,6 +391,7 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 
 static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
 {
+    const bool old_auto = s->dma_auto;
     s->direct_dac_sample = 0;
     s->use_hdma = cmd < 0xc0;
     s->fifo = (cmd >> 1) & 1;
@@ -392,23 +452,6 @@ static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
         }
     }
 
-    /* WINN's SBWAVE reissues auto-init B6/C6 for successive blocks. The
-     * SB16's 4-KiB output FIFO can still contain the preceding block;
-     * zeroing phase/held sample here introduces a periodic artifact.
-     * Reset only for a new format, a reset device, or single-cycle DMA. */
-    if (!s->dma_auto || !s->pcm_stream_valid ||
-        s->pcm_stream_rate != s->freq ||
-        s->pcm_stream_format != s->fmt ||
-        s->pcm_stream_stereo != s->fmt_stereo ||
-        (!s->active_out && s->audio_p == s->audio_q)) {
-        s->audio_phase = 0;
-        s->audio_last_l = s->audio_last_r = 0;
-    }
-    s->pcm_stream_valid = s->dma_auto;
-    s->pcm_stream_rate = s->freq;
-    s->pcm_stream_format = s->fmt;
-    s->pcm_stream_stereo = s->fmt_stereo;
-
     s->left_till_irq = s->block_size;
 
     s->bytes_per_second = (s->freq << s->fmt_stereo) << (s->fmt_bits == 16);
@@ -424,11 +467,7 @@ static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
         s->voice = s;
     }
 
-    /* Flush audio buffer for single-shot mode to prevent replaying old samples */
-    if (!s->dma_auto) {
-        s->audio_p = s->audio_q;
-    }
-
+    pcm_start(s, old_auto);
     control (s, 1);
     s->dma_paused = false;
     speaker (s, 1);
@@ -525,19 +564,18 @@ static void command (SB16State *s, uint8_t cmd)
             break;
 
         case 0x40:
-            s->freq = -1;
+            /* Keep the current PCM clock while collecting parameters.
+             * The new time constant takes effect at the next DMA start. */
             s->time_const = -1;
             s->needed_bytes = 1;
             break;
 
         case 0x41:
-            s->freq = -1;
             s->time_const = -1;
             s->needed_bytes = 2;
             break;
 
         case 0x42:
-            s->freq = -1;
             s->time_const = -1;
             s->needed_bytes = 2;
             goto warn;
@@ -732,8 +770,6 @@ static uint16_t dsp_get_hilo (SB16State *s)
     return (hi << 8) | lo;
 }
 
-extern uint32_t get_uticks(void);
-
 void sb16_service(SB16State *s, uint32_t now_us)
 {
     if (!s->silence_pending || (int32_t)(now_us - s->silence_deadline_us) < 0)
@@ -834,7 +870,11 @@ static void complete (SB16State *s)
              * and FT2 sets output freq with this (go figure).  Compare:
              * http://homepages.cae.wisc.edu/~brodskye/sb16doc/sb16doc.html#SamplingRate
              */
+            if (s->dma_running)
+                dma_clock_update(s, get_uticks());
             s->freq = dsp_get_hilo (s);
+            s->bytes_per_second =
+                (s->freq << s->fmt_stereo) << (s->fmt_bits == 16);
             ldebug ("set freq %d\n", s->freq);
             break;
 
@@ -1300,7 +1340,9 @@ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
     SB16State *s = opaque;
     int till, copy, written, free;
 
-    if (s->dma_paused)
+    if (s->dma_paused || !s->dma_running ||
+        nchan != (int)(s->use_hdma ? s->hdma : s->dma) ||
+        dma_pos < 0 || dma_pos >= dma_len)
         return dma_pos;
 
     if (s->block_size <= 0) {
@@ -1341,7 +1383,26 @@ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
         copy = till;
     }
 
+    /* DREQ is represented by a level in the 8237 model. Limit how
+     * much this asserted level may transfer by the DSP's clock credit.
+     * Do not fetch even a single guest byte before its request is due. */
+    dma_clock_update(s, get_uticks());
+    const unsigned int queued = s->audio_q - s->audio_p;
+    if (queued >= AUDIO_BUF_LEN)
+        return dma_pos;
+    unsigned int budget = s->dma_credit / SB16_DMA_CREDIT_SCALE;
+    const unsigned int room = AUDIO_BUF_LEN - queued;
+    if (budget > room)
+        budget = room;
+    if (copy > (int)budget)
+        copy = (int)budget;
+    if (nchan & 4)
+        copy &= ~1; /* The high DMA controller transfers words. */
+    if (copy <= 0)
+        return dma_pos;
+
     written = write_audio (s, nchan, dma_pos, dma_len, copy);
+    s->dma_credit -= (uint32_t)written * SB16_DMA_CREDIT_SCALE;
     dma_pos = (dma_pos + written) % dma_len;
     s->left_till_irq -= written;
 
@@ -1730,13 +1791,29 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
     const unsigned int frames = len / frame_size;
     const bool have_frame = len <= AUDIO_BUF_LEN && frames != 0 && s->freq > 0;
 
+    if (s->audio_priming) {
+        unsigned int target = s->freq > 0 ?
+            ((unsigned int)s->freq + SB16_PLAYOUT_RESERVE_HZ - 1u) /
+                SB16_PLAYOUT_RESERVE_HZ : 1u;
+        if (target > AUDIO_BUF_LEN / (2u * frame_size))
+            target = AUDIO_BUF_LEN / (2u * frame_size);
+        /* A short completed single-cycle block must drain even below target. */
+        if (s->active_out && len <= AUDIO_BUF_LEN && frames < target) {
+            *l_v += s->audio_last_l;
+            *r_v += s->audio_last_r;
+            goto rearm_dma;
+        }
+        s->audio_priming = false;
+    }
+
     if (len > AUDIO_BUF_LEN || (!s->active_out && frames == 0)) {
         // Drop an invalid queue or an incomplete frame at end of playback.
         s->audio_p = q;
         s->audio_phase = 0;
     } else if (frames == 0) {
-        // An active DMA block may still supply the rest of this frame.
+        // Rebuild the playout reserve after a real underrun.
         s->audio_phase = 0;
+        s->audio_priming = true;
     } else if (have_frame) {
         s->audio_last_l = sb16_pcm_at(s, p);
         s->audio_last_r = s->fmt_stereo ? sb16_pcm_at(s, p + sample_size)
@@ -1757,6 +1834,7 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
         *r_v += s->audio_last_r;
     }
 
+rearm_dma:
     if (s->dma_running) {
         int dma = s->use_hdma ? s->hdma : s->dma;
         IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;

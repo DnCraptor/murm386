@@ -85,7 +85,8 @@ int main(void)
     program(a,1); program(b,2); program(c,3);
     /* Both pages must be protected for a source crossing 4 KiB. */
     xlat_code_map[0x4000u>>9]=1;
-    assert(!enter(a,true));
+    /* A cold root is not compiled before PM32_HOT_THRESHOLD samples. */
+    if(PM32_HOT_THRESHOLD>1u) assert(!enter(a,true));
     uint32_t first=warm(a); assert(rt.write_pages[a>>12]&&rt.write_pages[4]);
     assert(rt.links[pm32_link_slot(a)].code==first);
     assert(!rt.link_miss(&rt,b)); pm32_cache_end();
@@ -216,7 +217,7 @@ int main(void)
      * Exercise wraparound of timerawl during compilation. */
     storage_limit=SIZE_MAX;
     clock_word=UINT32_MAX-200u;
-    assert(!enter(a,true)); /* allocate with zero simulated cost */
+    assert(!enter(a,false)); /* allocate with zero simulated cost */
     compile_cost_us=100;
     warm(a); pm32_cache_end();
     const uint32_t built=pm32_stats.translations;
@@ -328,7 +329,7 @@ int main(void)
     program(a,11); program(b,12); warm(a); pm32_cache_end();
     assert(pm32_cache_has_entry(a)&&pm32_cache_resume_hint(a));
     assert(!pm32_cache_has_entry(b)&&!pm32_cache_resume_hint(b));
-    for(unsigned j=0;j<7;j++)
+    for(unsigned j=0;j+1u<PM32_HOT_THRESHOLD;j++)
         assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,b,true));
     assert(pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,b,true));
     assert(enter(b,true)); pm32_cache_end();
@@ -350,7 +351,7 @@ int main(void)
     /* Compile between native chains: retain protected pages but clear
      * pointers before eviction, including on a small arena. */
     const uint32_t d=0x190003u; program(d,3);
-    for(unsigned j=0;j<7;j++)
+    for(unsigned j=0;j+1u<PM32_HOT_THRESHOLD;j++)
         assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,d,true));
     assert(enter(a,false)); pm32_cache_end();
     rt.x.ip=d; allow=true;
@@ -371,7 +372,7 @@ int main(void)
     warm(0x100000u); pm32_cache_end();
     for(unsigned k=1;k<600;k++) {
         const uint32_t ip=0x100000u+k*4096u;
-        for(unsigned j=0;j<7;j++)
+        for(unsigned j=0;j+1u<PM32_HOT_THRESHOLD;j++)
             assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,ip,true));
         rt.x.ip=ip; allow=true;
         assert(pm32_cache_continue(&rt,&allow));

@@ -1,0 +1,359 @@
+/* Host regression for the real SB16 DMA request clock and DMA callback.
+ * Guest memory, IRQ, DREQ and the microsecond clock are mocked. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../src/sb16.c"
+
+static uint8_t guest[65536];
+static uint32_t now_us, bytes_read, irq_edges, dreq;
+static bool irq_level;
+
+void *pcmalloc(long size) { return malloc((size_t)size); }
+uint32_t get_uticks(void) { return now_us; }
+void i8257_dma_hold_DREQ(IsaDma *d, int ch) { (void)d; dreq |= 1u << ch; }
+void i8257_dma_release_DREQ(IsaDma *d, int ch) { (void)d; dreq &= ~(1u << ch); }
+void i8257_dma_register_channel(IsaDma *d, int ch, IsaDmaTransferHandler fn, void *p)
+{ (void)d; (void)ch; (void)fn; (void)p; }
+int i8257_dma_read_memory(IsaDma *d, int ch, void *p, int pos, int len)
+{
+    (void)d;
+    assert(pos >= 0 && len > 0 && (unsigned)(pos + len) <= sizeof guest);
+    if (ch & 4) assert(!(pos & 1) && !(len & 1));
+    memcpy(p, guest + pos, (size_t)len);
+    bytes_read += (unsigned)len;
+    return len;
+}
+int i8257_dma_write_memory(IsaDma *d, int ch, void *p, int pos, int len)
+{ (void)d; (void)ch; (void)p; (void)pos; return len; }
+static void mock_irq(void *p, int irq, int level)
+{
+    (void)p; assert(irq == 5);
+    if (level && !irq_level) ++irq_edges;
+    irq_level = level != 0;
+}
+static void setup(SB16State *s)
+{
+    memset(s, 0, sizeof *s);
+    memset(guest, 0x60, sizeof guest);
+    s->voice = s; s->dma = 1; s->hdma = 5; s->irq = 5;
+    s->set_irq = mock_irq; s->freq = 11025; s->time_const = -1;
+    now_us = bytes_read = irq_edges = dreq = 0; irq_level = false;
+}
+static void intro_start(SB16State *s)
+{
+    s->freq = -1; s->time_const = 132;
+    dma_cmd8(s, 0, 513);
+    assert(s->bytes_per_second == 8065 && s->dma_credit == 0);
+}
+static void intro_test(void)
+{
+    SB16State s; setup(&s);
+    s.audio_p = s.audio_q = AUDIO_BUF_LEN - 2;
+    const unsigned base = s.audio_p;
+    intro_start(&s);
+    assert(SB_read_DMA(&s, 1, 0, 513) == 0 && bytes_read == 0);
+    now_us = 123;
+    assert(SB_read_DMA(&s, 1, 0, 513) == 0 && bytes_read == 0);
+    /* Guest finishes the first byte before the first logical request. */
+    guest[0] = 0x80;
+    now_us = 124;
+    int pos = SB_read_DMA(&s, 1, 0, 513);
+    assert(pos == 1 && bytes_read == 1);
+    assert(SB_read_DMA(&s, 1, pos, 513) == pos && bytes_read == 1);
+    memset(guest, 0x90, 513);
+    now_us = 400;
+    pos = SB_read_DMA(&s, 1, pos, 513);
+    assert(pos == 3 && s.dma_credit == 226000u);
+    /* Irregular servicing is equivalent to the cumulative DSP clock. */
+    while (now_us < 63608u) {
+        uint32_t step = 17u + (now_us % 977u);
+        if (step > 63608u - now_us) step = 63608u - now_us;
+        now_us += step;
+        pos = SB_read_DMA(&s, 1, pos, 513);
+        assert(bytes_read == (uint32_t)((uint64_t)now_us * 8065 / 1000000u));
+        assert(!irq_edges && s.dma_running);
+    }
+    assert(bytes_read == 512);
+    ++now_us;
+    pos = SB_read_DMA(&s, 1, pos, 513);
+    /* Preserve the existing controller's modulo position convention. */
+    assert(pos == 0 && bytes_read == 513 && irq_edges == 1 && !s.dma_running);
+    assert(s.audio_q - base == 513 && s.audio_buf[base % AUDIO_BUF_LEN] == 0x80);
+    for (unsigned i = 1; i < 513; ++i)
+        assert(s.audio_buf[(base + i) % AUDIO_BUF_LEN] == 0x90);
+    assert(SB_read_DMA(&s, 1, 0, 513) == 0 && bytes_read == 513);
+    assert(sb16_ack_irq(&s, SB16_IRQ_8BIT));
+    now_us += 7000;
+    intro_start(&s);
+    assert(s.audio_q - s.audio_p == 513 && s.dma_credit == 0);
+    assert(SB_read_DMA(&s, 1, 0, 513) == 0);
+    puts("INTRO: first request 124 us; 513 bytes and IRQ at 63609 us; no early reads: OK");
+}
+static void pause_wrap_test(void)
+{
+    SB16State s; setup(&s);
+    now_us = UINT32_MAX - 199u;
+    intro_start(&s);
+    now_us += 400u; /* wrapping time_us_32 */
+    int pos = SB_read_DMA(&s, 1, 0, 513);
+    assert(pos == 3 && s.dma_credit == 226000u);
+    now_us += 100u;
+    s.dma_paused = true; control(&s, 0);
+    assert(s.dma_credit == 1032500u);
+    now_us += 3000000u;
+    assert(SB_read_DMA(&s, 1, pos, 513) == pos && bytes_read == 3);
+    continue_dma8(&s); s.dma_paused = false;
+    pos = SB_read_DMA(&s, 1, pos, 513);
+    assert(pos == 4 && s.dma_credit == 32500u);
+    now_us += 119u;
+    assert(SB_read_DMA(&s, 1, pos, 513) == pos);
+    ++now_us;
+    assert(SB_read_DMA(&s, 1, pos, 513) == 5);
+    control(&s, 0);
+    assert(s.dma_credit == 0);
+    puts("pause/resume, new transfer and 32-bit timer wrap: OK");
+}
+static void fifo_test(void)
+{
+    SB16State s; setup(&s);
+    s.dma8_block_size = 8192;
+    dma_cmd8(&s, DMA8_AUTO, -1);
+    s.audio_q = AUDIO_BUF_LEN - 1;
+    now_us = 1000;
+    int pos = SB_read_DMA(&s, 1, 0, 8192);
+    assert(pos == 1 && bytes_read == 1 && s.audio_q == AUDIO_BUF_LEN);
+    assert(SB_read_DMA(&s, 1, pos, 8192) == pos && bytes_read == 1);
+    s.audio_p += 8;
+    pos = SB_read_DMA(&s, 1, pos, 8192);
+    assert(pos == 9 && bytes_read == 9 && s.dma_credit == 2025000u);
+    /* Very long service gap: saturation, no multiplication overflow and
+     * no guest memory read beyond the actual free space in the ring. */
+    now_us += 0x7fffffffu;
+    assert(SB_read_DMA(&s, 1, pos, 8192) == pos);
+    assert(s.dma_credit == AUDIO_BUF_LEN * SB16_DMA_CREDIT_SCALE);
+    s.audio_p = s.audio_q;
+    assert(SB_read_DMA(&s, 1, pos, 8192) == pos + AUDIO_BUF_LEN);
+    assert(s.dma_credit == 0 && s.audio_q - s.audio_p == AUDIO_BUF_LEN);
+    puts("FIFO full, partial transfer, retained credit and saturation: OK");
+}
+static void mode_test(void)
+{
+    for (unsigned mode = 0; mode < 6; ++mode) {
+        SB16State s; setup(&s);
+        int ch = 1, unit = 1;
+        if (mode == 0) { s.dma8_block_size = 512; dma_cmd8(&s, DMA8_AUTO, -1); }
+        else if (mode == 1) { s.mixer_regs[0x0e] = 2; dma_cmd8(&s, 0, 256); }
+        else if (mode == 2) dma_cmd(&s, 0xc6, 0, 511);
+        else if (mode == 3) dma_cmd(&s, 0xc0, 0, 511);
+        else {
+            ch = 5; unit = 2;
+            dma_cmd(&s, mode == 4 ? 0xb6 : 0xb0, 0x30,
+                    mode == 4 ? 255 : 127);
+        }
+        assert(s.block_size == 512);
+        const unsigned rate = s.bytes_per_second;
+        bool autoinit = s.dma_auto;
+        unsigned pos = 0;
+        assert(SB_read_DMA(&s, ch, 0, 512) == 0 && bytes_read == 0);
+        uint32_t due = (512u * 1000000u + rate - 1u) / rate;
+        for (now_us = 1; now_us < due; ++now_us) {
+            pos = (unsigned)SB_read_DMA(&s, ch, (int)pos, 512);
+            assert(bytes_read == ((uint64_t)now_us * rate / 1000000u / unit) * unit);
+            assert(!irq_edges && s.dma_running);
+        }
+        pos = (unsigned)SB_read_DMA(&s, ch, (int)pos, 512);
+        assert(pos == 0 && bytes_read == 512 && irq_edges == 1);
+        assert(s.dma_running == autoinit);
+        assert(sb16_ack_irq(&s, ch == 5 ? SB16_IRQ_16BIT : SB16_IRQ_8BIT));
+        if (autoinit) {
+            s.audio_p = s.audio_q;
+            /* Preserve the fractional request credit over auto-init wrap. */
+            now_us = (1024u * 1000000u + rate - 1u) / rate;
+            pos = (unsigned)SB_read_DMA(&s, ch, 0, 512);
+            assert(pos == 0 && bytes_read == 1024 && irq_edges == 2);
+        }
+    }
+    puts("legacy mono/stereo, C0/C6 and B0/B6, word alignment and auto-init: OK");
+}
+static void audio_test(void)
+{
+    SB16State s; setup(&s);
+    memset(guest, 0x90, 513);
+    intro_start(&s);
+    int pos = 0;
+    unsigned consumed = 0, started = 0;
+    for (unsigned tick = 1; tick <= 3200; ++tick) {
+        now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+        if (tick % 18 == 0 && s.dma_running)
+            pos = SB_read_DMA(&s, 1, pos, 513);
+        unsigned before = s.audio_p;
+        int l = 0, r = 0;
+        sb16_getsample(&s, &r, &l);
+        assert(l == r);
+        if (l) started = 1;
+        if (started && (s.active_out || s.audio_p != before)) assert(l == 0x1000);
+        consumed += s.audio_p - before;
+    }
+    assert(bytes_read == 513 && consumed == 513 && irq_edges == 1);
+    puts("existing 44.1-kHz mixer: all 513 constant PCM bytes drained: OK");
+}
+/* Use non-constant PCM so holding a sample cannot hide an underrun. */
+static void playout_jitter_test(void)
+{
+    static const unsigned int gaps[] = {400, 1000, 2500, 300, 1400, 400};
+    for (unsigned int m = 0; m < 3; ++m) {
+        SB16State s; setup(&s);
+        const unsigned rate = m == 0 ? 8065 : m == 1 ? 22050 : 44100;
+        s.freq = rate;
+        const int ch = m == 2 ? 5 : 1;
+        const unsigned frame = m == 2 ? 4 : m == 1 ? 2 : 1;
+        for (unsigned i = 0; i < sizeof guest; ++i)
+            guest[i] = (uint8_t)(i * 17u + 19u);
+        if (m == 2) dma_cmd(&s, 0xb6, 0x30, 2047);
+        else dma_cmd(&s, 0xc6, m == 1 ? 0x20 : 0, 4095);
+        int pos = 0;
+        unsigned next = gaps[0], g = 1, started = 0, consumed = 0;
+        for (unsigned tick = 1; tick <= SOUND_FREQUENCY; ++tick) {
+            now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+            if (now_us >= next) {
+                pos = SB_read_DMA(&s, ch, pos, 4096);
+                next += gaps[g++ % (sizeof gaps / sizeof gaps[0])];
+                if (irq_level) sb16_ack_irq(&s, ch == 5 ? SB16_IRQ_16BIT : SB16_IRQ_8BIT);
+            }
+            const unsigned p = s.audio_p;
+            if (started) assert(s.audio_q - p >= frame && !s.audio_priming);
+            int l = 0, r = 0;
+            sb16_getsample(&s, &r, &l);
+            if (!s.audio_priming) {
+                const unsigned offset = p % 4096;
+                int expected_l = m == 2 ? (int16_t)(guest[offset] | guest[offset+1] << 8)
+                                         : ((int)guest[offset] - 128) * 256;
+                int expected_r = m == 2 ? (int16_t)(guest[offset+2] | guest[offset+3] << 8)
+                                         : m == 1 ? ((int)guest[offset+1] - 128) * 256 : expected_l;
+                assert(l == expected_l && r == expected_r);
+                started = 1;
+            }
+            consumed += (s.audio_p - p) / frame;
+            assert(bytes_read <= (uint64_t)now_us * s.bytes_per_second / 1000000u);
+        }
+        assert(started && consumed <= rate && consumed >= rate - rate / 100u);
+        printf("playout jitter %u Hz, frame=%u: no underrun, %u frames consumed\n",rate,frame,consumed);
+    }
+}
+static void short_and_restart_test(void)
+{
+    SB16State s; setup(&s); s.freq = 44100;
+    memset(guest, 0x90, sizeof guest);
+    dma_cmd8(&s, 0, 8); /* short single shot: less than reserve */
+    now_us = 200;
+    assert(SB_read_DMA(&s, 1, 0, 8) == 0 && !s.dma_running);
+    assert(s.audio_q - s.audio_p == 8);
+    for (int i = 0; i < 8; ++i) { int l=0,r=0; sb16_getsample(&s,&r,&l); assert(l==0x1000); }
+    assert(s.audio_p == s.audio_q);
+    dma_cmd8(&s, 0, 8);
+    now_us += 200;
+    assert(SB_read_DMA(&s, 1, 0, 8) == 0 && !s.dma_running);
+    unsigned old_p = s.audio_p, old_q = s.audio_q;
+    dma_cmd8(&s, 0, 8); /* IRQ-driven restart before the old block drained */
+    assert(s.audio_p == old_p && s.audio_q == old_q);
+    now_us += 200;
+    assert(SB_read_DMA(&s, 1, 0, 8) == 0 && !s.dma_running);
+    for (int i = 0; i < 16; ++i) { int l=0,r=0; sb16_getsample(&s,&r,&l); assert(l==0x1000); }
+    assert(s.audio_p == s.audio_q);
+    puts("short single-cycle blocks and same-format restart: OK");
+}
+
+/* Repeated same-format auto-init commands at IRQ boundaries must not
+ * discard the fraction/whole-byte credit past the completed DSP block.
+ * Exercise 60 seconds: short tests miss the cumulative FIFO depletion. */
+static void auto_reissue_clock_test(void)
+{
+    static const unsigned rates[] = {11025, 22050, 44100};
+    static const unsigned blocks[] = {2048, 4096, 4096};
+    for (unsigned m = 0; m < 3; ++m) {
+        SB16State s; setup(&s);
+        s.freq = rates[m];
+        const unsigned block = blocks[m];
+        dma_cmd(&s, 0xc6, 0, block - 1);
+        memset(guest, 0x90, sizeof guest);
+        unsigned pos = 0, next = 400, restarts = 0;
+        bool started = false;
+        for (unsigned tick = 1; tick <= 60u * SOUND_FREQUENCY; ++tick) {
+            now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+            if (now_us >= next) {
+                pos = SB_read_DMA(&s, 1, pos, block);
+                next += 400;
+                if (irq_level) {
+                    sb16_ack_irq(&s, SB16_IRQ_8BIT);
+                    const uint32_t credit = s.dma_credit;
+                    const uint32_t clock = s.dma_clock_us;
+                    dma_cmd(&s, 0xc6, 0, block - 1);
+                    assert(s.dma_credit == credit && s.dma_clock_us == clock);
+                    ++restarts;
+                }
+            }
+            if (started) assert(s.audio_q != s.audio_p && !s.audio_priming);
+            int l = 0, r = 0;
+            sb16_getsample(&s, &r, &l);
+            if (!s.audio_priming) { started = true; assert(l == 0x1000 && r == l); }
+            assert(bytes_read <= (uint64_t)now_us * rates[m] / 1000000u);
+        }
+        assert(started && restarts > 300);
+        /* A block boundary can leave due credit for the next poll. */
+        assert((uint64_t)bytes_read * 1000000u + s.dma_credit ==
+               (uint64_t)s.dma_clock_us * rates[m]);
+        printf("auto-init reissue %u Hz: %u restarts, 60 s, no underrun\n",
+               rates[m], restarts);
+        /* A new single-cycle stream must still start with zero requests. */
+        dma_cmd(&s, 0xc0, 0, 511);
+        assert(s.dma_credit == 0 && s.dma_clock_us == now_us);
+        unsigned before = bytes_read;
+        assert(SB_read_DMA(&s, 1, 0, 512) == 0 && bytes_read == before);
+    }
+}
+
+/* A command byte is not a new sampling rate. The old stream must
+ * keep draining while the guest supplies the rate parameter bytes. */
+static void pending_rate_command_test(void)
+{
+    static const unsigned cmds[] = {0x40, 0x41, 0x42};
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        for (unsigned i = 0; i < sizeof cmds / sizeof cmds[0]; ++i) {
+            SB16State s; setup(&s);
+            s.freq = 22050;
+            if (mode == 0) dma_cmd(&s, 0xc6, 0, 4095);
+            else dma_cmd8(&s, 0, 128);
+            memset(guest, 0x90, sizeof guest);
+            now_us = 10000;
+            SB_read_DMA(&s, 1, 0, mode == 0 ? 4096 : 128);
+            int l = 0, r = 0;
+            sb16_getsample(&s, &r, &l);
+            assert(!s.audio_priming && l == 0x1000 && r == l);
+            const unsigned p = s.audio_p;
+            const uint32_t phase = s.audio_phase;
+            const uint32_t credit = s.dma_credit;
+            command(&s, cmds[i]);
+            assert(s.needed_bytes == (cmds[i] == 0x40 ? 1 : 2));
+            for (unsigned t = 0; t < 44; ++t) {
+                l = r = 0;
+                sb16_getsample(&s, &r, &l);
+                assert(l == 0x1000 && r == l);
+            }
+            assert(s.freq == 22050 && s.audio_p - p == 22);
+            assert(s.audio_phase == phase && s.dma_credit == credit);
+        }
+    }
+    puts("pending rate commands: active and completed DMA tails drain: OK");
+}
+
+int main(void)
+{
+    pending_rate_command_test();
+    intro_test(); pause_wrap_test(); fifo_test(); mode_test(); audio_test();
+    playout_jitter_test(); short_and_restart_test();
+    auto_reissue_clock_test();
+    puts("SB16 DMA request clock: PASS");
+    return 0;
+}

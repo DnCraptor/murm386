@@ -1041,6 +1041,11 @@ static bool pm32_mode_ok(const CPU *cpu)
 }
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
+#if XLAT_WORKLOAD_PROFILE
+    /* Reference trace must not depend on block length or cache policy.
+     * RM16, real-time IRQ/PIT and device emulation remain enabled. */
+    return 0;
+#endif
     if (!count) return 0;
     if (!pm32_mode_ok(cpu)) {
 #if XLAT_LOG
