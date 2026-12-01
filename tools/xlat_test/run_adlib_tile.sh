@@ -6,7 +6,7 @@ src="$here/../../src"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/pico" "$tmp/emu8950"
-cp "$src/adlib.c" "$src/adlib.h" "$tmp/"
+cp "$src/adlib.c" "$src/adlib.h" "$src/audio_trace.h" "$tmp/"
 cat > "$tmp/pico.h" <<'HEADER'
 #ifndef PICO_H
 #define PICO_H
@@ -28,6 +28,7 @@ HEADER
 cat > "$tmp/emu8950/emu8950.h" <<'HEADER'
 #include <stdint.h>
 typedef struct OPL { int32_t next; } OPL;
+#define OPL_MAX_BATCH 16u
 OPL *OPL_new(uint32_t clk, uint32_t rate);
 void OPL_reset(OPL *opl);
 void OPL_writeReg(OPL *opl, uint32_t reg, uint8_t val);

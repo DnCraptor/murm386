@@ -14,7 +14,7 @@
 #include <string.h>
 #include <assert.h>
 
-#define SAMPLE_BUF_SIZE 1024
+#define SAMPLE_BUF_SIZE OPL_MAX_BATCH /* was 1024: 3 KB of main SRAM */
 
 #ifndef INLINE
 #if defined(_MSC_VER)

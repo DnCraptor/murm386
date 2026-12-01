@@ -31,6 +31,7 @@
 #include "adlib.h"
 #include "pc.h"
 #include "emu8950/emu8950.h"
+#include "audio_trace.h"
 
 extern PC *pc;
 
@@ -118,6 +119,7 @@ struct AdlibState {
 #define ADLIB_SERVICE_US 200
 _Static_assert(ADLIB_BATCH_SIZE <= 255, "fill_pos is uint8_t");
 _Static_assert(ADLIB_BATCH_SIZE % ADLIB_RENDER_TILE == 0, "whole tiles");
+_Static_assert(ADLIB_RENDER_TILE <= OPL_MAX_BATCH, "emu8950 work buffers");
 #define ADLIB_QUEUE_SPIN_LIMIT 1000000u
 static int32_t adlib_render_scratch[ADLIB_RENDER_TILE]
     __attribute__((aligned(4)));
@@ -241,6 +243,9 @@ int16_t __not_in_flash_func(adlib_getsample)(AdlibState *s) {
 
     if (!s->ready[s->play_buf]) {
         s->underrun_count++;
+#if AUDIO_TRACE
+        audio_trace.adlib_under_now = 1;
+#endif
         return 0;
     }
 
@@ -325,6 +330,9 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
 
         OPL_calc_buffer_linear(s->opl, adlib_render_scratch, count);
 
+        /* -O3 would unroll this for the constant tile bound: +380 bytes
+         * of main-SRAM code (.time_critical). Keep it a loop. */
+#pragma GCC unroll 1
         for (uint32_t j = 0; j < count; ++j) {
             int32_t sample = adlib_render_scratch[j] * 4; /// TODO: ensure x4
             if (sample > 32767)

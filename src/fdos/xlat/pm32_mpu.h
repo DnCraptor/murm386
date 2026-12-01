@@ -56,7 +56,7 @@ static inline void pm32_mpu_hit(unsigned slot,uint32_t bytes,uint32_t pass)
 
 /* Diagnostic builds only. Sample fresh-pass validation at jittered
  * intervals (mean 64), without masking IRQs or resetting CYCCNT. */
-#if XLAT_LOG && !defined(XLAT_HOST_TEST) && !defined(PM32_MPU_POLICY_TEST)
+#if XLAT_LOG && XLAT_MPU_TIMING && !defined(XLAT_HOST_TEST) && !defined(PM32_MPU_POLICY_TEST)
 #define PM32_MPU_TIMING 1
 enum { PM32_TIME_HIT, PM32_TIME_FALLBACK, PM32_TIME_CMP_SRAM,
        PM32_TIME_CMP_PSRAM, PM32_TIME_COUNT };

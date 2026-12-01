@@ -2,6 +2,9 @@
  * on core 0, the final mix, SB16 playout and SB16 DMA service. Counters
  * and an event ring are appended to xlat.log at every DOS program exit
  * (AU lines), then cleared. No output or allocation in the hooks.
+ * Also per source of the final mix: SB16 output state transitions (with
+ * the level step they make), AdLib underruns and steps, and steps of the
+ * other devices, to tell which source makes an audible click.
  *
  * Main SRAM (heap) is not used: on direct-QSPI VGA256 HSTX builds the
  * state and the per-sample hooks live in SCRATCH_Y, as the PC sampler and
@@ -21,14 +24,22 @@
 #define AT_STEP 8192 /* |delta| between consecutive 44.1-kHz samples */
 
 enum {
-    AT_EV_LATE = 'L',    /* mixer callback late; val = us */
+    AT_EV_LATE = 'L',    /* mixer callback late >= 400 us; val = us */
     AT_EV_UNDER = 'U',   /* SB16 queue empty while DMA runs; val = queued bytes */
     AT_EV_STEP = 'S',    /* SB16 output step; val = state<<16 | |delta|>>4 */
     AT_EV_SVC = 'G',     /* SB16 DMA serviced late while running; val = us */
     AT_EV_RUN = 'R',     /* SB16 start while a block runs; val = bytes left */
     AT_EV_NEW = 'N',     /* SB16 new stream dropped queued audio; val = bytes */
     AT_EV_CLIP = 'C',    /* final mix clipped (first of a burst); val = |peak|>>4 */
+    AT_EV_TRANS = 'T',   /* SB16 state change with |step| > AT_TRANS_EV;
+                            val = from<<20 | to<<16 | |step|>>4 */
+    AT_EV_ADLIB_UNDER = 'A', /* AdLib queue empty (first of a burst); val = 0 */
+    AT_EV_ADLIB_STEP = 'D',  /* AdLib output |step| > AT_SRC_STEP; val = |step|>>4 */
+    AT_EV_OTHER_STEP = 'O',  /* other devices' |step| > AT_SRC_STEP; val = |step|>>4 */
 };
+#define AT_TRANS_BIG 1024  /* SB16 state change counted as a step */
+#define AT_TRANS_EV 2048   /* ... and logged as an event */
+#define AT_SRC_STEP 4096   /* AdLib and other sources render at 44.1 kHz */
 
 /* SB16 output state for steps (sb16_getsample) */
 enum { AT_SB_PLAY, AT_SB_PRIME, AT_SB_UNDER, AT_SB_GAP, AT_SB_STATES };
@@ -46,10 +57,20 @@ typedef struct {
     uint32_t sb_drop_bytes, sb_carry_expired, sb_credit_cap;
     uint32_t sb_svc_hist[AT_HIST], sb_svc_max_us, sb_start_hist[AT_HIST];
     uint32_t sb_freq, sb_block, sb_auto;
+    /* SB16 state transitions [from][to]: count, |step| > AT_TRANS_BIG, max */
+    uint32_t sb_tr[AT_SB_STATES][AT_SB_STATES];
+    uint32_t sb_tr_big[AT_SB_STATES][AT_SB_STATES];
+    uint32_t sb_tr_max[AT_SB_STATES][AT_SB_STATES];
+    /* single-cycle block end (IRQ) to the next start, in 16-us units */
+    uint32_t sb_restart_hist[AT_HIST], sb_restart_max_us;
+    /* other sources of the final mix */
+    uint32_t adlib_under_samples, adlib_under_bursts, adlib_steps, other_steps;
     /* hook state (one SB16) */
-    uint32_t sb_svc_us, sb_start_us;
+    uint32_t sb_svc_us, sb_start_us, sb_end_us;
     int32_t sb_old_left, sb_prev_l, final_prev_l;
+    int32_t final_prev_sb, final_prev_ad, final_prev_other;
     uint8_t sb_prev_state, final_clipping;
+    uint8_t adlib_under_now, adlib_under_prev;
 } audio_trace_t;
 
 extern audio_trace_t audio_trace;
@@ -75,7 +96,7 @@ void audio_trace_event(uint8_t kind, uint32_t val);       /* flash, rare */
 /* per-sample hooks (SCRATCH_Y on VGA256 HSTX) */
 void audio_trace_mix(uint32_t late_us, bool first);       /* core0_periodic_isr */
 void audio_trace_catchup(uint32_t calls);                 /* core0_periodic_isr */
-void audio_trace_final(int l, int r);                     /* timer_callback */
+void audio_trace_final(int l, int r, int adlib);          /* timer_callback */
 void audio_trace_sb(unsigned state, int l, unsigned queued); /* sb16_getsample */
 void audio_trace_dump(void (*emit)(const char *, ...));
 void audio_trace_clear(void);

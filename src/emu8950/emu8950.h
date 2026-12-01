@@ -254,6 +254,10 @@ void OPL_writeReg(OPL *opl, uint32_t reg, uint8_t val);
  * Calculate sample
  */
 int16_t OPL_calc(OPL *opl);
+/* Largest nsamples of one OPL_calc_buffer*() call: the static per-sample
+ * work buffers (main SRAM) are sized by it. murm386 renders AdLib in
+ * 16-sample tiles (adlib.c, ADLIB_RENDER_TILE). */
+#define OPL_MAX_BATCH 16u
 void OPL_calc_buffer_linear(OPL *opl, int32_t *buffer, uint32_t nsamples);
 void OPL_calc_buffer(OPL *opl, int16_t *buffer, uint32_t nsamples);
 // LE left/right channels int16:int16

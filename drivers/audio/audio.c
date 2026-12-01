@@ -516,10 +516,16 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
             l_v += sample;
         }
     }
+#if AUDIO_TRACE
+    int at_adlib = 0;
+#endif
     if (pc->adlib_enabled) {
         int16_t sample = adlib_getsample(pc->adlib);
         r_v += sample;
         l_v += sample;
+#if AUDIO_TRACE
+        at_adlib = sample;
+#endif
     }
     if (pc->sb16_enabled) {
         sb16_getsample(pc->sb16, &r_v, &l_v);
@@ -527,7 +533,7 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
     r_v += dss_v;
     l_v += dss_v;
 #if AUDIO_TRACE
-    audio_trace_final(l_v, r_v);
+    audio_trace_final(l_v, r_v, at_adlib);
 #endif
     // Leave headroom for the other devices on shared audio outputs.
     int speaker_pcm = b_v * 8192;

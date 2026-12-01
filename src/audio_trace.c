@@ -21,8 +21,7 @@ audio_trace_t audio_trace AT_DATA(state);
 
 typedef struct {
     uint32_t t_us;
-    uint32_t val;
-    uint8_t kind;
+    uint32_t kind_val; /* kind << 24 | val (24 bits, saturated) */
 } at_event_t;
 static at_event_t at_ring[AT_EVENTS] AT_DATA(ring);
 static uint32_t at_next AT_DATA(next);
@@ -33,8 +32,7 @@ void audio_trace_event(uint8_t kind, uint32_t val)
     /* Written from the mixer ISR and from thread mode. */
     const uint32_t i = __atomic_fetch_add(&at_next, 1u, __ATOMIC_RELAXED) % AT_EVENTS;
     at_ring[i].t_us = get_uticks();
-    at_ring[i].val = val;
-    at_ring[i].kind = kind;
+    at_ring[i].kind_val = (uint32_t)kind << 24 | (val > 0xffffffu ? 0xffffffu : val);
 }
 
 void AT_CODE(audio_trace_mix)(uint32_t late, bool first)
@@ -44,7 +42,7 @@ void AT_CODE(audio_trace_mix)(uint32_t late, bool first)
     a->late_hist[audio_trace_bucket_us(late)]++;
     if (late > a->late_max_us)
         a->late_max_us = late;
-    if (first && late >= 200u)
+    if (first && late >= 400u)
         audio_trace_event(AT_EV_LATE, late);
 }
 
@@ -54,9 +52,35 @@ void AT_CODE(audio_trace_catchup)(uint32_t calls)
         audio_trace.catchup_max = calls;
 }
 
-void AT_CODE(audio_trace_final)(int l, int r)
+static inline int at_abs(int v) { return v < 0 ? -v : v; }
+
+void AT_CODE(audio_trace_final)(int l, int r, int adlib)
 {
     audio_trace_t *a = &audio_trace;
+    /* Per source: SB16 (left, from audio_trace_sb of this sample), AdLib,
+     * and the rest. The SB16 steps of its own 8-11 kHz samples are normal
+     * and are judged by state transitions in audio_trace_sb instead. */
+    const int sb = a->sb_prev_l;
+    const int other = l - sb - adlib;
+    if (a->adlib_under_now) {
+        a->adlib_under_samples++;
+        if (!a->adlib_under_prev) {
+            a->adlib_under_bursts++;
+            audio_trace_event(AT_EV_ADLIB_UNDER, 0);
+        }
+    } else if (at_abs(adlib - a->final_prev_ad) > AT_SRC_STEP) {
+        a->adlib_steps++;
+        audio_trace_event(AT_EV_ADLIB_STEP, (uint32_t)at_abs(adlib - a->final_prev_ad) >> 4);
+    }
+    a->adlib_under_prev = a->adlib_under_now;
+    a->adlib_under_now = 0;
+    if (at_abs(other - a->final_prev_other) > AT_SRC_STEP) {
+        a->other_steps++;
+        audio_trace_event(AT_EV_OTHER_STEP, (uint32_t)at_abs(other - a->final_prev_other) >> 4);
+    }
+    a->final_prev_sb = sb;
+    a->final_prev_ad = adlib;
+    a->final_prev_other = other;
     const int m = l > r ? l : r, n = l < r ? l : r;
     if (m > 32767 || n < -32768) {
         a->clip_samples++;
@@ -83,6 +107,18 @@ void AT_CODE(audio_trace_sb)(unsigned state, int l, unsigned queued)
         a->sb_steps[state]++;
         if (state != AT_SB_PLAY)
             audio_trace_event(AT_EV_STEP, (uint32_t)state << 16 | (uint32_t)(d < 0 ? -d : d) >> 4);
+    }
+    if (state != a->sb_prev_state) {
+        const unsigned f = a->sb_prev_state;
+        const int ad = d < 0 ? -d : d;
+        a->sb_tr[f][state]++;
+        if (ad > AT_TRANS_BIG)
+            a->sb_tr_big[f][state]++;
+        if ((uint32_t)ad > a->sb_tr_max[f][state])
+            a->sb_tr_max[f][state] = (uint32_t)ad;
+        if (ad > AT_TRANS_EV)
+            audio_trace_event(AT_EV_TRANS, (uint32_t)f << 20 | (uint32_t)state << 16 |
+                                           (uint32_t)ad >> 4);
     }
     if (state == AT_SB_UNDER && a->sb_prev_state != AT_SB_UNDER) {
         a->sb_underruns++;
@@ -135,12 +171,28 @@ void audio_trace_dump(void (*emit)(const char *, ...))
     hist(emit, "sb svc", a->sb_svc_hist, us_l);
     emit("AU sb svc_max_us=%lu\r\n", (unsigned long)a->sb_svc_max_us);
     hist(emit, "sb start_interval", a->sb_start_hist, ms_l);
+    {
+        static const char *const r_l[AT_HIST] = {"<400us", "<800", "<1.6ms", "<3.2",
+                                                 "<6.4", "<12.8", "<25.6", "more"};
+        hist(emit, "sb restart_after_end", a->sb_restart_hist, r_l);
+        emit("AU sb restart_max_us=%lu\r\n", (unsigned long)a->sb_restart_max_us);
+    }
+    for (unsigned f = 0; f < AT_SB_STATES; ++f)
+        for (unsigned t = 0; t < AT_SB_STATES; ++t)
+            if (a->sb_tr[f][t])
+                emit("AU sb trans %s->%s n=%lu big=%lu max=%lu\r\n", st_l[f], st_l[t],
+                     (unsigned long)a->sb_tr[f][t], (unsigned long)a->sb_tr_big[f][t],
+                     (unsigned long)a->sb_tr_max[f][t]);
+    emit("AU adlib under_samples=%lu under_bursts=%lu steps=%lu other_steps=%lu\r\n",
+         (unsigned long)a->adlib_under_samples, (unsigned long)a->adlib_under_bursts,
+         (unsigned long)a->adlib_steps, (unsigned long)a->other_steps);
     /* oldest first; times relative to the dump */
     const uint32_t n = at_next < AT_EVENTS ? at_next : AT_EVENTS;
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t i = (at_next - n + k) % AT_EVENTS;
         emit("AU ev -%lums %c %lu\r\n", (unsigned long)((now - at_ring[i].t_us) / 1000u),
-             at_ring[i].kind, (unsigned long)at_ring[i].val);
+             (char)(at_ring[i].kind_val >> 24),
+             (unsigned long)(at_ring[i].kind_val & 0xffffffu));
     }
 }
 
@@ -151,6 +203,11 @@ void audio_trace_clear(void)
     memset(&audio_trace, 0, sizeof(audio_trace));
     audio_trace.sb_svc_us = keep.sb_svc_us;
     audio_trace.sb_start_us = keep.sb_start_us;
+    audio_trace.sb_end_us = keep.sb_end_us;
+    audio_trace.final_prev_sb = keep.final_prev_sb;
+    audio_trace.final_prev_ad = keep.final_prev_ad;
+    audio_trace.final_prev_other = keep.final_prev_other;
+    audio_trace.adlib_under_prev = keep.adlib_under_prev;
     audio_trace.sb_old_left = keep.sb_old_left;
     audio_trace.sb_prev_l = keep.sb_prev_l;
     audio_trace.final_prev_l = keep.final_prev_l;

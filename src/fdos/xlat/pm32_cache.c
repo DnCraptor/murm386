@@ -9,6 +9,12 @@
 #if XLAT_PM32
 #include "xlat_internal.h"
 #include "xlat_write.h"
+#ifndef PM32_COMPACT_MAX_BYTES
+#define PM32_COMPACT_MAX_BYTES (16u*1024u)
+#endif
+#if PM32_COMPACT_MAX_BYTES
+#include "pm32_compact.h"
+#endif
 #if XLAT_MPU
 #include "pm32_mpu.h"
 #endif
@@ -48,7 +54,8 @@ typedef struct {
     uint32_t mpu_token;
 #endif
 } region_t;
-typedef struct { uint32_t ip, serial, offset, slot; } index_t;
+/* Entry offsets are relative to their region, not to the PSRAM arena. */
+typedef struct { uint32_t ip, serial, entry, slot; } index_t;
 typedef struct { uint32_t ip; uint8_t hits, wait; } hot_t;
 typedef struct {
     pm32_link_t links[PM32_LINK_SLOTS];
@@ -491,8 +498,8 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
     }
     promote(rt,r,e->slot);
     const uint32_t code=r->sram_slot
-        ? thumb(sram_slot_base(r->sram_slot-1u)+(e->offset-r->offset))
-        : thumb(cache->arena+e->offset);
+        ? thumb(sram_slot_base(r->sram_slot-1u)+e->entry)
+        : thumb(cache->arena+r->offset+e->entry);
     if(r->sram_slot) ++pm32_stats.sram_hits;
     const unsigned slot=pm32_link_slot(ip);
     if(!cache->links[slot].code)
@@ -522,7 +529,54 @@ static uint64_t retention(const region_t *r)
     return ((uint64_t)r->previous_pass<<32)|r->pass;
 }
 _Static_assert(REGION_SLOTS<=256u,"byte-sized arena order and deque");
-/* Select a contiguous interval without relocating any surviving region.
+#if PM32_COMPACT_MAX_BYTES
+/* The planner sees the address-ordered live prefix built by place().
+ * No descriptor or index scratch table is needed. */
+static pm32_gap_t compact_gap(const void *context,unsigned n,unsigned i)
+{
+    const cache_t *c=context;
+    const uint32_t prev=i?c->regions[c->order[i-1u]].end:0;
+    if(i==n) return (pm32_gap_t){c->arena_size-prev,0};
+    const region_t *r=&c->regions[c->order[i]];
+    return (pm32_gap_t){r->offset-prev,r->end-r->offset};
+}
+
+/* Never move a region with an outstanding native frame. The SRAM mirrors,
+ * source addresses, tokens, serials and relative entry offsets stay valid.
+ * Only raw Thumb pointers (the published links) must be withdrawn first. */
+static bool compact(unsigned n,uint32_t need,uint32_t *at)
+{
+    pm32_compact_plan_t plan;
+    if(active || !pm32_compact_plan(n,need,PM32_COMPACT_MAX_BYTES,
+                                   cache,compact_gap,&plan)) return false;
+    clear_published_links();
+    const uint32_t start=plan.left?cache->regions[cache->order[plan.left-1u]].end:0;
+    uint32_t dst=start;
+    for(unsigned i=plan.left;i<plan.right;i++) {
+        region_t *r=&cache->regions[cache->order[i]];
+        const uint32_t bytes=r->end-r->offset;
+        if(dst!=r->offset) {
+            const uint32_t source_off=r->source-r->offset;
+            if(bytes<=r->offset-dst)
+                xlat_memcpy(cache->arena+dst,cache->arena+r->offset,bytes);
+            else
+                pm32_move_down(cache->arena+dst,cache->arena+r->offset,bytes);
+            r->offset=dst; r->end=dst+bytes; r->source=dst+source_off;
+#if XLAT_LOG
+            ++pm32_stats.compact_moves;
+            pm32_stats.compact_bytes+=bytes;
+#endif
+        }
+        dst+=bytes;
+    }
+    if(dst!=start) xlat_sync_code(cache->arena+start,dst-start);
+    *at=dst;
+    return true;
+}
+#endif
+/* Select a contiguous free interval first. Otherwise choose the cheapest
+ * bounded compaction (when total free space and a descriptor suffice),
+ * or fall back to the existing LRU-2 eviction policy.
  * A candidate starts at zero or at the end of a live region: sliding any
  * other candidate left to such a boundary cannot add an overlap. Prefer a
  * free interval and descriptor. Otherwise minimize the highest LRU-2 rank
@@ -531,17 +585,18 @@ _Static_assert(REGION_SLOTS<=256u,"byte-sized arena order and deque");
  * Only called after successful translation and source comparison, inactive.
  * need is aligned, nonzero and <= arena_size; the order array covers every
  * live descriptor, including both segment models. */
-static uint32_t place(uint32_t need,unsigned *slot)
+static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *clock)
 {
+    (void)clock;
     unsigned n=0,coldest=REGION_SLOTS,free_slot=REGION_SLOTS;
-#if XLAT_LOG
+#if XLAT_LOG || PM32_COMPACT_MAX_BYTES
     uint32_t used_bytes=0;
 #endif
     for(unsigned i=0;i<cache->n_order;i++) {
         const unsigned s=cache->order[i];
         const region_t *r=&cache->regions[s];
         if(!r->serial) continue;
-#if XLAT_LOG
+#if XLAT_LOG || PM32_COMPACT_MAX_BYTES
         used_bytes+=r->end-r->offset;
 #endif
         cache->order[n++]=(uint8_t)s;
@@ -582,6 +637,23 @@ static uint32_t place(uint32_t need,unsigned *slot)
             if(!count) break;
         }
     }
+    /* A missing contiguous gap need not cost a live translation. Only
+     * consider moving bytes when no eviction is necessary in principle. */
+#if PM32_COMPACT_MAX_BYTES
+    if(best_left!=best_right && free_slot!=REGION_SLOTS &&
+       need<=cache->arena_size-used_bytes) {
+#if XLAT_LOG
+        const uint32_t start=*clock;
+#endif
+        const bool packed=compact(n,need,&best_at);
+#if XLAT_LOG
+        pm32_stats.compact_us+=*clock-start;
+        if(packed) ++pm32_stats.compact_count;
+        else ++pm32_stats.compact_refused;
+#endif
+        if(packed) best_left=best_right; /* preserve every live descriptor */
+    }
+#endif
     /* Candidate zero always fits in the arena, so a choice exists. */
     if(best_left!=best_right) {
 #if XLAT_LOG
@@ -680,7 +752,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
 #if XLAT_LOG
     const uint32_t place_start=*rt->x.clock;
 #endif
-    const uint32_t at=place(need,&slot);
+    const uint32_t at=place(need,&slot,rt->x.clock);
 #if XLAT_LOG
     pm32_stats.placement_us+=*rt->x.clock-place_start;
 #endif
@@ -693,7 +765,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     /* Root published last so collisions cannot hide the entry we built. */
     for(unsigned i=cache->output.count;i>0;i--) {
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
-        put_entry((index_t){e->eip,r->serial,at+e->offset,slot});
+        put_entry((index_t){e->eip,r->serial,e->offset,slot});
     }
     ++pm32_stats.translations;
     return true;

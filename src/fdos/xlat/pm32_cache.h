@@ -83,6 +83,7 @@ typedef struct {
     uint32_t arena_evicted, slot_evicted, free_placements, placement_us;
     uint32_t space_full, space_fragmented, space_slots, index_replaced;
     uint32_t space_need_bytes, space_victim_bytes;
+    uint32_t compact_count, compact_refused, compact_moves, compact_bytes, compact_us;
     uint32_t exit_count[4], side_memory, side_code, reject_decode, reject_native;
     uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
 #endif

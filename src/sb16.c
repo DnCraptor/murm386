@@ -375,6 +375,13 @@ static void pcm_start(SB16State *s)
             a->sb_start_hist[audio_trace_bucket_ms((now - a->sb_start_us) / 1000u)]++;
         a->sb_start_us = now | 1u;
         a->sb_svc_us = 0;
+        if (a->sb_end_us) {
+            const uint32_t lat = now - a->sb_end_us;
+            a->sb_restart_hist[audio_trace_bucket_us(lat / 16u)]++;
+            if (lat > a->sb_restart_max_us)
+                a->sb_restart_max_us = lat;
+            a->sb_end_us = 0;
+        }
         if (keep && s->dma_running) {
             a->sb_start_running++;
             audio_trace_event(AT_EV_RUN, (uint32_t)a->sb_old_left);
@@ -1521,6 +1528,9 @@ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
         /* Signal DSP busy on port 0x22C so polling loops detect the
          * block completion.  Cleared on next read of port 0x22C. */
         if (s->dma_auto == 0) {
+#if AUDIO_TRACE
+            audio_trace.sb_end_us = get_uticks() | 1u;
+#endif
             control (s, 0);
             speaker (s, 0);
         }
