@@ -307,8 +307,66 @@ static void legacy_controller_contract(void)
     assert(!dma.regs[1].now[1] && !(dma.mask&2u) && (dma.status&2u));
     puts("legacy callback contract: OK");
 }
+/* The store occurs between two device service calls. The first byte
+ * was due before the store; the next one is still in the future. */
+static void dma_before_store(void)
+{
+    SB16State s; setup(&s); mix(&s);
+    memset(guest,0x90,1025);
+    start8(&s,1025,132);
+    now_us=125000; service(&s);
+    assert(bytes_read==1008);
+    now_us=126000;
+    sb16_dma_before_write(&s,1016,1);
+    assert(bytes_read==1008); /* future byte alone cannot force an early read */
+    sb16_dma_before_write(&s,1015,4);
+    assert(bytes_read==1016); /* only the due prefix, not the entire block */
+    memset(guest+1015,0x10,4);
+    now_us=126500; service(&s);
+    assert(bytes_read==1020);
+    /* Byte 1015 was read before the store. Bytes 1016..1018 were not due
+     * yet and must observe the updated memory. */
+    const unsigned oldframe=(uint32_t)((((uint64_t)1016*1000000u+8064u)/8065u*SB16_TL_RATE+999999u)/1000000u);
+    const unsigned newframe=(uint32_t)((((uint64_t)1017*1000000u+8064u)/8065u*SB16_TL_RATE+999999u)/1000000u);
+    assert(s.timeline.pcm[oldframe&(SB16_TL_CAP-1u)]==0x10001000u);
+    assert(s.timeline.pcm[newframe&(SB16_TL_CAP-1u)]==0x90009000u);
+    now_us=137000; service(&s);
+    assert(bytes_read==1025 && !s.dma_running && irq_edges==1);
+    puts("DMA reads due before overlapping guest store; future bytes remain live: OK");
+}
+/* Same direction as the four-byte stores in GEOSCAPE, not a synthetic
+ * instantaneous replacement of the entire buffer. The final guard byte
+ * is not rewritten. Check the exact DAC values for all 17 tail bytes. */
+static void dma_forward_rewrite(void)
+{
+    for(unsigned guarded=0;guarded<2;guarded++) {
+        SB16State s; setup(&s); mix(&s);
+        memset(guest,0x90,1024); guest[1024]=0x80;
+        start8(&s,1025,132);
+        now_us=125000; service(&s);
+        assert(bytes_read==1008);
+        for(unsigned p=0;p<1024;p+=4) {
+            now_us=125000+1000*p/1024;
+            if(guarded) sb16_dma_before_write(&s,p,4);
+            memset(guest+p,0x10,4);
+        }
+        now_us=137000; service(&s);
+        unsigned wrong=0;
+        for(unsigned p=1008;p<1025;p++) {
+            const uint32_t due=(uint32_t)(((uint64_t)(p+1)*1000000u+8064u)/8065u);
+            const uint32_t f=(uint32_t)(((uint64_t)due*SB16_TL_RATE+999999u)/1000000u);
+            const uint32_t wr=125000+1000*(p&~3u)/1024;
+            const uint32_t expected=p==1024?0u:wr<due?0x90009000u:0x10001000u;
+            wrong+=s.timeline.pcm[f&(SB16_TL_CAP-1u)]!=expected;
+        }
+        assert(wrong==(guarded?0u:8u));
+        printf("forward DMA rewrite guarded=%u: wrong tail bytes=%u\n",guarded,wrong);
+    }
+}
 int main(void)
 {
+    dma_before_store();
+    dma_forward_rewrite();
     terminal_count_contract();
     legacy_controller_contract();
     status_before_buffer_reuse();

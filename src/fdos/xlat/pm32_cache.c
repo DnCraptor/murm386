@@ -9,6 +9,9 @@
 #if XLAT_PM32
 #include "xlat_internal.h"
 #include "xlat_write.h"
+#ifndef XLAT_HOST_TEST
+#include "../../sb16_dma_order.h"
+#endif
 #ifndef PM32_COMPACT_MAX_BYTES
 #define PM32_COMPACT_MAX_BYTES (16u*1024u)
 #endif
@@ -38,6 +41,7 @@
 #define SRAM_TRAMP_BYTES 256u
 #define PAGE_RM16 1u
 #define PAGE_PM32 2u
+#define PAGE_DMA 4u
 /* A region is confined to WINDOW (two pages). At most REGION_SLOTS
  * distinct regions can be validated during one native chain. */
 #define PASS_PAGES (REGION_SLOTS*2u)
@@ -72,6 +76,9 @@ typedef struct {
     uint16_t touched_pages[PASS_PAGES];
     uint8_t touched_links[PM32_LINK_SLOTS];
     unsigned n_pages, n_links;
+#ifndef XLAT_HOST_TEST
+    uint16_t dma_first, dma_end;
+#endif
     bool rm16_dirty, segmented;
     pm32_graph_t graph;
     pm32_native_workspace_t ws;
@@ -841,6 +848,19 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
     if(!pm32_runtime_ready(rt)) return 0;
     uint32_t code=lookup_entry(rt,rt->x.ip,root);
     if(!code||expired(rt)) return 0;
+#ifndef XLAT_HOST_TEST
+    /* Reuse the existing native write guard; no extra generated instructions.
+     * Safe native I/O cannot reprogram the SB16 or the 8237. */
+    uint32_t lo=pc_sb16_dma_lo, hi=pc_sb16_dma_hi;
+    if(hi>PM32_MAX_PHYS) hi=PM32_MAX_PHYS;
+    cache->dma_first=cache->dma_end=0;
+    if(lo<hi) {
+        cache->dma_first=lo>>PM32_PAGE_SHIFT;
+        cache->dma_end=((hi-1u)>>PM32_PAGE_SHIFT)+1u;
+        for(unsigned i=cache->dma_first;i<cache->dma_end;i++)
+            cache->pages[i]|=PAGE_DMA;
+    }
+#endif
     active=true; ++pm32_stats.entries;
     return code;
 }
@@ -855,6 +875,10 @@ uint32_t pm32_cache_continue(pm32_runtime_t *rt,bool *compile_allowed)
 uint32_t pm32_cache_entry(void) { return active?thumb(trampoline_base()+cache->tramp.entry):0; }
 void pm32_cache_end(void)
 {
+#ifndef XLAT_HOST_TEST
+    for(unsigned i=cache->dma_first;i<cache->dma_end;i++)
+        cache->pages[i]&=(uint8_t)~PAGE_DMA;
+#endif
     active=false;
     if(flush_pending) { flush_pending=false; pm32_cache_flush(); }
 }

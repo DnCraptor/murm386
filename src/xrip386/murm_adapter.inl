@@ -15,8 +15,10 @@ static uint8_t __time_critical_func(physical_read_byte)(uint32_t address)
 
 static void __time_critical_func(physical_write_byte)(uint32_t address, uint8_t value)
 {
-    if (!open_bus(address))
+    if (!open_bus(address)) {
+        pc_sb16_prewrite(address, 1);
         pstore8(address, value);
+    }
 }
 
 /* Split at unaligned accesses so VGA, EMS, and the top of RAM are decoded
@@ -34,7 +36,10 @@ static type __time_critical_func(bus_read##bits)(uint32_t address)          \
 static void __time_critical_func(bus_write##bits)(uint32_t address, type value) \
 {                                                                               \
     if (!(address & (sizeof(type) - 1u))) {                                     \
-        if (!open_bus(address)) pstore##bits(address, value);                    \
+        if (!open_bus(address)) {                                               \
+            pc_sb16_prewrite(address, sizeof(type));                            \
+            pstore##bits(address, value);                                       \
+        }                                                                       \
         return;                                                                 \
     }                                                                           \
     for (unsigned byte = 0; byte < sizeof(type); ++byte)                          \

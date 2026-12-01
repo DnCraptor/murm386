@@ -2,6 +2,7 @@
 #include "platform.h"
 #include "click_profile.h"
 #include "../guest_video.h"
+#include "../sb16_dma_order.h"
 #if XLAT
 #include "../config_save.h"
 #if XLAT_PM32
@@ -173,7 +174,7 @@ static __time_critical_func() __attribute__((noinline)) void mem_write8_far(uint
     note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 0);
     XLAT_NOTE_FAR(address, 1u);
-    if (direct) *direct = value;
+    if (direct) { pc_sb16_prewrite(address, 1); *direct = value; }
     else write86(address, value);
 }
 
@@ -181,7 +182,7 @@ static __time_critical_func() __attribute__((noinline)) void mem_write16_far(uin
     note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 1);
     XLAT_NOTE_FAR(address, 2u);
-    if (direct) __builtin_memcpy(direct, &value, 2);
+    if (direct) { pc_sb16_prewrite(address, 2); __builtin_memcpy(direct, &value, 2); }
     else writew86(address, value);
 }
 
@@ -189,7 +190,7 @@ static __time_critical_func() __attribute__((noinline)) void mem_write32_far(uin
     note_pm_vram_write(address);
     uint8_t *direct = far_direct_at(address, 3);
     XLAT_NOTE_FAR(address, 4u);
-    if (direct) __builtin_memcpy(direct, &value, 4);
+    if (direct) { pc_sb16_prewrite(address, 4); __builtin_memcpy(direct, &value, 4); }
     else writedw86(address, value);
 }
 
@@ -219,17 +220,17 @@ static __time_critical_func() inline uint32_t mem_read32(uint32_t address) {
 #endif
 
 static __time_critical_func() inline void mem_write8(uint32_t address, uint8_t value) {
-    if (in_fast_memory(address, 0)) { fast_memory[address] = value; XLAT_NOTE_WRITE(address, 1u); }
+    if (in_fast_memory(address, 0)) { pc_sb16_prewrite(address, 1); fast_memory[address] = value; XLAT_NOTE_WRITE(address, 1u); }
     else mem_write8_far(address, value);
 }
 
 static __time_critical_func() inline void mem_write16(uint32_t address, uint16_t value) {
-    if (in_fast_memory_wide(address, 2)) { __builtin_memcpy(fast_memory + address, &value, 2); XLAT_NOTE_WRITE(address, 2u); }
+    if (in_fast_memory_wide(address, 2)) { pc_sb16_prewrite(address, 2); __builtin_memcpy(fast_memory + address, &value, 2); XLAT_NOTE_WRITE(address, 2u); }
     else mem_write16_far(address, value);
 }
 
 static __time_critical_func() inline void mem_write32(uint32_t address, uint32_t value) {
-    if (in_fast_memory_wide(address, 4)) { __builtin_memcpy(fast_memory + address, &value, 4); XLAT_NOTE_WRITE(address, 4u); }
+    if (in_fast_memory_wide(address, 4)) { pc_sb16_prewrite(address, 4); __builtin_memcpy(fast_memory + address, &value, 4); XLAT_NOTE_WRITE(address, 4u); }
     else mem_write32_far(address, value);
 }
 

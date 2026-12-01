@@ -2,6 +2,7 @@
 #include "video_profile.h"
 #include "guest_video.h"
 #include "mem.h"
+#include "sb16_dma_order.h"
 #include "ide.h"
 #include "dss.h"
 #include "csm.h"
@@ -41,6 +42,23 @@ uint8_t *ram_pages;
 uint32_t ram_pages_size;
 #endif
 void* g_pc;
+
+uint32_t pc_sb16_dma_lo, pc_sb16_dma_hi;
+
+static void pc_refresh_sb16_dma_watch(PC *pc)
+{
+    sb16_dma_source_range(pc->sb16_enabled ? pc->sb16 : NULL,
+                          &pc_sb16_dma_lo, &pc_sb16_dma_hi);
+}
+
+void pc_sb16_sync_write(uint32_t addr, uint32_t len)
+{
+    PC *pc = g_pc;
+    if (pc && pc->sb16_enabled) {
+        sb16_dma_before_write(pc->sb16, addr, len);
+        pc_refresh_sb16_dma_watch(pc);
+    }
+}
 
 #define cpu_raise_irq cpu_raise_irq
 
@@ -753,7 +771,7 @@ bool pc_xlat_safe_out32(uint16_t port)
 }
 #endif
 
-static void pc_io_write(void *o, int addr, u8 val)
+static void pc_io_write_impl(void *o, int addr, u8 val)
 {
 	cp_io_write();
 	debug_write("W8: %ph -> %02Xh\n", addr, val);
@@ -1013,6 +1031,18 @@ static void pc_io_write(void *o, int addr, u8 val)
 	}
 }
 
+static void pc_io_write(void *o, int addr, u8 val)
+{
+    pc_io_write_impl(o, addr, val);
+    /* Only ports capable of changing the watched SB16 DMA mapping. */
+    if ((unsigned)addr <= 0x0fu ||
+        ((unsigned)addr - 0x80u) < 0x10u ||
+        ((unsigned)addr - 0xc0u) < 0x20u ||
+        ((unsigned)addr - 0x480u) < 0x10u ||
+        addr == 0x225 || addr == 0x226 || addr == 0x22c)
+        pc_refresh_sb16_dma_watch(o);
+}
+
 static void pc_io_write16(void *o, int addr, u16 val)
 {
 	debug_write("W16: %ph -> %04Xh\n", addr, val);
@@ -1207,6 +1237,7 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
     i8257_dma_run(pc->isa_dma);
     i8257_dma_run(pc->isa_hdma);
     sb16_service(pc->sb16, get_uticks());
+    pc_refresh_sb16_dma_watch(pc);
     csm_service();
     if (full && pc->fdc) fdc_tick(pc->fdc);
     PROF_ADD(t_dev, devices);
