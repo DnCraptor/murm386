@@ -365,6 +365,9 @@ static void put_entry(index_t value)
         if(!index_live(e) && !free_slot) free_slot=e;
         if(e->serial<oldest->serial) oldest=e;
     }
+#if XLAT_LOG
+    if(!free_slot) ++pm32_stats.index_replaced;
+#endif
     *(free_slot?free_slot:oldest)=value;
 }
 /* All PM32 code is position independent: local edges are relative, external
@@ -428,11 +431,21 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
     if(!e) return 0;
     region_t *r=&cache->regions[e->slot];
     if(r->pass!=cache->pass) {
+#if PM32_MPU_TIMING
+        const bool sample=pm32_mpu_sample();
+        const uint32_t start=sample?pm32_mpu_cycles():0;
+        bool hit=false;
+        uint32_t cmp_cycles=0, cmp_kind=PM32_TIME_CMP_PSRAM;
+#endif
 #if XLAT_MPU
-        if(pm32_mpu_trusted(r->mpu_slot,r->mpu_token)) {
+        const unsigned mpu_slot=r->mpu_slot;
+        if(pm32_mpu_trusted(mpu_slot,r->mpu_token)) {
             /* The mapping is unchanged (begin owns rebind), and this
              * exact snapshot was checked after the MPU was armed. */
-            pm32_mpu_hit(r->mpu_slot,r->len,cache->pass);
+            pm32_mpu_hit(mpu_slot,r->len,cache->pass);
+#if PM32_MPU_TIMING
+            hit=true;
+#endif
         } else {
             mpu_candidate(rt,r);
 #endif
@@ -440,7 +453,20 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
         const uint8_t *source=r->sram_slot
             ? sram_slot_base(r->sram_slot-1u)+(r->source-r->offset)
             : cache->arena+r->source;
+#if PM32_MPU_TIMING
+        if(!direct(rt,r->lo,r->len)) {
+            r->serial=0; ++pm32_stats.invalid; return 0;
+        }
+        const uint32_t cmp_start=sample?pm32_mpu_cycles():0;
+        const int different=xlat_memcmp(rt->x.mem+r->lo,source,r->len);
+        if(sample) {
+            cmp_cycles=pm32_mpu_cycles()-cmp_start;
+            cmp_kind=r->sram_slot?PM32_TIME_CMP_SRAM:PM32_TIME_CMP_PSRAM;
+        }
+        if(different) {
+#else
         if(!direct(rt,r->lo,r->len) || xlat_memcmp(rt->x.mem+r->lo,source,r->len)) {
+#endif
             r->serial=0; ++pm32_stats.invalid; return 0;
         }
 #if XLAT_MPU
@@ -450,6 +476,13 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
                 r->mpu_slot=0; r->mpu_token=0; r->mpu_heat=0;
                 return 0;
             }
+        }
+#endif
+#if PM32_MPU_TIMING
+        if(sample) {
+            const uint32_t elapsed=pm32_mpu_cycles()-start;
+            pm32_mpu_record(hit?PM32_TIME_HIT:PM32_TIME_FALLBACK,elapsed,r->len);
+            if(!hit) pm32_mpu_record(cmp_kind,cmp_cycles,r->len);
         }
 #endif
         if(!mark_source(r->lo,r->len)) return 0;
@@ -501,10 +534,16 @@ _Static_assert(REGION_SLOTS<=256u,"byte-sized arena order and deque");
 static uint32_t place(uint32_t need,unsigned *slot)
 {
     unsigned n=0,coldest=REGION_SLOTS,free_slot=REGION_SLOTS;
+#if XLAT_LOG
+    uint32_t used_bytes=0;
+#endif
     for(unsigned i=0;i<cache->n_order;i++) {
         const unsigned s=cache->order[i];
         const region_t *r=&cache->regions[s];
         if(!r->serial) continue;
+#if XLAT_LOG
+        used_bytes+=r->end-r->offset;
+#endif
         cache->order[n++]=(uint8_t)s;
         if(coldest==REGION_SLOTS||retention(r)<retention(&cache->regions[coldest])) coldest=s;
     }
@@ -545,8 +584,19 @@ static uint32_t place(uint32_t need,unsigned *slot)
     }
     /* Candidate zero always fits in the arena, so a choice exists. */
     if(best_left!=best_right) {
+#if XLAT_LOG
+        /* Count allocation events, not individual evicted translations.
+         * A descriptor shortage is ambiguous; classify it separately. */
+        if(need>cache->arena_size-used_bytes) ++pm32_stats.space_full;
+        else if(free_slot==REGION_SLOTS) ++pm32_stats.space_slots;
+        else ++pm32_stats.space_fragmented;
+        pm32_stats.space_need_bytes+=need;
+#endif
         for(unsigned i=best_left;i<best_right;i++) {
             const unsigned s=cache->order[i];
+#if XLAT_LOG
+            pm32_stats.space_victim_bytes+=cache->regions[s].end-cache->regions[s].offset;
+#endif
             evict(&cache->regions[s]);
             if(free_slot==REGION_SLOTS) free_slot=s;
 #if XLAT_LOG

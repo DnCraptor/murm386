@@ -52,7 +52,7 @@ partially overlapping intervals in this version.
 `PM32M hits/saved_bytes/installs/evictions/faults/unavailable` is cumulative,
 printed with the other PM32 records when XLAT_LOG is ON. Existing PM32
 checks/bytes count actual comparisons (not hardware hits). A comparison
-skipped by an MPU hit still marks source pages. Cycle timing is deferred;
+skipped by an MPU hit still marks source pages. Cycle timing and placement diagnostics are described below;
 measure end-to-end performance with XLAT_LOG OFF as usual.
 
 First hardware qualification: compare XLAT_MPU OFF/ON with identical firmware
@@ -62,3 +62,43 @@ IRQ-masked writes (forced HardFault) and a case that writes an unvalidated
 protected region during a native chain. A nonzero unavailable count means
 no MPU bypass was enabled. Do not enable by default before qualification and
 a complete audit of noncanonical/asynchronous memory writers.
+
+## Follow-up: measured validation cost and arena pressure
+
+Base: a037acb6befd4a99cf8d149ff288e909dd160cbf. PMBENCH v2 baseline
+(504 MHz, no log): PMB1 9082, PMB4 4425 windows/s. With the initial
+MPU patch: 9099 and 4429. With XLAT_LOG enabled: 8336 and 4223.
+Per-program deltas: 704599 and 711078 skipped checks, 341415 and
+419716 actual checks. Arena evictions 786 and 2058, descriptor-only
+0 and 0. This establishes no measurable speedup yet.
+
+The hot MPU hit no longer computes a shifted rank unless at least 32
+passes elapsed since its last hit. Saturated scores need no write. This
+is equivalent to the previous policy; token lifetime and protection
+checks are unchanged. Hit/byte statistics are compiled out without LOG.
+
+With XLAT_LOG and XLAT_MPU, PM32T uses the core0 DWT CYCCNT. The probe
+sets TRCENA/CYCCNTENA without resetting the counter; dwt=1 means an
+advancing counter, dwt=2 unavailable, dwt=0 not tried. pair is the
+minimum observed cost of two consecutive reads. Sampling intervals are
+32..95 fresh-pass validations (jittered, approximately 1/64). Each kind
+reports n, sampled bytes, raw cycle sum (cycles_hi * 2^32 + cycles_lo),
+min/max. Kind 0 = successful MPU hit including token test and hit accounting;
+1 = successful fallback including failed token check, admission, comparison
+and token recheck; 2/3 = memcmp call with SRAM/PSRAM snapshot respectively.
+Kinds 2/3 are subsets of kind 1, not additive. Failed checks are excluded.
+Timing ends before mark_source and excludes link publication/promotion.
+IRQ time and measurement overhead are included; don't infer a precise
+instruction cost from a single average. Samples and counts are cumulative;
+subtract n/bytes/cycle sums between program exits, but not min/max.
+The timer reads and profiling are absent with XLAT_LOG=OFF.
+
+PM32I (LOG only) classifies arena allocation events that reclaim live
+code: full = insufficient total free bytes; fragmented = sufficient total
+free bytes and a free descriptor but no usable contiguous interval;
+slots = sufficient bytes but no free descriptor (ambiguous pressure).
+need/victims sum requested/reclaimed bytes for those events. index_replace
+counts replacement of a live entry when all four ways are occupied and
+none matches the new key. These are events, not cache misses; a replaced
+entry can still belong to live compiled code. Existing PM32V counts the
+individual victims. Neither arena placement nor index policy is changed.

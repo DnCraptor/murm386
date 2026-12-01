@@ -26,6 +26,7 @@
 #include "hardware/irq.h"
 #include "hardware/timer.h"
 #include "core0_periodic.h"
+#include "audio_trace.h"
 #include "hardware/watchdog.h"
 #include "hardware/regs/powman.h"
 #include "hardware/structs/powman.h"
@@ -2310,6 +2311,9 @@ static inline __attribute__((always_inline)) void core0_periodic_arm(uint32_t de
 static void __not_in_flash_func(core0_periodic_isr)(void)
 {
     timer_hw->intr = core0_periodic_mask;
+#if AUDIO_TRACE
+    uint32_t catchup = 0;
+#endif
     for (;;) {
         const bool audio = periodic_audio_first(core0_tsr_deadline,
                                                 core0_audio_deadline,
@@ -2317,9 +2321,18 @@ static void __not_in_flash_func(core0_periodic_isr)(void)
         const uint32_t deadline = audio ? core0_audio_deadline : core0_tsr_deadline;
         if (!periodic_due(timer_hw->timerawl, deadline)) {
             core0_periodic_arm(deadline);
+#if AUDIO_TRACE
+            audio_trace_catchup(catchup);
+#endif
             return;
         }
         if (audio) {
+#if AUDIO_TRACE
+            /* Lateness of this 44.1-kHz callback. A late burst is caught
+             * up at once: the output holds one level while late, then
+             * skips through the missed samples. */
+            audio_trace_mix(timer_hw->timerawl - core0_audio_deadline, !catchup++);
+#endif
             timer_callback0(&core0_audio_rt);
             /* The mixer returns a negative delay of 22 or 23 us at
              * 44.1 kHz. Like the SDK, advance from the old deadline. */

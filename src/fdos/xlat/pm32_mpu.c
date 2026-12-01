@@ -29,6 +29,50 @@
 pm32_mpu_slot_t pm32_mpu_slots[PM32_MPU_SLOTS];
 pm32_mpu_stats_t pm32_mpu_stats;
 volatile uint32_t pm32_mpu_fault_epoch;
+#if PM32_MPU_TIMING
+pm32_mpu_timing_t pm32_mpu_timing[PM32_TIME_COUNT];
+uint32_t pm32_mpu_sample_due=1u, pm32_mpu_dwt_status, pm32_mpu_dwt_overhead;
+static uint32_t sample_rng=0x12345678u;
+
+bool pm32_mpu_sample_arm(void)
+{
+    /* Jitter the sampling period so repeated benchmark windows do not
+     * deterministically select the same block or instruction phase. */
+    sample_rng^=sample_rng<<13;
+    sample_rng^=sample_rng>>17;
+    sample_rng^=sample_rng<<5;
+    pm32_mpu_sample_due=32u+(sample_rng&63u);
+    if(pm32_mpu_dwt_status) return pm32_mpu_dwt_status==1u;
+    if(CPUID!=0u) { pm32_mpu_dwt_status=2u; return false; }
+    REG32(0xe000edfcu)|=1u<<24; /* DEMCR.TRCENA */
+    __asm volatile("dsb sy\n isb sy" ::: "memory");
+    if(REG32(0xe0001000u)&(1u<<25)) { /* DWT_CTRL.NOCYCCNT */
+        pm32_mpu_dwt_status=2u; return false;
+    }
+    REG32(0xe0001000u)|=1u; /* CYCCNTENA; preserve other users */
+    __asm volatile("dsb sy\n isb sy" ::: "memory");
+    const uint32_t a=pm32_mpu_cycles();
+    __asm volatile("nop\n nop\n nop\n nop" ::: "memory");
+    if(pm32_mpu_cycles()==a) { pm32_mpu_dwt_status=2u; return false; }
+    pm32_mpu_dwt_overhead=UINT32_MAX;
+    for(unsigned i=0;i<16u;i++) {
+        const uint32_t start=pm32_mpu_cycles();
+        const uint32_t delta=pm32_mpu_cycles()-start;
+        if(delta<pm32_mpu_dwt_overhead) pm32_mpu_dwt_overhead=delta;
+    }
+    pm32_mpu_dwt_status=1u;
+    return true;
+}
+void pm32_mpu_record(unsigned kind,uint32_t cycles,uint32_t bytes)
+{
+    pm32_mpu_timing_t *t=&pm32_mpu_timing[kind];
+    if(!t->n||cycles<t->min) t->min=cycles;
+    if(cycles>t->max) t->max=cycles;
+    ++t->n;
+    t->bytes+=bytes;
+    t->cycles+=cycles;
+}
+#endif
 static uint32_t next_token, previous_mem, previous_hard;
 static uint8_t attr, available, initialized; /* 0 new, 1 usable, 2 refused */
 static uint32_t reserved_lo[PM32_MPU_SLOTS],reserved_hi[PM32_MPU_SLOTS];

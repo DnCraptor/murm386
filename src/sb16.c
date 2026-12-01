@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "i8257.h"
+#include "audio_trace.h"
 
 #if defined(BUILD_ESP32) || defined(RP2350_BUILD)
 void *pcmalloc(long size);
@@ -109,7 +110,10 @@ struct SB16State {
     uint8_t out_data[50];
     uint8_t test_reg;
     uint8_t last_read_byte;
-    int nzero;
+    /* Queue position where the next block starts after a restart beyond
+     * the carry window (audio_prime_pending); the reserve is rebuilt
+     * there, in the gap the DSP had too (see control()). */
+    unsigned int audio_prime_at;
 
     int left_till_irq;
 
@@ -121,6 +125,7 @@ struct SB16State {
     /* A same-format single-cycle restart continues the request clock
      * from the end of the previous block (see pcm_start). */
     bool dma_clock_carry;
+    bool audio_prime_pending;
     uint32_t silence_deadline_us;
     bool silence_pending;
     int bytes_per_second;
@@ -245,7 +250,8 @@ extern uint32_t get_uticks(void);
 
 #define SB16_DMA_CREDIT_SCALE 1000000u
 /* Longest gap between single-cycle blocks still treated as restart
- * latency (credited); equal to the playout reserve (4 ms). */
+ * latency (credited). Not the playout reserve: a longer gap is a pause
+ * the guest made on purpose (UFO GEOSCAPE: ~10 ms every 137.5 ms). */
 #define SB16_RESTART_CARRY_US 4000u
 
 /* Count DSP requests in real time, not guest instructions or FIFO space.
@@ -260,6 +266,10 @@ static void dma_clock_update(SB16State *s, uint32_t now_us)
     const uint32_t cap = AUDIO_BUF_LEN * SB16_DMA_CREDIT_SCALE;
     const uint64_t credit = (uint64_t)elapsed *
                             (uint32_t)s->bytes_per_second + s->dma_credit;
+#if AUDIO_TRACE
+    if (credit > cap)
+        audio_trace.sb_credit_cap++;
+#endif
     s->dma_credit = credit > cap ? cap : (uint32_t)credit;
 }
 
@@ -277,8 +287,20 @@ static void control (SB16State *s, int hold)
                 s->dma_clock_us = now_us;
             } else if (now_us - s->dma_clock_us > SB16_RESTART_CARRY_US) {
                 /* A deliberate pause between blocks: start a new clock. */
+#if AUDIO_TRACE
+                audio_trace.sb_carry_expired++;
+#endif
                 s->dma_credit = 0;
                 s->dma_clock_us = now_us;
+                /* What is still queued is the tail of the previous block;
+                 * the DSP was idle after it. Rebuild the playout reserve
+                 * at the block boundary, not in the middle of the tail:
+                 * otherwise the queue keeps only the short tail as its
+                 * reserve for the whole next block. */
+                if (!s->audio_prime_pending) {
+                    s->audio_prime_at = s->audio_q;
+                    s->audio_prime_pending = true;
+                }
             }
         }
         s->dma_clock_carry = false;
@@ -326,8 +348,12 @@ static void continue_dma8 (SB16State *s)
 }
 
 /* A host-side playout reserve absorbs batching of DMA requests.  No
- * extra guest bytes are fetched: the clock budget remains unchanged. */
-#define SB16_PLAYOUT_RESERVE_HZ 250u /* 4 ms */
+ * extra guest bytes are fetched: the clock budget remains unchanged,
+ * only the host output starts later. It must exceed the longest gap
+ * between device services on core0 (AUDIO_TRACE "sb svc_max_us": up to
+ * ~11 ms in UFO, e.g. long REP MOVS/XMS copies within one CPU burst);
+ * otherwise every such gap is an underrun, i.e. a click. */
+#define SB16_PLAYOUT_RESERVE_HZ 64u /* 15.6 ms */
 
 static void pcm_start(SB16State *s)
 {
@@ -340,6 +366,32 @@ static void pcm_start(SB16State *s)
      * same format never discards them. Only a format change (or a start
      * from pause) is a new stream. */
     const bool keep = same_format && !s->dma_paused;
+#if AUDIO_TRACE
+    {
+        audio_trace_t *a = &audio_trace;
+        const uint32_t now = get_uticks();
+        a->sb_starts++;
+        if (a->sb_start_us)
+            a->sb_start_hist[audio_trace_bucket_ms((now - a->sb_start_us) / 1000u)]++;
+        a->sb_start_us = now | 1u;
+        a->sb_svc_us = 0;
+        if (keep && s->dma_running) {
+            a->sb_start_running++;
+            audio_trace_event(AT_EV_RUN, (uint32_t)a->sb_old_left);
+        } else if (keep && s->audio_p != s->audio_q) {
+            a->sb_start_carry++;
+        } else {
+            const uint32_t dropped = keep ? 0u : s->audio_q - s->audio_p;
+            a->sb_start_new++;
+            a->sb_drop_bytes += dropped;
+            if (dropped)
+                audio_trace_event(AT_EV_NEW, dropped);
+        }
+        a->sb_freq = (uint32_t)s->freq;
+        a->sb_block = (uint32_t)s->block_size;
+        a->sb_auto = (uint32_t)s->dma_auto;
+    }
+#endif
     s->dma_clock_carry = false;
     if (keep && s->dma_running) {
         /* Auto-init reissued at the block IRQ, or a block replaced before
@@ -363,6 +415,7 @@ static void pcm_start(SB16State *s)
         s->audio_phase = 0;
     }
     if (s->audio_p == s->audio_q) {
+        s->audio_prime_pending = false;
         /* Nothing left to play: rebuild the playout reserve. A stopped
          * stream already outputs the direct DAC level (0) in its gap; the
          * reserve continues it rather than repeating an older sample. */
@@ -386,6 +439,9 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
     if (block_size <= 0)
         return;
 
+#if AUDIO_TRACE
+    audio_trace.sb_old_left = s->left_till_irq;
+#endif
     s->direct_dac_sample = 0;
     s->fmt = AUDIO_FORMAT_U8;
     s->use_hdma = 0;
@@ -427,6 +483,9 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 
 static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
 {
+#if AUDIO_TRACE
+    audio_trace.sb_old_left = s->left_till_irq;
+#endif
     s->direct_dac_sample = 0;
     s->use_hdma = cmd < 0xc0;
     s->fifo = (cmd >> 1) & 1;
@@ -1017,7 +1076,6 @@ static void reset (SB16State *s)
     s->needed_bytes = 0;
     s->block_size = -1;
     s->dma8_block_size = 0;
-    s->nzero = 0;
     s->highspeed = 0;
     s->v2x6 = 0;
     s->cmd = -1;
@@ -1036,6 +1094,7 @@ static void reset (SB16State *s)
     s->dma_paused = false;
     s->dma_credit = 0;
     s->dma_clock_carry = false;
+    s->audio_prime_pending = false;
     legacy_reset (s);
 }
 
@@ -1423,6 +1482,20 @@ static int SB_read_DMA (void *opaque, int nchan, int dma_pos, int dma_len)
     /* DREQ is represented by a level in the 8237 model. Limit how
      * much this asserted level may transfer by the DSP's clock credit.
      * Do not fetch even a single guest byte before its request is due. */
+#if AUDIO_TRACE
+    {
+        const uint32_t now = get_uticks();
+        if (audio_trace.sb_svc_us) {
+            const uint32_t gap = now - audio_trace.sb_svc_us;
+            audio_trace.sb_svc_hist[audio_trace_bucket_us(gap)]++;
+            if (gap > audio_trace.sb_svc_max_us)
+                audio_trace.sb_svc_max_us = gap;
+            if (gap >= 4000u)
+                audio_trace_event(AT_EV_SVC, gap);
+        }
+        audio_trace.sb_svc_us = now | 1u;
+    }
+#endif
     dma_clock_update(s, get_uticks());
     const unsigned int queued = s->audio_q - s->audio_p;
     if (queued >= AUDIO_BUF_LEN)
@@ -1802,7 +1875,16 @@ int sb16_pcm_at(const SB16State *s, unsigned int p)
 }
 
 // Called by the mixer at SOUND_FREQUENCY.
-void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
+#if AUDIO_TRACE
+#define SB16_STATE(x) (*state = (x))
+static inline __attribute__((always_inline)) void
+sb16_getsample_impl(SB16State *s, int *r_v, int *l_v, unsigned *state)
+#else
+#define SB16_STATE(x) ((void)0)
+void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v)
+#endif
+{
+    SB16_STATE(AT_SB_GAP);
     if (s->dma_paused) {
         // Hold the DAC level without consuming queued PCM or resampling phase.
         *l_v += s->audio_last_l;
@@ -1828,6 +1910,11 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
     const unsigned int frames = len / frame_size;
     const bool have_frame = len <= AUDIO_BUF_LEN && frames != 0 && s->freq > 0;
 
+    if (s->audio_prime_pending && (int)(p - s->audio_prime_at) >= 0) {
+        /* The previous block has played out (control()). */
+        s->audio_prime_pending = false;
+        s->audio_priming = true;
+    }
     if (s->audio_priming) {
         unsigned int target = s->freq > 0 ?
             ((unsigned int)s->freq + SB16_PLAYOUT_RESERVE_HZ - 1u) /
@@ -1836,6 +1923,7 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
             target = AUDIO_BUF_LEN / (2u * frame_size);
         /* A short completed single-cycle block must drain even below target. */
         if (s->active_out && len <= AUDIO_BUF_LEN && frames < target) {
+            SB16_STATE(AT_SB_PRIME);
             *l_v += s->audio_last_l;
             *r_v += s->audio_last_r;
             goto rearm_dma;
@@ -1849,9 +1937,11 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v) {
         s->audio_phase = 0;
     } else if (frames == 0) {
         // Rebuild the playout reserve after a real underrun.
+        SB16_STATE(AT_SB_UNDER);
         s->audio_phase = 0;
         s->audio_priming = true;
     } else if (have_frame) {
+        SB16_STATE(AT_SB_PLAY);
         s->audio_last_l = sb16_pcm_at(s, p);
         s->audio_last_r = s->fmt_stereo ? sb16_pcm_at(s, p + sample_size)
                                        : s->audio_last_l;
@@ -1878,3 +1968,17 @@ rearm_dma:
         i8257_dma_hold_DREQ(isa_dma, dma);
     }
 }
+#undef SB16_STATE
+
+#if AUDIO_TRACE
+void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v)
+{
+    const unsigned queued = s->audio_q - s->audio_p;
+    unsigned state = AT_SB_GAP;
+    int l = 0, r = 0;
+    sb16_getsample_impl(s, &r, &l, &state);
+    audio_trace_sb(state, l, queued);
+    *l_v += l;
+    *r_v += r;
+}
+#endif

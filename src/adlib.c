@@ -48,9 +48,10 @@ extern PC *pc;
  * AdLib is asynchronous with respect to x86 execution.
  *
  * Guest OUT 388h only changes the address latch. OUT 389h publishes a compact
- * register/value command into an SPSC queue. A 1 kHz native timer on core0 is
- * the sole owner of the emu8950 state: it drains commands, calls OPL_writeReg()
- * and refills the PCM double-buffer. Therefore FM generation no longer depends
+ * register/value command into an SPSC queue. A native timer on core0 (every
+ * ADLIB_SERVICE_US) is the sole owner of the emu8950 state: it drains
+ * commands, calls OPL_writeReg() and refills the PCM double-buffer, one
+ * short tile per tick (see adlib_service()). Therefore FM generation no longer depends
  * on pc_step(), pc_service() or native-application yield frequency.
  *
  * PCM remains the existing core0->core1 double-buffer:
@@ -88,6 +89,8 @@ struct AdlibState {
     int16_t  buf[2][ADLIB_BATCH_SIZE];
     volatile uint8_t ready[2];  /* 1 = filled by Core 0, not yet consumed */
     uint8_t  play_buf;          /* Core 1: which buf is being played */
+    uint8_t  fill_pos;          /* timer: samples rendered into the buffer
+                                   being filled (in padding before read_pos) */
     uint32_t read_pos;          /* Core 1: next sample index in play_buf */
 
     repeating_timer_t timer;
@@ -98,10 +101,23 @@ struct AdlibState {
  * OPL_calc_buffer_linear() produces 32-bit working samples.  Keep only a
  * small render tile here and convert into the long 16-bit playback queue.
  *
- * Keep only 64 working samples instead of two 1024-sample int32 queues.
- * This scratch buffer is ordinary SRAM; it is not in CORE0_STACK_EXT.
+ * The tile is also the work done per timer tick. The timer IRQ and the
+ * 44.1-kHz mixer IRQ (core0_periodic_isr) share core0 at the same priority,
+ * so the mixer waits while a tile renders and then catches up, i.e. the
+ * output holds one level and skips the missed samples. A whole 128-sample
+ * batch took 200-290 us (AUDIO_TRACE "AU ev L", every 2.9 ms in UFO
+ * GEOSCAPE): 9-13 samples held and skipped every batch, heard as crackle.
+ * 16 samples keep the hold to about two samples.
+ *
+ * 16 int32 working samples. This scratch buffer is ordinary SRAM; it is not
+ * in CORE0_STACK_EXT.
  */
-#define ADLIB_RENDER_TILE 64u
+#define ADLIB_RENDER_TILE 16u
+/* Period, end to start. 16 samples per (200 us + render) is ~55k samples/s
+ * even with a slow 90-us tile: enough margin over 44.1 kHz. */
+#define ADLIB_SERVICE_US 200
+_Static_assert(ADLIB_BATCH_SIZE <= 255, "fill_pos is uint8_t");
+_Static_assert(ADLIB_BATCH_SIZE % ADLIB_RENDER_TILE == 0, "whole tiles");
 #define ADLIB_QUEUE_SPIN_LIMIT 1000000u
 static int32_t adlib_render_scratch[ADLIB_RENDER_TILE]
     __attribute__((aligned(4)));
@@ -209,7 +225,7 @@ AdlibState *adlib_new()
      * IRQ and may exceed 1 ms; a negative period would then keep scheduling
      * already-overdue callbacks and can starve foreground guest execution.
      */
-    if (!add_repeating_timer_us(1000, adlib_timer_callback, s, &s->timer)) {
+    if (!add_repeating_timer_us(ADLIB_SERVICE_US, adlib_timer_callback, s, &s->timer)) {
         /* No public OPL destructor exists in this backend. Keep old behaviour:
          * fail construction rather than run a polling-dependent half-device. */
         free(s);
@@ -243,10 +259,11 @@ int16_t __not_in_flash_func(adlib_getsample)(AdlibState *s) {
 /*
  * Core0 timer-owned service.
  *
- * Drain every register command first, then render at most one 128-sample batch
- * per tick. One batch is ~2.90 ms at 44.1 kHz, while the service period is
- * 1 ms, so a single refill per tick is enough to recover a consumed buffer
- * without spending a long 256-sample burst in IRQ context.
+ * Drain every register command first, then render at most one
+ * ADLIB_RENDER_TILE into the first buffer (from play_buf) that is not ready.
+ * A partly rendered buffer is never ready, so it stays that buffer across
+ * ticks, also after the consumer switches play_buf to it. The buffer is
+ * published when its last tile is rendered.
  */
 static void __not_in_flash_func(adlib_service)(AdlibState *s)
 {
@@ -272,6 +289,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         s->ready[1] = 0;
         s->play_buf = 0;
         s->read_pos = 0;
+        s->fill_pos = 0;
 
         __dmb();
         s->reset_requested = 0;
@@ -300,27 +318,30 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         if (s->ready[fill_buf])
             continue;
 
-        for (uint32_t pos = 0; pos < ADLIB_BATCH_SIZE;
-             pos += ADLIB_RENDER_TILE) {
-            uint32_t count = ADLIB_BATCH_SIZE - pos;
-            if (count > ADLIB_RENDER_TILE)
-                count = ADLIB_RENDER_TILE;
+        const uint32_t pos = s->fill_pos;
+        uint32_t count = ADLIB_BATCH_SIZE - pos;
+        if (count > ADLIB_RENDER_TILE)
+            count = ADLIB_RENDER_TILE;
 
-            OPL_calc_buffer_linear(s->opl, adlib_render_scratch, count);
+        OPL_calc_buffer_linear(s->opl, adlib_render_scratch, count);
 
-            for (uint32_t j = 0; j < count; ++j) {
-                int32_t sample = adlib_render_scratch[j] * 4; /// TODO: ensure x4
-                if (sample > 32767)
-                    sample = 32767;
-                else if (sample < -32768)
-                    sample = -32768;
-                s->buf[fill_buf][pos + j] = (int16_t)sample;
-            }
+        for (uint32_t j = 0; j < count; ++j) {
+            int32_t sample = adlib_render_scratch[j] * 4; /// TODO: ensure x4
+            if (sample > 32767)
+                sample = 32767;
+            else if (sample < -32768)
+                sample = -32768;
+            s->buf[fill_buf][pos + j] = (int16_t)sample;
         }
 
-        __dmb();
-        s->ready[fill_buf] = 1;
-        break;  /* At most one batch per 1 ms timer tick. */
+        if (pos + count < ADLIB_BATCH_SIZE) {
+            s->fill_pos = (uint8_t)(pos + count);
+        } else {
+            s->fill_pos = 0;
+            __dmb();
+            s->ready[fill_buf] = 1;
+        }
+        break;  /* At most one tile per timer tick. */
     }
 }
 

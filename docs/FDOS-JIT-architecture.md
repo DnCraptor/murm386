@@ -1753,6 +1753,7 @@ CPUTEST 0FFE: 45,629 -> 45,483 ins/us (-0,32%), дополнительных HLE
 | `XLAT_LOG` | OFF | `xlat.log` на SD. |
 | `PC_SAMPLE` | OFF | Семплирование ARM PC в `xlat.log` (раздел «ARM-PC»). |
 | `XRIP_CLICK_PROFILE` | OFF | Только при `XLAT_LOG`: тайминг мыши и PM после щелчка (`src/xrip386/click_profile.c`). |
+| `AUDIO_TRACE` | OFF | Только при `XLAT_LOG`: диагностика щелчков звука, строки `AU` (`docs/SB16-DMA-clock.md`). |
 
 `XLAT_LOG` и `PC_SAMPLE` в коммитах ветки несколько раз переключались в ON и обратно. Для контрольной сборки оба должны быть OFF: они меняют SRAM и размещение кода.
 

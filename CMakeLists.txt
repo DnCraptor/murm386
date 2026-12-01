@@ -45,8 +45,9 @@ if (NO_PAGING)
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-    option(XLAT_LOG "Log translated regions to the SD card" ON)
+    option(XLAT_LOG "Log translated regions to the SD card" OFF)
     option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" OFF)
+    option(AUDIO_TRACE "Log audio click diagnostics (mixer timing, SB16) to xlat.log; requires XLAT_LOG" OFF)
     option(XLAT_WORKLOAD_PROFILE "Capture sampled reference PM32 workload (JIT off for PM32)" OFF)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
@@ -753,6 +754,18 @@ if(XLAT)
             message(FATAL_ERROR "XLAT_WORKLOAD_PROFILE requires XLAT_LOG, XLAT_PM32 and NO_PAGING")
         endif()
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_WORKLOAD_PROFILE=1)
+    endif()
+    if(AUDIO_TRACE)
+        if(NOT XLAT_LOG)
+            message(FATAL_ERROR "AUDIO_TRACE requires XLAT_LOG")
+        endif()
+        # Both keep their state in SCRATCH_Y on VGA256 HSTX builds (no main
+        # SRAM); together they exceed its free space. One diagnostic at a time.
+        if(PC_SAMPLE)
+            message(FATAL_ERROR "AUDIO_TRACE and PC_SAMPLE cannot be combined")
+        endif()
+        target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_TRACE=1)
+        target_sources(${BUILD_NAME} PRIVATE src/audio_trace.c)
     endif()
     if(XLAT_LOG)
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_LOG=1)

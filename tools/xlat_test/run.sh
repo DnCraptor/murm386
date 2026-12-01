@@ -94,5 +94,6 @@ arm-linux-gnueabihf-gcc -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
 "${run[@]}" "$out-hybrid" --compile-resume
 "${run[@]}" "$out-hybrid" --shift
 XLAT_KEEP=1 XLAT_SMC=1 "${run[@]}" "$out-hybrid" "${1:-5000}" "${2:-1}"
-# SB16 DMA request clock and host playout (host-only, mocked DMA/IRQ/clock)
+# SB16 DMA request clock and host playout, AdLib render queue (host-only, mocked)
 sh tools/xlat_test/run_sb16_dma_clock.sh
+sh tools/xlat_test/run_adlib_tile.sh

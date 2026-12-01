@@ -242,6 +242,12 @@ typedef struct {
 #else
 #define XLAT_CLICK_LOG_EXTRA 0u
 #endif
+#if AUDIO_TRACE
+#include "audio_trace.h"
+#define XLAT_AUDIO_LOG_EXTRA 4096u /* ~30 lines + 64 events */
+#else
+#define XLAT_AUDIO_LOG_EXTRA 0u
+#endif
 /* The region dumps (T lines, C lines of evicted regions) stop this far
  * from the end: the summary at the program's exit always fits. */
 #define XLAT_LOG_RESERVE (8192u + XLAT_MAX_INSNS * 112u)
@@ -576,6 +582,17 @@ static void log_profile_printf(const char *fmt, ...)
     va_list ap;
     va_start(ap, fmt);
     log_vprintf(XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA, fmt, ap);
+    va_end(ap);
+}
+#endif
+
+#if AUDIO_TRACE
+static void log_audio_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_vprintf(XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA + XLAT_CLICK_LOG_EXTRA + XLAT_AUDIO_LOG_EXTRA,
+                fmt, ap);
     va_end(ap);
 }
 #endif
@@ -977,7 +994,7 @@ static __attribute__((noinline)) bool ready(bool optional)
     for (;;) {
         log_off = arena_off + arena_size;
         block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA +
-                                      XLAT_CLICK_LOG_EXTRA);
+                                      XLAT_CLICK_LOG_EXTRA + XLAT_AUDIO_LOG_EXTRA);
         if (block || arena_size <= 32768u)
             break;
         arena_size /= 2u;
@@ -3952,7 +3969,22 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_mpu_stats.hits, (unsigned long)pm32_mpu_stats.saved_bytes,
                (unsigned long)pm32_mpu_stats.installs, (unsigned long)pm32_mpu_stats.evictions,
                (unsigned long)pm32_mpu_stats.faults, (unsigned long)pm32_mpu_stats.unavailable);
+#if PM32_MPU_TIMING
+    log_printf("PM32T dwt=%lu pair=%lu\r\n",
+               (unsigned long)pm32_mpu_dwt_status,(unsigned long)pm32_mpu_dwt_overhead);
+    for(unsigned i=0;i<PM32_TIME_COUNT;i++) {
+        const pm32_mpu_timing_t *t=&pm32_mpu_timing[i];
+        log_printf("PM32T kind=%lu n=%lu bytes=%lu cycles_hi=%lu cycles_lo=%lu min=%lu max=%lu\r\n",
+                   (unsigned long)i,(unsigned long)t->n,(unsigned long)t->bytes,
+                   (unsigned long)(t->cycles>>32),(unsigned long)(uint32_t)t->cycles,
+                   (unsigned long)t->min,(unsigned long)t->max);
+    }
 #endif
+#endif
+    log_printf("PM32I full=%lu fragmented=%lu slots=%lu need=%lu victims=%lu index_replace=%lu\r\n",
+               (unsigned long)pm32_stats.space_full,(unsigned long)pm32_stats.space_fragmented,
+               (unsigned long)pm32_stats.space_slots,(unsigned long)pm32_stats.space_need_bytes,
+               (unsigned long)pm32_stats.space_victim_bytes,(unsigned long)pm32_stats.index_replaced);
     log_printf("PM32C calls=%lu ran=%lu us=%lu gate_skip=%lu cut=%lu side_miss=%lu short=%lu pass_reuse=%lu\r\n",
                (unsigned long)pm32_stats.ctx_calls, (unsigned long)pm32_stats.ctx_runs,
                (unsigned long)pm32_stats.ctx_us, (unsigned long)pm32_stats.gate_skips,
@@ -4192,6 +4224,10 @@ void xlat_log_write(uint16_t psp, const char *name)
 #endif
 #if XRIP_CLICK_PROFILE
         click_profile_dump(log_click_printf);
+#endif
+#if AUDIO_TRACE
+        audio_trace_dump(log_audio_printf);
+        audio_trace_clear();
 #endif
         const FRESULT wr = f_write(&lf, st->log, st->log_len, &bw);
         const FRESULT close = f_close(&lf); /* FatFs closes and syncs */

@@ -29,6 +29,7 @@
 #include "config_save.h"
 #include "csm.h"
 #include "csm_psg.h"
+#include "audio_trace.h"
 #if defined(MIDI_GM_DLS)
 #include "midi/gm_bank.h"
 #endif
@@ -525,6 +526,9 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
     }
     r_v += dss_v;
     l_v += dss_v;
+#if AUDIO_TRACE
+    audio_trace_final(l_v, r_v);
+#endif
     // Leave headroom for the other devices on shared audio outputs.
     int speaker_pcm = b_v * 8192;
 #if defined(M2P2_HSTX_AUDIO)

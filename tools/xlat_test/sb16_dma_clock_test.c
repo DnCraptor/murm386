@@ -190,7 +190,7 @@ static void audio_test(void)
     intro_start(&s);
     int pos = 0;
     unsigned consumed = 0, started = 0;
-    for (unsigned tick = 1; tick <= 3200; ++tick) {
+    for (unsigned tick = 1; tick <= 3900; ++tick) { /* 63.6 ms + reserve */
         now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
         if (tick % 18 == 0 && s.dma_running)
             pos = SB_read_DMA(&s, 1, pos, 513);
@@ -244,7 +244,9 @@ static void playout_jitter_test(void)
             consumed += (s.audio_p - p) / frame;
             assert(bytes_read <= (uint64_t)now_us * s.bytes_per_second / 1000000u);
         }
-        assert(started && consumed <= rate && consumed >= rate - rate / 100u);
+        /* One second minus the playout reserve (host latency only). */
+        assert(started && consumed <= rate &&
+               consumed >= rate - rate / SB16_PLAYOUT_RESERVE_HZ - rate / 100u);
         printf("playout jitter %u Hz, frame=%u: no underrun, %u frames consumed\n",rate,frame,consumed);
     }
 }
@@ -346,7 +348,7 @@ static void pending_rate_command_test(void)
             if (mode == 0) dma_cmd(&s, 0xc6, 0, 4095);
             else dma_cmd8(&s, 0, 128);
             memset(guest, 0x90, sizeof guest);
-            now_us = 10000;
+            now_us = 20000; /* past the playout reserve */
             SB_read_DMA(&s, 1, 0, mode == 0 ? 4096 : 128);
             int l = 0, r = 0;
             sb16_getsample(&s, &r, &l);
@@ -458,6 +460,69 @@ static void timer_restart_test(void)
            restarts, (unsigned)bytes_read);
 }
 
+/* AUDIO_TRACE on hardware (UFO INTRO/GEOSCAPE): device service on core0
+ * normally every 0.4-0.8 ms, but up to ~10.8 ms (sb svc_max_us) about
+ * ten times a second. Every such gap longer than the playout reserve
+ * was an underrun: the output held a sample, then the stream resumed
+ * late, i.e. a click. With the reserve, no underrun inside a block:
+ * also after a timer restart beyond the carry window, where only the
+ * previous block's tail is queued (the reserve is rebuilt at the block
+ * boundary, where the DSP was idle too). */
+static bool sb_underrun(const SB16State *s)
+{
+    return s->active_out && !s->audio_priming && s->audio_q == s->audio_p &&
+           !s->audio_prime_pending;
+}
+static unsigned service_gap_run(bool timer)
+{
+    SB16State s; setup(&s);
+    s.speaker = 1;
+    for (unsigned i = 0; i < sizeof guest; ++i)
+        guest[i] = (uint8_t)(timer && i == 1024 ? 0x80 : 0x40 + (i * 7u) % 0x80u);
+    const unsigned block = timer ? 1025u : 2048u;
+    if (!timer) { s.freq = 22050; dma_cmd(&s, 0xc6, 0, (int)block - 1); }
+    unsigned pos = 0, underruns = 0, restarts = 0, played = 0;
+    uint32_t next_restart = 0, next_svc = 0, next_stall = 50000u;
+    for (unsigned tick = 0; tick <= 20u * SOUND_FREQUENCY; ++tick) {
+        now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+        if (timer && now_us >= next_restart) {
+            (void)sb16_ack_irq(&s, SB16_IRQ_8BIT);
+            s.time_const = 132;
+            dma_cmd8(&s, 0, (int)block);
+            pos = 0; ++restarts;
+            next_restart += 137500u;
+        }
+        if (now_us >= next_svc) {
+            if (s.dma_running) {
+                pos = (unsigned)SB_read_DMA(&s, 1, (int)pos, (int)block);
+                if (!timer && irq_level) {
+                    sb16_ack_irq(&s, SB16_IRQ_8BIT);
+                    ++restarts;
+                }
+            }
+            next_svc = now_us + 400u;
+            if (now_us >= next_stall) {
+                next_svc = now_us + 10800u;
+                next_stall = now_us + 97000u;
+            }
+        }
+        underruns += sb_underrun(&s);
+        const unsigned p0 = s.audio_p;
+        int l = 0, r = 0;
+        sb16_getsample(&s, &r, &l);
+        played += s.audio_p - p0;
+    }
+    assert(restarts > 100 && played <= bytes_read);
+    return underruns;
+}
+static void service_gap_test(void)
+{
+    assert(service_gap_run(false) == 0);
+    puts("auto-init 22050 Hz, 10.8-ms service gaps: no underrun: OK");
+    assert(service_gap_run(true) == 0);
+    puts("timer-restarted single-cycle (GEOSCAPE), 10.8-ms service gaps: no underrun: OK");
+}
+
 int main(void)
 {
     pending_rate_command_test();
@@ -466,6 +531,7 @@ int main(void)
     auto_reissue_clock_test();
     single_cycle_irq_restart_test();
     timer_restart_test();
+    service_gap_test();
     puts("SB16 DMA request clock: PASS");
     return 0;
 }
