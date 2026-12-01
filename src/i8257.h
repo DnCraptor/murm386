@@ -62,6 +62,11 @@ void i8257_dma_register_channel(IsaDma *obj, int nchan,
                                 void *opaque);
 void i8257_dma_hold_DREQ(IsaDma *obj, int nchan);
 void i8257_dma_release_DREQ(IsaDma *obj, int nchan);
+/* Commit a position within the current controller block. On TC this
+ * latches status and masks or reloads according to the 8237 mode.
+ * Returns the resulting current position (zero after auto-init).
+ * Safe to commit the same resulting position again after a callback. */
+int i8257_dma_commit_position(IsaDma *obj, int nchan, int pos);
 int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
                           int len);
 int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,

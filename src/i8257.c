@@ -347,6 +347,31 @@ void __not_in_flash_func(i8257_dma_release_DREQ)(IsaDma *obj, int nchan)
     // НЕ вызываем i8257_dma_run — это сделает pc_step
 }
 
+int __not_in_flash_func(i8257_dma_commit_position)(IsaDma *obj, int nchan, int pos)
+{
+    I8257State *d = obj;
+    const int ichan = nchan & 3;
+    I8257Regs *r = &d->regs[ichan];
+    const int len = (r->base[COUNT] + 1) << d->dshift;
+    if (pos < 0 || pos > len)
+        return r->now[COUNT];
+
+    /* A streaming peripheral can commit each batch before raising its
+     * own IRQ. The outer dispatcher will commit the returned position
+     * again; an already reached, non-auto TC must not fire twice. */
+    const bool tc = pos == len && r->now[COUNT] != len;
+    r->now[COUNT] = pos;
+    if (tc) {
+        d->status |= (1u << ichan);
+        d->request &= ~(1u << ichan);
+        if (r->mode & 0x10)
+            i8257_init_chan(d, ichan);
+        else
+            d->mask |= (1u << ichan);
+    }
+    return r->now[COUNT];
+}
+
 static void __not_in_flash_func(i8257_channel_run)(I8257State *d, int ichan)
 {
     int ncont = d->dshift;
@@ -368,21 +393,9 @@ static void __not_in_flash_func(i8257_channel_run)(I8257State *d, int ichan)
 
     n = r->transfer_handler (r->opaque, ichan + (ncont << 2),
                              r->now[COUNT], (r->base[COUNT] + 1) << ncont);
-    r->now[COUNT] = n;
+    if (n != r->now[COUNT])
+        i8257_dma_commit_position(d, ichan, n);
     ldebug ("dma_pos %d size %d\n", n, (r->base[COUNT] + 1) << ncont);
-    if (n == (r->base[COUNT] + 1) << ncont) {
-        ldebug("transfer done\n");
-        d->status |= (1 << ichan);
-        d->request &= ~(1 << ichan);
-        /* 8237 auto-initialize reloads the current address/count from the
-         * programmed base after terminal count.  SB16's streaming callback
-         * normally wraps before reaching this path, but devices such as the
-         * Covox Sound Master need the real terminal-count semantics. */
-        if (r->mode & 0x10)
-            i8257_init_chan(d, ichan);
-        else
-            d->mask |= (1 << ichan);
-    }
 }
 
 void __not_in_flash_func(i8257_dma_run)(void *opaque)

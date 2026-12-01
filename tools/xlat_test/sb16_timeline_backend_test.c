@@ -1,5 +1,5 @@
 /* Regression for the SB16 timeline backend in the real DSP source.
- * Guest memory, controller dispatch, IRQ and microseconds are mocked. */
+ * Link the actual 8237 controller. Only guest memory, IRQ and time are mocked. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,34 +7,24 @@
 #include "../../src/sb16.c"
 
 static I8257State dma, hdma;
-static SB16State *device;
 static uint8_t guest[65536];
-static uint32_t now_us, bytes_read, irq_edges, length, position, dreq;
+static uint32_t now_us, bytes_read, irq_edges;
 static bool irq_level;
 
 void *pcmalloc(long n) { return malloc((size_t)n); }
 uint32_t get_uticks(void) { return now_us; }
-void i8257_dma_hold_DREQ(IsaDma *d, int ch) { (void)d; dreq |= 1u << ch; }
-void i8257_dma_release_DREQ(IsaDma *d, int ch) { (void)d; dreq &= ~(1u << ch); }
-void i8257_dma_register_channel(IsaDma *d, int ch, IsaDmaTransferHandler f, void *p)
-{ (void)d; (void)ch; (void)f; (void)p; }
-int i8257_dma_read_memory(IsaDma *d, int ch, void *p, int pos, int len)
+/* The runner substitutes these two memory accesses for the RP2350
+ * address space. All DMA channel state and port operations are real. */
+uint8_t pload8(uint32_t addr)
 {
-    (void)d;
-    assert(pos >= 0 && len > 0 && (unsigned)(pos+len) <= sizeof guest);
-    if (ch & 4) assert(!(pos & 1) && !(len & 1));
-    memcpy(p, guest+pos, (size_t)len);
-    bytes_read += (uint32_t)len;
-    return len;
+    assert(addr < sizeof guest);
+    ++bytes_read;
+    return guest[addr];
 }
-int i8257_dma_write_memory(IsaDma *d, int ch, void *p, int pos, int len)
-{ (void)d; (void)ch; (void)p; (void)pos; return len; }
-void i8257_dma_run(void *d)
+void pstore8(uint32_t addr, uint8_t val)
 {
-    int ch = d == &hdma ? 5 : 1;
-    if (device && length && (dreq & (1u << ch)) &&
-        !(((I8257State *)d)->mask & (1u << (ch & 3))))
-        position = (uint32_t)SB_read_DMA(device, ch, (int)position, (int)length);
+    assert(addr < sizeof guest);
+    guest[addr] = val;
 }
 static void irq(void *p, int n, int level)
 {
@@ -46,10 +36,13 @@ static void setup(SB16State *s)
 {
     memset(s,0,sizeof *s); memset(&dma,0,sizeof dma); memset(&hdma,0,sizeof hdma);
     memset(guest,0x80,sizeof guest);
-    device=s; s->isa_dma=&dma; s->isa_hdma=&hdma;
+    dma.mask=hdma.mask=0xff; hdma.dshift=1;
+    s->isa_dma=&dma; s->isa_hdma=&hdma;
     s->irq=5; s->dma=1; s->hdma=5; s->ver=0x0405;
     s->freq=11025; s->time_const=-1; s->set_irq=irq;
-    now_us=bytes_read=irq_edges=length=position=dreq=0; irq_level=false;
+    now_us=bytes_read=irq_edges=0; irq_level=false;
+    i8257_dma_register_channel(&dma,1,SB_read_DMA,s);
+    i8257_dma_register_channel(&hdma,5,SB_read_DMA,s);
 }
 static int mix(SB16State *s)
 {
@@ -59,10 +52,29 @@ static void service(SB16State *s)
 {
     i8257_dma_run(&dma); i8257_dma_run(&hdma); sb16_service(s,now_us);
 }
+/* Program exactly the masked mode/address/count/unmask sequence. */
+static void program_dma(SB16State *s, I8257State *d, unsigned addr,
+                        unsigned bytes, bool autoinit)
+{
+    const unsigned shift=d->dshift, port=2u<<shift;
+    const unsigned count=(bytes>>shift)-1u;
+    const unsigned base=addr>>shift;
+    assert(bytes && !(bytes & ((1u<<shift)-1u)));
+    sb16_sync(s);
+    i8257_write_cont(d,2u<<shift,5,1);
+    i8257_write_cont(d,3u<<shift,0x49u|(autoinit?0x10u:0u),1);
+    i8257_write_cont(d,4u<<shift,0,1);
+    i8257_write_page(d,3,addr>>16);
+    i8257_write_chan(d,port,base&255u,1);
+    i8257_write_chan(d,port,base>>8,1);
+    i8257_write_chan(d,port+(1u<<shift),count&255u,1);
+    i8257_write_chan(d,port+(1u<<shift),count>>8,1);
+    sb16_sync(s);
+    i8257_write_cont(d,2u<<shift,1,1);
+}
 static void start8(SB16State *s, unsigned block, unsigned tc)
 {
-    sb16_sync(s);
-    position=0; length=block;
+    program_dma(s,&dma,0,block,false);
     s->time_const=(int)tc;
     dma_cmd8(s,0,(int)block);
 }
@@ -111,7 +123,12 @@ static void periodic(unsigned block,unsigned period)
             if(next_start<=next_svc) {
                 now_us=next_start;
                 sb16_sync(&s);
-                if(starts) assert(!s.dma_running && bytes_read==starts*block);
+                if(starts) {
+                    assert(!s.dma_running && bytes_read==starts*block);
+                    assert(dma.regs[1].now[1]==(int)block && (dma.mask&2u));
+                    assert(i8257_read_cont(&dma,0,1)&2u);
+                    assert(!(i8257_read_cont(&dma,0,1)&2u));
+                }
                 sb16_ack_irq(&s,SB16_IRQ_8BIT);
                 for(unsigned i=0;i<block;i++) guest[i]=pattern(starts,i);
                 start8(&s,block,132); ++starts; next_start+=period;
@@ -138,9 +155,9 @@ static void periodic(unsigned block,unsigned period)
 }
 static void auto_reissue(void)
 {
-    SB16State s; setup(&s); length=512;
+    SB16State s; setup(&s); program_dma(&s,&dma,0,512,true);
     s.freq=22050;
-    for(unsigned i=0;i<length;i++) guest[i]=pattern(0,i);
+    for(unsigned i=0;i<512;i++) guest[i]=pattern(0,i);
     dma_cmd(&s,0xc6,0,511);
     uint32_t next_svc=0,calls=0,seen_irq=0,seed=17;
     for(uint32_t k=0;k<441000u;k++) {
@@ -168,27 +185,27 @@ static void auto_reissue(void)
 }
 static void pause_mask_format(void)
 {
-    SB16State s; setup(&s); mix(&s); length=512;
+    SB16State s; setup(&s); mix(&s); program_dma(&s,&dma,0,512,true);
     s.freq=11025; dma_cmd(&s,0xc6,0,511);
     now_us=1000; service(&s); assert(bytes_read==11);
     s.dma_paused=true; control(&s,0);
     now_us=20000; service(&s); assert(bytes_read==11);
     control(&s,1); s.dma_paused=false; service(&s); assert(bytes_read==11);
     now_us+=1000; service(&s); assert(bytes_read==22);
-    sb16_sync(&s); dma.mask|=2u;
+    sb16_sync(&s); i8257_write_cont(&dma,2,5,1);
     now_us+=10000; service(&s); assert(bytes_read==22 && s.dma_credit<=1000000u);
-    dma.mask&=~2u; service(&s); assert(bytes_read==23);
+    sb16_sync(&s); i8257_write_cont(&dma,2,1,1); service(&s); assert(bytes_read==23);
     const uint32_t head=s.timeline.head, dac=s.timeline.dac;
-    sb16_sync(&s); position=0; length=512;
+    program_dma(&s,&hdma,0,512,true);
     s.freq=44100; dma_cmd(&s,0xb6,0x30,255);
     assert(s.timeline.head==head && s.timeline.dac==dac);
-    assert(!(dreq&2u) && (dreq&(1u<<5)) && !s.dma_credit);
+    assert(!(dma.dreq&2u) && (hdma.dreq&2u) && !s.dma_credit);
     now_us+=23; service(&s); assert(bytes_read==27);
     puts("pause, DMA mask, rate/format/channel switch preserve rendered output: OK");
 }
 static void overwrite_independent(void)
 {
-    SB16State s; setup(&s); mix(&s); length=512;
+    SB16State s; setup(&s); mix(&s); program_dma(&s,&dma,0,512,true);
     s.freq=44100; dma_cmd(&s,0xc6,0,511);
     for(now_us=400;now_us<=1000000;now_us+=400) service(&s);
     assert(bytes_read==44100 && s.timeline.head-s.timeline.first==SB16_TL_CAP);
@@ -215,8 +232,85 @@ static void status_before_buffer_reuse(void)
     assert(bytes_read==1025 && !sb16_irq_pending(&s));
     puts("IRQ status before DMA buffer reuse: OK");
 }
+/* Independent counters: the controller must not invent data beyond TC,
+ * and the DSP must not raise IRQ before its own requested byte count. */
+static void terminal_count_contract(void)
+{
+    SB16State s; setup(&s);
+    memset(guest,0x90,1024); guest[0x2000]=0xa0;
+    program_dma(&s,&dma,0,1024,false);
+    s.time_const=132; dma_cmd8(&s,0,1025);
+    now_us=137000; service(&s);
+    printf("non-auto DMA=1024, DSP=1025: read=%u irq=%u TC=%u mask=%u\n",
+           bytes_read,irq_edges,!!(dma.status&2u),!!(dma.mask&2u));
+    assert(bytes_read==1024 && s.dma_running && s.left_till_irq==1 && !irq_edges);
+    assert(dma.regs[1].now[1]==1024 && (dma.mask&2u));
+    assert(i8257_read_cont(&dma,0,1)&2u);
+    assert(!(i8257_read_cont(&dma,0,1)&2u));
+    now_us+=3000; service(&s); assert(bytes_read==1024);
+    /* Reprogram DMA, not DSP: one outstanding request completes DSP. */
+    program_dma(&s,&dma,0x2000,32,false);
+    assert(bytes_read==1025 && !s.dma_running && irq_edges==1);
+    assert(dma.regs[1].now[1]==1 && !(dma.status&2u));
+    assert(s.timeline.dac==0x20002000u);
+
+    setup(&s); program_dma(&s,&dma,0,512,true);
+    guest[0]=0x9f; guest[511]=0x81;
+    s.time_const=132; dma_cmd8(&s,0,1025);
+    now_us=137000; service(&s);
+    assert(bytes_read==1025 && !s.dma_running && irq_edges==1);
+    assert(dma.regs[1].now[1]==1 && !(dma.mask&2u));
+    assert(i8257_read_cont(&dma,0,1)&2u);
+    assert(s.timeline.dac==0x1f001f00u);
+
+    setup(&s); program_dma(&s,&dma,0,1024,false);
+    s.time_const=132; dma_cmd8(&s,0,512);
+    now_us=64000; service(&s);
+    assert(bytes_read==512 && !s.dma_running && irq_edges==1);
+    assert(dma.regs[1].now[1]==512 && !(dma.status&2u) && !(dma.mask&2u));
+    sb16_ack_irq(&s,SB16_IRQ_8BIT);
+    dma_cmd8(&s,0,512); /* Same controller block, second DSP block. */
+    now_us+=64000; service(&s);
+    assert(bytes_read==1024 && irq_edges==2 && (dma.status&2u) && (dma.mask&2u));
+
+    setup(&s); program_dma(&s,&hdma,0,512,false);
+    s.freq=44100; dma_cmd(&s,0xb0,0,255);
+    now_us=6000; service(&s);
+    assert(bytes_read==512 && !s.dma_running && irq_edges==1);
+    assert(hdma.regs[1].now[1]==512 && (hdma.mask&2u) && (hdma.status&2u));
+    assert(s.mixer_regs[0x82]&SB16_IRQ_16BIT);
+    puts("independent DSP/8237 counts, TC, masks, auto-init and 16-bit DMA: OK");
+}
+/* Legacy callbacks need not commit intermediate positions. */
+static int legacy_dma(void *opaque,int chan,int pos,int len)
+{
+    (void)opaque; (void)chan;
+    return pos < len ? len : pos;
+}
+static void legacy_controller_contract(void)
+{
+    SB16State s; setup(&s);
+    i8257_dma_register_channel(&dma,1,legacy_dma,NULL);
+    program_dma(&s,&dma,0,32,false);
+    i8257_dma_hold_DREQ(&dma,1);
+    i8257_dma_run(&dma);
+    assert(dma.regs[1].now[1]==32 && (dma.mask&2u));
+    assert(i8257_read_cont(&dma,0,1)&2u);
+    assert(!(i8257_read_cont(&dma,0,1)&2u));
+    /* Merely unmasking an exhausted software block must not relatch TC. */
+    i8257_write_cont(&dma,2,1,1);
+    assert(!(i8257_read_cont(&dma,0,1)&2u));
+    i8257_dma_release_DREQ(&dma,1);
+    program_dma(&s,&dma,0,32,true);
+    i8257_dma_hold_DREQ(&dma,1);
+    i8257_dma_run(&dma);
+    assert(!dma.regs[1].now[1] && !(dma.mask&2u) && (dma.status&2u));
+    puts("legacy callback contract: OK");
+}
 int main(void)
 {
+    terminal_count_contract();
+    legacy_controller_contract();
     status_before_buffer_reuse();
     no_carry(); periodic(513,71427); periodic(1025,137493);
     auto_reissue(); pause_mask_format(); overwrite_independent();

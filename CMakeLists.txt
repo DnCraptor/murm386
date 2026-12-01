@@ -49,7 +49,7 @@ if (NO_PAGING)
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
     option(XLAT_LOG "Log translated regions to the SD card" ON)
     option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" OFF)
-    option(AUDIO_TRACE "Log audio click diagnostics (mixer timing, SB16) to xlat.log; requires XLAT_LOG" ON)
+    option(AUDIO_TRACE "Log audio click diagnostics (mixer timing, SB16) to xlat.log; requires XLAT_LOG" OFF)
     option(XLAT_WORKLOAD_PROFILE "Capture sampled reference PM32 workload (JIT off for PM32)" OFF)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them

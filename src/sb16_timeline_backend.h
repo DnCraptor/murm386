@@ -144,7 +144,7 @@ static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int le
                 s->fmt_stereo, s->dma_clock_us, after, (uint32_t)s->bytes_per_second);
         }
         net += copied;
-        dma_pos = (dma_pos + copied) % dma_len;
+        dma_pos += copied;
     }
     return net;
 }
@@ -171,19 +171,25 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
     audio_trace.sb_svc_us = now | 1u;
 #endif
     dma_clock_update(s, now);
-    /* One service may span several small auto-init blocks. IRQ latching
-     * still happens at every block boundary; unacknowledged IRQs coalesce. */
-    while (s->dma_running) {
+    /* DSP and controller counts are independent. The 8237 owns TC,
+     * masking and auto-init; never wrap a non-auto controller block.
+     * One service may still span several auto-init blocks. */
+    IsaDma *isa_dma = nchan & 4 ? s->isa_hdma : s->isa_dma;
+    while (s->dma_running && dma_pos < dma_len) {
         int copy = (int)(s->dma_credit / SB16_DMA_CREDIT_SCALE);
         if (copy > s->left_till_irq)
             copy = s->left_till_irq;
+        if (copy > dma_len - dma_pos)
+            copy = dma_len - dma_pos;
         if (nchan & 4)
             copy &= ~1;
         if (copy <= 0)
             break;
         const int written = write_audio(s, nchan, dma_pos, dma_len, copy);
         s->dma_credit -= (uint32_t)written * SB16_DMA_CREDIT_SCALE;
-        dma_pos = (dma_pos + written) % dma_len;
+        /* Publish controller progress, including TC, before the DSP
+         * interrupt. Only a controller in auto-init can return zero. */
+        dma_pos = i8257_dma_commit_position(isa_dma, nchan, dma_pos + written);
         s->left_till_irq -= written;
         if (s->left_till_irq == 0) {
             sb16_raise_irq(s, nchan & 4 ? SB16_IRQ_16BIT : SB16_IRQ_8BIT);
