@@ -135,7 +135,9 @@ static void periodic(unsigned block,unsigned period)
                 assert(bytes_read==(starts-1)*block && !s.dma_credit);
             } else {
                 now_us=next_svc; service(&s);
-                assert(bytes_read <= (starts-1)*block +
+                /* Guest-visible progress is paced; the tail data may be
+                 * captured earlier (sb16_snapshot_tail). */
+                assert((uint32_t)dma.regs[1].now[1] <=
                     (uint32_t)(((uint64_t)(now_us-(starts-1)*period)*rate)/1000000u));
                 seed=seed*1664525u+1013904223u;
                 next_svc+=(++calls%241u==0)?12500u:310u+seed%491u;
@@ -220,7 +222,8 @@ static void status_before_buffer_reuse(void)
     memset(guest,0x90,1024); guest[1024]=0x80;
     start8(&s,1025,132);
     now_us=125000; service(&s);
-    assert(bytes_read==1008 && s.dma_running);
+    /* 513 paced reads plus the 512-byte tail captured at 10 ms. */
+    assert(bytes_read==1025 && dma.regs[1].now[1]==1008 && s.dma_running);
     now_us=137000;
     assert(sb16_dsp_read(&s,0x22e)==0x80);
     assert(bytes_read==1025 && !s.dma_running && irq_edges==1);
@@ -307,6 +310,49 @@ static void legacy_controller_contract(void)
     assert(!dma.regs[1].now[1] && !(dma.mask&2u) && (dma.status&2u));
     puts("legacy callback contract: OK");
 }
+/* Paced data reads vs. the guests' own buffer writes (UFO, see
+ * sb16_snapshot_tail). A: the producer completes the playing block right
+ * after the start (INTRO adds its last channel after DSP 14h). B: the next
+ * timer tick overwrites the buffer before the late-started block was read
+ * (GEOSCAPE with a tick delivered 20 ms late). Both must play the data
+ * the real card plays. */
+static void snapshot_tail(void)
+{
+    for (unsigned late = 0; late < 2; late++) {
+        SB16State s; setup(&s); mix(&s);
+        const unsigned block = late ? 1025u : 513u;
+        for (unsigned i = 0; i < block; i++) guest[i] = 0x90;
+        start8(&s, block, 132);
+        uint32_t next_svc = 0, seed = 5;
+        int first = 0, last = 0;
+        const uint32_t end = (uint32_t)(((uint64_t)block * 1000000u + 8064u) / 8065u);
+        for (uint32_t k = 0; usec(k) < end + 30000u; k++) {
+            const uint32_t t = usec(k);
+            while (next_svc <= t) {
+                now_us = next_svc;
+                if (!late && now_us >= 600 && guest[block - 1] == 0x90)
+                    for (unsigned i = 0; i < block; i++) guest[i] = 0xa0; /* +channel 3 */
+                if (late && now_us >= end - 9600u && guest[0] != 0x40)
+                    for (unsigned i = 0; i < block; i++) guest[i] = 0x40; /* next mix */
+                service(&s);
+                seed = seed * 1664525u + 1013904223u;
+                next_svc += 310u + seed % 491u;
+            }
+            now_us = t;
+            const int out = mix(&s);
+            if (k < SB16_TL_DELAY + 40u) continue;
+            const uint32_t v = usec(k - SB16_TL_DELAY);
+            if (v + 200u >= end) continue;
+            if (v > 200u && !first) first = out;
+            last = out;
+        }
+        if (late) assert(first == 0x1000 && last == 0x1000);
+        else assert(first == 0x2000 && last == 0x2000);
+        assert(!s.dma_running && irq_edges == 1);
+    }
+    puts("single-cycle tail: late producer heard, early overwrite not heard: OK");
+}
+
 int main(void)
 {
     terminal_count_contract();
@@ -314,5 +360,6 @@ int main(void)
     status_before_buffer_reuse();
     no_carry(); periodic(513,71427); periodic(1025,137493);
     auto_reissue(); pause_mask_format(); overwrite_independent();
+    snapshot_tail();
     puts("SB16 timeline backend: PASS");
 }

@@ -126,6 +126,14 @@ struct SB16State {
     SB16TimelinePCM pcm_partial;
     int pcm_stream_rate;
     uint8_t pcm_stream_mode;
+    /* Tail of the running single-cycle block, read from guest memory once,
+     * SB16_SNAP_DELAY_US after the start (see sb16_snapshot_tail). The
+     * paced reads still time every byte; these bytes only supply data. */
+    bool snap_pending;
+    uint16_t snap_len;
+    uint32_t snap_at_us;
+#define SB16_SNAP_BYTES 512
+    uint8_t snap[SB16_SNAP_BYTES];
 
 //    QEMUTimer *aux_ts;
     /* mixer state */
@@ -1066,6 +1074,8 @@ static void reset (SB16State *s)
     control (s, 0);
     s->pcm_stream_mode = 0;
     s->pcm_partial = (SB16TimelinePCM){0};
+    s->snap_pending = false;
+    s->snap_len = 0;
     s->dma_paused = false;
     s->dma_credit = 0;
     sb16_tl_event(&s->timeline, get_uticks(), 0);

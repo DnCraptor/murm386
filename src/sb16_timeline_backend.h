@@ -8,6 +8,8 @@ extern uint32_t get_uticks(void);
 
 #define SB16_DMA_CREDIT_SCALE 1000000u
 #define SB16_DMA_MAX_CREDIT_BYTES 4096u
+/* Single-cycle tail capture, see sb16_snapshot_tail(). */
+#define SB16_SNAP_DELAY_US 10000u
 #define DMA8_AUTO 1
 
 _Static_assert(SOUND_FREQUENCY == SB16_TL_RATE, "SB16 output clock");
@@ -107,6 +109,9 @@ static void pcm_start(SB16State *s)
         s->dma_credit = 0;
         s->pcm_partial = (SB16TimelinePCM){0};
     }
+    s->snap_len = 0;
+    s->snap_pending = !s->dma_auto;
+    s->snap_at_us = get_uticks() + SB16_SNAP_DELAY_US;
     s->pcm_stream_mode = mode;
     s->pcm_stream_rate = s->freq;
     s->dac_direct = false;
@@ -123,10 +128,46 @@ static void sb16_direct_dac(SB16State *s, int16_t sample)
     }
 }
 
+/* Request timing and data source are separate. The DSP requests every
+ * byte at its paced time (credit), so DREQ, the 8237 count, TC and the
+ * IRQ follow the real card. The data of a single-cycle block's tail is
+ * read from guest memory earlier, once, SB16_SNAP_DELAY_US after the
+ * start, when the producer has finished writing it:
+ * - UFO INTRO starts the DMA and only then adds its last mixer channel
+ *   into the playing buffer (0x13D39), ahead of the real DMA pointer. A
+ *   read of the whole block at the start (44cbdc1) missed it: rattle.
+ * - UFO GEOSCAPE mixes the next 1024 bytes into the same buffer on a
+ *   timer tick 10.4 ms after the block ends. A tick delivered late to the
+ *   guest (JIT compile, disk) starts the block late, the next one comes on
+ *   time, and the mix overwrites the tail before its paced read: clicks.
+ * Auto-init is paced only: double-buffered guests write the other half.
+ * Writes to the tail after the capture are not heard. */
+static void sb16_snapshot_tail(SB16State *s, IsaDma *isa_dma, int nchan,
+                               int dma_pos, int dma_len)
+{
+    s->snap_pending = false;
+    s->snap_len = 0;
+    int n = s->left_till_irq;
+    /* The tail must lie within this controller block: no TC before it. */
+    if (n <= 0 || dma_pos < 0 || n > dma_len - dma_pos)
+        return;
+    if (n > SB16_SNAP_BYTES)
+        n = SB16_SNAP_BYTES;
+    if (nchan & 4)
+        n &= ~1;
+    if (n > 0 && i8257_dma_read_memory(isa_dma, nchan, s->snap,
+                    dma_pos + s->left_till_irq - n, n) == n)
+        s->snap_len = (uint16_t)n;
+}
+
 static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int len)
 {
     IsaDma *isa_dma = nchan & 4 ? s->isa_hdma : s->isa_dma;
-    uint8_t tmpbuf[512];
+    /* Also reached from DSP/DMA port writes (sb16_sync), on the core0
+     * stack: keep the frame small. */
+    uint8_t tmpbuf[64];
+    /* Bytes with at most snap_len left to the DSP block end are captured. */
+    const int left = s->left_till_irq;
     int net = 0;
     while (net < len) {
         int n = len - net;
@@ -134,7 +175,17 @@ static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int le
             n = dma_len - dma_pos;
         if (n > (int)sizeof tmpbuf)
             n = sizeof tmpbuf;
-        const int copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, n);
+        const int fresh = left - net - (int)s->snap_len;
+        if (fresh > 0 && n > fresh)
+            n = fresh;
+        int copied;
+        if (fresh > 0) {
+            copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, n);
+        } else {
+            for (int i = 0; i < n; ++i)
+                tmpbuf[i] = s->snap[(int)s->snap_len - (left - net - i)];
+            copied = n;
+        }
         if (copied <= 0 || copied > n)
             break;
         for (int i = 0; i < copied; ++i) {
@@ -171,6 +222,9 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
     audio_trace.sb_svc_us = now | 1u;
 #endif
     dma_clock_update(s, now);
+    if (s->snap_pending && (int32_t)(now - s->snap_at_us) >= 0)
+        sb16_snapshot_tail(s, nchan & 4 ? s->isa_hdma : s->isa_dma, nchan,
+                           dma_pos, dma_len);
     /* DSP and controller counts are independent. The 8237 owns TC,
      * masking and auto-init; never wrap a non-auto controller block.
      * One service may still span several auto-init blocks. */
@@ -199,6 +253,8 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
                 audio_trace.sb_end_us = get_uticks() | 1u;
 #endif
                 control(s, 0);
+                s->snap_pending = false;
+                s->snap_len = 0;
                 /* No forced silence, no restart carry, no queue flush. */
             }
         }
