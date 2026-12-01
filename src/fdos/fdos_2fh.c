@@ -8,6 +8,7 @@
 #include "psram_alloc.h"
 #include "psram_init.h"
 #include "../mem.h"
+#include "../audio_trace.h"
 #if XLAT
 #include "xlat/xlat.h"
 #endif
@@ -452,6 +453,9 @@ void reset_umb() {
 #endif
     xms_update_ff_qspi_floor(0);
     native_update_ff_qspi_floor();
+#if AUDIO_TRACE
+    audio_trace_io_reset();     /* its span went with the table, too */
+#endif
 }
 
 /*

@@ -82,6 +82,7 @@ static void pcm_start(SB16State *s)
         a->sb_start_hist[audio_trace_bucket_ms((now - a->sb_start_us) / 1000u)]++;
     a->sb_start_us = now | 1u;
     a->sb_svc_us = 0;
+    a->sb_tail_first_us = a->sb_tail_last_us = a->sb_tail_diff = 0;
     if (a->sb_end_us) {
         const uint32_t lat = now - a->sb_end_us;
         a->sb_restart_hist[audio_trace_bucket_us(lat / 16u)]++;
@@ -147,18 +148,101 @@ static void sb16_snapshot_tail(SB16State *s, IsaDma *isa_dma, int nchan,
 {
     s->snap_pending = false;
     s->snap_len = 0;
-    int n = s->left_till_irq;
-    /* The tail must lie within this controller block: no TC before it. */
-    if (n <= 0 || dma_pos < 0 || n > dma_len - dma_pos)
+    const int left = s->left_till_irq;
+    if (left <= 0 || dma_pos < 0 || dma_pos >= dma_len)
         return;
+    /* Capture by 8237 position, not by DSP count. The two counts are
+     * independent: UFO INTRO's single-cycle 8237 block (513 bytes) runs a
+     * few bytes ahead of its DSP block of the same size, so the DSP tail
+     * continues in the next 8237 block, which the guest has not even
+     * programmed yet (AUDIO_TRACE X events: room 429..435 of 513).
+     * Capture the DSP's bytes that lie in this 8237 block. */
+    int end = dma_pos + left;
+    if (end > dma_len) {
+        end = dma_len;
+#if AUDIO_TRACE
+        audio_trace.sb_tail_refused++;
+        audio_trace_event(AT_EV_TAIL_REFUSED,
+            (uint32_t)(dma_len - dma_pos > 4095 ? 4095 : dma_len - dma_pos) << 12 |
+            (uint32_t)(dma_len > 4095 ? 4095 : dma_len));
+#endif
+    }
+    int n = end - dma_pos;
     if (n > SB16_SNAP_BYTES)
         n = SB16_SNAP_BYTES;
     if (nchan & 4)
         n &= ~1;
-    if (n > 0 && i8257_dma_read_memory(isa_dma, nchan, s->snap,
-                    dma_pos + s->left_till_irq - n, n) == n)
+    if (n > 0 && i8257_dma_read_memory(isa_dma, nchan, s->snap, end - n, n) == n) {
+        s->snap_pos = (uint32_t)(end - n);
         s->snap_len = (uint16_t)n;
+#if AUDIO_TRACE
+        audio_trace.sb_tail_blocks++;
+#endif
+    }
 }
+
+#if AUDIO_TRACE
+/* Diagnostic: compare the captured bytes not yet played with guest memory.
+ * A difference is a guest write after the capture that is not heard. Its
+ * first and last sighting (since the start) tell a late producer (INTRO)
+ * from an early overwrite by the next block (GEOSCAPE). Flash, 32-byte
+ * stack buffer. */
+static __attribute__((noinline)) void sb16_trace_tail(SB16State *s, IsaDma *isa_dma,
+                                                      int nchan, int dma_pos, int dma_len,
+                                                      uint32_t now)
+{
+    audio_trace_t *a = &audio_trace;
+    /* The captured bytes not yet played: from the current position on. */
+    const int from = dma_pos > (int)s->snap_pos ? dma_pos : (int)s->snap_pos;
+    const int to = (int)s->snap_pos + (int)s->snap_len;
+    if (dma_pos < 0 || from >= to || to > dma_len)
+        return;
+    uint8_t buf[32];
+    uint32_t diff = 0;
+    for (int pos = from; pos < to; pos += (int)sizeof buf) {
+        int n = to - pos;
+        if (n > (int)sizeof buf)
+            n = sizeof buf;
+        if (i8257_dma_read_memory(isa_dma, nchan, buf, pos, n) != n)
+            return;
+        const uint8_t *snap = s->snap + (pos - (int)s->snap_pos);
+        for (int i = 0; i < n; ++i)
+            diff += buf[i] != snap[i];
+    }
+    if (!diff)
+        return;
+    const uint32_t since = (now - a->sb_start_us) | 1u;
+    if (!a->sb_tail_first_us)
+        a->sb_tail_first_us = since;
+    if (diff > a->sb_tail_diff) {
+        a->sb_tail_diff = diff;
+        a->sb_tail_last_us = since;
+    }
+}
+
+/* Single-cycle block end: classify the block, reset the per-block state. */
+static __attribute__((noinline)) void sb16_trace_tail_end(SB16State *s)
+{
+    audio_trace_t *a = &audio_trace;
+    audio_trace_io(0xffffu, 0, false,
+                   (uint16_t)i8257_dma_position(s->isa_dma, s->dma), 0);
+    if (s->snap_pending)
+        a->sb_tail_never++;
+    {
+        if (a->sb_tail_first_us) {
+            const uint32_t f = a->sb_tail_first_us / 1000u, l = a->sb_tail_last_us / 1000u;
+            a->sb_tail_dirty++;
+            a->sb_tail_first_hist[audio_trace_bucket_ms(f)]++;
+            a->sb_tail_last_hist[audio_trace_bucket_ms(l)]++;
+            if (a->sb_tail_diff > a->sb_tail_diff_max)
+                a->sb_tail_diff_max = a->sb_tail_diff;
+            audio_trace_event(AT_EV_TAIL, (f < 4095u ? f : 4095u) << 12 |
+                                          (l < 4095u ? l : 4095u));
+        }
+    }
+    a->sb_tail_first_us = a->sb_tail_last_us = a->sb_tail_diff = 0;
+}
+#endif
 
 static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int len)
 {
@@ -166,8 +250,7 @@ static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int le
     /* Also reached from DSP/DMA port writes (sb16_sync), on the core0
      * stack: keep the frame small. */
     uint8_t tmpbuf[64];
-    /* Bytes with at most snap_len left to the DSP block end are captured. */
-    const int left = s->left_till_irq;
+    /* Bytes at captured 8237 positions come from the capture. */
     int net = 0;
     while (net < len) {
         int n = len - net;
@@ -175,16 +258,21 @@ static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int le
             n = dma_len - dma_pos;
         if (n > (int)sizeof tmpbuf)
             n = sizeof tmpbuf;
-        const int fresh = left - net - (int)s->snap_len;
-        if (fresh > 0 && n > fresh)
-            n = fresh;
+        const int off = dma_pos - (int)s->snap_pos;
         int copied;
-        if (fresh > 0) {
-            copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, n);
-        } else {
+        if (s->snap_len && off >= 0 && off < (int)s->snap_len) {
+            if (n > (int)s->snap_len - off)
+                n = (int)s->snap_len - off;
             for (int i = 0; i < n; ++i)
-                tmpbuf[i] = s->snap[(int)s->snap_len - (left - net - i)];
+                tmpbuf[i] = s->snap[off + i];
             copied = n;
+            /* Consumed: a reprogrammed 8237 reuses these positions. */
+            if (off + n == (int)s->snap_len)
+                s->snap_len = 0;
+        } else {
+            if (s->snap_len && off < 0 && n > -off)
+                n = -off;
+            copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, n);
         }
         if (copied <= 0 || copied > n)
             break;
@@ -225,6 +313,11 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
     if (s->snap_pending && (int32_t)(now - s->snap_at_us) >= 0)
         sb16_snapshot_tail(s, nchan & 4 ? s->isa_hdma : s->isa_dma, nchan,
                            dma_pos, dma_len);
+#if AUDIO_TRACE
+    else if (s->snap_len)
+        sb16_trace_tail(s, nchan & 4 ? s->isa_hdma : s->isa_dma, nchan,
+                        dma_pos, dma_len, now);
+#endif
     /* DSP and controller counts are independent. The 8237 owns TC,
      * masking and auto-init; never wrap a non-auto controller block.
      * One service may still span several auto-init blocks. */
@@ -251,6 +344,7 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
             if (!s->dma_auto) {
 #if AUDIO_TRACE
                 audio_trace.sb_end_us = get_uticks() | 1u;
+                sb16_trace_tail_end(s);
 #endif
                 control(s, 0);
                 s->snap_pending = false;

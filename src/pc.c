@@ -412,6 +412,9 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 
 static u8 pc_io_read(void *o, int addr) {
 	u8 r = _pc_io_read(o, addr);
+#if AUDIO_TRACE
+	if (((PC *)o)->sb16_enabled) sb16_trace_io(((PC *)o)->sb16, addr, r, false);
+#endif
 	debug_write("R8: %ph <- %02Xh\n", addr, r);
 	return r;
 }
@@ -758,6 +761,9 @@ static void pc_io_write(void *o, int addr, u8 val)
 	cp_io_write();
 	debug_write("W8: %ph -> %02Xh\n", addr, val);
 	PC *pc = o;
+#if AUDIO_TRACE
+	if (pc->sb16_enabled) sb16_trace_io(pc->sb16, addr, val, true);
+#endif
     if (COVOX_IS_SOUND_MASTER(pc->covox_enabled) &&
         (addr & 0xffe0) == csm_get_io_base()) {
         /* Keep the pre-existing Sound Master PSG path alive in parallel

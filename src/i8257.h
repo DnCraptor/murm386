@@ -67,6 +67,8 @@ void i8257_dma_release_DREQ(IsaDma *obj, int nchan);
  * Returns the resulting current position (zero after auto-init).
  * Safe to commit the same resulting position again after a callback. */
 int i8257_dma_commit_position(IsaDma *obj, int nchan, int pos);
+/* Current transfer position in bytes (diagnostics). */
+int i8257_dma_position(IsaDma *obj, int nchan);
 int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
                           int len);
 int i8257_dma_write_memory(IsaDma *obj, int nchan, void *buf, int pos,

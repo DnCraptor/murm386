@@ -253,7 +253,12 @@ typedef struct {
 #endif
 #if AUDIO_TRACE
 #include "audio_trace.h"
-#define XLAT_AUDIO_LOG_EXTRA 4096u /* ~30 lines + 64 events */
+#if defined(NO_PAGING)
+/* ~30 lines + the events, then the guest I/O ring as "AU io" lines */
+#define XLAT_AUDIO_LOG_EXTRA (4096u + AT_IO * AT_IO_LINE)
+#else
+#define XLAT_AUDIO_LOG_EXTRA 4096u /* ~30 lines + the events */
+#endif
 #else
 #define XLAT_AUDIO_LOG_EXTRA 0u
 #endif
@@ -4058,10 +4063,10 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.space_full,(unsigned long)pm32_stats.space_fragmented,
                (unsigned long)pm32_stats.space_slots,(unsigned long)pm32_stats.space_need_bytes,
                (unsigned long)pm32_stats.space_victim_bytes,(unsigned long)pm32_stats.index_replaced);
-    log_printf("PM32D packed=%lu refused=%lu moves=%lu bytes=%lu us=%lu\r\n",
+    log_printf("PM32D packed=%lu refused=%lu moves=%lu bytes=%lu us=%lu max_us=%lu\r\n",
                (unsigned long)pm32_stats.compact_count,(unsigned long)pm32_stats.compact_refused,
                (unsigned long)pm32_stats.compact_moves,(unsigned long)pm32_stats.compact_bytes,
-               (unsigned long)pm32_stats.compact_us);
+               (unsigned long)pm32_stats.compact_us,(unsigned long)pm32_stats.compact_max_us);
     log_printf("PM32C calls=%lu ran=%lu us=%lu gate_skip=%lu cut=%lu side_miss=%lu short=%lu pass_reuse=%lu\r\n",
                (unsigned long)pm32_stats.ctx_calls, (unsigned long)pm32_stats.ctx_runs,
                (unsigned long)pm32_stats.ctx_us, (unsigned long)pm32_stats.gate_skips,

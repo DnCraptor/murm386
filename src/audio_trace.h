@@ -20,7 +20,7 @@
 
 #if AUDIO_TRACE
 #define AT_HIST 8u
-#define AT_EVENTS 64u
+#define AT_EVENTS 32u /* SCRATCH_Y: the ring shares it with PM32 and MPU state */
 #define AT_STEP 8192 /* |delta| between consecutive 44.1-kHz samples */
 
 enum {
@@ -36,6 +36,11 @@ enum {
     AT_EV_ADLIB_UNDER = 'A', /* AdLib queue empty (first of a burst); val = 0 */
     AT_EV_ADLIB_STEP = 'D',  /* AdLib output |step| > AT_SRC_STEP; val = |step|>>4 */
     AT_EV_OTHER_STEP = 'O',  /* other devices' |step| > AT_SRC_STEP; val = |step|>>4 */
+    AT_EV_TAIL = 'W',    /* guest wrote the captured SB16 tail after the capture;
+                            val = first_ms<<12 | last_ms since the block start */
+    AT_EV_TAIL_REFUSED = 'X', /* the DSP block's tail continues past the 8237
+                            count; only this 8237 block is captured;
+                            val = room<<12 | 8237 length */
 };
 #define AT_TRANS_BIG 1024  /* SB16 state change counted as a step */
 #define AT_TRANS_EV 2048   /* ... and logged as an event */
@@ -63,10 +68,19 @@ typedef struct {
     uint32_t sb_tr_max[AT_SB_STATES][AT_SB_STATES];
     /* single-cycle block end (IRQ) to the next start, in 16-us units */
     uint32_t sb_restart_hist[AT_HIST], sb_restart_max_us;
+    /* single-cycle tail capture (sb16_snapshot_tail): captured blocks, those
+     * whose captured bytes the guest changed before they were played, when
+     * (ms since the start) a change was first/last seen, most bytes changed */
+    uint32_t sb_tail_blocks, sb_tail_dirty, sb_tail_diff_max;
+    /* captures cut at the 8237 count (DSP tail in the next 8237 block), and
+     * single-cycle blocks that ended before the capture time */
+    uint32_t sb_tail_refused, sb_tail_never;
+    uint32_t sb_tail_first_hist[AT_HIST], sb_tail_last_hist[AT_HIST];
     /* other sources of the final mix */
     uint32_t adlib_under_samples, adlib_under_bursts, adlib_steps, other_steps;
     /* hook state (one SB16) */
     uint32_t sb_svc_us, sb_start_us, sb_end_us;
+    uint32_t sb_tail_first_us, sb_tail_last_us, sb_tail_diff;
     int32_t sb_old_left, sb_prev_l, final_prev_l;
     int32_t final_prev_sb, final_prev_ad, final_prev_other;
     uint8_t sb_prev_state, final_clipping;
@@ -98,6 +112,17 @@ void audio_trace_mix(uint32_t late_us, bool first);       /* core0_periodic_isr 
 void audio_trace_catchup(uint32_t calls);                 /* core0_periodic_isr */
 void audio_trace_final(int l, int r, int adlib);          /* timer_callback */
 void audio_trace_sb(unsigned state, int l, unsigned queued); /* sb16_getsample */
+/* Guest I/O to the SB16 DSP and its 8237 channel (flash, thread mode):
+ * a 1024-entry ring in a native PSRAM span, repeats of the same access
+ * folded. pos = 8237 position, left = DSP bytes to the block end; port
+ * 0xFFFF marks a single-cycle block end. Dumped as AU io lines. */
+void audio_trace_io(uint16_t port, uint8_t val, bool write, uint16_t pos, uint16_t left);
+/* The ring's span is reserved at every reset_umb(), which clears the span
+ * table: then the native pool is still empty. Reserving it lazily at the
+ * first SB16 access fails once a DOS extender has taken all XMS. */
+void audio_trace_io_reset(void);
+#define AT_IO 1024u
+#define AT_IO_LINE 44u /* longest "AU io" line, for the log room */
 void audio_trace_dump(void (*emit)(const char *, ...));
 void audio_trace_clear(void);
 #endif

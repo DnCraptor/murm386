@@ -318,23 +318,44 @@ static void legacy_controller_contract(void)
  * the real card plays. */
 static void snapshot_tail(void)
 {
+    /* skew: the single-cycle 8237 block runs a few bytes ahead of the DSP
+     * block of the same size (UFO INTRO in the log: room 429..435 of 513),
+     * the DSP tail continues in the next 8237 block the guest programs. */
+    for (unsigned skew = 0; skew < 4; skew += 3)
     for (unsigned late = 0; late < 2; late++) {
-        SB16State s; setup(&s); mix(&s);
+        SB16State s; setup(&s);
         const unsigned block = late ? 1025u : 513u;
         for (unsigned i = 0; i < block; i++) guest[i] = 0x90;
-        start8(&s, block, 132);
-        uint32_t next_svc = 0, seed = 5;
+        if (skew) {
+            program_dma(&s, &dma, 0, block, false);
+            s.time_const = 132;
+            dma_cmd8(&s, 0, (int)skew);
+            while (s.dma_running) { now_us += 100; service(&s); }
+            sb16_ack_irq(&s, SB16_IRQ_8BIT);
+            assert(dma.regs[1].now[1] == (int)skew && irq_edges == 1);
+            s.time_const = 132;
+            dma_cmd8(&s, 0, (int)block);
+        } else {
+            start8(&s, block, 132);
+        }
+        const uint32_t t0 = now_us, edges = irq_edges;
+        mix(&s);
+        uint32_t next_svc = t0, seed = 5;
         int first = 0, last = 0;
         const uint32_t end = (uint32_t)(((uint64_t)block * 1000000u + 8064u) / 8065u);
         for (uint32_t k = 0; usec(k) < end + 30000u; k++) {
-            const uint32_t t = usec(k);
+            const uint32_t t = t0 + usec(k);
             while (next_svc <= t) {
                 now_us = next_svc;
-                if (!late && now_us >= 600 && guest[block - 1] == 0x90)
+                const uint32_t rel = now_us - t0;
+                if (!late && rel >= 600 && guest[block - 1] == 0x90)
                     for (unsigned i = 0; i < block; i++) guest[i] = 0xa0; /* +channel 3 */
-                if (late && now_us >= end - 9600u && guest[0] != 0x40)
+                if (late && rel >= end - 9600u && guest[0] != 0x40)
                     for (unsigned i = 0; i < block; i++) guest[i] = 0x40; /* next mix */
                 service(&s);
+                /* The guest programs the next 8237 block at its TC. */
+                if (skew && s.dma_running && (dma.mask & 2u))
+                    program_dma(&s, &dma, 0, block, false);
                 seed = seed * 1664525u + 1013904223u;
                 next_svc += 310u + seed % 491u;
             }
@@ -342,15 +363,17 @@ static void snapshot_tail(void)
             const int out = mix(&s);
             if (k < SB16_TL_DELAY + 40u) continue;
             const uint32_t v = usec(k - SB16_TL_DELAY);
-            if (v + 200u >= end) continue;
+            /* The last skew bytes come from the next 8237 block. */
+            if (v + 200u + skew * 125u >= end) continue;
             if (v > 200u && !first) first = out;
             last = out;
         }
         if (late) assert(first == 0x1000 && last == 0x1000);
         else assert(first == 0x2000 && last == 0x2000);
-        assert(!s.dma_running && irq_edges == 1);
+        assert(!s.dma_running && irq_edges == edges + 1);
     }
-    puts("single-cycle tail: late producer heard, early overwrite not heard: OK");
+    puts("single-cycle tail (also with the 8237 ahead of the DSP): late producer heard, "
+         "early overwrite not heard: OK");
 }
 
 int main(void)

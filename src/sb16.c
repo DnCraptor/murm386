@@ -128,10 +128,15 @@ struct SB16State {
     uint8_t pcm_stream_mode;
     /* Tail of the running single-cycle block, read from guest memory once,
      * SB16_SNAP_DELAY_US after the start (see sb16_snapshot_tail). The
-     * paced reads still time every byte; these bytes only supply data. */
+     * paced reads still time every byte; these bytes only supply data.
+     * While pending the word holds the capture time, afterwards the 8237
+     * position of snap[0]: no heap growth. */
     bool snap_pending;
     uint16_t snap_len;
-    uint32_t snap_at_us;
+    union {
+        uint32_t snap_at_us;
+        uint32_t snap_pos;
+    };
 #define SB16_SNAP_BYTES 512
     uint8_t snap[SB16_SNAP_BYTES];
 
@@ -424,6 +429,24 @@ static void pcm_start(SB16State *s)
 
 #endif /* superseded clock/reserve model */
 #include "sb16_timeline_backend.h"
+
+#if AUDIO_TRACE
+/* Guest accesses of the DSP and of its 8-bit 8237 channel (AUDIO_TRACE). */
+void sb16_trace_io(SB16State *s, int port, uint8_t val, bool write)
+{
+    if (!s)
+        return;
+    const int ch = s->dma & 3;
+    const bool dma = (port >= 0 && port < 8 && (port >> 1) == ch) ||
+                     (port >= 8 && port < 0x10) ||
+                     port == (ch == 1 ? 0x83 : ch == 3 ? 0x82 : ch == 0 ? 0x87 : 0x81);
+    if (!dma && !(port >= 0x220 && port < 0x230))
+        return;
+    audio_trace_io((uint16_t)port, val, write,
+                   (uint16_t)i8257_dma_position(s->isa_dma, s->dma),
+                   (uint16_t)(s->left_till_irq < 0 ? 0 : s->left_till_irq));
+}
+#endif
 
 static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 {

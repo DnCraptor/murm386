@@ -39,6 +39,93 @@ void audio_trace_event(uint8_t kind, uint32_t val)
     at_ring[i].kind_val = (uint32_t)kind << 24 | (val > 0xffffffu ? 0xffffffu : val);
 }
 
+#if defined(NO_PAGING)
+#include "board_config.h"
+#include "fdos/psram_alloc.h"
+#include "fdos/psram_layout.h"
+#define AT_IO_OWNER 0xfffeu /* not a DOS segment, like the JIT's 0xffff */
+typedef struct {
+    uint32_t t_us;
+    uint16_t port, pos, left, rep;
+    uint8_t val, write;
+    uint8_t pad[2];
+} at_io_t;
+/* State in SCRATCH_Y like the rest of the trace; the ring is in PSRAM. */
+static at_io_t *at_io AT_DATA(io);
+static uint32_t at_io_next AT_DATA(io_next);
+static uint32_t at_io_state AT_DATA(io_state); /* 0 untried, 1 on, 2 off */
+
+static void at_io_reserve(void)
+{
+    fdos_psram_span *span =
+        fdos_native_span_reserve(AT_IO_OWNER, (AT_IO * sizeof(at_io_t) + 1023u) & ~1023u);
+    at_io_state = span ? 1u : 2u;
+    at_io = span ? (at_io_t *)((uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + span->base)
+                 : NULL;
+    at_io_next = 0;
+}
+
+void audio_trace_io_reset(void)
+{
+    at_io_reserve();
+}
+
+void audio_trace_io(uint16_t port, uint8_t val, bool write, uint16_t pos, uint16_t left)
+{
+    /* Not reserved yet, or the pool was not ready at the reset: retry at
+     * DSP command writes, which are few. */
+    if (at_io_state == 0 || (at_io_state == 2u && write && port >= 0x200 && (port & 0xf) == 0xc))
+        at_io_reserve();
+    if (at_io_state != 1u)
+        return;
+    if (at_io_next) {
+        at_io_t *e = &at_io[(at_io_next - 1u) % AT_IO];
+        if (e->port == port && e->val == val && e->write == (uint8_t)write &&
+            e->rep < 0xffffu) {
+            e->rep++;
+            e->pos = pos;
+            e->left = left;
+            return;
+        }
+    }
+    at_io_t *e = &at_io[at_io_next++ % AT_IO];
+    e->t_us = get_uticks();
+    e->port = port;
+    e->val = val;
+    e->write = (uint8_t)write;
+    e->pos = pos;
+    e->left = left;
+    e->rep = 0;
+}
+
+/* After the events: if the log is short of room, only the io lines are cut.
+ * "AU io <us> <W|R|E> <port> <val> <8237 pos> <DSP left> <count>". */
+static void at_io_dump(void (*emit)(const char *, ...))
+{
+    emit("AU io state=%s n=%lu\r\n",
+         at_io_state == 1u ? "on" : at_io_state == 2u ? "no-span" : "unused",
+         (unsigned long)at_io_next);
+    if (at_io_state != 1u || !at_io_next)
+        return;
+    const uint32_t n = at_io_next < AT_IO ? at_io_next : AT_IO;
+    const uint32_t t0 = at_io[(at_io_next - n) % AT_IO].t_us;
+    for (uint32_t k = 0; k < n; ++k) {
+        const at_io_t *e = &at_io[(at_io_next - n + k) % AT_IO];
+        emit("AU io %lu %c %03X %02X %u %u %u\r\n", (unsigned long)(e->t_us - t0),
+             e->port == 0xffffu ? 'E' : e->write ? 'W' : 'R', (unsigned)(e->port & 0xfff),
+             (unsigned)e->val, (unsigned)e->pos, (unsigned)e->left, (unsigned)e->rep + 1u);
+    }
+    at_io_next = 0;
+}
+#else
+void audio_trace_io(uint16_t port, uint8_t val, bool write, uint16_t pos, uint16_t left)
+{
+    (void)port; (void)val; (void)write; (void)pos; (void)left;
+}
+void audio_trace_io_reset(void) {}
+static void at_io_dump(void (*emit)(const char *, ...)) { (void)emit; }
+#endif
+
 void AT_CODE(audio_trace_mix)(uint32_t late, bool first)
 {
     audio_trace_t *a = &audio_trace;
@@ -181,6 +268,12 @@ void audio_trace_dump(void (*emit)(const char *, ...))
         hist(emit, "sb restart_after_end", a->sb_restart_hist, r_l);
         emit("AU sb restart_max_us=%lu\r\n", (unsigned long)a->sb_restart_max_us);
     }
+    emit("AU sb tail blocks=%lu dirty=%lu diff_max=%lu refused=%lu never=%lu\r\n",
+         (unsigned long)a->sb_tail_blocks, (unsigned long)a->sb_tail_dirty,
+         (unsigned long)a->sb_tail_diff_max, (unsigned long)a->sb_tail_refused,
+         (unsigned long)a->sb_tail_never);
+    hist(emit, "sb tail_first", a->sb_tail_first_hist, ms_l);
+    hist(emit, "sb tail_last", a->sb_tail_last_hist, ms_l);
     for (unsigned f = 0; f < AT_SB_STATES; ++f)
         for (unsigned t = 0; t < AT_SB_STATES; ++t)
             if (a->sb_tr[f][t])
@@ -209,6 +302,7 @@ void audio_trace_dump(void (*emit)(const char *, ...))
              (char)(at_ring[i].kind_val >> 24),
              (unsigned long)(at_ring[i].kind_val & 0xffffffu));
     }
+    at_io_dump(emit);
 }
 
 void audio_trace_clear(void)
@@ -219,6 +313,9 @@ void audio_trace_clear(void)
     audio_trace.sb_svc_us = keep.sb_svc_us;
     audio_trace.sb_start_us = keep.sb_start_us;
     audio_trace.sb_end_us = keep.sb_end_us;
+    audio_trace.sb_tail_first_us = keep.sb_tail_first_us;
+    audio_trace.sb_tail_last_us = keep.sb_tail_last_us;
+    audio_trace.sb_tail_diff = keep.sb_tail_diff;
     audio_trace.final_prev_sb = keep.final_prev_sb;
     audio_trace.final_prev_ad = keep.final_prev_ad;
     audio_trace.final_prev_other = keep.final_prev_other;

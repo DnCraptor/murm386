@@ -1,6 +1,7 @@
 #ifndef SB16_H
 #define SB16_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct SB16State SB16State;
@@ -21,6 +22,9 @@ SB16State *sb16_new(
 
 void sb16_service(SB16State *s, uint32_t now_us);
 void sb16_sync(SB16State *s);
+#if AUDIO_TRACE
+void sb16_trace_io(SB16State *s, int port, uint8_t val, bool write);
+#endif
 void sb16_bind_dma(SB16State *s);
 void sb16_getsample(SB16State *s, int* r_v, int* l_v);
 

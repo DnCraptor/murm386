@@ -457,6 +457,12 @@ static inline int dma_is_iomem(uint32_t a)
     return ((a - 0xA0000u) < 0x20000u) || a >= 0xE0000000u;
 }
 
+int i8257_dma_position(IsaDma *obj, int nchan)
+{
+    I8257State *d = I8257(obj);
+    return d->regs[nchan & 3].now[COUNT] << d->dshift;
+}
+
 int i8257_dma_read_memory(IsaDma *obj, int nchan, void *buf, int pos, int len)
 {
     I8257State *d = I8257(obj);

@@ -672,7 +672,11 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
         if(limit>PM32_COMPACT_MAX_BYTES) limit=PM32_COMPACT_MAX_BYTES;
         const bool packed=compact(n,need,limit,&best_at);
 #if XLAT_LOG
-        pm32_stats.compact_us+=*clock-start;
+        {
+            const uint32_t us=*clock-start;
+            pm32_stats.compact_us+=us;
+            if(us>pm32_stats.compact_max_us) pm32_stats.compact_max_us=us;
+        }
         if(packed) ++pm32_stats.compact_count;
         else ++pm32_stats.compact_refused;
 #endif
