@@ -118,6 +118,9 @@ struct SB16State {
     bool audio_priming; /* delay host playback, not guest DMA */
     uint32_t dma_clock_us;
     uint32_t dma_credit;  /* one byte of credit = 1000000 units */
+    /* A same-format single-cycle restart continues the request clock
+     * from the end of the previous block (see pcm_start). */
+    bool dma_clock_carry;
     uint32_t silence_deadline_us;
     bool silence_pending;
     int bytes_per_second;
@@ -241,6 +244,9 @@ static void speaker (SB16State *s, int on)
 extern uint32_t get_uticks(void);
 
 #define SB16_DMA_CREDIT_SCALE 1000000u
+/* Longest gap between single-cycle blocks still treated as restart
+ * latency (credited); equal to the playout reserve (4 ms). */
+#define SB16_RESTART_CARRY_US 4000u
 
 /* Count DSP requests in real time, not guest instructions or FIFO space.
  * A 64-bit multiply handles long service gaps without overflow. The
@@ -262,11 +268,24 @@ static void control (SB16State *s, int hold)
     int dma = s->use_hdma ? s->hdma : s->dma;
     IsaDma *isa_dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
     if (hold) {
-        /* Start/resume after a stop; a running stream keeps its clock. */
-        if (!s->dma_running)
-            s->dma_clock_us = get_uticks();
-    } else if (s->dma_running && s->dma_paused) {
-        /* Preserve requests already due when the guest pauses the DSP. */
+        /* Start/resume after a stop; a running stream keeps its clock.
+         * A carried clock (pcm_start) also counts the time since the
+         * previous block ended. */
+        if (!s->dma_running) {
+            const uint32_t now_us = get_uticks();
+            if (!s->dma_clock_carry) {
+                s->dma_clock_us = now_us;
+            } else if (now_us - s->dma_clock_us > SB16_RESTART_CARRY_US) {
+                /* A deliberate pause between blocks: start a new clock. */
+                s->dma_credit = 0;
+                s->dma_clock_us = now_us;
+            }
+        }
+        s->dma_clock_carry = false;
+    } else if (s->dma_running) {
+        /* Pause or end of a block: keep the requests already due and stop
+         * the clock here. pcm_start decides whether the next transfer
+         * continues this clock or starts a new one at zero. */
         dma_clock_update(s, get_uticks());
     } else {
         s->dma_credit = 0;
@@ -310,29 +329,47 @@ static void continue_dma8 (SB16State *s)
  * extra guest bytes are fetched: the clock budget remains unchanged. */
 #define SB16_PLAYOUT_RESERVE_HZ 250u /* 4 ms */
 
-static void pcm_start(SB16State *s, bool old_auto)
+static void pcm_start(SB16State *s)
 {
     const bool same_format = s->pcm_stream_valid &&
         s->pcm_stream_rate == s->freq &&
         s->pcm_stream_format == s->fmt &&
         s->pcm_stream_stereo == s->fmt_stereo;
-    const bool running_auto = same_format && !s->dma_paused &&
-        s->dma_running && old_auto && s->dma_auto;
-    const bool continuous = running_auto || (same_format && !s->dma_paused &&
-        !s->dma_running && s->audio_p != s->audio_q);
-    /* Reissuing auto-init for the running format is not a new clock
-     * epoch. Keep requests accumulated across the previous block's IRQ.
-     * A genuinely new transfer must not inherit old DMA requests. */
-    if (!running_auto) {
+    /* Bytes already in the host queue were fetched by the DSP in the past
+     * and a real card has played or is playing them: a new transfer of the
+     * same format never discards them. Only a format change (or a start
+     * from pause) is a new stream. */
+    const bool keep = same_format && !s->dma_paused;
+    s->dma_clock_carry = false;
+    if (keep && s->dma_running) {
+        /* Auto-init reissued at the block IRQ, or a block replaced before
+         * its end (e.g. a timer-driven restart that comes early): the DSP
+         * keeps requesting at the same rate, so the clock and the credit
+         * continue. */
+    } else if (keep && s->audio_p != s->audio_q) {
+        /* Single-cycle block restarted while the previous one still plays
+         * (typically from the IRQ handler). The host plays continuously,
+         * so the restart latency must not be lost block after block, or
+         * the playout reserve drains and underruns periodically. Carry
+         * the clock from the end of the previous block (control()). */
+        s->dma_clock_carry = true;
+    } else {
+        /* A new transfer must not inherit old DMA requests. */
         s->dma_credit = 0;
         s->dma_clock_us = get_uticks();
     }
-    if (!continuous) {
-        /* A replaced active transfer or a new format is not a continuation. */
+    if (!keep) {
         s->audio_p = s->audio_q;
         s->audio_phase = 0;
-        s->audio_last_l = s->audio_last_r = 0;
+    }
+    if (s->audio_p == s->audio_q) {
+        /* Nothing left to play: rebuild the playout reserve. A stopped
+         * stream already outputs the direct DAC level (0) in its gap; the
+         * reserve continues it rather than repeating an older sample. */
+        s->audio_phase = 0;
         s->audio_priming = true;
+        if (!s->dma_running)
+            s->audio_last_l = s->audio_last_r = 0;
     }
     s->pcm_stream_valid = 1;
     s->pcm_stream_rate = s->freq;
@@ -349,7 +386,6 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
     if (block_size <= 0)
         return;
 
-    const bool old_auto = s->dma_auto;
     s->direct_dac_sample = 0;
     s->fmt = AUDIO_FORMAT_U8;
     s->use_hdma = 0;
@@ -383,7 +419,7 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
             s->freq, s->fmt_stereo, s->fmt_signed, s->fmt_bits,
             s->block_size, s->dma_auto, s->fifo, s->highspeed);
 
-    pcm_start(s, old_auto);
+    pcm_start(s);
     continue_dma8 (s);
     s->dma_paused = false;
     speaker (s, 1);
@@ -391,7 +427,6 @@ static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 
 static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
 {
-    const bool old_auto = s->dma_auto;
     s->direct_dac_sample = 0;
     s->use_hdma = cmd < 0xc0;
     s->fifo = (cmd >> 1) & 1;
@@ -467,7 +502,7 @@ static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
         s->voice = s;
     }
 
-    pcm_start(s, old_auto);
+    pcm_start(s);
     control (s, 1);
     s->dma_paused = false;
     speaker (s, 1);
@@ -999,6 +1034,8 @@ static void reset (SB16State *s)
     s->audio_last_l = s->audio_last_r = 0;
     s->pcm_stream_valid = 0;
     s->dma_paused = false;
+    s->dma_credit = 0;
+    s->dma_clock_carry = false;
     legacy_reset (s);
 }
 

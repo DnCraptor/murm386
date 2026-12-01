@@ -3947,6 +3947,12 @@ void xlat_log_write(uint16_t psp, const char *name)
     log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
                (unsigned long)pm32_stats.sram_promotions,
                (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);
+#if XLAT_MPU
+    log_printf("PM32M hits=%lu saved_bytes=%lu installs=%lu evictions=%lu faults=%lu unavailable=%lu\r\n",
+               (unsigned long)pm32_mpu_stats.hits, (unsigned long)pm32_mpu_stats.saved_bytes,
+               (unsigned long)pm32_mpu_stats.installs, (unsigned long)pm32_mpu_stats.evictions,
+               (unsigned long)pm32_mpu_stats.faults, (unsigned long)pm32_mpu_stats.unavailable);
+#endif
     log_printf("PM32C calls=%lu ran=%lu us=%lu gate_skip=%lu cut=%lu side_miss=%lu short=%lu pass_reuse=%lu\r\n",
                (unsigned long)pm32_stats.ctx_calls, (unsigned long)pm32_stats.ctx_runs,
                (unsigned long)pm32_stats.ctx_us, (unsigned long)pm32_stats.gate_skips,

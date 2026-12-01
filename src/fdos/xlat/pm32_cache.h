@@ -7,6 +7,9 @@
 #define XLAT_PM32 0
 #endif
 #if XLAT_PM32
+#if XLAT_MPU
+#include "pm32_mpu.h"
+#endif
 /* Cold observations of a root before it is compiled (including again after
  * eviction or invalidation). 1 compiles on the first eligible sample. */
 #ifndef PM32_HOT_THRESHOLD

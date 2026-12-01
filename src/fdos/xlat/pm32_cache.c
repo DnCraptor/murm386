@@ -9,6 +9,9 @@
 #if XLAT_PM32
 #include "xlat_internal.h"
 #include "xlat_write.h"
+#if XLAT_MPU
+#include "pm32_mpu.h"
+#endif
 #ifndef XLAT_PM32_ARENA_SIZE
 #define XLAT_PM32_ARENA_SIZE (256u*1024u)
 #endif
@@ -40,6 +43,10 @@ typedef struct {
     uint32_t serial, pass, offset, end, lo, len, source;
     uint32_t previous_pass; /* second most recent validated use */
     uint8_t sram_slot, heat;
+#if XLAT_MPU
+    uint8_t mpu_slot, mpu_heat;
+    uint32_t mpu_token;
+#endif
 } region_t;
 typedef struct { uint32_t ip, serial, offset, slot; } index_t;
 typedef struct { uint32_t ip; uint8_t hits, wait; } hot_t;
@@ -67,6 +74,9 @@ typedef struct {
     _Alignas(4) uint8_t trampoline[256];
     pm32_trampoline_t tramp;
     uint32_t serial, pass;
+#if XLAT_MPU
+    uint32_t mpu_epoch;
+#endif
     uint8_t *mem;
     uint32_t low_end, ext_end;
     uint32_t arena_size;
@@ -80,7 +90,12 @@ typedef struct {
 } cache_t;
 static cache_t *cache;
 const uint32_t *pm32_resume_tags;
+#if XLAT_MPU
+static bool disabled, flush_pending;
+static volatile bool active; /* observed by the synchronous fault handler */
+#else
 static bool disabled, active, flush_pending;
+#endif
 pm32_stats_t pm32_stats PM32_SRAM_DATA(stats) = {0};
 #if XLAT_LOG
 pm32_prof_t pm32_prof[PM32_PROF_SLOTS] PM32_SRAM_DATA(profile) = {0};
@@ -123,8 +138,28 @@ static bool direct(const pm32_runtime_t *rt,uint32_t lo,uint32_t n)
     return n && ((lo<rt->x.mem_size && n<=rt->x.mem_size-lo) ||
                  (lo>=PM32_EXT_BASE && lo<rt->ext_end && n<=rt->ext_end-lo));
 }
+#if XLAT_MPU
+bool pm32_mpu_fault_safe(uint32_t lo,uint32_t hi)
+{
+    if(!active) return true;
+    if(!cache || cache->mem!=(uint8_t *)(uintptr_t)PM32_MPU_BASE ||
+       lo<PM32_MPU_BASE || hi>PM32_MPU_END || hi<=lo) return false;
+    /* All ordinary PM32 stores (including string/FPU/system stores) already
+     * preflight this map. A fault in an unpublished region is restartable;
+     * never resume a chain after a write to its checked source. */
+    const uint32_t first=(lo-PM32_MPU_BASE)>>PM32_PAGE_SHIFT;
+    const uint32_t last=(hi-1u-PM32_MPU_BASE)>>PM32_PAGE_SHIFT;
+    for(uint32_t i=first;i<=last;i++)
+        if(cache->pages[i]&PAGE_PM32) return false;
+    return true;
+}
+#endif
 static void clear_cache(void)
 {
+#if XLAT_MPU
+    pm32_mpu_clear();
+    cache->mpu_epoch=pm32_mpu_fault_epoch;
+#endif
     xlat_memset(cache->index,0,sizeof(cache->index));
     xlat_memset(cache->hot,0,sizeof(cache->hot));
     xlat_memset(cache->resume_tags,0,sizeof(cache->resume_tags));
@@ -148,6 +183,9 @@ bool pm32_cache_release(void)
 {
     /* No native return addresses may point into memory returned to RM16. */
     if(active) { flush_pending=true; return false; }
+#if XLAT_MPU
+    pm32_mpu_clear();
+#endif
     pm32_resume_tags=NULL;
     cache=NULL; disabled=flush_pending=false;
     return true;
@@ -366,11 +404,38 @@ static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
     ++pm32_stats.sram_promotions;
     pm32_stats.sram_copy_us+=*rt->x.clock-start;
 }
+#if XLAT_MPU
+/* Only fresh-pass source comparisons earn admission credit. SRAM promotion
+ * heat has a different meaning and is deliberately not reused here. */
+static void mpu_candidate(pm32_runtime_t *rt,region_t *r)
+{
+    if(r->mpu_token || (r->pass && cache->pass-r->pass>32u))
+        r->mpu_heat=0;
+    r->mpu_slot=0; r->mpu_token=0;
+    if(rt->x.mem!=(uint8_t *)(uintptr_t)PM32_MPU_BASE) return;
+    if(r->mpu_heat<248u) ++r->mpu_heat;
+    if(r->mpu_heat<PM32_MPU_WARM_CHECKS || (r->mpu_heat&7u)) return;
+    const uint32_t lo=r->lo&~31u, hi=(r->lo+r->len+31u)&~31u;
+    if(!direct(rt,lo,hi-lo)) return;
+    r->mpu_slot=(uint8_t)pm32_mpu_prepare(PM32_MPU_BASE+lo,
+        PM32_MPU_BASE+hi,cache->pass,(uint32_t)r->mpu_heat*r->len,
+        &r->mpu_token);
+    if(!r->mpu_slot && r->mpu_heat==248u) r->mpu_heat=240u;
+}
+#endif
 static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
 {
     if(!e) return 0;
     region_t *r=&cache->regions[e->slot];
     if(r->pass!=cache->pass) {
+#if XLAT_MPU
+        if(pm32_mpu_trusted(r->mpu_slot,r->mpu_token)) {
+            /* The mapping is unchanged (begin owns rebind), and this
+             * exact snapshot was checked after the MPU was armed. */
+            pm32_mpu_hit(r->mpu_slot,r->len,cache->pass);
+        } else {
+            mpu_candidate(rt,r);
+#endif
         ++pm32_stats.checks; pm32_stats.checked_bytes+=r->len;
         const uint8_t *source=r->sram_slot
             ? sram_slot_base(r->sram_slot-1u)+(r->source-r->offset)
@@ -378,6 +443,15 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
         if(!direct(rt,r->lo,r->len) || xlat_memcmp(rt->x.mem+r->lo,source,r->len)) {
             r->serial=0; ++pm32_stats.invalid; return 0;
         }
+#if XLAT_MPU
+            /* Protection may have been revoked while checking. Do not
+             * publish an entry from a potentially mixed snapshot. */
+            if(r->mpu_token && !pm32_mpu_trusted(r->mpu_slot,r->mpu_token)) {
+                r->mpu_slot=0; r->mpu_token=0; r->mpu_heat=0;
+                return 0;
+            }
+        }
+#endif
         if(!mark_source(r->lo,r->len)) return 0;
         r->previous_pass=r->pass;
         r->pass=cache->pass;
@@ -622,6 +696,12 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         if(!ok) { h->wait=32; ++pm32_stats.rejected; return 0; }
         root=find_entry(rt->x.ip);
     }
+#if XLAT_MPU
+    if(cache->mpu_epoch!=pm32_mpu_fault_epoch) {
+        cache->mpu_epoch=pm32_mpu_fault_epoch;
+        continuation=false;
+    }
+#endif
     /* Only an explicit adjacent native continuation may retain validation.
      * If the page journal is nearly full, reset at this safe boundary. */
     if(continuation&&cache->pass&&!cache->rm16_dirty&&cache->n_pages<PASS_PAGES-1u) {

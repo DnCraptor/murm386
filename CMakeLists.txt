@@ -29,6 +29,7 @@ if (NO_PAGING)
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
     option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
+    option(XLAT_MPU "Experimental core0 MPU validation bypass for hot PM32 PSRAM source" ON)
     set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16")
     option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
     option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
@@ -44,7 +45,7 @@ if (NO_PAGING)
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-    option(XLAT_LOG "Log translated regions to the SD card" OFF)
+    option(XLAT_LOG "Log translated regions to the SD card" ON)
     option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" OFF)
     option(XLAT_WORKLOAD_PROFILE "Capture sampled reference PM32 workload (JIT off for PM32)" OFF)
 # Regions without a loop at hot CALL targets and at hot region exit targets
@@ -720,6 +721,10 @@ if(XLAT)
             src/fdos/xlat/pm32_cache.c)
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32=1
             XLAT_PM32_ARENA_SIZE=${XLAT_PM32_ARENA_BYTES}u)
+        if(XLAT_MPU)
+            target_sources(${BUILD_NAME} PRIVATE src/fdos/xlat/pm32_mpu.c)
+            target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_MPU=1)
+        endif()
     endif()
     target_compile_definitions(${BUILD_NAME} PRIVATE XLAT=1 XLAT_ARENA_SIZE=${XLAT_ARENA_BYTES}u
                                XLAT_SLICE_US=${XLAT_SLICE_US}u)

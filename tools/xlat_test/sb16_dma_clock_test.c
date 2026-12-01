@@ -111,8 +111,14 @@ static void pause_wrap_test(void)
     assert(SB_read_DMA(&s, 1, pos, 513) == pos);
     ++now_us;
     assert(SB_read_DMA(&s, 1, pos, 513) == 5);
+    /* A stop keeps the due requests; a later block beyond the restart
+     * carry (4 ms) is a new transfer and starts at zero. */
     control(&s, 0);
-    assert(s.dma_credit == 0);
+    assert(!s.dma_running);
+    now_us += SB16_RESTART_CARRY_US + 1u;
+    const uint32_t before = bytes_read;
+    intro_start(&s);
+    assert(SB_read_DMA(&s, 1, 0, 513) == 0 && bytes_read == before);
     puts("pause/resume, new transfer and 32-bit timer wrap: OK");
 }
 static void fifo_test(void)
@@ -306,9 +312,23 @@ static void auto_reissue_clock_test(void)
                (uint64_t)s.dma_clock_us * rates[m]);
         printf("auto-init reissue %u Hz: %u restarts, 60 s, no underrun\n",
                rates[m], restarts);
-        /* A new single-cycle stream must still start with zero requests. */
+        /* Replacing the running stream mid-block with the same format
+         * keeps the queued (already fetched) audio and the request clock. */
+        now_us += 300;
+        SB_read_DMA(&s, 1, (int)pos, block);
+        now_us += 50;
+        const unsigned queued = s.audio_q - s.audio_p;
+        const uint32_t clock = s.dma_clock_us, credit = s.dma_credit;
         dma_cmd(&s, 0xc0, 0, 511);
-        assert(s.dma_credit == 0 && s.dma_clock_us == now_us);
+        assert(s.audio_q - s.audio_p == queued && s.dma_clock_us == clock &&
+               s.dma_credit == credit && !s.audio_priming);
+        /* After the stream ends and drains, a new single-cycle stream
+         * starts with zero requests. */
+        control(&s, 0);
+        s.audio_p = s.audio_q;
+        now_us += SB16_RESTART_CARRY_US + 1u;
+        dma_cmd(&s, 0xc0, 0, 511);
+        assert(s.dma_credit == 0 && s.dma_clock_us == now_us && s.audio_priming);
         unsigned before = bytes_read;
         assert(SB_read_DMA(&s, 1, 0, 512) == 0 && bytes_read == before);
     }
@@ -348,12 +368,104 @@ static void pending_rate_command_test(void)
     puts("pending rate commands: active and completed DMA tails drain: OK");
 }
 
+/* SBCLICK4 mode 7: single-cycle 14h blocks, each restarted from the
+ * guest IRQ handler after a real latency (measured on hardware: average
+ * 154 us, maximum 632 us). The DSP is idle between blocks, but the host
+ * playout must not lose that time block after block: 60 seconds without
+ * an underrun, and the long-run fetch rate is the DSP rate. */
+static void single_cycle_irq_restart_test(void)
+{
+    static const unsigned latency[] = {120, 154, 90, 632, 140, 210, 154, 60};
+    SB16State s; setup(&s);
+    memset(guest, 0x90, sizeof guest);
+    s.freq = -1; s.time_const = 165;
+    dma_cmd8(&s, 0, 512);
+    const unsigned rate = (unsigned)s.bytes_per_second;
+    unsigned pos = 0, next = 400, restarts = 0, l_i = 0;
+    uint32_t restart_at = 0;
+    bool pending = false, started = false;
+    for (unsigned tick = 1; tick <= 60u * SOUND_FREQUENCY; ++tick) {
+        now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+        if (pending && now_us >= restart_at) {
+            sb16_ack_irq(&s, SB16_IRQ_8BIT);
+            dma_cmd8(&s, 0, 512);
+            pending = false; pos = 0; ++restarts;
+        }
+        if (now_us >= next) {
+            next += 400;
+            if (s.dma_running) {
+                pos = (unsigned)SB_read_DMA(&s, 1, (int)pos, 512);
+                if (irq_level && !pending) {
+                    pending = true;
+                    restart_at = now_us + latency[l_i++ % (sizeof latency / sizeof latency[0])];
+                }
+            }
+        }
+        if (started) assert(s.audio_q != s.audio_p && !s.audio_priming);
+        int l = 0, r = 0;
+        sb16_getsample(&s, &r, &l);
+        if (!s.audio_priming) { started = true; assert(l == 0x1000 && r == l); }
+    }
+    assert(started && restarts > 1200);
+    /* Never ahead of the DSP clock; at most one block plus one poll behind. */
+    assert((uint64_t)bytes_read * 1000000u <= (uint64_t)now_us * rate);
+    assert((uint64_t)(bytes_read + 512u + rate / 2500u) * 1000000u >=
+           (uint64_t)now_us * rate);
+    printf("single-cycle IRQ restart %u Hz: %u restarts, 60 s, no underrun\n",
+           rate, restarts);
+}
+
+/* UFO GEOSCAPE: no SB IRQ. An 80-Hz timer mixes 1024 bytes into the one
+ * DMA buffer every 11 ticks and restarts 14h for 1025 bytes (tc 132,
+ * 8065 Hz: 127.1 ms of 137.5). Late ticks lengthen the gap; an early
+ * tick replaces a block before its end. Every fetched byte must be
+ * played (nothing discarded); with nothing queued the output level does
+ * not jump (the game's last byte, 0x80, equals the gap level). */
+static void timer_restart_test(void)
+{
+    static const int jitter[] = {0, 0, -12000, 0, 3000, 0, 0, -11000, 0, 0, 25000, 0};
+    SB16State s; setup(&s);
+    s.speaker = 1;
+    for (unsigned i = 0; i < 1025; ++i)
+        guest[i] = (uint8_t)(i == 1024 ? 0x80 : 0x40 + (i * 7u) % 0x80u);
+    unsigned pos = 0, restarts = 0, played = 0;
+    uint32_t next = 0;
+    int last = 0;
+    unsigned prev_p = 0;
+    bool seen = false;
+    for (unsigned tick = 0; tick <= 30u * SOUND_FREQUENCY; ++tick) {
+        now_us = (uint32_t)((uint64_t)tick * 1000000u / SOUND_FREQUENCY);
+        if (now_us >= next && tick < 29u * SOUND_FREQUENCY) {
+            (void)sb16_ack_irq(&s, SB16_IRQ_8BIT);
+            s.time_const = 132;
+            dma_cmd8(&s, 0, 1025);
+            pos = 0; ++restarts;
+            next += 137500u + (uint32_t)jitter[restarts % (sizeof jitter / sizeof jitter[0])];
+        }
+        if (s.dma_running && tick % 18u == 0)
+            pos = (unsigned)SB_read_DMA(&s, 1, (int)pos, 1025);
+        const unsigned p0 = s.audio_p;
+        int l = 0, r = 0;
+        sb16_getsample(&s, &r, &l);
+        played += s.audio_p - p0;
+        /* Nothing queued (gap or playout reserve): the level is held. */
+        if (seen && p0 == s.audio_q && p0 == prev_p) assert(l == last);
+        if (s.audio_p != p0) seen = true;
+        last = l; prev_p = p0;
+    }
+    assert(restarts > 200 && s.audio_p == s.audio_q && played == bytes_read);
+    printf("timer-restarted single-cycle (GEOSCAPE): %u restarts, %u bytes, none dropped: OK\n",
+           restarts, (unsigned)bytes_read);
+}
+
 int main(void)
 {
     pending_rate_command_test();
     intro_test(); pause_wrap_test(); fifo_test(); mode_test(); audio_test();
     playout_jitter_test(); short_and_restart_test();
     auto_reissue_clock_test();
+    single_cycle_irq_restart_test();
+    timer_restart_test();
     puts("SB16 DMA request clock: PASS");
     return 0;
 }
