@@ -32,7 +32,7 @@ if (NO_PAGING)
     option(XLAT_MPU "Experimental core0 MPU validation bypass for hot PM32 PSRAM source" ON)
     option(XLAT_MPU_TIMING "Sample PM32 source validation cycles (requires XLAT_LOG and XLAT_MPU)" OFF)
     set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16")
-    set(XLAT_PM32_COMPACT_KB 64 CACHE STRING "PM32 maximum bytes moved per allocation, KiB (0 disables compaction)")
+    set(XLAT_PM32_COMPACT_KB 0 CACHE STRING "PM32 maximum bytes moved per allocation, KiB (0 disables compaction)")
     option(XLAT_PRECOMPILE "Prepare real-mode XLAT regions at DOS EXEC/00" ON)
     option(XLAT_HLE "Recognize and execute audited guest library functions" ON)
     option(XLAT_LINK_STAMPS_SRAM "Keep JIT region last-entry stamps in SRAM (1536 bytes by default)" ON)
@@ -47,9 +47,9 @@ if (NO_PAGING)
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Additional JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
-    option(XLAT_LOG "Log translated regions to the SD card" OFF)
+    option(XLAT_LOG "Log translated regions to the SD card" ON)
     option(PC_SAMPLE "Sample core-0 ARM PC (Flash/SRAM/JIT/IRQ); append AP records to xlat.log" OFF)
-    option(AUDIO_TRACE "Log audio click diagnostics (mixer timing, SB16) to xlat.log; requires XLAT_LOG" OFF)
+    option(AUDIO_TRACE "Log audio click diagnostics (mixer timing, SB16) to xlat.log; requires XLAT_LOG" ON)
     option(XLAT_WORKLOAD_PROFILE "Capture sampled reference PM32 workload (JIT off for PM32)" OFF)
 # Regions without a loop at hot CALL targets and at hot region exit targets
 # (return sites...), linked to the regions that reach them
@@ -781,6 +781,7 @@ if(XLAT)
         # The mixer (drivers/audio/audio.c) is a separate library: without
         # this its final-mix hook was silently compiled out.
         target_compile_definitions(audio_driver PRIVATE AUDIO_TRACE=1)
+        target_compile_definitions(video_driver PRIVATE AUDIO_TRACE=1)
         target_sources(${BUILD_NAME} PRIVATE src/audio_trace.c)
     endif()
     if(XLAT_LOG)

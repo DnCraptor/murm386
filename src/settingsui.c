@@ -144,6 +144,7 @@ static int audio_output_setting = AUDIO_OUTPUT_AUTO;
 #define VIDEO_MARKER_HDMI CONFIG_BOARD_DIR "/force_dvi"
 #define AUDIO_MARKER_PWM  CONFIG_BOARD_DIR "/force_pwm"
 #define AUDIO_MARKER_I2S  CONFIG_BOARD_DIR "/force_i2s"
+#define AUDIO_MARKER_HDMI CONFIG_BOARD_DIR "/force_hdmi_audio"
 #define AUDIO_MARKER_HWAY     CONFIG_BOARD_DIR "/force_hway"
 #define AUDIO_MARKER_HWAY8930 CONFIG_BOARD_DIR "/force_hway8930"
 
@@ -187,6 +188,10 @@ static VideoOutputSetting load_video_output_setting(void) {
 
 static int load_audio_output_setting(void) {
     FILINFO fno;
+#if defined(M2P2_HSTX_AUDIO)
+    if (f_stat(AUDIO_MARKER_HDMI, &fno) == FR_OK)
+        return AUDIO_OUTPUT_HDMI;
+#endif
 #if HAS_AUDIO_HWAY
     if (f_stat(AUDIO_MARKER_HWAY8930, &fno) == FR_OK)
         return AUDIO_OUTPUT_HWAY8930;
@@ -210,7 +215,7 @@ static int load_audio_output_setting(void) {
 #endif
 }
 
-#if HAS_AUDIO_HWAY
+#if HAS_AUDIO_HWAY || defined(M2P2_HSTX_AUDIO)
 static void save_audio_output_setting(int setting) {
     FIL fp;
 
@@ -219,6 +224,9 @@ static void save_audio_output_setting(int setting) {
     (void)f_unlink(AUDIO_MARKER_I2S);
     (void)f_unlink(AUDIO_MARKER_HWAY);
     (void)f_unlink(AUDIO_MARKER_HWAY8930);
+#if defined(M2P2_HSTX_AUDIO)
+    (void)f_unlink(AUDIO_MARKER_HDMI);
+#endif
     if (setting == AUDIO_OUTPUT_AUTO)
         return;
 
@@ -233,6 +241,10 @@ static void save_audio_output_setting(int setting) {
         create_path = AUDIO_MARKER_HWAY;
     else if (setting == AUDIO_OUTPUT_HWAY8930)
         create_path = AUDIO_MARKER_HWAY8930;
+#if defined(M2P2_HSTX_AUDIO)
+    else if (setting == AUDIO_OUTPUT_HDMI)
+        create_path = AUDIO_MARKER_HDMI;
+#endif
 
     if (create_path && f_open(&fp, create_path, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
         f_close(&fp);
@@ -332,7 +344,7 @@ void settingsui_close(void) {
         config_set_stretch_350(orig_stretch_350);
         config_set_svga_refresh(orig_svga_refresh);
         audio_set_volume(orig_volume);
-#if HAS_AUDIO_HWAY
+#if HAS_AUDIO_HWAY || defined(M2P2_HSTX_AUDIO)
         if (audio_output_setting != orig_audio_output)
             save_audio_output_setting(orig_audio_output);
 #endif
@@ -532,18 +544,24 @@ static void cycle_option(int direction) {
             break;
 
         case SETTING_AUDIO_OUTPUT: {
-#if HAS_AUDIO_HWAY
+#if HAS_AUDIO_HWAY || defined(M2P2_HSTX_AUDIO)
+            static const int outputs[] = {
 #if HAS_AUDIO_I2S && HAS_AUDIO_PWM
-            static const int outputs[] = { AUDIO_OUTPUT_AUTO, AUDIO_OUTPUT_PWM,
-                                           AUDIO_OUTPUT_I2S, AUDIO_OUTPUT_HWAY,
-                                           AUDIO_OUTPUT_HWAY8930 };
-#elif HAS_AUDIO_I2S
-            static const int outputs[] = { AUDIO_OUTPUT_I2S, AUDIO_OUTPUT_HWAY,
-                                           AUDIO_OUTPUT_HWAY8930 };
-#else
-            static const int outputs[] = { AUDIO_OUTPUT_PWM, AUDIO_OUTPUT_HWAY,
-                                           AUDIO_OUTPUT_HWAY8930 };
+                AUDIO_OUTPUT_AUTO,
 #endif
+#if HAS_AUDIO_PWM || !HAS_AUDIO_I2S
+                AUDIO_OUTPUT_PWM,
+#endif
+#if HAS_AUDIO_I2S
+                AUDIO_OUTPUT_I2S,
+#endif
+#if HAS_AUDIO_HWAY
+                AUDIO_OUTPUT_HWAY, AUDIO_OUTPUT_HWAY8930,
+#endif
+#if defined(M2P2_HSTX_AUDIO)
+                AUDIO_OUTPUT_HDMI,
+#endif
+            };
             const int output_count = (int)(sizeof(outputs) / sizeof(outputs[0]));
             int pos = find_option_index(outputs, output_count, audio_output_setting);
             pos = (pos + direction + output_count) % output_count;
@@ -730,7 +748,7 @@ static void draw_settings_menu(void) {
                 snprintf(value, sizeof(value), "< %d MHz >", config_get_flash_freq());
                 break;
             case SETTING_AUDIO_OUTPUT: {
-#if HAS_AUDIO_HWAY
+#if HAS_AUDIO_HWAY || defined(M2P2_HSTX_AUDIO)
                 const char *name = "?";
                 switch (audio_output_setting) {
                     case AUDIO_OUTPUT_AUTO: name = "Autodetect"; break;
@@ -738,6 +756,7 @@ static void draw_settings_menu(void) {
                     case AUDIO_OUTPUT_I2S:  name = "I2S"; break;
                     case AUDIO_OUTPUT_HWAY:     name = "HW AY-3-8910"; break;
                     case AUDIO_OUTPUT_HWAY8930: name = "HW AY8930"; break;
+                    case AUDIO_OUTPUT_HDMI: name = "HDMI"; break;
                 }
                 snprintf(value, sizeof(value), "< %s >", name);
 #elif HAS_AUDIO_I2S

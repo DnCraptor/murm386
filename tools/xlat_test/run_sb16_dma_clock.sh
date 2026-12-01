@@ -11,5 +11,7 @@ cat > "$tmp/pico.h" <<'HEADER'
 #endif
 HEADER
 "${CC:-cc}" -std=c11 -O2 -DRP2350_BUILD=1 -DSOUND_FREQUENCY=44100 \
-    -I"$tmp" "$here/sb16_dma_clock_test.c" -o "$tmp/sb16_dma_clock_test"
-"$tmp/sb16_dma_clock_test"
+    -I"$tmp" "$here/sb16_timeline_backend_test.c" -o "$tmp/sb16_timeline_backend_test"
+"$tmp/sb16_timeline_backend_test"
+"${CC:-cc}" -std=c11 -O2 "$here/sb16_timeline_test.c" -o "$tmp/sb16_timeline_test"
+"$tmp/sb16_timeline_test"

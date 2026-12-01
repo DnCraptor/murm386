@@ -59,6 +59,7 @@ void i2s_decrease_volume(i2s_config_t *i2s_config);
 #define AUDIO_OUTPUT_I2S  2
 #define AUDIO_OUTPUT_HWAY 3
 #define AUDIO_OUTPUT_HWAY8930 4
+#define AUDIO_OUTPUT_HDMI 5
 
 void audio_set_boot_output(int output);
 void audio_set_enabled(bool);

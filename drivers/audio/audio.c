@@ -194,8 +194,19 @@ static bool audio_use_hway = false;
 static int boot_audio_output = AUDIO_OUTPUT_AUTO;
 
 void audio_set_boot_output(int output) {
-    if (output >= AUDIO_OUTPUT_AUTO && output <= AUDIO_OUTPUT_HWAY8930)
+#if defined(M2P2_HSTX_AUDIO)
+    if (output == AUDIO_OUTPUT_HDMI) {
         boot_audio_output = output;
+        hstx_audio_set_enabled(true);
+        return;
+    }
+#endif
+    if (output >= AUDIO_OUTPUT_AUTO && output <= AUDIO_OUTPUT_HWAY8930) {
+        boot_audio_output = output;
+#if defined(M2P2_HSTX_AUDIO)
+        hstx_audio_set_enabled(false);
+#endif
+    }
 }
 
 #if HAS_AUDIO_I2S && HAS_AUDIO_PWM
@@ -238,6 +249,13 @@ bool audio_is_hway8930(void) {
 }
 
 void audio_init(void) {
+#if defined(M2P2_HSTX_AUDIO)
+    if (boot_audio_output == AUDIO_OUTPUT_HDMI) {
+        audio_use_i2s = false;
+        audio_use_hway = false;
+        return; /* HDMI is exclusive: no local audio hardware. */
+    }
+#endif
 #if HAS_AUDIO_HWAY
     audio_use_hway = (boot_audio_output == AUDIO_OUTPUT_HWAY ||
                       boot_audio_output == AUDIO_OUTPUT_HWAY8930);
@@ -331,7 +349,9 @@ void audio_play_tone(unsigned hz, unsigned ms) {
         return;
 
 #if defined(M2P2_HSTX_AUDIO)
-    if (!hstx_video_is_vga()) {
+    if (boot_audio_output == AUDIO_OUTPUT_HDMI) {
+        if (hstx_video_is_vga())
+            return;
         // Boot diagnostics run on core 1, before the mixer timer starts.
         const uint32_t rate = HSTX_AUDIO_SAMPLE_RATE;
         const uint32_t frames = (uint64_t)rate * ms / 1000u;
@@ -538,17 +558,27 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
     // Leave headroom for the other devices on shared audio outputs.
     int speaker_pcm = b_v * 8192;
 #if defined(M2P2_HSTX_AUDIO)
-    // A full or stalled HDMI queue must never stop the physical output.
-    if (!hstx_video_is_vga() && hstx_audio_has_room()) {
-        int hdmi_r = r_v + speaker_pcm + hdmi_psg;
-        int hdmi_l = l_v + speaker_pcm + hdmi_psg;
-        if (hdmi_r > 32767) hdmi_r = 32767;
-        if (hdmi_r < -32768) hdmi_r = -32768;
-        if (hdmi_l > 32767) hdmi_l = 32767;
-        if (hdmi_l < -32768) hdmi_l = -32768;
-        int level = volume;
-        hstx_audio_write(level < 16 ? hdmi_l >> level : 0,
-                         level < 16 ? hdmi_r >> level : 0);
+    if (boot_audio_output == AUDIO_OUTPUT_HDMI) {
+        if (!hstx_video_is_vga()) {
+            if (hstx_audio_has_room()) {
+                int hdmi_r = r_v + speaker_pcm + hdmi_psg;
+                int hdmi_l = l_v + speaker_pcm + hdmi_psg;
+                if (hdmi_r > 32767) hdmi_r = 32767;
+                if (hdmi_r < -32768) hdmi_r = -32768;
+                if (hdmi_l > 32767) hdmi_l = 32767;
+                if (hdmi_l < -32768) hdmi_l = -32768;
+                int level = volume;
+                hstx_audio_write(level < 16 ? hdmi_l >> level : 0,
+                                 level < 16 ? hdmi_r >> level : 0);
+            }
+#if AUDIO_TRACE
+            else {
+                /* One actual mixer frame discarded, not a boot-tone room poll. */
+                hstx_audio_trace_drop();
+            }
+#endif
+        }
+        return true; /* Do not drive PWM/I2S/AY in HDMI mode. */
     }
 #endif
 #if HAS_AUDIO_HWAY

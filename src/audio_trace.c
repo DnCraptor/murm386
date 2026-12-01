@@ -4,6 +4,10 @@
 #if AUDIO_TRACE
 #include <string.h>
 #include <pico.h>
+#if defined(M2P2_HSTX_AUDIO)
+#include "hstx_audio.h"
+#include "hstx_video.h"
+#endif
 
 extern uint32_t get_uticks(void);
 
@@ -186,6 +190,17 @@ void audio_trace_dump(void (*emit)(const char *, ...))
     emit("AU adlib under_samples=%lu under_bursts=%lu steps=%lu other_steps=%lu\r\n",
          (unsigned long)a->adlib_under_samples, (unsigned long)a->adlib_under_bursts,
          (unsigned long)a->adlib_steps, (unsigned long)a->other_steps);
+    /* HDMI output counters live on two cores and are cumulative. Do not
+     * reset them in audio_trace_clear(). Each field is a separate snapshot. */
+#if defined(M2P2_HSTX_AUDIO)
+    if (!hstx_video_is_vga()) {
+        uint32_t missing, edges, dropped;
+        hstx_audio_trace_snapshot(&missing, &edges, &dropped);
+        emit("AU hstx missing_total=%lu nonzero_edges_total=%lu dropped_total=%lu restart_total=%lu enabled=%u\r\n",
+             (unsigned long)missing, (unsigned long)edges, (unsigned long)dropped,
+             (unsigned long)hstx_video_restart_count, (unsigned)hstx_audio_is_enabled());
+    }
+#endif
     /* oldest first; times relative to the dump */
     const uint32_t n = at_next < AT_EVENTS ? at_next : AT_EVENTS;
     for (uint32_t k = 0; k < n; ++k) {

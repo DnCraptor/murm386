@@ -30,6 +30,7 @@
 #include <string.h>
 #include "i8257.h"
 #include "audio_trace.h"
+#include "sb16_timeline_pcm.h"
 
 #if defined(BUILD_ESP32) || defined(RP2350_BUILD)
 void *pcmalloc(long size);
@@ -110,37 +111,21 @@ struct SB16State {
     uint8_t out_data[50];
     uint8_t test_reg;
     uint8_t last_read_byte;
-    /* Queue position where the next block starts after a restart beyond
-     * the carry window (audio_prime_pending); the reserve is rebuilt
-     * there, in the gap the DSP had too (see control()). */
-    unsigned int audio_prime_at;
-
     int left_till_irq;
 
     int dma_running;
     bool dma_paused;
-    bool audio_priming; /* delay host playback, not guest DMA */
+    bool dac_direct;
     uint32_t dma_clock_us;
     uint32_t dma_credit;  /* one byte of credit = 1000000 units */
-    /* A same-format single-cycle restart continues the request clock
-     * from the end of the previous block (see pcm_start). */
-    bool dma_clock_carry;
-    bool audio_prime_pending;
     uint32_t silence_deadline_us;
     bool silence_pending;
     int bytes_per_second;
     int align;
-    int audio_free;
-#define AUDIO_BUF_LEN 4096
-    uint8_t audio_buf[AUDIO_BUF_LEN];
-    unsigned int audio_p, audio_q;
-    uint32_t audio_phase;
-    int16_t audio_last_l, audio_last_r;
-    /* Format of the PCM queued for the host mixer. */
-    int pcm_stream_valid, pcm_stream_rate, pcm_stream_stereo;
-    AudioFormat pcm_stream_format;
-    void *voice;
-    int active_out;
+    SB16Timeline timeline;
+    SB16TimelinePCM pcm_partial;
+    int pcm_stream_rate;
+    uint8_t pcm_stream_mode;
 
 //    QEMUTimer *aux_ts;
     /* mixer state */
@@ -150,16 +135,6 @@ struct SB16State {
     uint8_t e2_valadd;
     uint8_t e2_valxor;
 };
-
-static void AUD_set_active_out (SB16State *s, int i)
-{
-    s->active_out = i;
-}
-
-static void set_audio(void *s, int format, int freq, int nchan)
-{
-    dolog("audio fmt %d freq %d chan %d\n", format, freq, nchan);
-}
 
 static int magic_of_irq (int irq)
 {
@@ -240,6 +215,8 @@ static void log_dsp (SB16State *dsp)
 }
 #endif
 
+/* Retained for source comparison during the hardware trial, not compiled. */
+#if 0
 static void speaker (SB16State *s, int on)
 {
     s->speaker = on;
@@ -437,6 +414,9 @@ static void pcm_start(SB16State *s)
     s->pcm_stream_stereo = s->fmt_stereo;
 }
 
+#endif /* superseded clock/reserve model */
+#include "sb16_timeline_backend.h"
+
 static void dma_cmd8 (SB16State *s, int mask, int dma_len)
 {
     const int stereo = (s->mixer_regs[0x0e] & 2) != 0;
@@ -561,11 +541,6 @@ static void dma_cmd (SB16State *s, uint8_t cmd, uint8_t d0, int dma_len)
     if (s->block_size & s->align) {
         qemu_log_mask(LOG_GUEST_ERROR, "warning: misaligned block size %d,"
                       " alignment %d\n", s->block_size, s->align + 1);
-    }
-
-    if (s->freq) {
-        set_audio(s, s->fmt, s->freq, 1 << s->fmt_stereo);
-        s->voice = s;
     }
 
     pcm_start(s);
@@ -871,15 +846,6 @@ static uint16_t dsp_get_hilo (SB16State *s)
     return (hi << 8) | lo;
 }
 
-void sb16_service(SB16State *s, uint32_t now_us)
-{
-    if (!s->silence_pending || (int32_t)(now_us - s->silence_deadline_us) < 0)
-        return;
-
-    s->silence_pending = false;
-    sb16_raise_irq(s, SB16_IRQ_8BIT);
-}
-
 static void complete (SB16State *s)
 {
     int d0, d1, d2;
@@ -950,7 +916,7 @@ static void complete (SB16State *s)
 
         case 0x10:
             /* The guest supplies the timing. Hold the last DAC value. */
-            s->direct_dac_sample = (dsp_get_data(s) - 128) * 256;
+            sb16_direct_dac(s, (dsp_get_data(s) - 128) * 256);
             break;
 
         case 0x14:
@@ -971,9 +937,14 @@ static void complete (SB16State *s)
              * and FT2 sets output freq with this (go figure).  Compare:
              * http://homepages.cae.wisc.edu/~brodskye/sb16doc/sb16doc.html#SamplingRate
              */
-            if (s->dma_running)
-                dma_clock_update(s, get_uticks());
-            s->freq = dsp_get_hilo (s);
+            d0 = dsp_get_hilo (s);
+            if (s->dma_running && s->freq != d0) {
+                s->dma_clock_us = get_uticks();
+                s->dma_credit = 0;
+            }
+            s->freq = d0;
+            if (s->pcm_stream_mode)
+                s->pcm_stream_rate = d0;
             s->bytes_per_second =
                 (s->freq << s->fmt_stereo) << (s->fmt_bits == 16);
             ldebug ("set freq %d\n", s->freq);
@@ -998,6 +969,8 @@ static void complete (SB16State *s)
                 uint32_t duration_us = ((uint64_t)samples * 1000000 + rate - 1) / rate;
                 s->silence_deadline_us = get_uticks() + duration_us;
                 s->silence_pending = true;
+                s->dac_direct = false;
+                sb16_tl_event(&s->timeline, get_uticks(), 0);
             }
             break;
 
@@ -1058,16 +1031,13 @@ static void legacy_reset (SB16State *s)
     s->fmt_signed = 0;
     s->fmt_bits = 8;
     s->fmt_stereo = 0;
-    set_audio(s, AUDIO_FORMAT_U8, s->freq, 1);
-    s->voice = s;
-
-    /* Not sure about that... */
-    /* AUD_set_active_out (s->voice, 1); */
+    s->fmt = AUDIO_FORMAT_U8;
 }
 
 static void reset (SB16State *s)
 {
     s->silence_pending = false;
+    s->dac_direct = false;
     s->direct_dac_sample = 0;
     s->set_irq(s->pic, s->irq, 0);
     if (s->dma_auto) {
@@ -1094,14 +1064,11 @@ static void reset (SB16State *s)
     dsp_out_data (s, 0xaa);
     speaker (s, 0);
     control (s, 0);
-    s->audio_p = s->audio_q;
-    s->audio_phase = 0;
-    s->audio_last_l = s->audio_last_r = 0;
-    s->pcm_stream_valid = 0;
+    s->pcm_stream_mode = 0;
+    s->pcm_partial = (SB16TimelinePCM){0};
     s->dma_paused = false;
     s->dma_credit = 0;
-    s->dma_clock_carry = false;
-    s->audio_prime_pending = false;
+    sb16_tl_event(&s->timeline, get_uticks(), 0);
     legacy_reset (s);
 }
 
@@ -1112,6 +1079,8 @@ void sb16_dsp_write(void *opaque, uint32_t nport, uint32_t val)
 
     iport = nport - s->port;
 
+    if (iport == 0x06 || iport == 0x0c)
+        sb16_sync(s);
     ldebug ("write %#x <- %#x\n", nport, val);
     switch (iport) {
     case 0x06:
@@ -1194,10 +1163,13 @@ uint32_t sb16_dsp_read(void *opaque, uint32_t nport)
     SB16State *s = opaque;
     int iport, retval, ack = 0;
 
-    if (s->silence_pending)
-        sb16_service(s, get_uticks());
-
     iport = nport - s->port;
+    /* Completion/status must observe requests due under the current DMA
+     * configuration. A guest can reuse the source immediately after ACK. */
+    if (s->dma_running && (iport == 0x0e || iport == 0x0f))
+        sb16_sync(s);
+    else if (s->silence_pending)
+        sb16_service(s, get_uticks());
 
     switch (iport) {
     case 0x06:                  /* reset */
@@ -1304,6 +1276,7 @@ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val)
     SB16State *s = opaque;
 
     (void) nport;
+    sb16_sync(s);
     ldebug ("mixer_write [%#x] <- %#x\n", s->mixer_nreg, val);
 
     switch (s->mixer_nreg) {
@@ -1376,6 +1349,8 @@ uint32_t sb16_mixer_read(void *opaque, uint32_t nport)
     return s->mixer_regs[s->mixer_nreg];
 }
 
+/* Superseded byte FIFO, DMA callback and host resamplers. */
+#if 0
 static int write_audio (SB16State *s, int nchan, int dma_pos,
                         int dma_len, int len)
 {
@@ -1777,6 +1752,7 @@ void sb16_audio_callback (void *opaque, uint8_t *stream, int free)
 #endif
 }
 
+#endif /* superseded byte FIFO */
 #if 0
 static int sb16_post_load (void *opaque, int version_id)
 {
@@ -1820,7 +1796,6 @@ SB16State *sb16_new(
 {
     SB16State *s = pcmalloc(sizeof(SB16State));
     memset(s, 0, sizeof(SB16State));
-    s->voice = s;
 
     s->ver = 0x0405;
     s->port = port;
@@ -1863,6 +1838,8 @@ void sb16_bind_dma(SB16State *s)
     i8257_dma_register_channel(s->isa_dma, s->dma, SB_read_DMA, s);
 }
 
+/* Superseded mixer-side resampler. */
+#if 0
 static inline __attribute__((always_inline))
 int sb16_pcm_at(const SB16State *s, unsigned int p)
 {
@@ -1992,3 +1969,5 @@ void __not_in_flash_func(sb16_getsample)(SB16State *s, int* r_v, int* l_v)
     *r_v += r;
 }
 #endif
+
+#endif /* superseded mixer-side resampler */

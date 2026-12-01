@@ -907,16 +907,20 @@ static void pc_io_write(void *o, int addr, u8 val)
 		return;
 	case 0x00: case 0x01: case 0x02: case 0x03:
 	case 0x04: case 0x05: case 0x06: case 0x07:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_chan(pc->isa_dma, addr - 0x00, val, 1);
 		return;
 	case 0x08: case 0x09: case 0x0a: case 0x0b:
 	case 0x0c: case 0x0d: case 0x0e: case 0x0f:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_cont(pc->isa_dma, addr - 0x08, val, 1);
 		return;
 	case 0x81: case 0x82: case 0x83: case 0x87:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_page(pc->isa_dma, addr - 0x80, val);
 		return;
 	case 0x481: case 0x482: case 0x483: case 0x487:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_pageh(pc->isa_dma, addr - 0x480, val);
 		return;
 	/* 0xC0/0xC1: SN76489 data port when Tandy enabled, hdma ch0 otherwise.
@@ -924,21 +928,27 @@ static void pc_io_write(void *o, int addr, u8 val)
 	case 0xc0: case 0xc1:
 		if (pc->tandy_enabled)
 			sn76489_out(val);
-		else
+		else {
+			if (pc->sb16_enabled) sb16_sync(pc->sb16);
 			i8257_write_chan(pc->isa_hdma, addr - 0xc0, val, 1);
+		}
 		return;
 	case 0xc2: case 0xc4: case 0xc6:
 	case 0xc8: case 0xca: case 0xcc: case 0xce:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_chan(pc->isa_hdma, addr - 0xc0, val, 1);
 		return;
 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
 	case 0xd8: case 0xda: case 0xdc: case 0xde:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_cont(pc->isa_hdma, addr - 0xd0, val, 1);
 		return;
 	case 0x89: case 0x8a: case 0x8b: case 0x8f:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_page(pc->isa_hdma, addr - 0x88, val);
 		return;
 	case 0x489: case 0x48a: case 0x48b: case 0x48f:
+		if (pc->sb16_enabled) sb16_sync(pc->sb16);
 		i8257_write_pageh(pc->isa_hdma, addr - 0x488, val);
 		return;
 	case 0x224:
@@ -1194,9 +1204,9 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
             u8250_update(pc->serial);
         kbd_step(pc->i8042);
     }
-    sb16_service(pc->sb16, pc_last_device_service);
     i8257_dma_run(pc->isa_dma);
     i8257_dma_run(pc->isa_hdma);
+    sb16_service(pc->sb16, get_uticks());
     csm_service();
     if (full && pc->fdc) fdc_tick(pc->fdc);
     PROF_ADD(t_dev, devices);

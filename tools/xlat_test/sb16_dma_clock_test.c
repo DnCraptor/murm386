@@ -1,3 +1,5 @@
+/* Historical tests for the superseded byte FIFO, not built by the runner.
+ * The fixed timeline uses sb16_timeline_backend_test.c instead. */
 /* Host regression for the real SB16 DMA request clock and DMA callback.
  * Guest memory, IRQ, DREQ and the microsecond clock are mocked. */
 #include <assert.h>

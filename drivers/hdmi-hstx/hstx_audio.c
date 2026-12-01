@@ -20,6 +20,49 @@ enum {
 static uint32_t buffer[BUFFER_SIZE]; // left | right << 16
 static uint32_t buffer_head, buffer_tail; // free-running counts
 
+#if AUDIO_TRACE
+/* Single writer per counter: HSTX IRQ owns missing/edges, mixer owns dropped.
+ * Snapshot readers are on core0. Relaxed atomic accesses prevent a data race;
+ * no RMW or interrupt masking is needed. */
+static uint32_t trace_missing, trace_edges, trace_dropped;
+static bool trace_was_missing, trace_last_nonzero;
+
+static inline __attribute__((always_inline)) void trace_add(uint32_t *counter, unsigned n) {
+    if (n)
+        __atomic_store_n(counter, __atomic_load_n(counter, __ATOMIC_RELAXED) + n,
+                         __ATOMIC_RELAXED);
+}
+
+void __time_critical_func(hstx_audio_trace_drop)(void) {
+    trace_add(&trace_dropped, 1u);
+}
+
+void hstx_audio_trace_snapshot(uint32_t *missing, uint32_t *edges, uint32_t *dropped) {
+    *missing = __atomic_load_n(&trace_missing, __ATOMIC_RELAXED);
+    *edges = __atomic_load_n(&trace_edges, __ATOMIC_RELAXED);
+    *dropped = __atomic_load_n(&trace_dropped, __ATOMIC_RELAXED);
+}
+
+/* Read only published slots, before releasing the consumer's tail.
+ * An underrun inserts zeros at the end of a packet. Count both edges
+ * (nonzero -> inserted zero, inserted zero -> nonzero on recovery). */
+static inline __attribute__((always_inline)) void hstx_trace_packet(uint32_t head, uint32_t tail) {
+    const uint32_t available = head - tail;
+    const unsigned valid = available < SAMPLES_PER_PACKET ? available : SAMPLES_PER_PACKET;
+    unsigned edges = 0;
+    if (trace_was_missing && valid && buffer[tail % BUFFER_SIZE] != 0)
+        ++edges;
+    if (valid < SAMPLES_PER_PACKET) {
+        if (valid ? buffer[(tail + valid - 1u) % BUFFER_SIZE] != 0 : trace_last_nonzero)
+            ++edges;
+        trace_add(&trace_missing, SAMPLES_PER_PACKET - valid);
+    }
+    trace_was_missing = valid < SAMPLES_PER_PACKET;
+    trace_last_nonzero = !trace_was_missing && buffer[(tail + SAMPLES_PER_PACKET - 1u) % BUFFER_SIZE] != 0;
+    trace_add(&trace_edges, edges);
+}
+#endif
+
 bool __time_critical_func(hstx_audio_has_room)(void) {
     const uint32_t head = __atomic_load_n(&buffer_head, __ATOMIC_RELAXED);
     const uint32_t tail = __atomic_load_n(&buffer_tail, __ATOMIC_ACQUIRE);
@@ -43,6 +86,16 @@ static hstx_audio_timing_t audio_timings[2]; // negative sync / positive sync
 static hstx_data_island_t audio_island;
 static uint32_t packets_in_block;
 static uint32_t sample_credit;
+/* Set on core0 before core1 is launched; unchanged until reboot. */
+static bool audio_enabled;
+
+void hstx_audio_set_enabled(bool enabled) {
+    audio_enabled = enabled;
+}
+
+bool hstx_audio_is_enabled(void) {
+    return audio_enabled;
+}
 
 // The encoder takes inverted signal levels (its original negative-sync API).
 static void encode_island(hstx_data_island_t *island, const hstx_di_packet_t *packet,
@@ -87,6 +140,9 @@ static void __time_critical_func(make_audio_packet)(const hstx_audio_timing_t *a
     uint8_t sp[SAMPLES_PER_PACKET][8];
     const uint32_t head = __atomic_load_n(&buffer_head, __ATOMIC_ACQUIRE);
     uint32_t tail = __atomic_load_n(&buffer_tail, __ATOMIC_RELAXED);
+#if AUDIO_TRACE
+    hstx_trace_packet(head, tail);
+#endif
     for (int k = 0; k < SAMPLES_PER_PACKET; k++) {
         // An empty buffer gives silence.
         const uint32_t sample = tail != head ? buffer[tail++ % BUFFER_SIZE] : 0;
@@ -134,6 +190,14 @@ const uint32_t *__time_critical_func(hstx_audio_island)(
         unsigned line, const hstx_timing_t *timing) {
     const bool svga = timing->positive_sync;
     const hstx_audio_timing_t *audio = &audio_timings[svga];
+    /* Keep the line packet layout and timing intact. No audio samples,
+     * clock regeneration or Audio InfoFrame while HDMI audio is disabled. */
+    if (!audio_enabled) {
+        if (line == 0) return audio->avi.words;
+        if (line >= timing->v_front && line < timing->v_front + timing->v_sync)
+            return audio->null_vsync.words;
+        return audio->null.words;
+    }
     // Accumulate Fs * line duration without a divide in the IRQ. Both
     // pixel clocks are multiples of AUDIO_CLOCK_UNIT (8000 or 4000 units).
     const unsigned pixels = timing->h_front + timing->h_sync + timing->h_back + timing->width;

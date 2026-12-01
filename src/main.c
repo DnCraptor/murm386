@@ -1815,6 +1815,13 @@ static bool init_hardware(void) {
             vga_hw_set_boot_output(false);
             f_close(&fp);
         }
+#if defined(M2P2_HSTX_AUDIO)
+        if (f_open(&fp, CONFIG_BOARD_DIR "/force_hdmi_audio", FA_READ) == FR_OK) {
+            audio_set_boot_output(AUDIO_OUTPUT_HDMI);
+            f_close(&fp);
+        }
+        else
+#endif
 #if HAS_AUDIO_HWAY
         if (f_open(&fp, CONFIG_BOARD_DIR "/force_hway8930", FA_READ) == FR_OK) {
             audio_set_boot_output(AUDIO_OUTPUT_HWAY8930);
