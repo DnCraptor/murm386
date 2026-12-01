@@ -100,13 +100,16 @@ static void no_carry(void)
         assert(s.bytes_per_second==8065 && !s.dma_credit);
         service(&s); assert(!bytes_read);
         now_us=123; service(&s); assert(!bytes_read);
-        now_us=124; service(&s); assert(bytes_read==1);
+        now_us=124; service(&s); assert(!bytes_read); /* head held back */
+        now_us=SB16_HEAD_DELAY_US; service(&s);
+        assert(bytes_read==(uint32_t)((uint64_t)SB16_HEAD_DELAY_US*8065u/1000000u));
         now_us=63609; service(&s); assert(bytes_read==513 && !s.dma_running && irq_edges==1);
         assert(!s.dma_credit);
         if(host) assert(s.timeline.head!=s.timeline.read);
         now_us+=3000; start8(&s,513,132);
         service(&s); assert(bytes_read==513 && !s.dma_credit);
-        now_us+=124; service(&s); assert(bytes_read==514);
+        now_us+=SB16_HEAD_DELAY_US; service(&s);
+        assert(bytes_read==513+(uint32_t)((uint64_t)SB16_HEAD_DELAY_US*8065u/1000000u));
     }
     puts("single-cycle restart independent of physical queue: OK");
 }
@@ -251,8 +254,12 @@ static void terminal_count_contract(void)
     assert(i8257_read_cont(&dma,0,1)&2u);
     assert(!(i8257_read_cont(&dma,0,1)&2u));
     now_us+=3000; service(&s); assert(bytes_read==1024);
-    /* Reprogram DMA, not DSP: one outstanding request completes DSP. */
+    /* Reprogram DMA, not DSP: one outstanding request completes DSP,
+     * after the hold for a DSP command (SB16_RESID_HOLD_US). */
     program_dma(&s,&dma,0x2000,32,false);
+    assert(bytes_read==1024 && s.resid==SB16_RESID_HELD);
+    now_us+=SB16_RESID_HOLD_US; service(&s);
+    now_us+=124; service(&s);
     assert(bytes_read==1025 && !s.dma_running && irq_edges==1);
     assert(dma.regs[1].now[1]==1 && !(dma.status&2u));
     assert(s.timeline.dac==0x20002000u);
@@ -376,6 +383,67 @@ static void snapshot_tail(void)
          "early overwrite not heard: OK");
 }
 
+/* UFO INTRO mixes its last channel into the block after DSP 14h. A guest
+ * slower than the paced first reads (here 2 ms) must still be heard from
+ * the first byte on: the head is read after SB16_HEAD_DELAY_US. */
+static void head_after_start(void)
+{
+    SB16State s; setup(&s);
+    for (unsigned i = 0; i < 513; i++) guest[i] = 0x90;
+    start8(&s, 513, 132);
+    mix(&s);
+    uint32_t next_svc = 0;
+    int first = 0, last = 0, wrong = 0;
+    for (uint32_t k = 0; usec(k) < 63600u + 30000u; k++) {
+        const uint32_t t = usec(k);
+        while (next_svc <= t) {
+            now_us = next_svc;
+            if (now_us >= 2000u && guest[0] == 0x90)
+                for (unsigned i = 0; i < 513; i++) guest[i] = 0xa0;
+            service(&s);
+            next_svc += 310u;
+        }
+        now_us = t;
+        const int out = mix(&s);
+        if (k < SB16_TL_DELAY + 6u) continue;      /* first byte at 124 us */
+        if (usec(k - SB16_TL_DELAY) + 200u >= 63600u) continue;
+        if (!first) first = out;
+        last = out;
+        wrong += out != 0x2000;
+    }
+    assert(first == 0x2000 && last == 0x2000 && !wrong);
+    puts("single-cycle head written 2 ms after the start: heard from the first byte: OK");
+}
+
+/* UFO INTRO (AUDIO_TRACE io): a late start leaves the DSP a few bytes
+ * after the 8237 TC. At its next tick the guest arms the 8237 again and
+ * sends DSP 14h ~0.5 ms later. The rest takes nothing from the new block
+ * before the command, the command drops it, DSP and 8237 are aligned
+ * again. Without a command the rest plays on after the hold
+ * (snapshot_tail, terminal_count_contract). */
+static void resid_rearm(void)
+{
+    SB16State s; setup(&s);
+    program_dma(&s, &dma, 0, 513, false);
+    s.time_const = 132; dma_cmd8(&s, 0, 517);
+    while (dma.regs[1].now[1] < 513) { now_us += 100; service(&s); }
+    assert(s.dma_running && s.left_till_irq == 4 && !irq_edges);
+    for (unsigned tick = 0; tick < 4; tick++) {
+        now_us += 7000; service(&s);
+        sb16_ack_irq(&s, SB16_IRQ_8BIT); /* the tick reads 22Eh */
+        const uint32_t edges = irq_edges;
+        program_dma(&s, &dma, 0, 513, false);
+        for (unsigned i = 0; i < 5; i++) { now_us += 100; service(&s); }
+        assert(dma.regs[1].now[1] == 0 && irq_edges == edges);
+        s.time_const = 132; dma_cmd8(&s, 0, 513);
+        assert(s.resid == SB16_RESID_NONE && s.left_till_irq == 513);
+        while (s.dma_running) { now_us += 100; service(&s); }
+        assert(dma.regs[1].now[1] == 513 && irq_edges == edges + 1);
+    }
+    puts("single-cycle DSP rest at an 8237 re-arm: held, dropped by the next command, "
+         "DSP and 8237 aligned: OK");
+}
+
 int main(void)
 {
     terminal_count_contract();
@@ -384,5 +452,7 @@ int main(void)
     no_carry(); periodic(513,71427); periodic(1025,137493);
     auto_reissue(); pause_mask_format(); overwrite_independent();
     snapshot_tail();
+    head_after_start();
+    resid_rearm();
     puts("SB16 timeline backend: PASS");
 }

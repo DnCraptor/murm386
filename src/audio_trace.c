@@ -112,7 +112,8 @@ static void at_io_dump(void (*emit)(const char *, ...))
     for (uint32_t k = 0; k < n; ++k) {
         const at_io_t *e = &at_io[(at_io_next - n + k) % AT_IO];
         emit("AU io %lu %c %03X %02X %u %u %u\r\n", (unsigned long)(e->t_us - t0),
-             e->port == 0xffffu ? 'E' : e->write ? 'W' : 'R', (unsigned)(e->port & 0xfff),
+             e->port == 0xffffu ? 'E' : e->port == 0xfffeu ? 'H' : e->port == 0xfffdu ? 'D' :
+             e->write ? 'W' : 'R', (unsigned)(e->port & 0xfff),
              (unsigned)e->val, (unsigned)e->pos, (unsigned)e->left, (unsigned)e->rep + 1u);
     }
     at_io_next = 0;
@@ -272,6 +273,9 @@ void audio_trace_dump(void (*emit)(const char *, ...))
          (unsigned long)a->sb_tail_blocks, (unsigned long)a->sb_tail_dirty,
          (unsigned long)a->sb_tail_diff_max, (unsigned long)a->sb_tail_refused,
          (unsigned long)a->sb_tail_never);
+    emit("AU sb head dirty=%lu\r\n", (unsigned long)a->sb_head_dirty);
+    emit("AU sb resid drop=%lu resume=%lu\r\n", (unsigned long)a->sb_resid_drop,
+         (unsigned long)a->sb_resid_resume);
     hist(emit, "sb tail_first", a->sb_tail_first_hist, ms_l);
     hist(emit, "sb tail_last", a->sb_tail_last_hist, ms_l);
     for (unsigned f = 0; f < AT_SB_STATES; ++f)

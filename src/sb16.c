@@ -116,6 +116,7 @@ struct SB16State {
     int dma_running;
     bool dma_paused;
     bool dac_direct;
+    uint8_t resid;        /* SB16_RESID_*, sb16_timeline_backend.h */
     uint32_t dma_clock_us;
     uint32_t dma_credit;  /* one byte of credit = 1000000 units */
     uint32_t silence_deadline_us;
@@ -130,12 +131,14 @@ struct SB16State {
      * SB16_SNAP_DELAY_US after the start (see sb16_snapshot_tail). The
      * paced reads still time every byte; these bytes only supply data.
      * While pending the word holds the capture time, afterwards the 8237
-     * position of snap[0]: no heap growth. */
+     * position of snap[0]: no heap growth. A held DSP residual (no
+     * capture then) keeps its deadline in the same word. */
     bool snap_pending;
     uint16_t snap_len;
     union {
         uint32_t snap_at_us;
         uint32_t snap_pos;
+        uint32_t resid_until_us;
     };
 #define SB16_SNAP_BYTES 512
     uint8_t snap[SB16_SNAP_BYTES];
@@ -1081,6 +1084,7 @@ static void reset (SB16State *s)
     s->in_index = 0;
     s->out_data_len = 0;
     s->left_till_irq = 0;
+    s->resid = 0;
     s->needed_bytes = 0;
     s->block_size = -1;
     s->dma8_block_size = 0;

@@ -10,6 +10,11 @@ extern uint32_t get_uticks(void);
 #define SB16_DMA_MAX_CREDIT_BYTES 4096u
 /* Single-cycle tail capture, see sb16_snapshot_tail(). */
 #define SB16_SNAP_DELAY_US 10000u
+/* ... and the first bytes are not read before this, see SB_read_DMA. */
+#define SB16_HEAD_DELAY_US 3000u
+/* A single-cycle DSP block whose 8237 block ended first, see SB_read_DMA. */
+enum { SB16_RESID_NONE, SB16_RESID_STALLED, SB16_RESID_HELD };
+#define SB16_RESID_HOLD_US 2000u
 #define DMA8_AUTO 1
 
 _Static_assert(SOUND_FREQUENCY == SB16_TL_RATE, "SB16 output clock");
@@ -110,9 +115,27 @@ static void pcm_start(SB16State *s)
         s->dma_credit = 0;
         s->pcm_partial = (SB16TimelinePCM){0};
     }
+    if (s->resid != SB16_RESID_NONE) {
+        /* The new transfer replaces the unfinished one; its rest is not
+         * played and raises no interrupt. */
+#if AUDIO_TRACE
+        if (s->resid == SB16_RESID_HELD) {
+            a->sb_resid_drop++;
+            audio_trace_event(AT_EV_RESID_DROP, (uint32_t)a->sb_old_left);
+            audio_trace_io(0xfffdu, 0, false,
+                           (uint16_t)i8257_dma_position(s->isa_dma, s->dma),
+                           (uint16_t)a->sb_old_left);
+        }
+#endif
+        s->resid = SB16_RESID_NONE;
+    }
     s->snap_len = 0;
     s->snap_pending = !s->dma_auto;
     s->snap_at_us = get_uticks() + SB16_SNAP_DELAY_US;
+#if AUDIO_TRACE
+    a->sb_head_sum = 0;
+    a->sb_head_n = 0;
+#endif
     s->pcm_stream_mode = mode;
     s->pcm_stream_rate = s->freq;
     s->dac_direct = false;
@@ -143,11 +166,18 @@ static void sb16_direct_dac(SB16State *s, int16_t sample)
  *   time, and the mix overwrites the tail before its paced read: clicks.
  * Auto-init is paced only: double-buffered guests write the other half.
  * Writes to the tail after the capture are not heard. */
+#if AUDIO_TRACE
+static void sb16_trace_head_check(IsaDma *isa_dma, int nchan);
+#endif
 static void sb16_snapshot_tail(SB16State *s, IsaDma *isa_dma, int nchan,
                                int dma_pos, int dma_len)
 {
     s->snap_pending = false;
     s->snap_len = 0;
+#if AUDIO_TRACE
+    if (audio_trace.sb_head_n)
+        sb16_trace_head_check(isa_dma, nchan);
+#endif
     const int left = s->left_till_irq;
     if (left <= 0 || dma_pos < 0 || dma_pos >= dma_len)
         return;
@@ -220,6 +250,40 @@ static __attribute__((noinline)) void sb16_trace_tail(SB16State *s, IsaDma *isa_
     }
 }
 
+/* Diagnostic: the head bytes read before the capture (checksum), and at
+ * the capture whether the guest changed them after they were read (a
+ * producer slower than SB16_HEAD_DELAY_US). */
+static void sb16_trace_head(int pos, const uint8_t *buf, int n)
+{
+    audio_trace_t *a = &audio_trace;
+    if (!a->sb_head_n)
+        a->sb_head_from = (uint16_t)pos;
+    for (int i = 0; i < n; ++i)
+        a->sb_head_sum += buf[i];
+    a->sb_head_n = (uint16_t)(a->sb_head_n + n);
+}
+
+static void sb16_trace_head_check(IsaDma *isa_dma, int nchan)
+{
+    audio_trace_t *a = &audio_trace;
+    uint8_t buf[32];
+    uint32_t sum = 0;
+    for (int done = 0; done < a->sb_head_n; ) {
+        int n = a->sb_head_n - done;
+        if (n > (int)sizeof buf)
+            n = sizeof buf;
+        if (i8257_dma_read_memory(isa_dma, nchan, buf, a->sb_head_from + done, n) != n)
+            return;
+        for (int i = 0; i < n; ++i)
+            sum += buf[i];
+        done += n;
+    }
+    if (sum != a->sb_head_sum) {
+        a->sb_head_dirty++;
+        audio_trace_event(AT_EV_HEAD, a->sb_head_n);
+    }
+}
+
 /* Single-cycle block end: classify the block, reset the per-block state. */
 static __attribute__((noinline)) void sb16_trace_tail_end(SB16State *s)
 {
@@ -273,6 +337,10 @@ static int write_audio(SB16State *s, int nchan, int dma_pos, int dma_len, int le
             if (s->snap_len && off < 0 && n > -off)
                 n = -off;
             copied = i8257_dma_read_memory(isa_dma, nchan, tmpbuf, dma_pos, n);
+#if AUDIO_TRACE
+            if (s->snap_pending && copied > 0)
+                sb16_trace_head(dma_pos, tmpbuf, copied);
+#endif
         }
         if (copied <= 0 || copied > n)
             break;
@@ -309,7 +377,51 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
     }
     audio_trace.sb_svc_us = now | 1u;
 #endif
+    /* The 8237 block of a single-cycle DSP block ended first and the guest
+     * has armed the channel again. On a real PC this does not happen at
+     * UFO INTRO's timing; here a tick delivered late lets the next tick
+     * restart the 8237 before the DSP block ended, and from then on the DSP
+     * ends a few bytes past every 8237 TC. At the re-arm the rest would take
+     * the first bytes of the next block before the guest has mixed its last
+     * channel into them (it does so after DSP 14h, 0x13D39): at every block,
+     * a rattle at the guest's 14 Hz block rate (AUDIO_TRACE io: E at 8237
+     * position 3..4 inside the DSP command). Hold the whole rest until the
+     * next DMA command, which drops it (pcm_start) and so realigns DSP and
+     * 8237, or SB16_RESID_HOLD_US, then play it on. */
+    if (s->resid == SB16_RESID_STALLED) {
+        s->resid = SB16_RESID_HELD;
+        s->resid_until_us = now + SB16_RESID_HOLD_US;
+#if AUDIO_TRACE
+        audio_trace_event(AT_EV_RESID_HOLD, (uint32_t)s->left_till_irq);
+        audio_trace_io(0xfffeu, 0, false, (uint16_t)dma_pos, (uint16_t)s->left_till_irq);
+#endif
+    }
+    if (s->resid == SB16_RESID_HELD) {
+        s->dma_clock_us = now;
+        s->dma_credit = 0;
+        if ((int32_t)(now - s->resid_until_us) < 0)
+            return dma_pos;
+        s->resid = SB16_RESID_NONE;
+#if AUDIO_TRACE
+        audio_trace.sb_resid_resume++;
+        audio_trace_event(AT_EV_RESID_RESUME, (uint32_t)s->left_till_irq);
+#endif
+    }
     dma_clock_update(s, now);
+    /* The head of a single-cycle block: UFO INTRO adds its last mixer
+     * channel to the buffer after DSP 14h (0x13D39). A real CPU is far
+     * ahead of the DSP's first bytes; here the guest is slower than the
+     * paced reads, the first bytes lose that channel at every block, a
+     * rattle at the guest's 14 Hz block rate (gone with the same EXE
+     * patched to start the DSP after the mix). Read nothing for
+     * SB16_HEAD_DELAY_US, then the owed bytes at once with their paced
+     * timestamps; the fixed output delay (SB16_TL_DELAY) covers it. Not
+     * for blocks shorter than the capture delay: their IRQ stays on time.
+     * The 8237 count of the head lags by the same time. */
+    if (s->snap_pending &&
+        (int32_t)(now - (s->snap_at_us - (SB16_SNAP_DELAY_US - SB16_HEAD_DELAY_US))) < 0 &&
+        (uint32_t)s->block_size * (1000000u / SB16_SNAP_DELAY_US) > (uint32_t)s->bytes_per_second)
+        return dma_pos;
     if (s->snap_pending && (int32_t)(now - s->snap_at_us) >= 0)
         sb16_snapshot_tail(s, nchan & 4 ? s->isa_hdma : s->isa_dma, nchan,
                            dma_pos, dma_len);
@@ -349,11 +461,18 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
                 control(s, 0);
                 s->snap_pending = false;
                 s->snap_len = 0;
+                s->resid = SB16_RESID_NONE;
                 /* No forced silence, no restart carry, no queue flush. */
             }
         }
         if (written < copy)
             break;
+    }
+    /* Non-auto 8237 at TC, DSP block unfinished: wait for the next arm. */
+    if (s->dma_running && !s->dma_auto && s->left_till_irq > 0 && dma_pos >= dma_len) {
+        s->resid = SB16_RESID_STALLED;
+        s->snap_pending = false;
+        s->snap_len = 0;
     }
     return dma_pos;
 }
@@ -367,7 +486,7 @@ void sb16_service(SB16State *s, uint32_t now_us)
         const unsigned unit = s->use_hdma ? 2u : 1u;
         const unsigned chan = (s->use_hdma ? s->hdma : s->dma) & 3u;
         const I8257State *dma = s->use_hdma ? s->isa_hdma : s->isa_dma;
-        if (dma && (dma->mask & (1u << chan))) {
+        if (dma && ((dma->mask & (1u << chan)) || s->resid == SB16_RESID_HELD)) {
             /* The DSP can assert DREQ while masked, but cannot accumulate
              * an unlimited backlog of transfers. Keep one pending unit. */
             dma_clock_update(s, now_us);

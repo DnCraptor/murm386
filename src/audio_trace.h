@@ -41,6 +41,12 @@ enum {
     AT_EV_TAIL_REFUSED = 'X', /* the DSP block's tail continues past the 8237
                             count; only this 8237 block is captured;
                             val = room<<12 | 8237 length */
+    AT_EV_HEAD = 'Z',    /* the guest changed the single-cycle head after it was
+                            read (SB16_HEAD_DELAY_US too short); val = bytes */
+    AT_EV_RESID_HOLD = 'H',   /* single-cycle DSP rest held at the 8237 re-arm;
+                                 val = DSP bytes left */
+    AT_EV_RESID_DROP = 'Q',   /* ... replaced by the next DMA command; val = left */
+    AT_EV_RESID_RESUME = 'Y', /* ... played on after SB16_RESID_HOLD_US; val = left */
 };
 #define AT_TRANS_BIG 1024  /* SB16 state change counted as a step */
 #define AT_TRANS_EV 2048   /* ... and logged as an event */
@@ -75,12 +81,19 @@ typedef struct {
     /* captures cut at the 8237 count (DSP tail in the next 8237 block), and
      * single-cycle blocks that ended before the capture time */
     uint32_t sb_tail_refused, sb_tail_never;
+    /* single-cycle heads changed by the guest after their delayed read */
+    uint32_t sb_head_dirty;
+    /* single-cycle DSP rests held at an 8237 re-arm: dropped by the next DMA
+     * command, played on after the hold */
+    uint32_t sb_resid_drop, sb_resid_resume;
     uint32_t sb_tail_first_hist[AT_HIST], sb_tail_last_hist[AT_HIST];
     /* other sources of the final mix */
     uint32_t adlib_under_samples, adlib_under_bursts, adlib_steps, other_steps;
     /* hook state (one SB16) */
     uint32_t sb_svc_us, sb_start_us, sb_end_us;
     uint32_t sb_tail_first_us, sb_tail_last_us, sb_tail_diff;
+    uint32_t sb_head_sum;
+    uint16_t sb_head_n, sb_head_from;
     int32_t sb_old_left, sb_prev_l, final_prev_l;
     int32_t final_prev_sb, final_prev_ad, final_prev_other;
     uint8_t sb_prev_state, final_clipping;
@@ -115,7 +128,8 @@ void audio_trace_sb(unsigned state, int l, unsigned queued); /* sb16_getsample *
 /* Guest I/O to the SB16 DSP and its 8237 channel (flash, thread mode):
  * a 1024-entry ring in a native PSRAM span, repeats of the same access
  * folded. pos = 8237 position, left = DSP bytes to the block end; port
- * 0xFFFF marks a single-cycle block end. Dumped as AU io lines. */
+ * 0xFFFF marks a single-cycle block end (E), 0xFFFE a held DSP rest (H),
+ * 0xFFFD its drop at the next DMA command (D). Dumped as AU io lines. */
 void audio_trace_io(uint16_t port, uint8_t val, bool write, uint16_t pos, uint16_t left);
 /* The ring's span is reserved at every reset_umb(), which clears the span
  * table: then the native pool is still empty. Reserving it lazily at the
