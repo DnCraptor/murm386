@@ -10,7 +10,19 @@
 #include "xlat_internal.h"
 #include "xlat_write.h"
 #ifndef PM32_COMPACT_MAX_BYTES
-#define PM32_COMPACT_MAX_BYTES (16u*1024u)
+#define PM32_COMPACT_MAX_BYTES (64u*1024u)
+#endif
+/* Copy budget of one placement: what the evictions it avoids are worth.
+ * Measured on RP2350 (PMB4 log): a translation costs ~4 ms of compile,
+ * relocation ~0.12 ms/KiB. A victim reused in two passes (LRU-2) is
+ * likely recompiled: worth HOT bytes; one used once: COLD bytes. The
+ * total never exceeds PM32_COMPACT_MAX_BYTES. Assumptions, tune by
+ * PMBENCH v2 (PM32D, PM32V, PM32R compile_us). */
+#ifndef PM32_COMPACT_HOT_BYTES
+#define PM32_COMPACT_HOT_BYTES (16u*1024u)
+#endif
+#ifndef PM32_COMPACT_COLD_BYTES
+#define PM32_COMPACT_COLD_BYTES (2u*1024u)
 #endif
 #if PM32_COMPACT_MAX_BYTES
 #include "pm32_compact.h"
@@ -266,6 +278,9 @@ static void clear_published_links(void)
 }
 static void begin_pass(void)
 {
+#if XLAT_MPU
+    pm32_mpu_tick();
+#endif
     /* Only reset links and PM32 source pages actually published in the
      * previous pass. RM16 protection survives until its owner changes it. */
     clear_published_links();
@@ -423,12 +438,17 @@ static void mpu_candidate(pm32_runtime_t *rt,region_t *r)
         r->mpu_heat=0;
     r->mpu_slot=0; r->mpu_token=0;
     if(rt->x.mem!=(uint8_t *)(uintptr_t)PM32_MPU_BASE) return;
-    if(r->mpu_heat<248u) ++r->mpu_heat;
-    if(r->mpu_heat<PM32_MPU_WARM_CHECKS || (r->mpu_heat&7u)) return;
     const uint32_t lo=r->lo&~31u, hi=(r->lo+r->len+31u)&~31u;
     if(!direct(rt,lo,hi-lo)) return;
+    /* Already covered by a (coalesced) region: no warm-up needed, the
+     * comparison below is this source's single check under the token. */
+    r->mpu_slot=(uint8_t)pm32_mpu_share(PM32_MPU_BASE+lo,PM32_MPU_BASE+hi,
+                                        &r->mpu_token);
+    if(r->mpu_slot) return;
+    if(r->mpu_heat<248u) ++r->mpu_heat;
+    if(r->mpu_heat<PM32_MPU_WARM_CHECKS || (r->mpu_heat&7u)) return;
     r->mpu_slot=(uint8_t)pm32_mpu_prepare(PM32_MPU_BASE+lo,
-        PM32_MPU_BASE+hi,cache->pass,(uint32_t)r->mpu_heat*r->len,
+        PM32_MPU_BASE+hi,pm32_mpu_clock,(uint32_t)r->mpu_heat*r->len,
         &r->mpu_token);
     if(!r->mpu_slot && r->mpu_heat==248u) r->mpu_heat=240u;
 }
@@ -449,7 +469,7 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
         if(pm32_mpu_trusted(mpu_slot,r->mpu_token)) {
             /* The mapping is unchanged (begin owns rebind), and this
              * exact snapshot was checked after the MPU was armed. */
-            pm32_mpu_hit(mpu_slot,r->len,cache->pass);
+            pm32_mpu_hit(mpu_slot,r->len,pm32_mpu_clock);
 #if PM32_MPU_TIMING
             hit=true;
 #endif
@@ -544,10 +564,10 @@ static pm32_gap_t compact_gap(const void *context,unsigned n,unsigned i)
 /* Never move a region with an outstanding native frame. The SRAM mirrors,
  * source addresses, tokens, serials and relative entry offsets stay valid.
  * Only raw Thumb pointers (the published links) must be withdrawn first. */
-static bool compact(unsigned n,uint32_t need,uint32_t *at)
+static bool compact(unsigned n,uint32_t need,uint32_t limit,uint32_t *at)
 {
     pm32_compact_plan_t plan;
-    if(active || !pm32_compact_plan(n,need,PM32_COMPACT_MAX_BYTES,
+    if(active || !limit || !pm32_compact_plan(n,need,limit,
                                    cache,compact_gap,&plan)) return false;
     clear_published_links();
     const uint32_t start=plan.left?cache->regions[cache->order[plan.left-1u]].end:0;
@@ -645,7 +665,12 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
 #if XLAT_LOG
         const uint32_t start=*clock;
 #endif
-        const bool packed=compact(n,need,&best_at);
+        uint32_t limit=0;
+        for(unsigned i=best_left;i<best_right&&limit<PM32_COMPACT_MAX_BYTES;i++)
+            limit+=cache->regions[cache->order[i]].previous_pass?
+                PM32_COMPACT_HOT_BYTES:PM32_COMPACT_COLD_BYTES;
+        if(limit>PM32_COMPACT_MAX_BYTES) limit=PM32_COMPACT_MAX_BYTES;
+        const bool packed=compact(n,need,limit,&best_at);
 #if XLAT_LOG
         pm32_stats.compact_us+=*clock-start;
         if(packed) ++pm32_stats.compact_count;

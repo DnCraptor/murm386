@@ -2,6 +2,9 @@
  * ordinary SRAM. The fault handler never allocates, logs, or walks JIT
  * descriptors. Existing MPU regions, MAIR users and other faults are kept. */
 #include "pm32_mpu.h"
+/* Only CMake's XLAT_MPU build compiles this; the host/ARM test globs of
+ * src/fdos/xlat/*.c get an empty unit. */
+#if defined(XLAT_MPU) && XLAT_MPU
 #if !defined(__ARM_ARCH_8M_MAIN__)
 #error XLAT_MPU requires Cortex-M33 (ARMv8-M Mainline)
 #endif
@@ -29,6 +32,17 @@
 pm32_mpu_slot_t pm32_mpu_slots[PM32_MPU_SLOTS];
 pm32_mpu_stats_t pm32_mpu_stats;
 volatile uint32_t pm32_mpu_fault_epoch;
+pm32_mpu_stats2_t pm32_mpu_stats2 PM32_MPU_SRAM_DATA(stats2);
+uint32_t pm32_mpu_clock PM32_MPU_SRAM_DATA(clock);
+volatile uint32_t pm32_mpu_written[PM32_MPU_WRITE_HISTORY] PM32_MPU_SRAM_DATA(written);
+volatile uint32_t pm32_mpu_written_next PM32_MPU_SRAM_DATA(written_next);
+
+/* Without PM32 no native chain can hold a checked source page. */
+__attribute__((weak)) bool pm32_mpu_fault_safe(uint32_t lo,uint32_t hi)
+{
+    (void)lo; (void)hi;
+    return true;
+}
 #if PM32_MPU_TIMING
 pm32_mpu_timing_t pm32_mpu_timing[PM32_TIME_COUNT];
 uint32_t pm32_mpu_sample_due=1u, pm32_mpu_dwt_status, pm32_mpu_dwt_overhead;
@@ -124,9 +138,17 @@ __attribute__((used,noinline)) static uint32_t mpu_fault_dispatch(unsigned hard)
     for(unsigned i=0;i<available;i++) {
         pm32_mpu_slot_t *s=&pm32_mpu_slots[i];
         if(!s->token || address<s->lo || address>=s->hi) continue;
-        if(!pm32_mpu_fault_safe(s->lo,s->hi)) return previous;
+        /* A coalesced region also covers bytes between sources. Only the
+         * written page decides: a store reaching the MPU on a page that
+         * holds no checked source of the active chain (the native guard
+         * refuses those pages first) leaves that chain valid. */
+        if(!pm32_mpu_fault_safe(address,address+1u)) return previous;
         const uint32_t irq=lock();
         disable_slot(s);
+        /* Remember the written granule: coalescing must not grow a region
+         * over it again (pm32_mpu_plan). Plain stores, no allocation. */
+        pm32_mpu_written[pm32_mpu_written_next++%PM32_MPU_WRITE_HISTORY]=
+            address&~(PM32_MPU_WRITE_GRAIN-1u);
         ++pm32_mpu_fault_epoch;
         ++pm32_mpu_stats.faults;
         CFSR=MEM_FAULT;
@@ -159,11 +181,6 @@ __attribute__((naked,used)) static void name(void) \
 }
 FAULT_WRAPPER(mpu_memmanage,0)
 FAULT_WRAPPER(mpu_hardfault,1)
-
-static bool overlap(uint32_t lo,uint32_t hi,uint32_t a,uint32_t b)
-{
-    return lo<b && a<hi;
-}
 
 /* Do not replace pre-existing MPU regions, including a possible stack
  * guard. Armv8-M does not permit overlapping enabled regions. Preserve
@@ -234,6 +251,41 @@ void pm32_mpu_clear(void)
      * reuse a token, even when all slots have just been invalidated. */
 }
 
+unsigned pm32_mpu_share(uint32_t lo,uint32_t hi,uint32_t *token)
+{
+    *token=0;
+    if(initialized!=1u || CPUID!=0u) return 0;
+    for(unsigned i=0;i<available;i++) {
+        const pm32_mpu_slot_t *s=&pm32_mpu_slots[i];
+        const uint32_t t=s->token;
+        if(t && lo>=s->lo && hi<=s->hi) {
+            *token=t;
+#if XLAT_LOG
+            ++pm32_mpu_stats2.shares;
+#endif
+            return i+1u;
+        }
+    }
+    return 0;
+}
+
+/* Program a whole region, or grow a live one. Growth writes the lower
+ * base first, then the higher limit: every intermediate region is a
+ * superset of the old one, so its sources are never unprotected and its
+ * token stays valid. The plan already excluded overlaps. */
+static void program(pm32_mpu_slot_t *s,uint32_t lo,uint32_t hi,bool grow)
+{
+    const uint32_t old=MPU_RNR;
+    drain();
+    MPU_RNR=s->hw;
+    if(!grow || lo<s->lo)
+        MPU_RBAR=lo|5u; /* AP=10, privileged read only; XN=1 */
+    MPU_RLAR=((hi-1u)&~31u)|((uint32_t)attr<<1)|1u;
+    MPU_RNR=old;
+    sync_mpu();
+    s->lo=lo; s->hi=hi;
+}
+
 unsigned pm32_mpu_prepare(uint32_t lo,uint32_t hi,uint32_t pass,
                            uint32_t weight,uint32_t *token)
 {
@@ -241,46 +293,44 @@ unsigned pm32_mpu_prepare(uint32_t lo,uint32_t hi,uint32_t pass,
     if(lo<PM32_MPU_BASE || hi>PM32_MPU_END || hi<=lo ||
        ((lo|hi)&31u) || CPUID!=0u || !init()) return 0;
     const uint32_t irq=lock();
-    for(unsigned i=0;i<reserved_count;i++)
-        if(overlap(lo,hi,reserved_lo[i],reserved_hi[i])) goto none;
-    unsigned free_slot=available, victim=available;
-    uint32_t lowest=UINT32_MAX;
-    for(unsigned i=0;i<available;i++) {
-        pm32_mpu_slot_t *s=&pm32_mpu_slots[i];
-        if(!s->token) { if(free_slot==available) free_slot=i; continue; }
-        if(lo>=s->lo&&hi<=s->hi) {
-            *token=s->token;
-            unlock(irq);
-            return i+1u;
+    const pm32_mpu_plan_t p=pm32_mpu_plan(pm32_mpu_slots,available,
+        reserved_lo,reserved_hi,reserved_count,
+        pm32_mpu_written,PM32_MPU_WRITE_HISTORY,lo,hi,pass,weight);
+    pm32_mpu_slot_t *s=&pm32_mpu_slots[p.slot];
+    switch(p.kind) {
+    case PM32_MPU_SHARE:
+        break;
+    case PM32_MPU_EXTEND:
+        if(p.hi>PM32_MPU_END) goto none;
+#if XLAT_LOG
+        ++pm32_mpu_stats2.extends;
+        pm32_mpu_stats2.extend_bytes+=(p.hi-p.lo)-(s->hi-s->lo);
+#endif
+        program(s,p.lo,p.hi,true);
+        if(weight>s->score) s->score=weight;
+        s->last_pass=pass;
+        break;
+    case PM32_MPU_EVICT:
+    case PM32_MPU_NEW:
+        if(next_token==UINT32_MAX) goto none; /* no token ABA on wrap */
+        if(p.kind==PM32_MPU_EVICT) {
+            disable_slot(s);
+            ++pm32_mpu_stats.evictions;
         }
-        /* First version: no partial overlaps or speculative range merging.
-         * Other translations inside the same region may share its token. */
-        if(overlap(lo,hi,s->lo,s->hi)) goto none;
-        const uint32_t rank=pm32_mpu_rank(s,pass);
-        if(rank<lowest) { lowest=rank; victim=i; }
+        s->score=weight; s->last_pass=pass;
+        program(s,lo,hi,false);
+        s->token=++next_token;
+        ++pm32_mpu_stats.installs;
+        break;
+    default:
+        goto none;
     }
-    if(next_token==UINT32_MAX) goto none; /* no token ABA on wrap */
-    unsigned i=free_slot;
-    if(i==available) {
-        if(victim==available || weight<=lowest) goto none;
-        i=victim;
-        disable_slot(&pm32_mpu_slots[i]);
-        ++pm32_mpu_stats.evictions;
-    }
-    pm32_mpu_slot_t *s=&pm32_mpu_slots[i];
-    s->lo=lo; s->hi=hi; s->score=weight; s->last_pass=pass;
-    const uint32_t old=MPU_RNR;
-    drain();
-    MPU_RNR=s->hw;
-    MPU_RBAR=lo|5u; /* AP=10, privileged read only; XN=1 */
-    MPU_RLAR=((hi-1u)&~31u)|((uint32_t)attr<<1)|1u;
-    MPU_RNR=old;
-    sync_mpu();
-    s->token=++next_token; *token=s->token;
-    ++pm32_mpu_stats.installs;
+    *token=s->token;
     unlock(irq);
-    return i+1u;
+    return p.slot+1u;
 none:
     unlock(irq);
     return 0;
 }
+
+#endif /* XLAT_MPU */

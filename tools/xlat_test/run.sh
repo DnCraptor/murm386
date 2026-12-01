@@ -22,6 +22,9 @@ ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
 "$out-pm32-decode"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/pm32_compact_test.c -o "$out-pm32-compact"
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
+    tools/xlat_test/pm32_mpu_policy_test.c -o "$out-pm32-mpu-policy"
+"$out-pm32-mpu-policy"
 "$out-pm32-compact"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc \
     tools/xlat_test/pm32_native_test.c src/fdos/xlat/pm32_native.c \

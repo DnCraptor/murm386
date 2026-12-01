@@ -8,9 +8,74 @@
 #include "../../src/fdos/xlat/pm32_mpu.h"
 pm32_mpu_slot_t pm32_mpu_slots[PM32_MPU_SLOTS];
 pm32_mpu_stats_t pm32_mpu_stats;
+uint32_t pm32_mpu_clock;
+volatile uint32_t pm32_mpu_written[PM32_MPU_WRITE_HISTORY], pm32_mpu_written_next;
 volatile uint32_t pm32_mpu_fault_epoch;
+
+/* Coalescing planner (pm32_mpu_plan): no MMIO, pure decision. */
+static void plan_test(void)
+{
+    pm32_mpu_slot_t sl[4]={{0}};
+    volatile uint32_t w[PM32_MPU_WRITE_HISTORY]={0};
+    const uint32_t rlo[1]={0x11800000u}, rhi[1]={0x11800100u};
+    const uint32_t B=0x11000000u;
+    pm32_mpu_plan_t p;
+    /* Empty: a new region. */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x1000,B+0x1100,0,100);
+    assert(p.kind==PM32_MPU_NEW && p.slot==0 && p.lo==B+0x1000 && p.hi==B+0x1100);
+    sl[0]=(pm32_mpu_slot_t){.token=7,.lo=B+0x1000,.hi=B+0x1100,.score=500};
+    /* Inside: share. */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x1020,B+0x1040,0,100);
+    assert(p.kind==PM32_MPU_SHARE && p.slot==0);
+    /* A neighbour 12 KiB above, over never-translated bytes: grow. */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x4100,B+0x4200,0,100);
+    assert(p.kind==PM32_MPU_EXTEND && p.slot==0 && p.lo==B+0x1000 && p.hi==B+0x4200);
+    /* Below, and partially overlapping: grow downwards / union. */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x0fc0,B+0x1020,0,100);
+    assert(p.kind==PM32_MPU_EXTEND && p.lo==B+0x0fc0 && p.hi==B+0x1100);
+    /* Too far (gap > 16 KiB): a separate region. */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x6000,B+0x6100,0,100);
+    assert(p.kind==PM32_MPU_NEW && p.slot==1);
+    /* Span limit 64 KiB. */
+    sl[0].hi=B+0xf000;
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x11000,B+0x11100,0,100);
+    assert(p.kind==PM32_MPU_NEW);
+    sl[0].hi=B+0x1100;
+    /* A written granule in the gap blocks the growth... */
+    w[3]=B+0x2000;
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x4100,B+0x4200,0,100);
+    assert(p.kind==PM32_MPU_NEW);
+    /* ...but not a write inside the candidate itself (its own SMC). */
+    w[3]=B+0x4100;
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x4100,B+0x4200,0,100);
+    assert(p.kind==PM32_MPU_EXTEND);
+    w[3]=0;
+    /* Never over another live region or a reserved one. */
+    sl[1]=(pm32_mpu_slot_t){.token=8,.lo=B+0x2000,.hi=B+0x2100,.score=500};
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x4100,B+0x4200,0,100);
+    assert(p.kind==PM32_MPU_EXTEND && p.slot==1 && p.lo==B+0x2000);
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x7ff000,B+0x7ff100,0,100);
+    assert(p.kind==PM32_MPU_NEW && p.slot==2);
+    sl[2]=(pm32_mpu_slot_t){.token=9,.lo=B+0x7ff000,.hi=B+0x7ff100,.score=500};
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x800180,B+0x800200,0,100);
+    assert(p.kind==PM32_MPU_NEW && p.slot==3); /* reserved region between */
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x800080,B+0x800090,0,100);
+    assert(p.kind==PM32_MPU_NONE); /* overlaps the reserved region */
+    /* Full: evict only a lower-ranked region; a partial overlap that cannot
+     * grow is refused (Armv8-M regions must not overlap). */
+    sl[3]=(pm32_mpu_slot_t){.token=10,.lo=B+0x900000,.hi=B+0x900100,.score=50};
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0xa00000,B+0xa00100,0,100);
+    assert(p.kind==PM32_MPU_EVICT && p.slot==3);
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0xa00000,B+0xa00100,0,40);
+    assert(p.kind==PM32_MPU_NONE);
+    p=pm32_mpu_plan(sl,4,rlo,rhi,1,w,PM32_MPU_WRITE_HISTORY,B+0x20f0,B+0x30000,0,100);
+    assert(p.kind==PM32_MPU_NONE);
+    puts("PM32 MPU coalescing plan: OK");
+}
+
 int main(void)
 {
+    plan_test();
     pm32_mpu_slot_t *s=&pm32_mpu_slots[0];
     assert(!pm32_mpu_trusted(0,1));
     assert(!pm32_mpu_trusted(9,1));

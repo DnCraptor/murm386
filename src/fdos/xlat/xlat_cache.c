@@ -27,6 +27,9 @@
 #if XLAT_PM32
 #include "pm32_cache.h"
 #endif
+#if XLAT_MPU
+#include "pm32_mpu.h"
+#endif
 #if XLAT_WORKLOAD_PROFILE
 #include "pm32_workload.h"
 #endif
@@ -130,6 +133,12 @@ typedef struct {
     uint32_t key;
     uint8_t kind;           /* 0: empty; otherwise catalogue ID */
     uint8_t len;            /* exact protected byte count, existing padding */
+#if XLAT_MPU
+    /* While the MPU region with this token covers the body, a call needs
+     * no signature comparison (see xlat_rt_hle_link). */
+    uint8_t mpu_slot, mpu_heat;
+    uint32_t mpu_token;
+#endif
 } hle_binding_t;
 #endif
 
@@ -519,6 +528,10 @@ static __attribute__((noinline)) void hle_remember(uint32_t key, unsigned kind)
     free->key = key;
     free->kind = (uint8_t)kind;
     free->len = (uint8_t)xlat_hle_length(kind);
+#if XLAT_MPU
+    free->mpu_slot = free->mpu_heat = 0;
+    free->mpu_token = 0;
+#endif
     st->hle_sets_used |= 1u << set;
     hle_mark(free);
     gap_reset(); /* previously cached negative ranges may cover this code */
@@ -2405,12 +2418,62 @@ static bool hle_invoke(xlat_rt_t *rt, unsigned kind, bool linked)
  * belongs to HLE: keep rt->cur pointing at the last actual JIT region.
  * The source bytes remain authoritative even for writes that bypass the
  * translated-code map. Do not run the original instruction on this stack. */
+#if XLAT_MPU
+/* Same contract as a PM32 source: the region (possibly shared, possibly
+ * coalesced with PM32 sources) is armed BEFORE the comparison, and the
+ * token is checked again after it. Eight checked calls before admission. */
+static void hle_mpu_prepare(const xlat_rt_t *rt, hle_binding_t *b)
+{
+    b->mpu_slot = 0;
+    b->mpu_token = 0;
+    if (rt->mem != (uint8_t *)(uintptr_t)PM32_MPU_BASE)
+        return;
+    const uint32_t at = hle_linear(b->key);
+    const uint32_t lo = at & ~31u, hi = (at + b->len + 31u) & ~31u;
+    if (hi > rt->mem_size || !xlat_code_direct(lo, hi - lo))
+        return;
+    b->mpu_slot = (uint8_t)pm32_mpu_share(PM32_MPU_BASE + lo, PM32_MPU_BASE + hi,
+                                          &b->mpu_token);
+    if (b->mpu_slot)
+        return;
+    if (b->mpu_heat < 248u)
+        ++b->mpu_heat;
+    if (b->mpu_heat < PM32_MPU_WARM_CHECKS || (b->mpu_heat & 7u))
+        return;
+    b->mpu_slot = (uint8_t)pm32_mpu_prepare(PM32_MPU_BASE + lo, PM32_MPU_BASE + hi,
+        pm32_mpu_clock, (uint32_t)b->mpu_heat * b->len, &b->mpu_token);
+#if XLAT_LOG
+    pm32_mpu_stats2.hle_installs += b->mpu_slot != 0;
+#endif
+}
+#endif
+
 bool xlat_rt_hle_link(xlat_rt_t *rt, unsigned kind)
 {
     if (flush_pending || xlat_write_hi || *rt->intr || rt->budget <= 0 ||
         (rt->wall_deadline && (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
         return false;
     const uint32_t key = (uint32_t)rt->cs << 16 | (uint16_t)rt->ip;
+#if XLAT_MPU
+    pm32_mpu_tick();
+    hle_binding_t *mb = hle_find(key);
+    if (mb && mb->kind != kind)
+        mb = NULL;
+    bool trusted = false;
+    if (mb && rt->seg_base[1] == (uint32_t)rt->cs << 4) {
+        if (pm32_mpu_trusted(mb->mpu_slot, mb->mpu_token)) {
+            trusted = true;
+            pm32_mpu_hit(mb->mpu_slot, mb->len, pm32_mpu_clock);
+#if XLAT_LOG
+            ++pm32_mpu_stats2.hle_hits;
+            pm32_mpu_stats2.hle_saved_bytes += mb->len;
+#endif
+        } else {
+            hle_mpu_prepare(rt, mb);
+        }
+    }
+    if (!trusted) {
+#endif
     if (rt->seg_base[1] != (uint32_t)rt->cs << 4 ||
         !xlat_hle_matches(rt->mem, rt->mem_size, key, kind)) {
         hle_binding_t *b = hle_find(key);
@@ -2421,6 +2484,16 @@ bool xlat_rt_hle_link(xlat_rt_t *rt, unsigned kind)
 #endif
         return false;
     }
+#if XLAT_MPU
+        /* Armed before the comparison and still live: the body matched
+         * under protection, later calls skip the comparison. */
+        if (mb && mb->mpu_token && !pm32_mpu_trusted(mb->mpu_slot, mb->mpu_token)) {
+            mb->mpu_slot = 0;
+            mb->mpu_token = 0;
+            mb->mpu_heat = 0;
+        }
+    }
+#endif
     if (stack_free() < XLAT_STACK_NEEDED || !hle_invoke(rt, kind, true)) {
         rt->exit_kind = XLAT_EXIT_STOP; /* XRIP, not another HLE attempt */
         return false;
@@ -4086,6 +4159,13 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)xlat_stats.thunk_int, (unsigned long)xlat_stats.thunk_retf,
                (unsigned long)xlat_stats.link_alt, (unsigned long)xlat_stats.bios_flags_umb);
 #if XLAT_HLE
+#if XLAT_MPU
+    log_printf("MPU extends=%lu extend_bytes=%lu shares=%lu hle_hits=%lu hle_saved_bytes=%lu hle_installs=%lu faults=%lu\r\n",
+               (unsigned long)pm32_mpu_stats2.extends, (unsigned long)pm32_mpu_stats2.extend_bytes,
+               (unsigned long)pm32_mpu_stats2.shares, (unsigned long)pm32_mpu_stats2.hle_hits,
+               (unsigned long)pm32_mpu_stats2.hle_saved_bytes, (unsigned long)pm32_mpu_stats2.hle_installs,
+               (unsigned long)pm32_mpu_stats.faults);
+#endif
     log_printf("HLE registered=%lu prepared=%lu calls=%lu insns=%lu refused=%lu us=%lu\r\n",
                (unsigned long)st->hle_registered, (unsigned long)st->hle_prepared,
                (unsigned long)st->hle_calls, (unsigned long)st->hle_insns,
