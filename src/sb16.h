@@ -21,8 +21,6 @@ SB16State *sb16_new(
 
 void sb16_service(SB16State *s, uint32_t now_us);
 void sb16_sync(SB16State *s);
-void sb16_dma_source_range(SB16State *s, uint32_t *lo, uint32_t *hi);
-void sb16_dma_before_write(SB16State *s, uint32_t addr, uint32_t len);
 void sb16_bind_dma(SB16State *s);
 void sb16_getsample(SB16State *s, int* r_v, int* l_v);
 

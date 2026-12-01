@@ -28,7 +28,7 @@ if (NO_PAGING)
 # docs/FDOS-JIT-architecture.md). The arena and tables are allocated from
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
-    option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
+    option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" OFF)
     option(XLAT_MPU "Experimental core0 MPU validation bypass for hot PM32 PSRAM source" ON)
     option(XLAT_MPU_TIMING "Sample PM32 source validation cycles (requires XLAT_LOG and XLAT_MPU)" OFF)
     set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16")
