@@ -41,6 +41,7 @@ static int after_eq(uint32_t a, uint32_t b)
 #include "fdos/xlat/pm32_workload.h"
 #endif
 #include "xrip386/click_profile.h"
+#include "fdos/xlat/stream_trace.h"
 
 #ifdef BUILD_ESP32
 #include "freertos/FreeRTOS.h"
@@ -557,6 +558,9 @@ void ps2_put_keycode(PS2KbdState *s, int is_down, int keycode)
 #if XLAT_WORKLOAD_PROFILE
     xlat_workload_input(get_uticks(),PWB_KEY,keycode,is_down,0,0);
 #endif
+#if XLAT_STREAM_TRACE
+    ST_REC(ST_INPUT, 1, 0, (uint32_t)keycode, (uint32_t)is_down, 0, 0, 0);
+#endif
     int critical = !is_down;
     /* Ctrl state for the Pause key below: on an AT keyboard Ctrl+Pause is a
        different key, Break, with its own scan codes. */
@@ -838,6 +842,11 @@ void ps2_mouse_event(PS2MouseState *s,
 #if XLAT_WORKLOAD_PROFILE
     if(dx||dy||dz||buttons_state!=s->mouse_buttons)
         xlat_workload_input(get_uticks(),PWB_MOUSE,dx,dy,dz,buttons_state);
+#endif
+#if XLAT_STREAM_TRACE
+    if (dx || dy || dz || buttons_state != s->mouse_buttons)
+        ST_REC(ST_INPUT, 2, 0, (uint32_t)dx, (uint32_t)dy, (uint32_t)dz,
+               (uint32_t)buttons_state, 0);
 #endif
 
     s->mouse_dx += dx;

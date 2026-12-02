@@ -48,6 +48,7 @@ extern volatile uint32_t dos_diag_kernel_code;
 #include "psram_alloc.h"
 #if XLAT
 #include "xlat/xlat.h"
+#include "xlat/stream_trace.h"
 #endif
 
 /*
@@ -5514,11 +5515,9 @@ static bool xlat_exec_path(UWORD child, char *name, size_t capacity)
   return false;
 }
 
-/* Keep the transient path buffer off the long-lived EXEC frame. */
-static void __attribute__((noinline)) xlat_log_child(UWORD child)
+static void xlat_child_name(UWORD child, char *name, size_t capacity)
 {
-  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
-  if (!xlat_exec_path(child, name, sizeof(name))) {
+  if (!xlat_exec_path(child, name, capacity)) {
     const uint32_t mcb = ((uint32_t)child - 1u) << 4;
     unsigned k = 0;
     for (; k < 8; ++k) {
@@ -5529,8 +5528,28 @@ static void __attribute__((noinline)) xlat_log_child(UWORD child)
     }
     name[k] = '\0';
   }
+}
+
+/* Keep the transient path buffer off the long-lived EXEC frame. */
+static void __attribute__((noinline)) xlat_log_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+#if XLAT_STREAM_TRACE
+  stream_trace_exec(false, child, name);
+  stream_trace_poll(true);    /* the user may switch off after the exit */
+#endif
   xlat_log_write(child, name);
 }
+
+#if XLAT_STREAM_TRACE
+static void __attribute__((noinline)) stream_trace_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+  stream_trace_exec(true, child, name);
+}
+#endif
 #endif
 
 static COUNT exec_run_process(const struct exec_process_start *start)
@@ -5711,12 +5730,19 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #if XLAT && XLAT_PRECOMPILE
     xrip_precompile_exec(cpu, start->image_linear, start->image_bytes);
 #endif
+#if XLAT && XLAT_STREAM_TRACE
+    stream_trace_child(start->child_psp);
+#endif
     for (;;)
     {
       bool continuation = false;
       while (!terminate_flag) {
         pc_step_guest(pc, 4096, continuation);
         continuation = true;
+#if XLAT && XLAT_STREAM_TRACE
+        /* No guest code and no FatFs call in progress here. */
+        stream_trace_poll(false);
+#endif
       }
       /* Our own child ended: leave the EXEC. Anything else ended (a process
          started without EXEC): resume its parent and keep running. */

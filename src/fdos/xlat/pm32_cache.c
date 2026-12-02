@@ -30,6 +30,7 @@
 #if XLAT_MPU
 #include "pm32_mpu.h"
 #endif
+#include "stream_trace.h"
 #ifndef XLAT_PM32_ARENA_SIZE
 #define XLAT_PM32_ARENA_SIZE (256u*1024u)
 #endif
@@ -175,6 +176,7 @@ bool pm32_mpu_fault_safe(uint32_t lo,uint32_t hi)
 #endif
 static void clear_cache(void)
 {
+    ST_REC(ST_PM32_EVENT, ST_EV_CLEAR, 3u, cache->serial, cache->n_order, 0, 0, 0);
 #if XLAT_MPU
     pm32_mpu_clear();
     cache->mpu_epoch=pm32_mpu_fault_epoch;
@@ -194,7 +196,7 @@ static void clear_cache(void)
 }
 void pm32_cache_flush(void)
 {
-    if(active) { flush_pending=true; return; }
+    if(active) { flush_pending=true; ST_REC(ST_PM32_EVENT,ST_EV_FLUSH_REQ,3u,0,0,0,0,0); return; }
     if(cache) clear_cache();
     disabled=false;
 }
@@ -357,7 +359,9 @@ bool pm32_cache_probe(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
 bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
                            uint32_t ip,bool can_compile,bool segmented)
 {
+    ST_PM32_SET(why,ST_WHY_BUSY);
     if(active||disabled) return false;
+    ST_PM32_SET(why,ST_WHY_RANGE);
     if(ip>=low_end&&(ip<PM32_EXT_BASE||ip>=ext_end)) return false;
     if(!cache||cache->mem!=mem||cache->low_end!=low_end||cache->ext_end!=ext_end)
         return true; /* normal begin owns allocation/rebinding */
@@ -368,8 +372,10 @@ bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
     const uint32_t key=model_key(ip,segmented);
     hot_t *h=&cache->hot[hot_hash(key)];
     if(h->ip!=key) *h=(hot_t){.ip=key};
-    if(h->wait) { --h->wait; return false; }
+    if(h->wait) { --h->wait; ST_PM32_SET(why,ST_WHY_WAIT); return false; }
     if(h->hits+1u<HOT_THRESHOLD||!can_compile||cache->compile_credit<0) {
+        ST_PM32_SET(why,h->hits+1u<HOT_THRESHOLD?ST_WHY_COLD:
+                        !can_compile?ST_WHY_NOCOMPILE:ST_WHY_CREDIT);
         if(h->hits<HOT_THRESHOLD) ++h->hits;
         return false;
     }
@@ -530,9 +536,16 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
 static uint32_t refill(void *runtime,uint32_t ip)
 {
     pm32_runtime_t *rt=runtime;
+#if XLAT_STREAM_TRACE
+    stream_trace_count(ST_CNT_REFILL);
+    const uint32_t st_t0=*rt->x.clock;
+#endif
     if(!active||flush_pending||expired(rt)) return 0;
     const uint32_t code=lookup_entry(rt,ip,find_entry(ip));
     if(code) ++pm32_stats.refills; else ++pm32_stats.misses;
+#if XLAT_STREAM_TRACE
+    stream_trace_refill_us(*rt->x.clock-st_t0);
+#endif
     return code;
 }
 static void evict(region_t *r)
@@ -680,6 +693,7 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
         if(packed) ++pm32_stats.compact_count;
         else ++pm32_stats.compact_refused;
 #endif
+        ST_PM32_SET(compact,packed?1u:2u);
         if(packed) best_left=best_right; /* preserve every live descriptor */
     }
 #endif
@@ -698,6 +712,15 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
 #if XLAT_LOG
             pm32_stats.space_victim_bytes+=cache->regions[s].end-cache->regions[s].offset;
 #endif
+#if XLAT_STREAM_TRACE
+            {
+                const region_t *v=&cache->regions[s];
+                ST_REC(ST_PM32_EVICT,0,3u,v->lo,v->len,v->pass,v->previous_pass,v->end-v->offset);
+                ST_PM32_SET(victims,ST_PM32_GET(victims)<255u?ST_PM32_GET(victims)+1u:255u);
+                ST_PM32_SET(space,need>cache->arena_size-used_bytes?1u:
+                                  free_slot==REGION_SLOTS?2u:3u);
+            }
+#endif
             evict(&cache->regions[s]);
             if(free_slot==REGION_SLOTS) free_slot=s;
 #if XLAT_LOG
@@ -705,6 +728,13 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
 #endif
         }
     } else if(free_slot==REGION_SLOTS) {
+#if XLAT_STREAM_TRACE
+        {
+            const region_t *v=&cache->regions[coldest];
+            ST_REC(ST_PM32_EVICT,1,3u,v->lo,v->len,v->pass,v->previous_pass,v->end-v->offset);
+            ST_PM32_SET(victims,1u); ST_PM32_SET(space,4u);
+        }
+#endif
         evict(&cache->regions[coldest]); free_slot=coldest;
 #if XLAT_LOG
         ++pm32_stats.slot_evicted;
@@ -734,7 +764,10 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
 static bool compile(pm32_runtime_t *rt,uint32_t ip)
 {
     uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
+    ST_PM32_SET(reject,ST_RJ_DIRECT);
+    ST_PM32_SET(victims,0); ST_PM32_SET(compact,0); ST_PM32_SET(space,0);
     if(!direct(rt,ip,1)) return false;
+    ST_PM32_SET(reject,ST_RJ_DECODE);
     /* A root which cannot enter the native backend must not copy a full
      * two-page window or build an otherwise unreachable instruction graph.
      * Decode again from the snapshot below before publishing any code. */
@@ -748,6 +781,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
 #endif
         return false;
     }
+    ST_PM32_SET(reject,ST_RJ_NATIVE);
     if(!pm32_native_supported(&first)) {
 #if XLAT_LOG
         ++pm32_stats.reject_native;
@@ -758,8 +792,11 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     const uint32_t base=ip&~(PAGE_SIZE-1u);
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
-    if(!pm32_discover(cache->snapshot,n,base,ip,&cache->graph) ||
-       !pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented)) return false;
+    ST_PM32_SET(reject,ST_RJ_DISCOVER);
+    if(!pm32_discover(cache->snapshot,n,base,ip,&cache->graph)) return false;
+    ST_PM32_SET(reject,ST_RJ_EMIT);
+    if(!pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented)) return false;
+    ST_PM32_SET(reject,ST_RJ_CHANGED);
     uint32_t lo=ip,hi=ip;
     for(unsigned i=0;i<cache->graph.count;i++) {
         const pm32_insn_t *in=&cache->graph.nodes[i].insn;
@@ -797,21 +834,26 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         put_entry((index_t){e->eip,r->serial,e->offset,slot});
     }
     ++pm32_stats.translations;
+    ST_PM32_SET(reject,ST_RJ_OK);
     return true;
 }
 static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation)
 {
+    ST_PM32_SET(why,ST_WHY_PRECOND);
+    ST_PM32_SET(newpass,0);
     if(active||!rt||!rt->x.mem||!rt->x.mem_size||rt->x.mem_size>0xa0000u||
        rt->ext_end<PM32_EXT_BASE||rt->ext_end>PM32_MAX_PHYS||!rt->x.clock||!rt->x.intr||
        rt->x.seg_base[PM32_CS]||expired(rt)||!direct(rt,rt->x.ip,1)||
        (rt->x.lazy_op&XLAT_LAZY_PENDING)||!ready()) return 0;
     const bool segmented=pm32_nonflat(rt);
     if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||cache->ext_end!=rt->ext_end) {
+        ST_REC(ST_PM32_EVENT,ST_EV_REBIND,3u,rt->x.ip,rt->ext_end,0,0,0);
         clear_cache(); cache->mem=rt->x.mem; cache->low_end=rt->x.mem_size; cache->ext_end=rt->ext_end;
         cache->segmented=segmented;
         continuation=false;
     }
     if(cache->segmented!=segmented) {
+        ST_REC(ST_PM32_EVENT,ST_EV_MODEL,3u,rt->x.ip,segmented,0,0,0);
         /* No live native frame here. Published EIP-only links cannot cross
          * model boundaries, but indexed code, heat and SRAM copies can. */
         clear_published_links();
@@ -825,14 +867,19 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         drop_hint(rt->x.ip,segmented);
         hot_t *h=&cache->hot[hot_hash(key)];
         if(h->ip!=key) *h=(hot_t){.ip=key};
-        if(h->wait) { --h->wait; return 0; }
+        if(h->wait) { --h->wait; ST_PM32_SET(why,ST_WHY_WAIT); return 0; }
         if(h->hits<HOT_THRESHOLD) ++h->hits;
         if(h->hits<HOT_THRESHOLD||!compile_allowed||!*compile_allowed||
-           !(rt->x.eflags&0x200u)||expired(rt)) return 0;
+           !(rt->x.eflags&0x200u)||expired(rt)) {
+            ST_PM32_SET(why,h->hits<HOT_THRESHOLD?ST_WHY_COLD:
+                            (!compile_allowed||!*compile_allowed)?ST_WHY_NOCOMPILE:
+                            !(rt->x.eflags&0x200u)?ST_WHY_IF0:ST_WHY_PRECOND);
+            return 0;
+        }
         const uint32_t start=*rt->x.clock;
         /* Earn credit only from executed guest CPU work, not from wall
          * time spent in video, sound, I/O or a stopped emulator. */
-        if(cache->compile_credit<0) return 0;
+        if(cache->compile_credit<0) { ST_PM32_SET(why,ST_WHY_CREDIT); return 0; }
         *compile_allowed=false;
         h->hits=0; /* evicted/invalidated roots must become hot again */
         /* The arena compiler may evict a region or reuse its SRAM mirror.
@@ -844,11 +891,23 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         int64_t credit=(int64_t)cache->compile_credit-(int64_t)elapsed*COMPILE_IDLE_MULTIPLIER;
         cache->compile_credit=credit<INT32_MIN?INT32_MIN:(int32_t)credit;
         pm32_stats.compile_us+=elapsed;
-        if(!ok) { h->wait=32; ++pm32_stats.rejected; return 0; }
+#if XLAT_STREAM_TRACE
+        {
+            unsigned live=0;
+            for(unsigned i=0;i<cache->n_order;i++) live+=cache->regions[cache->order[i]].serial!=0;
+            const index_t *built=ok?find_entry(rt->x.ip):NULL;
+            const region_t *br=built?&cache->regions[built->slot]:NULL;
+            ST_REC(ST_PM32_COMPILE,ok?0u:ST_PM32_GET(reject),3u,rt->x.ip,
+                   ok?cache->output.size:0u,elapsed,br?br->len:0u,
+                   ST_PM32_GET(victims)|ST_PM32_GET(compact)<<8|ST_PM32_GET(space)<<12|live<<16);
+        }
+#endif
+        if(!ok) { h->wait=32; ++pm32_stats.rejected; ST_PM32_SET(why,ST_WHY_REJECT); return 0; }
         root=find_entry(rt->x.ip);
     }
 #if XLAT_MPU
     if(cache->mpu_epoch!=pm32_mpu_fault_epoch) {
+        ST_REC(ST_PM32_EVENT,ST_EV_MPU_EPOCH,3u,rt->x.ip,pm32_mpu_fault_epoch-cache->mpu_epoch,0,0,0);
         cache->mpu_epoch=pm32_mpu_fault_epoch;
         continuation=false;
     }
@@ -859,17 +918,19 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         ++pm32_stats.pass_reuses;
     } else {
         /* A pass wrap clears the index: discard the saved pointer. */
-        if(++cache->pass==0) { clear_cache(); cache->pass=1; return 0; }
+        if(++cache->pass==0) { clear_cache(); cache->pass=1; ST_PM32_SET(why,ST_WHY_PASSWRAP); return 0; }
         begin_pass();
+        ST_PM32_SET(newpass,1);
     }
     rt->links=cache->links; rt->write_pages=cache->pages;
     rt->page_count=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u;
     rt->dispatch=thumb(trampoline_base()+cache->tramp.dispatch);
     rt->leave=thumb(trampoline_base()+cache->tramp.leave);
     rt->link_miss=refill;
-    if(!pm32_runtime_ready(rt)) return 0;
+    if(!pm32_runtime_ready(rt)) { ST_PM32_SET(why,ST_WHY_RUNTIME); return 0; }
     uint32_t code=lookup_entry(rt,rt->x.ip,root);
-    if(!code||expired(rt)) return 0;
+    if(!code||expired(rt)) { ST_PM32_SET(why,ST_WHY_LOOKUP); return 0; }
+    ST_PM32_SET(why,0);
     active=true; ++pm32_stats.entries;
     return code;
 }

@@ -53,7 +53,17 @@ static bool dispatch_int_hook(uint8_t vector)
     flags_now();
     const uint32_t saved_ip = firstip, saved_esp = first_esp;
     active_cpu->ip = active_cpu->next_ip = XRIP_IP;
+#if XLAT_STREAM_TRACE
+    const uint32_t st_t0 = stream_trace_now(), st_eax = dwordregs[regax];
+    const uint32_t st_at = CS_BASE + XRIP_IP;
+    stream_trace_native_enter();
+#endif
     const bool handled = hook->handler(active_cpu, hook->opaque);
+#if XLAT_STREAM_TRACE
+    stream_trace_native_leave();
+    ST_REC(ST_NATIVE, vector, 0u, st_at, st_eax, stream_trace_now() - st_t0,
+           handled ? 0u : 1u, dwordregs[regax]);
+#endif
     XRIP_IP = active_cpu->next_ip;
     firstip = saved_ip;
     first_esp = saved_esp;
@@ -62,6 +72,9 @@ static bool dispatch_int_hook(uint8_t vector)
 
 static __time_critical_func() void real_interrupt(uint8_t vector)
 {
+#if XLAT_STREAM_TRACE
+    st_int(vector);     /* not while an IRQ is being delivered */
+#endif
     if (dispatch_int_hook(vector))
         return;
     const uint32_t destination = mem_read32(idtr.base + vector * 4u);
@@ -93,7 +106,15 @@ static bool bios_escape_impl(uint8_t id, bool leaf)
     flags_now();
     const uint32_t saved_ip = firstip, saved_esp = first_esp;
     active_cpu->ip = active_cpu->next_ip = firstip;
+#if XLAT_STREAM_TRACE
+    const uint32_t st_t0 = stream_trace_now(), st_eax = dwordregs[regax];
+    stream_trace_native_enter();
+#endif
     const bool iret = rp2350_bios_handler(active_cpu, id);
+#if XLAT_STREAM_TRACE
+    stream_trace_native_leave();
+    ST_REC(ST_ESC, id, 0u, address, st_eax, stream_trace_now() - st_t0, 0, 0);
+#endif
     XRIP_IP = active_cpu->next_ip;
     firstip = saved_ip;
     first_esp = saved_esp;
@@ -670,6 +691,9 @@ extern bool pc_xlat_safe_out32(uint16_t port);
 static __attribute__((noinline,section(".hfa.pm32_io"))) uint32_t
 pm32_rt_io(void *runtime,uint32_t ctl,uint32_t value)
 {
+#if XLAT_STREAM_TRACE
+    stream_trace_count(ST_CNT_IO);
+#endif
     pm32_runtime_t *const p=runtime;
     xlat_rt_t *const rt=&p->x;
     CPU *const cpu=active_cpu;
@@ -716,6 +740,9 @@ pm32_rt_io(void *runtime,uint32_t ctl,uint32_t value)
 static __attribute__((noinline,section(".hfa.pm32_fpu"))) uint32_t
 pm32_rt_fpu(xlat_rt_t *rt,uint32_t ctl,uint32_t addr)
 {
+#if XLAT_STREAM_TRACE
+    stream_trace_count(ST_CNT_FPU);
+#endif
     if(ctl&PM32_FPU_CTL_WAIT) return (cr0&0x0au)!=0x0au;
     if((cr0&0x0cu)||xlat_stack_free()<XLAT_STACK_NEEDED) return 0;
     CPU *const cpu=active_cpu;
@@ -758,6 +785,9 @@ static inline bool pm32_system_span(const pm32_runtime_t *p,uint32_t at,unsigned
 static __attribute__((noinline,section(".hfa.pm32_far"))) uint32_t
 pm32_rt_far(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
 {
+#if XLAT_STREAM_TRACE
+    stream_trace_count(ST_CNT_SYS);
+#endif
     xlat_rt_t *const rt=&p->x;
     const unsigned op=ctl&255u, bytes=(ctl&PM32_SYS_OP16)?2u:4u;
     const bool call=op==PM32_SYS_FAR_CALL, ret=op==PM32_SYS_FAR_RET;
@@ -875,6 +905,9 @@ pm32_rt_interrupt(pm32_runtime_t *p,uint32_t ctl,uint32_t value)
 static __attribute__((noinline,section(".hfa.pm32_system"))) uint32_t
 pm32_rt_system(void *runtime,uint32_t ctl,uint32_t value)
 {
+#if XLAT_STREAM_TRACE
+    stream_trace_count(ST_CNT_SYS);
+#endif
     pm32_runtime_t *const p=runtime;
     xlat_rt_t *const rt=&p->x;
     const unsigned op=ctl&255u;
@@ -1039,6 +1072,19 @@ static bool pm32_mode_ok(const CPU *cpu)
            extended_memory == fast_memory + PM32_EXT_BASE &&
            !segment_base[regcs];
 }
+#if XLAT_STREAM_TRACE
+/* Counted VGA aperture callbacks of native PM32 code. */
+static uint32_t st_vga_read(uint32_t address, unsigned bytes)
+{
+    stream_trace_count(ST_CNT_VGA);
+    return xlat_vga_read(address, bytes);
+}
+static void st_vga_write(uint32_t address, uint32_t value, unsigned bytes)
+{
+    stream_trace_count(ST_CNT_VGA);
+    xlat_vga_write(address, value, bytes);
+}
+#endif
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
 #if XLAT_WORKLOAD_PROFILE
@@ -1051,11 +1097,17 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #if XLAT_LOG
         ++pm32_stats.mode_skip;
 #endif
+#if XLAT_STREAM_TRACE
+        ST_REC(ST_PM32_SKIP, ST_SKIP_MODE, ST_MODE(), CS_BASE + XRIP_IP, XRIP_CS, 0, 0, 0);
+#endif
         return 0;
     }
     if (!xlat_moment_ok(cpu)) {
 #if XLAT_LOG
         ++pm32_stats.moment_skip;
+#endif
+#if XLAT_STREAM_TRACE
+        ST_REC(ST_PM32_SKIP, ST_SKIP_MOMENT, 3u, XRIP_IP, 0, 0, 0, 0);
 #endif
         return 0;
     }
@@ -1066,11 +1118,17 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #if XLAT_LOG
         ++pm32_stats.gate_skips;
 #endif
+#if XLAT_STREAM_TRACE
+        ST_REC(ST_PM32_SKIP, ST_SKIP_GATE, 3u, XRIP_IP, ST_PM32_GET(why), 0, 0, 0);
+#endif
         return 0;
     }
     if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u) {
 #if XLAT_LOG
         ++pm32_stats.stack_skip;
+#endif
+#if XLAT_STREAM_TRACE
+        ST_REC(ST_PM32_SKIP, ST_SKIP_STACK, 3u, XRIP_IP, 0, 0, 0, 0);
 #endif
         return 0;
     }
@@ -1109,18 +1167,31 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     p->fpu = pm32_rt_fpu;
     p->io = pm32_rt_io;
     p->system = pm32_rt_system;
+#if XLAT_STREAM_TRACE
+    p->vga_read = st_vga_read;
+    p->vga_write = st_vga_write;
+#else
     p->vga_read = xlat_vga_read;
     p->vga_write = xlat_vga_write;
+#endif
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;
     bool continuation = false;
     for (;;) {
+#if XLAT_STREAM_TRACE
+        const uint32_t st_ip = rt->ip;
+#endif
         uint32_t entry = continuation
             ? pm32_cache_continue(p, &pm32_compile_allowed)
             : pm32_cache_begin(p, &pm32_compile_allowed);
-        if (!entry)
+        if (!entry) {
+#if XLAT_STREAM_TRACE
+            ST_REC(ST_PM32_SKIP, ST_SKIP_BEGIN | (continuation ? 0x80u : 0u), 3u, st_ip,
+                   ST_PM32_GET(why), 0, 0, 0);
+#endif
             break;
+        }
         continuation = true;
         uint32_t before = (uint32_t)rt->budget;
         uint32_t start = timer_hw->timerawl;
@@ -1129,10 +1200,27 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #if XLAT_LOG
         p->side_kind=PM32_SIDE_OTHER; p->side_addr=0;
 #endif
+#if XLAT_STREAM_TRACE
+        stream_trace_snap_t st_snap;
+        stream_trace_snap(&st_snap);
+        start = timer_hw->timerawl;   /* without the snapshot */
+#endif
         tramp(p, entry);
         const uint32_t elapsed = timer_hw->timerawl - start;
         pm32_stats.us += elapsed;
         pm32_cache_end();
+#if XLAT_STREAM_TRACE
+        {
+            const uint32_t k = rt->exit_kind;
+            const unsigned exit = k < 4u ? k : k == PM32_EXIT_DE ? 4u : k == PM32_EXIT_BR ? 5u :
+                                  k == PM32_EXIT_CR0 ? 6u : k == PM32_EXIT_TRANSFER ? 7u : 15u;
+            const unsigned side = k == XLAT_EXIT_SIDE ? (unsigned)p->side_kind & 3u : 0u;
+            ST_REC(ST_PM32, exit | side << 4 | (ST_PM32_GET(newpass) ? 0x40u : 0u), 3u,
+                   st_ip, rt->ip, before - (uint32_t)rt->budget, elapsed,
+                   k == XLAT_EXIT_SIDE ? p->side_addr : 0u);
+            stream_trace_pm32_run(&st_snap, st_ip, rt->ip);
+        }
+#endif
 #if XLAT_LOG
         if(rt->exit_kind<4u) ++pm32_stats.exit_count[rt->exit_kind];
         else if(rt->exit_kind==PM32_EXIT_DE||rt->exit_kind==PM32_EXIT_BR||
@@ -1362,6 +1450,10 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
     uint32_t burst_xrip_us = 0, burst_xrip_insns = 0;   /* in run_instructions() */
 #endif
     const uint32_t t0 = timer_hw->timerawl;
+#if XLAT_STREAM_TRACE
+    const uint32_t st_lin0 = CS_BASE + XRIP_IP, st_mark0 = st_chunk_mark();
+    const uint32_t st_pm32_compile0 = pm32_stats.compile_us;
+#endif
     uint32_t xlat_used = xlat_enter(cpu, (uint32_t)count, t0, true);
     xlat_burst_native = xlat_used != 0;
 #endif
@@ -1444,8 +1536,16 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             }
 #endif
 #endif
+#if XLAT_STREAM_TRACE
+            const uint32_t st_lin = CS_BASE + XRIP_IP, st_mark = st_chunk_mark();
+            const uint32_t st_excl = stream_trace_excl_us(), st_t = timer_hw->timerawl;
+#endif
             run_instructions(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
+#if XLAT_STREAM_TRACE
+            st_chunk(st_mark, st_lin, ran, st_t, st_excl,
+                     (chunk == 1u ? 1u : 0u) | (burst_seq != seq0 ? 2u : 0u));
+#endif
 #if XLAT_PM32
             pm32_cut_armed = false;
             if (pm32_credit && ran && burst_seq == seq0) {
@@ -1541,6 +1641,11 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
     const uint32_t us = timer_hw->timerawl - t0;
     const uint32_t n = (uint32_t)(retired - retired0);
     const uint32_t compile_us = xlat_stats.translate_us - compile0;
+#if XLAT_STREAM_TRACE
+    ST_REC(ST_BURST, (xlat_burst_native ? 1u : 0u) | (burst_seq != seq0 ? 2u : 0u),
+           st_mark0 & 0xffu, st_lin0, st_mark0 >> 16, n, us,
+           compile_us + (pm32_stats.compile_us - st_pm32_compile0));
+#endif
     if (burst_seq == seq0 && n && us > compile_us) {
         const uint32_t guest_us = us - compile_us;
         /* Limit credit from bursts that ran a slow host or device handler. */

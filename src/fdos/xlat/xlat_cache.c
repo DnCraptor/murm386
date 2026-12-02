@@ -34,6 +34,7 @@
 #include "pm32_workload.h"
 #endif
 #include "../../xrip386/click_profile.h"
+#include "stream_trace.h"
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
 #include "../../pcsample.h"
 #endif
@@ -1452,6 +1453,10 @@ static void evict_storage(int k)
 
 static void evict(int k)
 {
+#if XLAT_STREAM_TRACE
+    ST_REC(ST_RM16_EVICT, 0, 0, (uint32_t)st->region[k].cs << 16 | st->region[k].ip,
+           st->region[k].lo, st->region[k].span, 0, 0);
+#endif
     evict_storage(k);
     unlink_region(k);
     for (int j = 0; j < XLAT_ENTRY_SLOTS; ++j) {
@@ -2303,6 +2308,9 @@ static __attribute__((noinline)) void compile_slice(const xlat_rt_t *rt)
         return;
     }
     const uint32_t t0 = *rt->clock;
+#if XLAT_STREAM_TRACE
+    int st_idx = -2;    /* -2: no job ran (covered, thunk, HLE) */
+#endif
     st->compile_burst = rt->wall_deadline;
     if (!st->job.pending)
         start_compile(rt);
@@ -2315,6 +2323,9 @@ static __attribute__((noinline)) void compile_slice(const xlat_rt_t *rt)
             xlat_stats.compile_resumes++;
         const int idx = translate_at(jrt, st->job.ip, st->job.trace_min,
                                      st->job.extra, st->job.n_extra);
+#if XLAT_STREAM_TRACE
+        st_idx = idx;
+#endif
 #if XLAT_LOG
         ++st->job.quanta;
         st->job.us += *rt->clock - t0;
@@ -2345,6 +2356,18 @@ static __attribute__((noinline)) void compile_slice(const xlat_rt_t *rt)
     const uint32_t us = *rt->clock - t0;
     if (rt->wall_deadline)
         st->compile_credit -= (int32_t)us * XLAT_COMPILE_RATIO;
+#if XLAT_STREAM_TRACE
+    {
+        /* 0 built, 1.. XLAT_RJ_*, 0xfc nothing to build, 0xfd unknown, 0xfe deferred */
+        unsigned why = 0xfdu;
+        if (st->job.pending) why = 0xfeu;
+        else if (st_idx >= 0) why = 0u;
+        else if (st_idx == -2) why = 0xfcu;
+        else if (st->out.reject && st->out.reject < 0xfcu) why = (unsigned)st->out.reject;
+        ST_REC(ST_RM16_COMPILE, why, 0u, st->job.request.key, (uint32_t)st_idx, us,
+               st->job.request.kind, 0);
+    }
+#endif
     xlat_stats.translate_us += us;
     if (us > xlat_stats.translate_max_us)
         xlat_stats.translate_max_us = us;
@@ -2766,6 +2789,11 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         xlat_stats.entries++;
         r->entries++;
         r->insns += (uint32_t)((b0 - rt->budget) + ((int32_t)rt->extra - x0)) + r->fn;
+#if XLAT_STREAM_TRACE
+        ST_REC(ST_RM16, rt->exit_kind < 16u ? rt->exit_kind : 15u, 0u, key,
+               (uint32_t)rt->cs << 16 | (uint16_t)rt->ip,
+               (uint32_t)((b0 - rt->budget) + ((int32_t)rt->extra - x0)) + r->fn, elapsed, 0);
+#endif
         /* A short region may connect much larger native regions. Its
          * length alone is not a reason to force the chain through XRIP.
          * Retain the existing guard for regions dominated by side exits. */

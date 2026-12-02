@@ -1179,6 +1179,7 @@ static void __not_in_flash_func(pc_rate_update)(PC *pc, int limit)
 
 #if XLAT
 #include "fdos/xlat/xlat.h"
+#include "fdos/xlat/stream_trace.h"
 #endif
 
 static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
@@ -1238,6 +1239,9 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
         ++xlat_stats.service_clean;
     xlat_note_service(get_uticks() - pc_last_device_service);
 #endif
+#endif
+#if XLAT_STREAM_TRACE
+    ST_REC(ST_SVC, full ? 1u : 0u, 0u, 0, 0, get_uticks() - pc_last_device_service, 0, 0);
 #endif
 }
 

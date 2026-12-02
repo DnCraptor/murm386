@@ -13,6 +13,7 @@
 #include "../fdos/xlat/pm32_workload.h"
 #endif
 #endif
+#include "../fdos/xlat/stream_trace.h"
 
 static CPU *active_cpu;
 cpu_state_t cpu_state; // cpu.h
@@ -57,6 +58,22 @@ static bool pm32_cut_armed;
 #define XLAT_CUT_PENDING() xlat_cut
 #else
 #define XLAT_CUT_PENDING() false
+#endif
+
+#if XLAT_STREAM_TRACE
+/* 0 real, 1 V86, 2 16-bit protected, 3 32-bit protected code */
+#define ST_MODE() (!(cr0 & CR0_PE) ? 0u : v86 ? 1u : code32 ? 3u : 2u)
+/* The hooks below run from flash: the interpreter and burst code in SRAM
+ * only gain the calls. */
+#define ST_FLASH __attribute__((noinline))
+static ST_FLASH void st_int(uint8_t vector);
+static ST_FLASH uint32_t st_irq_mark(void);
+static ST_FLASH void st_irq_enter(uint8_t vector, uint32_t mark);
+static ST_FLASH void st_iret(void);
+static ST_FLASH void st_cr0(uint32_t value);
+static ST_FLASH uint32_t st_chunk_mark(void);
+static ST_FLASH void st_chunk(uint32_t mark, uint32_t lin, uint32_t ran, uint32_t t0,
+                              uint32_t excl0, unsigned flags);
 #endif
 
 /* Cache all four decoder defaults (REP=0, override=0, two copies of
@@ -1062,7 +1079,13 @@ static __attribute__((noinline, used)) void __not_in_flash_func(xrip_deliver_irq
     halted = false;
     firstip = XRIP_IP;
     first_esp = dwordregs[regsp];
+#if XLAT_STREAM_TRACE
+    const uint32_t st_mark = st_irq_mark();
+#endif
     external_interrupt((uint8_t)vector);
+#if XLAT_STREAM_TRACE
+    st_irq_enter((uint8_t)vector, st_mark);
+#endif
 #if XLAT && XLAT_EVENT_GATE
     /* A real IRQ can land on an already published entry. Do not interpret
      * its first opcode merely because the preceding region stopped. */
@@ -3254,5 +3277,51 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
     }
 #undef active_cpu
 }
+
+#if XLAT_STREAM_TRACE
+static ST_FLASH void st_int(uint8_t vector)
+{
+    ST_REC(ST_INT, vector, ST_MODE(), CS_BASE + XRIP_IP, dwordregs[regax],
+           dwordregs[regbx], dwordregs[regcx], dwordregs[regdx]);
+}
+/* CS:IP before the delivery: a native hook may serve the IRQ, and then no
+ * guest handler runs. */
+static ST_FLASH uint32_t st_irq_mark(void)
+{
+    stream_trace_irq_delivery(true);
+    return CS_BASE + XRIP_IP;
+}
+static ST_FLASH void st_irq_enter(uint8_t vector, uint32_t mark)
+{
+    stream_trace_irq_delivery(false);
+    if (CS_BASE + XRIP_IP != mark)
+        stream_trace_irq_enter(vector, SS_BASE + stack_top(), CS_BASE + XRIP_IP,
+                               (uint32_t)retired);
+}
+static ST_FLASH void st_iret(void)
+{
+    stream_trace_iret(SS_BASE + stack_top(), (uint32_t)retired);
+}
+static ST_FLASH void st_cr0(uint32_t value)
+{
+    if (cr0 != value)
+        ST_REC(ST_CR0, 0, ST_MODE(), cr0, value, CS_BASE + XRIP_IP, XRIP_CS, 0);
+}
+/* Mode and CS of a chunk start, packed. */
+static ST_FLASH uint32_t st_chunk_mark(void)
+{
+    return (uint32_t)XRIP_CS << 16 | ST_MODE();
+}
+/* Time since t0 without native and IRQ handlers: they have own records. */
+static ST_FLASH void st_chunk(uint32_t mark, uint32_t lin, uint32_t ran, uint32_t t0,
+                              uint32_t excl0, unsigned flags)
+{
+    const uint32_t excl = stream_trace_excl_us() - excl0;
+    uint32_t us = stream_trace_now() - t0;
+    us = us > excl ? us - excl : 0u;
+    ST_REC(ST_XRIP, flags | (excl ? 4u : 0u), mark & 0xffu, lin, mark >> 16, ran, us,
+           CS_BASE + XRIP_IP);
+}
+#endif
 
 #include "murm_adapter.inl"

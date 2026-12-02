@@ -137,6 +137,9 @@ static void set_paging(bool on) {
 static void set_cr0(uint32_t value) {
     value |= CR0_ET;
     const uint32_t changed = cr0 ^ value;
+#if XLAT_STREAM_TRACE
+    st_cr0(value);
+#endif
     cr0 = value;
     protected_mode = (cr0 & CR0_PE) && !v86;
     if (!(cr0 & CR0_PE)) cpl = 0;
@@ -518,6 +521,9 @@ static __time_critical_func() void far_return(bool size32, uint16_t release) {
 // ---- Interrupts and exceptions (chapter 9) ------------------------------------------------------
 
 static __time_critical_func() void protected_interrupt(uint8_t vector, int32_t error_code, bool software) {
+#if XLAT_STREAM_TRACE
+    if (software) st_int(vector);
+#endif
     const bool from_v86 = v86;
     if (from_v86 && software && iopl < 3) raise_fault(13, 0);
     const uint16_t idt_error = vector * 8 + 2 + !software; // bit 0 (EXT): not caused by INT n
@@ -586,6 +592,9 @@ static __time_critical_func() void enter_v86(uint32_t offset, uint16_t selector,
 
 static __time_critical_func() void interrupt_return(bool size32) {
     if (v86) check_v86_iopl(); // with IOPL 3 it works as in real mode
+#if XLAT_STREAM_TRACE
+    st_iret();
+#endif
     if (!protected_mode) {
         xrip_ip = pop_sized(size32);
         load_segment(regcs, pop_sized(size32));
