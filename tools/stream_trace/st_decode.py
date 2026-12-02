@@ -29,7 +29,7 @@ SIDE = ['', 'other', 'memory', 'code']
 SKIP = {1: 'mode', 2: 'moment', 3: 'gate', 4: 'stack', 5: 'begin',
         16: 'precond', 17: 'wait', 18: 'cold', 19: 'compile-not-allowed', 20: 'IF=0',
         21: 'no-credit', 22: 'reject', 23: 'pass-wrap', 24: 'runtime', 25: 'lookup',
-        26: 'range', 27: 'busy', 0: 'ok'}
+        26: 'range', 27: 'busy', 28: 'covered', 0: 'ok'}
 PM32_RJ = ['ok', 'not-direct', 'decode', 'unsupported-insn', 'discover', 'emit', 'changed']
 RM16_RJ = {0: 'ok', 1: 'covered', 2: 'start', 3: 'overlap', 4: 'interp', 5: 'noloop',
            6: 'emit', 7: 'full', 0xfc: 'nothing', 0xfd: 'unknown', 0xfe: 'deferred'}

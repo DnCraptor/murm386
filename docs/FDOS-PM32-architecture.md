@@ -974,3 +974,32 @@ within two pages for the combined guard. `pm32_native_test` executes
 `PM32_BLOCK_INSNS + 6` pushes, with and without a protected page under the
 second group. Hardware performance of both changes is unverified.
 
+
+### Overlapping roots: regions end at published code
+
+The streaming trace (`docs/stream-trace.md`) of GEOSCAPE showed the arena
+filled by many translations of the same code. A region publishes entries
+only at its block leaders. An XRIP chunk, a side exit or an IRQ return
+leaves the guest in the middle of a block, and every such EIP became a new
+root whose region translated the whole reachable function again: in one
+90 s stretch, 610 translations covered about 16 KiB of distinct x86 code
+with 4.1 MB of Thumb-2 (one function: roots 284AD6, 284E63, 284EA9,
+284F71, 284FC6, 2850CC, each 10–13 KiB). The native working set exceeded
+the 16 KiB XIP cache: about 4 cache misses per guest instruction, about
+1.2 µs per instruction instead of 0.05, plus continuous eviction.
+
+Two rules in `pm32_cache.c`:
+
+* `compile` discovers with `pm32_discover_until`: an instruction other than
+  the root which already has a live published entry (`find_entry`, same
+  segment model) is not discovered again; the edge leaves through the
+  ordinary branch exit and is linked to that entry by `refill`.
+* A root inside the source span of a live region of the same model is left
+  to XRIP `COVERED_HITS` (4) times, each followed by a `COVERED_WAIT` (8)
+  back-off, so that a one-off resume point runs on to a published entry. If
+  it recurs, it is translated; the first rule keeps that region to the code
+  not yet published. Counted as `PM32A covered=` (XLAT_LOG) and as the
+  `covered` admission refusal in the stream trace.
+
+`pm32_decode_test` checks `pm32_discover_until` (stop at a fall-through,
+at a later instruction, never at the root). Hardware effect unverified.

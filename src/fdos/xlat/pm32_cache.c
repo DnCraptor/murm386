@@ -47,6 +47,11 @@
 #define COMPILE_IDLE_MULTIPLIER 9u
 #define COMPILE_CREDIT_MAX 32768
 #define SRAM_HOT_HITS 32u
+/* A root inside a live region's span which is not one of its entries is
+ * mostly a one-off resume point (an XRIP chunk boundary, a side exit). Let
+ * XRIP run on to a published entry; translate it only once it recurs. */
+#define COVERED_HITS 4u
+#define COVERED_WAIT 8u
 #define SRAM_SLOTS 2u
 #define SRAM_TRAMP_BYTES 256u
 #define PAGE_RM16 1u
@@ -61,7 +66,7 @@ _Static_assert(XLAT_PM32_ARENA_SIZE>=MIN_ARENA,"PM32 arena too small");
 typedef struct {
     uint32_t serial, pass, offset, end, lo, len, source;
     uint32_t previous_pass; /* second most recent validated use */
-    uint8_t sram_slot, heat;
+    uint8_t sram_slot, heat, segmented;
 #if XLAT_MPU
     uint8_t mpu_slot, mpu_heat;
     uint32_t mpu_token;
@@ -69,7 +74,7 @@ typedef struct {
 } region_t;
 /* Entry offsets are relative to their region, not to the PSRAM arena. */
 typedef struct { uint32_t ip, serial, entry, slot; } index_t;
-typedef struct { uint32_t ip; uint8_t hits, wait; } hot_t;
+typedef struct { uint32_t ip; uint8_t hits, wait, covered; } hot_t;
 typedef struct {
     pm32_link_t links[PM32_LINK_SLOTS];
     index_t index[INDEX_SLOTS];
@@ -761,6 +766,20 @@ static uint32_t place(uint32_t need,unsigned *slot,const volatile uint32_t *cloc
 }
 /* Only called before entry to native code: never overwrite live return
  * addresses. Compilation uses a private snapshot, not live x86 bytes. */
+static bool published(void *context,uint32_t ip)
+{
+    (void)context;
+    return find_entry(ip)!=NULL;
+}
+/* Is ip inside the source span of a live region of the current model? */
+static bool covered(uint32_t ip)
+{
+    for(unsigned i=0;i<REGION_SLOTS;i++) {
+        const region_t *r=&cache->regions[i];
+        if(r->serial&&r->segmented==cache->segmented&&ip-r->lo<r->len) return true;
+    }
+    return false;
+}
 static bool compile(pm32_runtime_t *rt,uint32_t ip)
 {
     uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
@@ -793,7 +812,10 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
     ST_PM32_SET(reject,ST_RJ_DISCOVER);
-    if(!pm32_discover(cache->snapshot,n,base,ip,&cache->graph)) return false;
+    /* End the region at code already published by another live region:
+     * the branch exit links to it. Translating it again per root multiplied
+     * the native footprint (XIP cache misses) and the arena churn. */
+    if(!pm32_discover_until(cache->snapshot,n,base,ip,&cache->graph,published,NULL)) return false;
     ST_PM32_SET(reject,ST_RJ_EMIT);
     if(!pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented)) return false;
     ST_PM32_SET(reject,ST_RJ_CHANGED);
@@ -827,7 +849,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     xlat_sync_code(cache->arena+at,cache->output.size);
     region_t *r=&cache->regions[slot];
     *r=(region_t){.serial=++cache->serial,.offset=at,.end=at+need,
-                  .lo=lo,.len=len,.source=at+source_off};
+                  .lo=lo,.len=len,.source=at+source_off,.segmented=cache->segmented};
     /* Root published last so collisions cannot hide the entry we built. */
     for(unsigned i=cache->output.count;i>0;i--) {
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
@@ -880,6 +902,14 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         /* Earn credit only from executed guest CPU work, not from wall
          * time spent in video, sound, I/O or a stopped emulator. */
         if(cache->compile_credit<0) { ST_PM32_SET(why,ST_WHY_CREDIT); return 0; }
+        if(h->covered<COVERED_HITS&&covered(rt->x.ip)) {
+            ++h->covered; h->wait=COVERED_WAIT;
+#if XLAT_LOG
+            ++pm32_stats.covered_skips;
+#endif
+            ST_PM32_SET(why,ST_WHY_COVERED);
+            return 0;
+        }
         *compile_allowed=false;
         h->hits=0; /* evicted/invalidated roots must become hot again */
         /* The arena compiler may evict a region or reuse its SRAM mirror.

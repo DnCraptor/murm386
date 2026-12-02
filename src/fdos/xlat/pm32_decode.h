@@ -79,4 +79,12 @@ typedef struct {
  * their full guest EIP. The caller owns the workspace; no dynamic allocation. */
 bool pm32_discover(const uint8_t *bytes, size_t available, uint32_t base,
                    uint32_t entry, pm32_graph_t *graph);
+/* As pm32_discover, but an instruction other than the entry for which stop
+ * returns true is not discovered: its edges exit to its guest EIP. The
+ * cache uses this to end a region at code already published elsewhere,
+ * instead of translating the same instructions once per root. */
+typedef bool (*pm32_discover_stop_fn)(void *context, uint32_t ip);
+bool pm32_discover_until(const uint8_t *bytes, size_t available, uint32_t base,
+                         uint32_t entry, pm32_graph_t *graph,
+                         pm32_discover_stop_fn stop, void *context);
 #endif

@@ -238,6 +238,10 @@ static void check_fpu(void)
     const pm32_insn_t wait=CHECK(PM32_FPU,0x9b);
     assert(wait.sub==PM32_FPU_WAIT&&wait.a.kind==PM32_NONE);
 }
+static bool stop_ip(void *context,uint32_t ip)
+{
+    return ip==*(const uint32_t *)context;
+}
 static void check_graph(void)
 {
     const uint8_t loop[]={0x31,0xc0,0x40,0x83,0xf8,0x10,0x75,0xfa,0xcd,0x21};
@@ -254,6 +258,15 @@ static void check_graph(void)
     assert(!pm32_discover(nop,sizeof nop,0xffffff80u,0xffffff80u,&g));
     assert(pm32_discover(nop,2,0xfffffffeu,0xfffffffeu,&g)&&g.count==2&&g.nodes[1].fall==PM32_NO_EDGE);
     assert(!pm32_discover(loop,sizeof loop,0x200000,0x1fffff,&g));
+    /* A published instruction ends discovery; the root itself never does. */
+    uint32_t stop_at=0x12340002;
+    assert(pm32_discover_until(loop,sizeof loop,0x12340000,0x12340000,&g,stop_ip,&stop_at));
+    assert(g.count==1&&g.nodes[0].fall==PM32_NO_EDGE);
+    stop_at=0x12340000;
+    assert(pm32_discover_until(loop,sizeof loop,0x12340000,0x12340000,&g,stop_ip,&stop_at)&&g.count==5);
+    stop_at=0x12340008;
+    assert(pm32_discover_until(loop,sizeof loop,0x12340000,0x12340000,&g,stop_ip,&stop_at));
+    assert(g.count==4&&g.nodes[3].taken==1&&g.nodes[3].fall==PM32_NO_EDGE);
 }
 /* Audit against the instruction families in cpu.c, op_0f_386 and
  * op_0f_system, not against a modern x86 opcode table. 0F FF is a BIOS

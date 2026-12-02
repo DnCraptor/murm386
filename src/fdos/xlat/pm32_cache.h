@@ -87,6 +87,7 @@ typedef struct {
     uint32_t compact_max_us; /* longest single attempt: a guest stall */
     uint32_t exit_count[4], side_memory, side_code, reject_decode, reject_native;
     uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
+    uint32_t covered_skips; /* roots left to XRIP inside a live region */
 #endif
 } pm32_stats_t;
 /* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These

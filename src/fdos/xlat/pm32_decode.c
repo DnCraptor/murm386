@@ -379,7 +379,9 @@ bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn
     *out=in;return true;
 }
 
-static uint16_t discover_one(const uint8_t *bytes,size_t size,uint32_t base,uint32_t ip,pm32_graph_t *g)
+typedef struct { pm32_discover_stop_fn stop; void *context; } discover_stop_t;
+static uint16_t discover_one(const uint8_t *bytes,size_t size,uint32_t base,uint32_t ip,pm32_graph_t *g,
+                             const discover_stop_t *stop)
 {
     const uint32_t off=ip-base;
     if(ip<base || (size_t)off>=size)return PM32_NO_EDGE;
@@ -389,6 +391,7 @@ static uint16_t discover_one(const uint8_t *bytes,size_t size,uint32_t base,uint
         if(ip>p->ip && ip-p->ip<p->len)return PM32_NO_EDGE;
     }
     if(g->count==PM32_REGION_INSNS)return PM32_NO_EDGE;
+    if(g->count && stop->stop && stop->stop(stop->context,ip))return PM32_NO_EDGE;
     pm32_insn_t in;
     if(!pm32_decode(bytes+off,size-off,ip,&in))return PM32_NO_EDGE;
     if((uint64_t)ip+in.len>UINT64_C(0x100000000))return PM32_NO_EDGE;
@@ -400,22 +403,28 @@ static uint16_t discover_one(const uint8_t *bytes,size_t size,uint32_t base,uint
     g->nodes[i]=(pm32_node_t){.insn=in,.fall=PM32_NO_EDGE,.taken=PM32_NO_EDGE};
     return i;
 }
-bool pm32_discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g)
+bool pm32_discover_until(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
+                         pm32_discover_stop_fn stop_fn,void *context)
 {
     if(!g)return false;
     g->count=0;
     if(!bytes || (uint64_t)available>UINT64_C(0x100000000)-base)return false;
-    if(discover_one(bytes,available,base,entry,g)==PM32_NO_EDGE)return false;
+    const discover_stop_t stop={stop_fn,context};
+    if(discover_one(bytes,available,base,entry,g,&stop)==PM32_NO_EDGE)return false;
     for(unsigned i=0;i<g->count;i++){
         pm32_node_t *p=&g->nodes[i];const pm32_insn_t *in=&p->insn;
         switch(in->op){
         case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:case PM32_FAR:case PM32_TRAP:break;
-        case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g);break;
+        case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g,&stop);break;
         case PM32_JCC:case PM32_LOOP:
-            p->taken=discover_one(bytes,available,base,in->target,g);
+            p->taken=discover_one(bytes,available,base,in->target,g,&stop);
             /* fall through */
-        default:p->fall=discover_one(bytes,available,base,in->ip+in->len,g);break;
+        default:p->fall=discover_one(bytes,available,base,in->ip+in->len,g,&stop);break;
         }
     }
     return true;
+}
+bool pm32_discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g)
+{
+    return pm32_discover_until(bytes,available,base,entry,g,NULL,NULL);
 }

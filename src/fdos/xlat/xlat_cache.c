@@ -4105,10 +4105,10 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.exit_count[2], (unsigned long)pm32_stats.exit_count[3],
                (unsigned long)pm32_stats.side_memory, (unsigned long)pm32_stats.side_code,
                (unsigned long)pm32_stats.reject_decode, (unsigned long)pm32_stats.reject_native);
-    log_printf("PM32A mode=%lu moment=%lu stack=%lu xrip_steps=%lu profile_lost=%lu\r\n",
+    log_printf("PM32A mode=%lu moment=%lu stack=%lu xrip_steps=%lu profile_lost=%lu covered=%lu\r\n",
                (unsigned long)pm32_stats.mode_skip, (unsigned long)pm32_stats.moment_skip,
                (unsigned long)pm32_stats.stack_skip, (unsigned long)pm32_stats.xrip_steps,
-               (unsigned long)pm32_stats.profile_lost);
+               (unsigned long)pm32_stats.profile_lost, (unsigned long)pm32_stats.covered_skips);
     for(unsigned i=0;i<PM32_PROF_SLOTS;i++) {
         const pm32_prof_t *p=&pm32_prof[i];
         if(!p->count) continue;
