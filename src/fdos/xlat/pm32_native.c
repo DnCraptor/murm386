@@ -16,6 +16,8 @@ typedef struct {
     pm32_native_workspace_t *ws;
     unsigned nf;
     bool segmented;
+    bool cold;          /* emitting the out-of-line stubs */
+    unsigned ncold;
 } compiler_t;
 
 static void load(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_LDR,rd,A_R11,off); }
@@ -205,13 +207,12 @@ static bool vga_scalar(unsigned op)
     default: return false;
     }
 }
-/* move != NULL: a MOV-like or nonfaulting scalar instruction may complete
- * using VGA callbacks on a direct-address failure. Return a branch to its
- * successor. Code-page refusals NEVER enter that callback path. */
-static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
-                         const pm32_insn_t *move)
+/* Hot half of a guard: direct-address checks only. bad[0..address_bad)
+ * are address refusals, the rest code-page refusals. */
+typedef struct { uint32_t bad[8]; int cc[8]; unsigned n, address_bad; } guard_hot_t;
+static void guard_checks(arm_emit_t *e,unsigned bytes,bool write,guard_hot_t *h)
 {
-    uint32_t bad[8]; int cc[8]; unsigned n=0;
+    uint32_t *bad=h->bad; int *cc=h->cc; unsigned n=0;
 #define BAD(c) do { bad[n]=arm_branch_slot(e); cc[n++]=(c); } while(0)
     if(bytes>1) { imm(e,DP_ADD,1,A_R1,A_R0,bytes-1u); BAD(C_CS); }
     else arm_mov(e,A_R1,A_R0);
@@ -233,7 +234,21 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
         }
     }
     load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
-    uint32_t pass=arm_branch_slot(e);
+#undef BAD
+    h->n=n; h->address_bad=address_bad;
+}
+static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
+                         const pm32_insn_t *move);
+/* Cold half: entered only from the hot branches, with the same register
+ * state, so it may sit inline or after the region's blocks. move != NULL:
+ * a MOV-like or nonfaulting scalar instruction may complete using VGA
+ * callbacks on a direct-address failure; return a branch to its successor.
+ * Code-page refusals NEVER enter that callback path. */
+static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
+                           const pm32_insn_t *move,const guard_hot_t *h)
+{
+    const uint32_t *bad=h->bad; const int *cc=h->cc;
+    const unsigned n=h->n, address_bad=h->address_bad;
     for(unsigned i=0;i<address_bad;i++) patch(e,bad[i],e->pos,cc[i]);
     uint32_t slow_done=NO_LABEL;
     if(move) {
@@ -339,9 +354,49 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
     for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
 #endif
     refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
-    patch(e,pass,e->pos,C_AL);
-#undef BAD
     return slow_done;
+}
+#define COLD_GUARD 0u
+#define COLD_BUDGET 1u
+#define COLD_TOKEN 0x80000000u
+#define COLD_NO_RET UINT16_MAX
+/* Region emission only; the cold pass itself and oversized buffers stay
+ * inline (stub positions are 16-bit). */
+static pm32_native_cold_t *cold_stub(arm_emit_t *e,unsigned kind)
+{
+    compiler_t *c=(compiler_t *)e;
+    if(c->cold||e->full||e->cap>0x10000u||c->ncold>=PM32_COLD_STUBS) return NULL;
+    pm32_native_cold_t *s=&c->ws->cold[c->ncold++];
+    *s=(pm32_native_cold_t){.ret=COLD_NO_RET,.kind=(uint8_t)kind};
+    return s;
+}
+static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
+                         const pm32_insn_t *move)
+{
+    guard_hot_t h;
+    guard_checks(e,bytes,write,&h);
+    pm32_native_cold_t *s=h.n<=PM32_COLD_SLOTS&&bytes<=UINT8_MAX&&remaining<=UINT8_MAX?
+        cold_stub(e,COLD_GUARD):NULL;
+    if(s) {
+        s->move=move; s->ip=ip; s->n=(uint8_t)h.n; s->address_bad=(uint8_t)h.address_bad;
+        s->bytes=(uint8_t)bytes; s->remaining=(uint8_t)remaining; s->write=write;
+        for(unsigned i=0;i<h.n;i++) { s->slot[i]=(uint16_t)h.bad[i]; s->cc[i]=(uint8_t)h.cc[i]; }
+        const compiler_t *c=(const compiler_t *)e;
+        return move?COLD_TOKEN|(c->ncold-1u):NO_LABEL;
+    }
+    uint32_t pass=arm_branch_slot(e);
+    const uint32_t slow_done=guard_tail(e,bytes,write,ip,remaining,move,&h);
+    patch(e,pass,e->pos,C_AL);
+    return slow_done;
+}
+/* The successor of a guarded access: where a VGA completion resumes. */
+static void join(arm_emit_t *e,uint32_t done)
+{
+    if(done==NO_LABEL) return;
+    if(done&COLD_TOKEN) {
+        compiler_t *c=(compiler_t *)e;
+        c->ws->cold[done&~COLD_TOKEN].ret=(uint16_t)e->pos;
+    } else patch(e,done,e->pos,C_AL);
 }
 static void guard(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining)
 {
@@ -363,7 +418,7 @@ static void memory_move(arm_emit_t *e,const pm32_insn_t *in,unsigned remaining)
         if(in->op==PM32_MOVSX) arm_sbfx(e,A_R1,A_R1,0,in->b.width);
     }
     putop(e,&in->a,A_R1);
-    if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+    join(e,done);
 }
 
 /* Lazy arithmetic values match XRIP: result,dst,src shifted to bit31,
@@ -972,9 +1027,39 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
     load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0); uint32_t irq=arm_branch_slot(e);
     load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
     dp(e,DP_SUB,1,A_R1,A_R1,A_R2); uint32_t time=arm_branch_slot(e);
-    store(e,A_R0,XOFF(budget)); uint32_t run=arm_branch_slot(e);
+    store(e,A_R0,XOFF(budget));
+    pm32_native_cold_t *s=cold_stub(e,COLD_BUDGET);
+    if(s) {
+        s->ip=ip; s->n=3;
+        s->slot[0]=(uint16_t)short_budget; s->cc[0]=C_LT;
+        s->slot[1]=(uint16_t)irq; s->cc[1]=C_NE;
+        s->slot[2]=(uint16_t)time; s->cc[2]=C_PL;
+        return;
+    }
+    uint32_t run=arm_branch_slot(e);
     patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
     exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
+}
+/* After every block: the rare paths, in recording order. Each one is
+ * entered by a conditional branch from hot code with unchanged state. */
+static void emit_cold(compiler_t *c)
+{
+    arm_emit_t *e=&c->e;
+    c->cold=true;
+    for(unsigned i=0;i<c->ncold&&!e->full;i++) {
+        const pm32_native_cold_t *s=&c->ws->cold[i];
+        if(s->kind==COLD_BUDGET) {
+            for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
+            exit_at(e,s->ip,XLAT_EXIT_BUDGET);
+            continue;
+        }
+        guard_hot_t h={.n=s->n,.address_bad=s->address_bad};
+        for(unsigned k=0;k<s->n;k++) { h.bad[k]=s->slot[k]; h.cc[k]=s->cc[k]; }
+        const uint32_t done=guard_tail(e,s->bytes,s->write!=0,s->ip,s->remaining,s->move,&h);
+        if(done==NO_LABEL) continue;
+        if(s->ret==COLD_NO_RET) e->full=true; /* a caller lost its successor */
+        else patch(e,done,s->ret,C_AL);
+    }
 }
 static void stack_write(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
 {
@@ -1068,7 +1153,7 @@ static void pop_memory(arm_emit_t *e,const pm32_insn_t *in,unsigned left)
     add_segment(e,a->seg);
     const uint32_t done=guard_ex(e,bytes,true,in->ip,left,in);
     arm_ls_imm(e,memop(true,in->width),A_R3,A_LR,0);
-    if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+    join(e,done);
     load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,bytes); store(e,A_R0,XOFF(sp));
 }
 
@@ -1192,7 +1277,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         effective(e,in); add_segment(e,in->ea.seg);
         const uint32_t done=guard_ex(e,bytes,write,in->ip,left,in);
         (void)scalar_body(e,in,dead);
-        if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+        join(e,done);
         return 0; /* VGA callback may clobber ARM NZCV; lazy state is live. */
     }
     if((ma||mb)&&(in->op==PM32_MOV||in->op==PM32_MOVZX||in->op==PM32_MOVSX||in->op==PM32_SEG_READ)) {
@@ -1205,7 +1290,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         effective(e,in); add_segment(e,in->ea.seg);
         const uint32_t done=guard_ex(e,in->a.width/8u,false,in->ip,left,in);
         getop(e,&in->a,A_R3);
-        if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+        join(e,done);
     } else if((ma||mb)&&in->op!=PM32_LEA&&in->op!=PM32_POP&&in->op!=PM32_BIT&&in->op!=PM32_XLAT&&in->op!=PM32_FPU&&in->op!=PM32_BOUND) {
         bool write=ma&&(in->op==PM32_MOV||in->op==PM32_INCDEC||in->op==PM32_NOT||in->op==PM32_NEG||
             in->op==PM32_SHIFT||in->op==PM32_SHLD||in->op==PM32_SHRD||in->op==PM32_SETCC||in->op==PM32_XCHG||
@@ -1252,7 +1337,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
             if(!bytes) { e->full=true; break; }
             effective(e,in); add_segment(e,in->ea.seg);
             const uint32_t done=guard_ex(e,bytes,write,in->ip,left,in);
-            if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+            join(e,done);
             arm_mov(e,A_R2,A_R0); /* checked linear address */
             ctl|=PM32_FPU_CTL_MEM;
         } else {
@@ -1332,7 +1417,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         patch(e,below,e->pos,C_LT); patch(e,above,e->pos,C_GT);
         refund(e,left-1u); exit_at(e,in->ip,PM32_EXIT_BR);
         patch(e,ok,e->pos,C_AL);
-        if(done!=NO_LABEL) patch(e,done,e->pos,C_AL);
+        join(e,done);
         break;
     }
     case PM32_SALC:
@@ -1567,6 +1652,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             edge(&c,p->fall,p->insn.ip+p->insn.len);
         }
     }
+    emit_cold(&c);
     for(unsigned i=0;i<c.nf&&!c.e.full;i++) {
         const pm32_native_fix_t *f=&ws->fixes[i];
         patch(&c.e,f->site,ws->label[f->node],f->cc);

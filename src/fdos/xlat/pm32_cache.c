@@ -72,6 +72,32 @@ typedef struct {
     uint32_t mpu_token;
 #endif
 } region_t;
+/* Kept links. A fresh pass normally discards every link, because XRIP and
+ * device service may have written guest code since the last check. A link
+ * into a region whose whole source is write-protected (MPU token still
+ * trusted) is still exact if no protection was revoked since: it survives,
+ * and so do the checked source pages, so that native stores keep refusing
+ * them. Any revocation, RM16 change, a half-full page journal, compile,
+ * compaction, SRAM replacement or a model switch drops all of them. */
+#if XLAT_MPU
+#define PM32_STICKY 1
+static bool region_protected(const region_t *r)
+{
+    return r->mpu_token && pm32_mpu_trusted(r->mpu_slot,r->mpu_token);
+}
+static uint32_t protect_epoch(void) { return pm32_mpu_revocations; }
+#elif defined(XLAT_HOST_TEST)
+#define PM32_STICKY 1
+bool (*pm32_test_protected)(uint32_t lo,uint32_t len);
+uint32_t pm32_test_revocations;
+static bool region_protected(const region_t *r)
+{
+    return pm32_test_protected && pm32_test_protected(r->lo,r->len);
+}
+static uint32_t protect_epoch(void) { return pm32_test_revocations; }
+#else
+#define PM32_STICKY 0
+#endif
 /* Entry offsets are relative to their region, not to the PSRAM arena. */
 typedef struct { uint32_t ip, serial, entry, slot; } index_t;
 typedef struct { uint32_t ip; uint8_t hits, wait, covered; } hot_t;
@@ -89,6 +115,11 @@ typedef struct {
     uint8_t pages[PM32_MAX_PHYS/PAGE_SIZE];
     uint16_t touched_pages[PASS_PAGES];
     uint8_t touched_links[PM32_LINK_SLOTS];
+#if PM32_STICKY
+    /* Region slot+1 of a link that may survive a fresh pass, else 0. */
+    uint16_t link_owner[PM32_LINK_SLOTS];
+    uint32_t sticky_epoch; /* protection epoch at the start of this pass */
+#endif
     unsigned n_pages, n_links;
     bool rm16_dirty, segmented;
     pm32_graph_t graph;
@@ -191,6 +222,10 @@ static void clear_cache(void)
     xlat_memset(cache->resume_tags,0,sizeof(cache->resume_tags));
     xlat_memset(cache->regions,0,sizeof(cache->regions));
     xlat_memset(cache->links,0,sizeof(cache->links));
+#if PM32_STICKY
+    xlat_memset(cache->link_owner,0,sizeof(cache->link_owner));
+    cache->sticky_epoch=protect_epoch();
+#endif
     xlat_memset(cache->pages,0,sizeof(cache->pages));
     cache->n_pages=cache->n_links=0;
     xlat_memset(cache->sram_serial,0,sizeof(cache->sram_serial));
@@ -279,18 +314,77 @@ static bool mark_source(uint32_t lo,uint32_t n)
 }
 static void clear_published_links(void)
 {
-    for(unsigned i=0;i<cache->n_links;i++)
+    for(unsigned i=0;i<cache->n_links;i++) {
         cache->links[cache->touched_links[i]].code=0;
+#if PM32_STICKY
+        cache->link_owner[cache->touched_links[i]]=0;
+#endif
+    }
     cache->n_links=0;
 }
+#if PM32_STICKY
+/* Keep protected links (see PM32_STICKY), drop the rest. True if any. */
+static bool keep_sticky_links(void)
+{
+    unsigned kept=0;
+    for(unsigned i=0;i<cache->n_links;i++) {
+        const uint8_t slot=cache->touched_links[i];
+        if(cache->link_owner[slot]) cache->touched_links[kept++]=slot;
+        else cache->links[slot].code=0;
+    }
+    cache->n_links=kept;
+#if XLAT_LOG
+    pm32_stats.links_kept+=kept;
+#endif
+    return kept!=0;
+}
+/* A region moved to SRAM: kept links still enter its PSRAM copy, which
+ * is valid but slower. Drop them; the next refill links the SRAM copy. */
+static void drop_region_links(unsigned region)
+{
+    unsigned kept=0;
+    for(unsigned i=0;i<cache->n_links;i++) {
+        const uint8_t slot=cache->touched_links[i];
+        if(cache->link_owner[slot]==region+1u) {
+            cache->links[slot].code=0; cache->link_owner[slot]=0;
+        } else cache->touched_links[kept++]=slot;
+    }
+    cache->n_links=kept;
+}
+/* Before a compile drops the links: their regions were used in passes
+ * that never refilled them. Record that use for LRU-2 retention. Exact
+ * validation: protected without a revocation since the link was made,
+ * and the source pages are still in the journal. */
+static void stamp_sticky_links(void)
+{
+    if(protect_epoch()!=cache->sticky_epoch) return;
+    for(unsigned i=0;i<cache->n_links;i++) {
+        const unsigned owner=cache->link_owner[cache->touched_links[i]];
+        if(!owner) continue;
+        region_t *r=&cache->regions[owner-1u];
+        if(!r->serial || r->pass==cache->pass || !region_protected(r)) continue;
+        r->previous_pass=r->pass;
+        r->pass=cache->pass;
+    }
+}
+#endif
 static void begin_pass(void)
 {
 #if XLAT_MPU
     pm32_mpu_tick();
 #endif
     /* Only reset links and PM32 source pages actually published in the
-     * previous pass. RM16 protection survives until its owner changes it. */
+     * previous pass. RM16 protection survives until its owner changes it.
+     * Kept links keep the whole page journal: it holds their sources. */
+#if PM32_STICKY
+    const bool keep=!cache->rm16_dirty && cache->n_pages<PASS_PAGES/2u &&
+                    protect_epoch()==cache->sticky_epoch && keep_sticky_links();
+    if(!keep) clear_published_links();
+    cache->sticky_epoch=protect_epoch();
+    if(keep) return;
+#else
     clear_published_links();
+#endif
     for(unsigned i=0;i<cache->n_pages;i++)
         cache->pages[cache->touched_pages[i]]&=(uint8_t)~PAGE_PM32;
     cache->n_pages=0;
@@ -437,6 +531,9 @@ static void promote(pm32_runtime_t *rt,region_t *r,unsigned region)
     cache->sram_next=(slot+1u)%SRAM_SLOTS;
     r->sram_slot=(uint8_t)(slot+1u);
     r->heat=0;
+#if PM32_STICKY
+    drop_region_links(region);
+#endif
     ++pm32_stats.sram_promotions;
     pm32_stats.sram_copy_us+=*rt->x.clock-start;
 }
@@ -536,6 +633,9 @@ static uint32_t lookup_entry(pm32_runtime_t *rt,uint32_t ip,const index_t *e)
     if(!cache->links[slot].code)
         cache->touched_links[cache->n_links++]=(uint8_t)slot;
     cache->links[slot]=(pm32_link_t){ip,code};
+#if PM32_STICKY
+    cache->link_owner[slot]=region_protected(r)?(uint16_t)(e->slot+1u):0u;
+#endif
     return code;
 }
 static uint32_t refill(void *runtime,uint32_t ip)
@@ -915,7 +1015,13 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         /* The arena compiler may evict a region or reuse its SRAM mirror.
          * No published pointer may survive this, but checked source pages
          * remain protected until the next fresh pass. */
+#if PM32_STICKY
+        /* Kept links may survive this pass: drop them before eviction. */
+        stamp_sticky_links();
+        clear_published_links();
+#else
         if(continuation) clear_published_links();
+#endif
         const bool ok=compile(rt,rt->x.ip);
         const uint32_t elapsed=*rt->x.clock-start;
         int64_t credit=(int64_t)cache->compile_credit-(int64_t)elapsed*COMPILE_IDLE_MULTIPLIER;

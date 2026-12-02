@@ -32,6 +32,7 @@
 pm32_mpu_slot_t pm32_mpu_slots[PM32_MPU_SLOTS];
 pm32_mpu_stats_t pm32_mpu_stats;
 volatile uint32_t pm32_mpu_fault_epoch;
+volatile uint32_t pm32_mpu_revocations;
 pm32_mpu_stats2_t pm32_mpu_stats2 PM32_MPU_SRAM_DATA(stats2);
 uint32_t pm32_mpu_clock PM32_MPU_SRAM_DATA(clock);
 volatile uint32_t pm32_mpu_written[PM32_MPU_WRITE_HISTORY] PM32_MPU_SRAM_DATA(written);
@@ -116,6 +117,7 @@ static inline void drain(void)
 static void disable_slot(pm32_mpu_slot_t *s)
 {
     s->token=0;
+    ++pm32_mpu_revocations;
     drain();
     const uint32_t old=MPU_RNR;
     MPU_RNR=s->hw;

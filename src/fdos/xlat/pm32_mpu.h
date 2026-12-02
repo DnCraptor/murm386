@@ -44,6 +44,8 @@ extern pm32_mpu_slot_t pm32_mpu_slots[PM32_MPU_SLOTS];
 extern pm32_mpu_stats_t pm32_mpu_stats;
 extern pm32_mpu_stats2_t pm32_mpu_stats2;
 extern volatile uint32_t pm32_mpu_fault_epoch;
+/* Every token revocation (fault, eviction, clear) advances it by one. */
+extern volatile uint32_t pm32_mpu_revocations;
 /* Shared time base of all clients for score decay: PM32 fresh passes and
  * HLE calls each advance it by one. */
 extern uint32_t pm32_mpu_clock;

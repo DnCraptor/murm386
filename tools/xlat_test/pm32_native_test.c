@@ -891,7 +891,10 @@ static uint32_t compile(const uint8_t *p,unsigned n,uint32_t ip)
     CHECK(ip<MEM_SIZE&&n<=MEM_SIZE-ip); memcpy(mem+ip,p,n);
     for(unsigned i=ip>>PM32_PAGE_SHIFT;i<=(ip+n-1)>>PM32_PAGE_SHIFT;i++)pages[i]=1;
     CHECK(pm32_discover(mem+ip,n,ip,ip,&graph));
-    CHECK(next<CAP*4u&&pm32_emit_region_mode(arena+next,CAP*4u-next,&graph,&scratch,&region,pm32_nonflat(&rt)));
+    /* The cache emits into MAX_CODE (24 KiB); cold stubs need a 16-bit
+     * buffer. Keep regions out of line, as on the device. */
+    const uint32_t cap=CAP*4u-next<CAP?CAP*4u-next:CAP;
+    CHECK(next<CAP*4u&&pm32_emit_region_mode(arena+next,cap,&graph,&scratch,&region,pm32_nonflat(&rt)));
     uint32_t root=(uint32_t)(uintptr_t)(arena+next+region.entries[0].offset)|1u;
     for(unsigned i=0;i<region.count;i++) {
         pm32_native_entry_t ent=region.entries[i];

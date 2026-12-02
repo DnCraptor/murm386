@@ -70,6 +70,16 @@ static uint32_t warm(uint32_t ip)
     assert(code && pm32_cache_entry());
     return code;
 }
+static uint32_t protect_lo, protect_hi;
+static bool protected_range(uint32_t lo,uint32_t len)
+{
+    return lo>=protect_lo && len<=protect_hi-lo && lo<protect_hi;
+}
+static uint32_t link_code(uint32_t ip)
+{
+    const pm32_link_t *l=&rt.links[pm32_link_slot(ip)];
+    return l->eip==ip?l->code:0;
+}
 static void program(uint32_t ip,unsigned value)
 {
     /* MOV EAX,imm32; RET -- direct code source, full EIP. */
@@ -412,7 +422,91 @@ int main(void)
     rt.x.seg_base[PM32_DS]=0x100000u;
     assert(!enter(a,false)&&!pm32_cache_resume_hint_mode(a,true));
     rt.x.seg_base[PM32_DS]=0;
+    /* Kept links: a link into a protected source survives a fresh pass,
+     * and its source page stays refused to native stores. A revocation,
+     * an RM16 change and a compile drop them; an unprotected target is
+     * never kept. */
+    pm32_cache_flush(); pm32_cache_credit(32768u);
+    program(a,1); program(b,2); program(c,3);
+    const uint32_t ka=warm(a); pm32_cache_end();
+    const uint32_t kb=warm(b); pm32_cache_end();
+    const uint32_t kc=warm(c); pm32_cache_end();
+    protect_lo=b; protect_hi=b+6u; pm32_test_protected=protected_range;
+    assert(enter(a,false)==ka);
+    assert(rt.link_miss(&rt,b)==kb && rt.link_miss(&rt,c)==kc); pm32_cache_end();
+#if XLAT_LOG
+    const uint32_t kept=pm32_stats.links_kept;
+#endif
+    const uint32_t kchecks=pm32_stats.checks;
+    for(unsigned i=0;i<4;i++) {
+        assert(enter(a,false)==ka);
+        assert(link_code(b)==kb && !link_code(c));
+        /* The whole journal is kept: c's page too (only conservative). */
+        assert(rt.write_pages[b>>12] && rt.write_pages[c>>12]);
+        pm32_cache_end();
+    }
+#if XLAT_LOG
+    assert(pm32_stats.links_kept==kept+4u);
+#endif
+    /* Only the root itself is checked in each of these passes. */
+    assert(pm32_stats.checks==kchecks+4u);
+    /* Revoked protection (an MPU fault on a guest write): the next pass
+     * drops the link and the target is checked again. */
+    ram[b+1]^=0x40; ++pm32_test_revocations;
+    assert(enter(a,false)==ka && !link_code(b) && !rt.write_pages[b>>12]);
+    const uint32_t kinvalid=pm32_stats.invalid;
+    assert(!rt.link_miss(&rt,b) && pm32_stats.invalid==kinvalid+1u); pm32_cache_end();
+    program(b,2); const uint32_t kb2=warm(b); pm32_cache_end();
+    assert(enter(a,false)==ka && rt.link_miss(&rt,b)==kb2); pm32_cache_end();
+    assert(enter(a,false)==ka && link_code(b)==kb2); pm32_cache_end();
+    pm32_cache_rm16_changed();
+    assert(enter(a,false)==ka && !link_code(b) && !rt.write_pages[b>>12]);
+    assert(rt.link_miss(&rt,b)==kb2); pm32_cache_end();
+    assert(enter(a,false)==ka && link_code(b)==kb2); pm32_cache_end();
+    /* A compile may evict or move code: no link survives it. */
+    const uint32_t f=0x34a000; program(f,4);
+    warm(f); pm32_cache_end();
+    assert(enter(a,false)==ka && !link_code(b) && !rt.write_pages[b>>12]); pm32_cache_end();
+    pm32_test_protected=NULL; ++pm32_test_revocations;
+    assert(enter(a,false)==ka && rt.link_miss(&rt,b)==kb2); pm32_cache_end();
+    assert(enter(a,false)==ka && !link_code(b)); pm32_cache_end();
+    /* A kept link must not keep entering the PSRAM copy of a region that
+     * has since been promoted to SRAM. */
     assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+    sram=mmap(NULL,8192,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    assert(sram!=MAP_FAILED);
+#else
+    free(storage);
+    static _Alignas(8) uint8_t sticky_sram[8192];
+    sram=sticky_sram;
+#endif
+    storage=NULL;
+    pm32_cache_credit(32768u);
+    /* MOV EAX,1; JMP +0; RET: two published entries, b and b+7. The kept
+     * link enters b+7; promotion happens at the root b. */
+    const uint8_t two[]={0xb8,1,0,0,0,0xeb,0x00,0xc3};
+    memcpy(ram+b,two,sizeof(two));
+    const uint32_t b7=b+7u;
+    const uint32_t sa=warm(a); pm32_cache_end();
+    warm(b); pm32_cache_end();
+    protect_lo=b; protect_hi=b+8u;
+    pm32_test_protected=protected_range; ++pm32_test_revocations;
+    assert(enter(a,false)==sa);
+    const uint32_t sb7=rt.link_miss(&rt,b7); assert(sb7); pm32_cache_end();
+    assert(enter(a,false)==sa && link_code(b7)==sb7); pm32_cache_end();
+    for(unsigned j=0;j<40;j++) { assert(enter(b,false)); pm32_cache_end(); }
+    assert(enter(a,false)==sa && link_code(b7)!=sb7);
+    const uint32_t sb7s=rt.link_miss(&rt,b7);
+    assert(sb7s && sb7s!=sb7); pm32_cache_end();
+    assert(enter(a,false)==sa && link_code(b7)==sb7s); pm32_cache_end();
+    pm32_test_protected=NULL; ++pm32_test_revocations;
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(sram,8192);
+#endif
+    sram=NULL;
     assert(!pm32_resume_tags&&!pm32_cache_resume_hint(a));
 #if RUN_NATIVE
     munmap(storage,storage_size);

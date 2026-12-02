@@ -274,13 +274,13 @@ class Stats:
         elif t == 'CR0':
             self.cr0 += r.count
         elif t == 'PM32X':
-            v = self.pm32x[r.a]; v[0] += r.c; v[1] += r.d; v[2] += r.e
+            v = self.pm32x[r.a]; v[0] += s32(r.c); v[1] += s32(r.d); v[2] += r.e
         elif t == 'PM32H':
             v = self.pm32x[r.a]; v[3] += r.c; v[4] += r.d
         elif t == 'PM32F':
             v = self.pm32x[r.a]; v[5] += r.c; v[6] += r.d; v[7] += r.e
         elif t == 'IRQX':
-            v = self.irqx[r.a]; v[0] += r.b; v[1] += r.c; v[2] += r.d; v[3] += r.e
+            v = self.irqx[r.a]; v[0] += r.b; v[1] += s32(r.c); v[2] += s32(r.d); v[3] += r.e
         elif t == 'SVC':
             self.time['device service' + (' full' if r.sub else '')] += r.c
             self.time['device service'] += r.e

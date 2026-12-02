@@ -1003,3 +1003,94 @@ Two rules in `pm32_cache.c`:
 
 `pm32_decode_test` checks `pm32_discover_until` (stop at a fall-through,
 at a later instruction, never at the root). Hardware effect unverified.
+
+### Cold paths after the blocks
+
+After the overlap change the slow GEOSCAPE phase still ran at about
+1.16 µs per guest instruction with about 3.5 XIP misses per µs (regression
+over the stream trace: about 0.12 µs per instruction plus 0.3 µs per miss;
+SD flushes excluded: runs right after a flush are no slower). The emitter
+produced about 110 bytes of Thumb-2 per x86 instruction, and most of that
+never runs: every memory guard carried its VGA callback arm and its side
+exit inline (about 100 of its 140 bytes), and every block its budget exit.
+The XIP cache line fetches all of it.
+
+`pm32_native.c` now records these rare paths as stubs in the workspace
+(`pm32_native_cold_t`, `PM32_COLD_STUBS` = 160, about 5 KiB of the PSRAM
+cache metadata) and emits them after the last block, before the edge fixes:
+
+* A guard keeps only its direct-address and write-page checks and the
+  `LR = mem + addr` step in line; each failing check branches straight to
+  the stub (`guard_checks` / `guard_tail`). The stub is the former inline
+  tail, unchanged: the VGA callback arm, the XLAT_LOG side kind, the refund
+  and the side exit. A VGA completion branches back to the successor of the
+  access, which the caller records with `join` instead of patching an
+  inline label.
+* A block keeps its budget/IRQ/deadline checks; the three branches go to a
+  stub with its budget exit.
+
+The hot branches are entered with unchanged register state, so the stub
+code is the same code at another address; the exits, refunds and VGA
+semantics are unchanged. The nested stack guard of the VGA PUSH/CALL arm
+stays inside its stub. A full stub table, a buffer over 64 KiB (16-bit stub
+positions) or more than five refusal branches fall back to inline
+emission. On GEOSCAPE regions (root 28516C) the in-line part of a region
+halves: the rasterizer loop block at 28517A shrinks from 984 to 512 bytes,
+the last block of the region starts at 5.4 instead of 10.1 KiB; total size
+drops by about 3% (no `pass` branch over the cold tail, no `run` branch
+after the budget checks).
+
+`pm32_native_test` executes regions at the device's buffer size (stubs out
+of line) and, as a second build with `PM32_COLD_STUBS=1`, with nearly
+everything inline. Hardware effect unverified.
+
+### Links kept across passes
+
+With the cold paths out of line (trace TRACE00_3) native PM32 ran at 0.232
+µs per guest instruction instead of 0.304; the rasterizer regions
+(28516C, 285049, 2850E3) at about 1.02 instead of 1.29. Link refills then
+cost 13% of all native time and 24% in the rasterizer: a run of about
+280 µs needed about 9 refills of 7.4 µs each. Every fresh pass (each
+`pm32_enter` after XRIP or device service) cleared all links, so every
+run looked each cross-region target up again in the PSRAM index, region
+table and page journal; with MPU protection about 88% of those lookups
+only confirmed a still-trusted token.
+
+A link whose target region was MPU-trusted when the link was made is now
+kept by a fresh pass (`link_owner`, `keep_sticky_links` in
+`pm32_cache.c`), together with the whole page journal, so the sources of
+kept links stay refused to native stores and to an MPU fault inside a
+chain. Argument: the source was exact when the link was made; since then
+the MPU slot covered it, and any write to it by XRIP, a device or the host
+revokes the token (`disable_slot`), which advances
+`pm32_mpu_revocations`. Everything is dropped (the old behavior) when, at
+a fresh pass,
+
+* any MPU token was revoked since the previous fresh pass (fault, slot
+  eviction or reprogramming, clear; also by HLE),
+* the RM16 code map changed,
+* the page journal is half full (`PASS_PAGES/2`).
+
+`clear_published_links` (compile, compaction, SRAM slot replacement, model
+switch) drops kept links too; a compile now always clears links, also
+outside a continuation, because the next pass would otherwise keep links
+into evicted code. Before that, `stamp_sticky_links` records the use of
+kept regions for LRU-2 retention, since their passes never refilled them.
+Links into unprotected regions and the region validation itself are
+unchanged. Kept journal pages of unused regions are only conservative
+(more refused stores, never fewer). Counted as `PM32A kept=` (XLAT_LOG).
+
+Without XLAT_MPU nothing is kept. `pm32_cache_test` replaces the MPU by a
+test hook (`pm32_test_protected`, `pm32_test_revocations`) and checks
+keeping, page protection, revocation with a changed source, RM16 change,
+compile and an unprotected target. Hardware effect unverified.
+
+First hardware run (TRACE00_4): link refills fell from 772k / 5.47 s to
+215k / 0.99 s; the rasterizer regions went from about 1.05 to 0.57 µs per
+guest instruction (285049, 2850E3, 28519A). The tight loops 2824C0,
+2825CB, 25E7E0 became slower instead, 0.071 -> 0.081 µs: a kept link
+still entered the PSRAM copy of a region that a root entry had promoted
+to SRAM meanwhile (before, every pass refilled and got the SRAM copy).
+`promote` now drops the kept links into the promoted region
+(`drop_region_links`); `pm32_cache_test` checks it with a second entry
+of a promoted region.

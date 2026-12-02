@@ -106,9 +106,26 @@ typedef struct {
     uint16_t node;
     uint8_t cc;
 } pm32_native_fix_t;
+/* Out-of-line cold path, emitted after all blocks: a guard's VGA/side
+ * exit or a block's budget exit. The hot code keeps only its checks and
+ * conditional branches (slot[]), so straight-line x86 stays dense in XIP.
+ * A full table falls back to inline emission. */
+#ifndef PM32_COLD_STUBS /* tests: a tiny table exercises the inline fallback */
+#define PM32_COLD_STUBS 160u
+#endif
+#define PM32_COLD_SLOTS 5u
+typedef struct {
+    const pm32_insn_t *move;    /* guard: VGA-capable instruction or NULL */
+    uint32_t ip;
+    uint16_t ret;               /* guard with move: successor of the access */
+    uint16_t slot[PM32_COLD_SLOTS];
+    uint8_t cc[PM32_COLD_SLOTS];
+    uint8_t kind, n, address_bad, bytes, remaining, write;
+} pm32_native_cold_t;
 typedef struct {
     uint32_t label[PM32_REGION_INSNS];
     pm32_native_fix_t fixes[PM32_REGION_INSNS*2u];
+    pm32_native_cold_t cold[PM32_COLD_STUBS];
     uint8_t preds[PM32_REGION_INSNS], leader[PM32_REGION_INSNS], emitted[PM32_REGION_INSNS];
     uint16_t block[PM32_BLOCK_INSNS];
 } pm32_native_workspace_t;

@@ -61,6 +61,11 @@ arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall 
     -DXLAT_HOST_TEST -Isrc/fdos/xlat -Isrc tools/xlat_test/pm32_native_test.c \
     src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-arm"
 "${run[@]}" "$out-pm32-native-arm"
+# Same, with one cold stub per region: guards and budget exits inline
+arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
+    -DXLAT_HOST_TEST -DPM32_COLD_STUBS=1u -Isrc/fdos/xlat -Isrc tools/xlat_test/pm32_native_test.c \
+    src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c -o "$out-pm32-native-inline"
+"${run[@]}" "$out-pm32-native-inline"
 arm-linux-gnueabihf-gcc -std=c11 -O2 -g -mthumb -march=armv7-a+fp -static -Wall -Wextra \
     -DXLAT_HOST_TEST -DXLAT_PM32=1 -Isrc/fdos/xlat -Isrc \
     tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \

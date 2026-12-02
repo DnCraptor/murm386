@@ -68,6 +68,11 @@ uint32_t pm32_cache_entry(void);
 uint32_t pm32_cache_arena_size(void);
 void pm32_cache_end(void);
 void pm32_cache_flush(void);
+#if defined(XLAT_HOST_TEST) && !XLAT_MPU
+/* Test stand-in for the MPU: a protected source range, a revocation. */
+extern bool (*pm32_test_protected)(uint32_t lo,uint32_t len);
+extern uint32_t pm32_test_revocations;
+#endif
 /* RM16 code/HLE bitmap publication, rebuild or reset (core0 only). */
 void pm32_cache_rm16_changed(void);
 /* False while a native frame still owns the arena. */
@@ -88,6 +93,7 @@ typedef struct {
     uint32_t exit_count[4], side_memory, side_code, reject_decode, reject_native;
     uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
     uint32_t covered_skips; /* roots left to XRIP inside a live region */
+    uint32_t links_kept;    /* links carried into a fresh pass */
 #endif
 } pm32_stats_t;
 /* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These
