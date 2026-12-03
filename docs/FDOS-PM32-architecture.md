@@ -1094,3 +1094,25 @@ to SRAM meanwhile (before, every pass refilled and got the SRAM copy).
 `promote` now drops the kept links into the promoted region
 (`drop_region_links`); `pm32_cache_test` checks it with a second entry
 of a promoted region.
+
+Second run (TRACE00_5): the tight loops are back at 0.065 µs per guest
+instruction (0.071 before kept links); the rasterizer stays at about
+0.62-0.68.
+
+### Bulk REP MOVSD into VGA
+
+TRACE00_5: the largest single native consumer in GEOSCAPE is now 25A950,
+`rep movsd es:[edi], fs:[esi]` copying a frame into the A000 aperture:
+4.28 M dwords in 3.98 s, 0.93 µs per dword, one `vga_write` callback per
+element through `pm32_string_exec`. XRIP already copies such frames in
+bulk (`rep_movsd_to_video`, `pc_guest_video_copy`: whole dwords, plain
+chain-4 writes with all planes enabled, map 1, no bank offset).
+
+`pm32_runtime_t.vga_copy` (optional) is that copy;
+`pm32_string_exec` uses it for REP MOVSD with 32-bit addresses, DF=0,
+dword-aligned source and destination in A0000-AFFFF, at least two
+elements, in chunks bounded by 512 dwords, ECX and the budget, with the
+budget/IRQ/deadline check between chunks. Registers and budget end as on
+the per-element path; a refusal (other VGA modes, a source outside guest
+RAM) falls back to it. `pm32_native_test` checks chunking, the budget
+bound and both fallbacks. The runtime grows by one pointer (SCRATCH_Y +4).

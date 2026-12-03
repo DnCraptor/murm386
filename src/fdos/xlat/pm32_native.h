@@ -57,6 +57,11 @@ typedef struct {
      * Both are optional (host tests and other backends may omit them). */
     uint32_t (*vga_read)(uint32_t address,unsigned bytes);
     void (*vga_write)(uint32_t address,uint32_t value,unsigned bytes);
+    /* Optional bulk REP MOVSD into the VGA aperture, as XRIP's
+     * rep_movsd_to_video: copy whole dwords of len bytes from guest RAM
+     * at src to VGA at dst in one plain chain-4 write span, or nothing.
+     * Returns the bytes copied (a multiple of 4, possibly fewer). */
+    uint32_t (*vga_copy)(uint32_t src,uint32_t dst,uint32_t len);
     /* Descriptor/system operations: 0 refuse without effects, 1 continue,
      * 2 complete and leave at next EIP. Results use existing io_value.
      * Transfer refusals are completed by XRIP after the native frame leaves. */

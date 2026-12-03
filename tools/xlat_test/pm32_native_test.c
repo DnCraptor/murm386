@@ -186,6 +186,16 @@ static void vga_probe_write(uint32_t addr,uint32_t value,unsigned bytes)
     CHECK(addr>=0xa0000u&&addr<=0xc0000u-bytes);
     memcpy(vga_probe_mem+addr-0xa0000u,&value,bytes); ++vga_writes;
 }
+/* Bulk REP MOVSD into VGA: RAM source, plain chain-4 destination. */
+static const uint8_t *vga_copy_ram;
+static unsigned vga_copies, vga_copy_refuse;
+static uint32_t vga_probe_copy(uint32_t src,uint32_t dst,uint32_t len)
+{
+    CHECK(!(len&3u)&&len>=8u&&len<=2048u&&dst>=0xa0000u&&dst+len<=0xb0000u&&!((src|dst)&3u));
+    if(vga_copy_refuse) return 0;
+    memcpy(vga_probe_mem+dst-0xa0000u,vga_copy_ram+src,len); ++vga_copies;
+    return len;
+}
 static unsigned vga_port_limit,vga_port_calls;
 static uint32_t vga_port_value;
 static uint32_t vga_port_probe(void *runtime,uint32_t ctl,uint32_t value)
@@ -315,7 +325,25 @@ static void vga_string_check(void)
     port_calls=0;port_limit=8;port_stop=0;vga_writes=0;
     CHECK(pm32_string_exec(&rt,0x6cu|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==0);
     CHECK(vga_writes==3&&port_calls==3&&g[7]==0xa1003u&&g[1]==0);
-    printf("PM32 VGA string helper: %u cases OK\n",cases+5u);
+    /* REP MOVSD RAM -> VGA: chunks of at most 512 dwords through the bulk
+     * callback, same registers and budget as the per-element path. */
+    rt.io=NULL; rt.fs_gs_base[0]=0; rt.vga_copy=vga_probe_copy; vga_copy_ram=mem;
+    for(unsigned i=0;i<4000;i++) mem[0x130000u+i]=(uint8_t)(i*7u+1u);
+    g[6]=0x130000u;g[7]=0xa2000u;g[1]=1000;rt.x.budget=2000;vga_writes=vga_copies=0;
+    CHECK(pm32_string_exec(&rt,movsd)==0);
+    CHECK(vga_copies==2&&!vga_writes&&g[1]==0&&g[6]==0x130000u+4000u&&g[7]==0xa2000u+4000u);
+    CHECK(rt.x.budget==1000&&!memcmp(vga_probe_mem+0x2000u,mem+0x130000u,4000));
+    /* The budget bounds a chunk; the remainder continues later. */
+    g[6]=0x130000u;g[7]=0xa3000u;g[1]=1000;rt.x.budget=100;vga_copies=0;
+    CHECK(pm32_string_exec(&rt,movsd)==XLAT_EXIT_BUDGET);
+    CHECK(vga_copies==1&&g[1]==899&&g[6]==0x130000u+404u&&rt.x.budget==0);
+    /* Refused (e.g. not chain-4) or unaligned: per element. */
+    vga_copy_refuse=1;g[6]=0x130000u;g[7]=0xa2000u;g[1]=3;rt.x.budget=9;vga_writes=0;
+    CHECK(pm32_string_exec(&rt,movsd)==0&&vga_writes==3&&g[1]==0);
+    vga_copy_refuse=0;g[6]=0x130001u;g[1]=3;rt.x.budget=9;vga_writes=vga_copies=0;
+    CHECK(pm32_string_exec(&rt,movsd)==0&&vga_writes==3&&!vga_copies);
+    rt.vga_copy=NULL;
+    printf("PM32 VGA string helper: %u cases OK\n",cases+9u);
 }
 
 static void string_check(void)

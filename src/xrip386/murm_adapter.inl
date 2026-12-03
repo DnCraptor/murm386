@@ -1084,6 +1084,11 @@ static void st_vga_write(uint32_t address, uint32_t value, unsigned bytes)
     stream_trace_count(ST_CNT_VGA);
     xlat_vga_write(address, value, bytes);
 }
+static uint32_t st_vga_copy(uint32_t src, uint32_t dst, uint32_t len)
+{
+    stream_trace_count(ST_CNT_VGA);
+    return pc_guest_video_copy(src, dst, len);
+}
 #endif
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
@@ -1170,9 +1175,11 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
 #if XLAT_STREAM_TRACE
     p->vga_read = st_vga_read;
     p->vga_write = st_vga_write;
+    p->vga_copy = st_vga_copy;
 #else
     p->vga_read = xlat_vga_read;
     p->vga_write = xlat_vga_write;
+    p->vga_copy = pc_guest_video_copy;
 #endif
     xlat_armed = false;
     xlat_cut = false;

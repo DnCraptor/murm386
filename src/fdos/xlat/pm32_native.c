@@ -863,10 +863,33 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
     const uint32_t dst_base=rt->x.seg_base[PM32_ES];
     uint32_t *const g=rt->x.gpr;
     ++rt->x.budget; /* undo the isolated block's single debit */
+    /* REP MOVSD from RAM into the VGA aperture: whole chunks through the
+     * bulk callback, with the same bounds as XRIP (at most 512 dwords
+     * per chunk, the budget and IRQ checks between chunks). Anything it
+     * refuses takes the per-element path below. */
+    const bool bulk=op==0xa4u&&rep&&bytes==4u&&mask==UINT32_MAX&&delta==4u&&rt->vga_copy;
     for(;;) {
         if(rt->x.budget<=0||*rt->x.intr||
            (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
         if(rep && !(g[1]&mask)) { --rt->x.budget; return 0; }
+        if(bulk) {
+            const uint32_t si=src_base+g[6], di=dst_base+g[7];
+            uint32_t n=g[1];
+            if(n>(uint32_t)rt->x.budget) n=(uint32_t)rt->x.budget;
+            if(n>512u) n=512u;
+            if(n>(0xb0000u-di)/4u) n=(0xb0000u-di)/4u;
+            if(di-0xa0000u<0x10000u && !((si|di)&3u) && n>=2u &&
+               n<=(UINT32_MAX-g[6])/4u && n<=(UINT32_MAX-g[7])/4u &&
+               si>=src_base && di>=dst_base) {
+                const uint32_t done=rt->vga_copy(si,di,n*4u)&~3u;
+                if(done) {
+                    const uint32_t k=done/4u;
+                    g[6]+=done; g[7]+=done; g[1]-=k;
+                    rt->x.budget-=(int32_t)k;
+                    continue;
+                }
+            }
+        }
         const uint32_t si=src_base+(g[6]&mask), di=dst_base+(g[7]&mask);
         bool sv=false,dv=false;
         if((src&&!string_operand(rt,si,bytes,false,true,&sv)) ||
