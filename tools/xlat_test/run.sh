@@ -20,6 +20,11 @@ ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/pm32_decode_test.c src/fdos/xlat/pm32_decode.c -o "$out-pm32-decode"
 "$out-pm32-decode"
+# PWB2 capture core and its reader (writes test.bin in a scratch directory)
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
+    tools/xlat_test/workload_test.c -o "$out-workload"
+(mkdir -p "$out-workload.d" && cd "$out-workload.d" && "$out-workload" &&
+ python3 -I "$OLDPWD/tools/xlat_test/read_pm32_workload.py" test.bin >/dev/null)
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/pm32_compact_test.c -o "$out-pm32-compact"
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \

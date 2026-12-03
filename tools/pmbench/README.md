@@ -1,5 +1,8 @@
 # PMBENCH — fixed-work PM32 surrogate from PWB1
 
+Input: a PWB1 `pm32-profile.bin` or a PWB2 `workload.bin` (its PM32 view;
+see docs/PM32-workload-profile.md).
+
 This is an **experimental synthetic CPU/JIT benchmark**, not a replay of the
 original game or a substitute for end-to-end game tests. The generator reads
 one GEOSCAPE frame from the workload-profile capture using the existing

@@ -75,6 +75,10 @@ static __time_critical_func() void real_interrupt(uint8_t vector)
 #if XLAT_STREAM_TRACE
     st_int(vector);     /* not while an IRQ is being delivered */
 #endif
+#if XLAT_WORKLOAD_PROFILE
+    if (!wl_delivering)
+        workload_int(vector, wl_mode());
+#endif
     if (dispatch_int_hook(vector))
         return;
     const uint32_t destination = mem_read32(idtr.base + vector * 4u);
@@ -1093,8 +1097,8 @@ static uint32_t st_vga_copy(uint32_t src, uint32_t dst, uint32_t len)
 static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, uint32_t t0)
 {
 #if XLAT_WORKLOAD_PROFILE
-    /* Reference trace must not depend on block length or cache policy.
-     * RM16, real-time IRQ/PIT and device emulation remain enabled. */
+    /* Reference capture: XRIP runs every guest instruction (wl_dispatch).
+     * Real-time IRQ/PIT and device emulation remain enabled. */
     return 0;
 #endif
     if (!count) return 0;
@@ -1310,6 +1314,11 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
             ++xlat_cut_misses;
         return used;
     }
+#endif
+#if XLAT_WORKLOAD_PROFILE
+    /* RM16 JIT entry is off too: see pm32_enter. */
+    xlat_armed = false;
+    return 0;
 #endif
     if (xlat_busy || !xlat_mode_ok(cpu)) {
         XLAT_ENTER_NOTE(xlat_busy ? XLAT_ENTER_S_BUSY : XLAT_ENTER_S_MODE, XLAT_ENTER_C_MODE);

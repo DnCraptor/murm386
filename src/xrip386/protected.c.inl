@@ -140,6 +140,9 @@ static void set_cr0(uint32_t value) {
 #if XLAT_STREAM_TRACE
     st_cr0(value);
 #endif
+#if XLAT_WORKLOAD_PROFILE
+    workload_cr0(cr0, value);
+#endif
     cr0 = value;
     protected_mode = (cr0 & CR0_PE) && !v86;
     if (!(cr0 & CR0_PE)) cpl = 0;
@@ -524,6 +527,9 @@ static __time_critical_func() void protected_interrupt(uint8_t vector, int32_t e
 #if XLAT_STREAM_TRACE
     if (software) st_int(vector);
 #endif
+#if XLAT_WORKLOAD_PROFILE
+    if (software) workload_int(vector, wl_mode());
+#endif
     const bool from_v86 = v86;
     if (from_v86 && software && iopl < 3) raise_fault(13, 0);
     const uint16_t idt_error = vector * 8 + 2 + !software; // bit 0 (EXT): not caused by INT n
@@ -594,6 +600,9 @@ static __time_critical_func() void interrupt_return(bool size32) {
     if (v86) check_v86_iopl(); // with IOPL 3 it works as in real mode
 #if XLAT_STREAM_TRACE
     st_iret();
+#endif
+#if XLAT_WORKLOAD_PROFILE
+    wl_iret_hook();
 #endif
     if (!protected_mode) {
         xrip_ip = pop_sized(size32);

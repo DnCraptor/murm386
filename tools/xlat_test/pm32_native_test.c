@@ -392,6 +392,27 @@ static void string_check(void)
         CHECK(rt.x.budget==rr.x.budget&&rt.x.eflags==rr.x.eflags&&rt.x.lazy_op==rr.x.lazy_op&&rt.x.lazy_cf==rr.x.lazy_cf);
         cases++;
     }
+    /* RAM REP MOVSD/STOSB: 4 KiB chunks (the differential cases above
+     * cover protected pages, overlap and bounds); large count, budget. */
+    {
+        uint32_t g[8]={0},clk=0;uint8_t irq=0;
+        for(unsigned j=0;j<sizeof(a);j++) a[j]=(uint8_t)(j*13u+5u);
+        memset(protected_pages,0,sizeof(protected_pages));
+        pm32_runtime_t rt={0};rt.x.mem=a;rt.x.mem_size=0xa0000u;rt.ext_end=MEM_SIZE;
+        rt.write_pages=protected_pages;rt.page_count=sizeof(protected_pages);
+        rt.x.gpr=g;rt.x.intr=&irq;rt.x.clock=&clk;rt.x.wall_deadline=1000;rt.x.eflags=0x202u;
+        memcpy(b,a+0x120000u,12000);
+        g[6]=0x120000u;g[7]=0x140003u;g[1]=3000;rt.x.budget=5000;
+        CHECK(pm32_string_exec(&rt,0xa5u|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24))==0);
+        CHECK(g[1]==0&&g[6]==0x120000u+12000u&&g[7]==0x140003u+12000u&&rt.x.budget==2000);
+        CHECK(!memcmp(a+0x140003u,b,12000));
+        g[7]=0x150000u;g[1]=10000;g[0]=0x5a;rt.x.budget=5000;
+        CHECK(pm32_string_exec(&rt,0xaau|(1u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_BUDGET);
+        /* The helper refunds the block's debit: 5001 elements. */
+        CHECK(g[1]==4999&&g[7]==0x150000u+5001u&&rt.x.budget==0&&a[0x150000u+5000u]==0x5a&&
+              a[0x150000u+5001u]!=0x5a);
+        cases+=2;
+    }
     printf("PM32 string helper differential: %u cases OK\n",cases);
 }
 static void arithmetic_check(void)

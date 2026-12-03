@@ -1,56 +1,84 @@
-# Reference PM32 workload capture (PWB1)
+# Reference workload capture (PWB2)
 
-This is a diagnostic capture, not a speed benchmark or a complete replay.
+A diagnostic capture of what the guest executes, in all modes, as input
+for fixed-work synthetic tests (PMBENCH and its RM16/PM16 successors). It is
+not a speed measurement and not a replay.
+
 Enable `XLAT_WORKLOAD_PROFILE=ON` with `XLAT_LOG=ON`, `XLAT_PM32=ON` and
-`NO_PAGING=ON`. PM32 native entry is bypassed in this build; RM16 JIT,
-real-time PIT and normal peripheral handling remain unchanged. The extra
-172444 bytes of capture state live in the existing PSRAM xlat allocation;
-this can change the available arena or prevent allocation on a tight build.
-No capture code or memory is present when the option is off.
+`NO_PAGING=ON` (not together with `XLAT_STREAM_TRACE`). In this build the
+JIT is not entered at all, neither PM32 nor RM16: XRIP executes every guest
+instruction and each dispatch passes through `wl_dispatch()` (cpu.c).
+Real-time IRQs, the PIT, device emulation and native BIOS hooks are
+unchanged. Everything runs slower, so per wall-clock second the main
+program gets fewer instructions than usual while IRQs keep their rate:
+take instruction mixes and per-handler costs from the capture, the
+time split between main code and IRQs from a normal build (stream trace).
 
-Delete the old `pm32-profile.bin` beside `xlat.log` before a fresh session.
-Boot, launch UFO, use a short representative sequence of mouse movements,
-menu transitions and clicks, then quit normally. Record a short description
-of the actions. Submit the binary file plus `xlat.log`. Repeat the same
-scenario with ordinary firmware for performance comparisons only after a
-fixed-work benchmark has been constructed. Do not use capture-build MIPS.
+## Memory
 
-The capture records pre-dispatch EIP, retired-counter marker, available
-instruction bytes (up to 15) and flat/nonflat data addressing mode only for
-the direct unpaged 32-bit CS/SS case admitted by PM32. Each interval of 65536 eligible
-dispatches contains one 128-dispatch window at a deterministic jittered offset; a bounded reservoir retains up to
-32 such windows across the DOS exit interval. `retired` gaps flag potential
-discontinuities, including REP bulk work. The samples are NOT complete
-basic blocks; offline decoding and consecutive addresses are needed to
-identify block boundaries, with truncation and interrupt gaps excluded.
-Unsupported or faulting instructions may appear because capture is before
-execution. No claim is made about dynamic operand addresses or exact
-instruction retirement. Input records are keyboard and enabled mouse events
-at the PS/2 interface, not proof of guest consumption. Input storage retains
-up to 2048 records and explicitly reports additional lost events.
+The state is one PSRAM span of its own (owner 0xfffc), taken in
+`reset_umb()` like the stream trace ring: 343 KiB plus 49 KiB per IRQ
+trace slot, at most 4 slots (441 KiB). If PSRAM is short it takes fewer
+slots, down to none; the boot console prints `[PWB2] ... N IRQ trace
+slots` or `[PWB2] no PSRAM span: capture off`. Nothing exists when the
+option is off.
 
-At normal DOS exit the collector appends a PWB1 frame in `pm32-profile.bin`
-using the same safe logging context as xlat.log. Frames represent intervals
-between log exits, not exclusive PSP attribution for nested programs. The
-counter and input buffer reset on exit. A failed write is reported; remove a
-partially written capture before retrying. Captures are sampled from eligible
-execution only and may miss phases; timestamps use the 32-bit microsecond
-clock and must be compared modulo 2^32. No real-time disk writes on the hot
-path. On xlat state release/reset of the whole allocation the profile is
-lost, just like the resident xlat log.
+## What is recorded (per interval between two DOS exits)
 
-PC validation and JSONL extraction (Python standard library only):
+* Exact counters: dispatches by mode (RM, V86, PM16, PM32) and context
+  (main, inside a hardware IRQ); retired-counter gaps after an
+  instruction (REP iterations and bulk paths) as log2 histograms with
+  sums; software INTs by vector and mode; hardware IRQs by vector, served
+  by a native hook or by a guest handler, handlers given up (no IRET in
+  200 ms), dispatches and microseconds per depth-0 handler (nested IRQs
+  included) with a log2 histogram; CR0.PE switches by context; port reads
+  and writes by port (0-3FF, others summed).
+* Background windows: 128 consecutive dispatches at a jittered offset in
+  every 65536, reservoir-sampled down to 48, in all modes and contexts.
+* Whole IRQ traces: every dispatch of a sampled depth-0 hardware IRQ
+  handler, from delivery to the IRET whose stack frame matches (a
+  real-mode IRET of a reflected interrupt does not close it), up to 6144
+  steps; reservoir-sampled over all guest-handled IRQs. Flags: done,
+  truncated, lost.
+* A dictionary of instruction bytes: each recorded step refers to an
+  entry (linear address, CS:EIP, mode, up to 15 bytes). Bytes are read
+  only where memory is directly addressable (never the VGA aperture or a
+  device); self-modified code gets a new entry. 8192 entries (4096 in
+  the first captures: GEOSCAPE filled them and lost the bytes of about
+  10% of window steps and half of a long IRQ trace); overflow is counted
+  and such steps have no bytes.
+* Keyboard and mouse input with the dispatch ordinal (up to 1024).
 
-    python tools/xlat_test/read_pm32_workload.py pm32-profile.bin --jsonl pm32-profile.jsonl
+Steps are taken before dispatch: an instruction that faults or is served
+by a native hook may appear. Mode flags in each step: data segments not
+flat, 32-bit stack, CS base not zero, paging.
 
-Host capture and format test (from a temporary working directory):
+## Session
 
-    cc -std=c11 -O2 -I/path/to/murm386/src/fdos/xlat /path/to/murm386/tools/xlat_test/pm32_workload_test.c -o pwb_test
-    ./pwb_test
-    python /path/to/murm386/tools/xlat_test/read_pm32_workload.py test.bin
+Delete `workload.bin` beside `xlat.log` first. Boot, start the program,
+run a short representative scenario, quit normally, and write down what
+was done. Each DOS program exit appends one frame (nested programs give
+their own frames; intervals, not exclusive attribution). A failed write
+is reported on the console; drop such a file.
 
-The next benchmark must execute a fixed amount of PM32 work with an identical
-checksum and fixed input schedule, with cold and warm measurements separate.
-The reference samples determine candidate instruction mixes, control-flow
-patterns and reuse; they cannot reconstruct all GEOSCAPE state or cache reuse
-from a sampled stream. Do not infer actual working-set size from these samples.
+## Reading
+
+    python tools/xlat_test/read_pm32_workload.py workload.bin [--jsonl out.jsonl]
+
+prints per frame the mode split, retired gaps, IRQ table, top INTs and
+ports, CR0 switches and the traces; `--jsonl` gives all records. The same
+reader still accepts PWB1 files (`pm32-profile.bin`). For PMBENCH a PWB2
+frame also offers `windows`: the runs of flat-CS 32-bit protected-mode
+steps with known bytes, in the PWB1 step form.
+
+`tools/modebench` builds a fixed-work RM16/PM16/PM32 + IRQ test from a
+PWB2 frame (windows, IRQ traces, counters); see its README.
+
+Host test of the sampling core and the file format:
+
+    tools/xlat_test/run.sh   (builds tools/xlat_test/workload_test.c)
+
+## PWB1
+
+The previous format (PM32-only windows, `pm32-profile.bin`) is no longer
+written; existing captures remain readable for `tools/pmbench`.

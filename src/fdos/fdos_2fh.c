@@ -10,6 +10,7 @@
 #include "../mem.h"
 #include "../audio_trace.h"
 #include "xlat/stream_trace.h"
+#include "xlat/workload.h"
 #if XLAT
 #include "xlat/xlat.h"
 #endif
@@ -459,6 +460,9 @@ void reset_umb() {
 #endif
 #if XLAT_STREAM_TRACE
     stream_trace_reset();       /* the same for the trace ring */
+#endif
+#if XLAT_WORKLOAD_PROFILE
+    workload_reset();           /* and for the workload capture */
 #endif
 }
 

@@ -868,6 +868,14 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
      * per chunk, the budget and IRQ checks between chunks). Anything it
      * refuses takes the per-element path below. */
     const bool bulk=op==0xa4u&&rep&&bytes==4u&&mask==UINT32_MAX&&delta==4u&&rt->vga_copy;
+    /* REP MOVS/STOS within directly addressable guest RAM, DF=0, 32-bit
+     * addresses: chunks of at most 4 KiB, validated as a whole (direct
+     * ranges, write-protected pages: a chunk spans at most two pages),
+     * then performed element by element in ascending order exactly as the
+     * path below, without its per-element checks; overlapping operands
+     * give the same result. A chunk that any check refuses takes the
+     * per-element path, which stops at the same element. */
+    const bool fast=(op==0xa4u||op==0xaau)&&rep&&mask==UINT32_MAX&&delta==bytes;
     for(;;) {
         if(rt->x.budget<=0||*rt->x.intr||
            (int32_t)(*rt->x.clock-rt->x.wall_deadline)>=0) return XLAT_EXIT_BUDGET;
@@ -888,6 +896,29 @@ uint32_t pm32_string_exec(pm32_runtime_t *rt,uint32_t ctl)
                     rt->x.budget-=(int32_t)k;
                     continue;
                 }
+            }
+        }
+        if(fast) {
+            uint32_t n=g[1];
+            if(n>(uint32_t)rt->x.budget) n=(uint32_t)rt->x.budget;
+            if(n>4096u/bytes) n=4096u/bytes;
+            const uint32_t len=n*bytes, si=src_base+g[6], di=dst_base+g[7];
+            if(n>=2u && g[7]<=UINT32_MAX-len && di>=dst_base &&
+               (op==0xaau || (g[6]<=UINT32_MAX-len && si>=src_base &&
+                              string_direct(rt,si,len,false))) &&
+               string_direct(rt,di,len,true)) {
+                uint8_t *d=rt->x.mem+di;
+                if(op==0xa4u) {
+                    const uint8_t *p=rt->x.mem+si;
+                    for(uint32_t k=0;k<len;k+=bytes) string_write(d+k,bytes,string_read(p+k,bytes));
+                    g[6]+=len;
+                } else {
+                    const uint32_t v=g[0]&data_mask;
+                    for(uint32_t k=0;k<len;k+=bytes) string_write(d+k,bytes,v);
+                }
+                g[7]+=len; g[1]-=n;
+                rt->x.budget-=(int32_t)n;
+                continue;
             }
         }
         const uint32_t si=src_base+(g[6]&mask), di=dst_base+(g[7]&mask);

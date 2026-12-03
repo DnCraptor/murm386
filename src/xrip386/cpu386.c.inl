@@ -253,6 +253,9 @@ static void check_io_permission(uint16_t port, uint8_t size); // protected.c.inl
 // I/O in protected mode with CPL > IOPL, and all I/O in V86 mode, goes through the TSS bitmap
 static __time_critical_func() uint32_t port_read_sized(uint16_t port, uint8_t size) {
     if (unlikely(cpl > iopl) || unlikely(v86)) check_io_permission(port, size);
+#if XLAT_WORKLOAD_PROFILE
+    workload_io(port, 0);
+#endif
     if (size == 1) return (uint8_t) portin(port);
     if (size == 2) return portin16(port);
     return active_cpu->cb.io_read32(active_cpu->cb.io, port);
@@ -260,6 +263,9 @@ static __time_critical_func() uint32_t port_read_sized(uint16_t port, uint8_t si
 
 static __time_critical_func() void port_write_sized(uint16_t port, uint32_t value, uint8_t size) {
     if (unlikely(cpl > iopl) || unlikely(v86)) check_io_permission(port, size);
+#if XLAT_WORKLOAD_PROFILE
+    workload_io(port, 1);
+#endif
     if (size == 1) portout(port, (uint8_t) value);
     else if (size == 2) portout16(port, (uint16_t) value);
     else {

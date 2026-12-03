@@ -1116,3 +1116,52 @@ budget/IRQ/deadline check between chunks. Registers and budget end as on
 the per-element path; a refusal (other VGA modes, a source outside guest
 RAM) falls back to it. `pm32_native_test` checks chunking, the budget
 bound and both fallbacks. The runtime grows by one pointer (SCRATCH_Y +4).
+
+### REP MOVS/STOS within guest RAM
+
+MODEBENCH v1 (trace of the short variant) spent 7.8 of 10.3 s of PM32
+native time in four `rep movsd`/`rep stosb` instructions: 0.37-0.45 us
+per element, all of it in `pm32_string_exec`, which validates every
+element (direct range, write-protected page, VGA), checks budget, IRQ and
+deadline, and moves it. GEOSCAPE itself retires about 2.3 M REP elements
+in the PM32 main context per 33 M dispatches.
+
+REP MOVS and REP STOS with 32-bit addresses and DF=0 now take chunks of at
+most 4 KiB (and at most ECX and the budget) when the whole destination
+and, for MOVS, the whole source are directly addressable guest RAM and no
+destination page is write-protected: a chunk spans at most two pages, so
+the first and last byte cover the check. The chunk is then moved element
+by element in ascending order, exactly as the per-element path, so
+overlapping operands give the same result. Budget, IRQ and deadline are
+checked between chunks. Anything refused (VGA, a protected page, an
+address range crossing the end of RAM, 16-bit addresses, DF=1, LODS,
+CMPS, SCAS) takes the per-element path, which stops at the same element.
+The differential test in `pm32_native_test` covers these cases against
+the element-by-element reference; two more cases check a 12000-byte
+MOVSD and the budget bound of a STOSB.
+
+### Open items from the GEOSCAPE workload capture (PWB2, 2026-12-03)
+
+The capture interprets every instruction, so its proportions are those of
+the reference interpreter, not of the JIT build. GEOSCAPE: 58.3 M
+dispatches; main context PM32 56.4 %, PM16 11.7 %, RM 1.1 %; inside IRQs
+PM32 20.9 %, PM16 7.9 %, RM 2.0 %. 6085 timer IRQs, 2898 instructions
+each on average; about 8300 CR0.PE switches to real mode inside IRQs
+(DOS4GW reflects the timer to the BIOS). `tools/modebench` turns the
+capture into a fixed-work test; these items are measured with it.
+
+* **PM32 inside IRQ handlers.** `pm32_enter` passes
+  `pm32_compile_allowed && ifl` to `pm32_cache_probe_mode`: with IF=0 no
+  region is compiled. A handler entered through an interrupt gate runs
+  with IF=0 throughout, so PM32 code that only runs in IRQ handlers (the
+  game's timer/music handler, about 70 % of the IRQ instructions) is never
+  compiled and stays in XRIP. RM16 has no such condition. To check: why
+  compilation requires IF=1, and whether compiling with IF=0 is safe
+  (MODEBENCH IRQ phase before/after).
+* **INT 33h from PM32** (5644 calls): detect the native mouse driver (for
+  example at firmware start) and call it directly, without the expensive
+  reflection path; run the guest code only if the INT 33h vector has been
+  replaced by a user driver at run time.
+* **INT 31h DPMI** (1840 calls from PM16): replace the DPMI host entirely
+  by a native one; there are many sources to start from, including open
+  ones such as DOS32/A.

@@ -10,7 +10,7 @@
 #include "../fdos/xlat/pm32_cache.h"
 #endif
 #if XLAT_WORKLOAD_PROFILE
-#include "../fdos/xlat/pm32_workload.h"
+#include "../fdos/xlat/workload.h"
 #endif
 #endif
 #include "../fdos/xlat/stream_trace.h"
@@ -74,6 +74,17 @@ static ST_FLASH void st_cr0(uint32_t value);
 static ST_FLASH uint32_t st_chunk_mark(void);
 static ST_FLASH void st_chunk(uint32_t mark, uint32_t lin, uint32_t ran, uint32_t t0,
                               uint32_t excl0, unsigned flags);
+#endif
+
+#if XLAT_WORKLOAD_PROFILE
+/* PWB2 capture hooks (workload.h): flash, like the trace hooks. */
+#define WL_FLASH __attribute__((noinline))
+static WL_FLASH void wl_dispatch(void);
+static WL_FLASH unsigned wl_mode(void);
+static WL_FLASH uint32_t wl_irq_mark(void);
+static WL_FLASH void wl_irq_enter(uint8_t vector, uint32_t mark);
+static WL_FLASH void wl_iret_hook(void);
+static bool wl_delivering;  /* an IRQ goes through real_interrupt: not an INT */
 #endif
 
 /* Cache all four decoder defaults (REP=0, override=0, two copies of
@@ -1082,9 +1093,15 @@ static __attribute__((noinline, used)) void __not_in_flash_func(xrip_deliver_irq
 #if XLAT_STREAM_TRACE
     const uint32_t st_mark = st_irq_mark();
 #endif
+#if XLAT_WORKLOAD_PROFILE
+    const uint32_t wl_mark = wl_irq_mark();
+#endif
     external_interrupt((uint8_t)vector);
 #if XLAT_STREAM_TRACE
     st_irq_enter((uint8_t)vector, st_mark);
+#endif
+#if XLAT_WORKLOAD_PROFILE
+    wl_irq_enter((uint8_t)vector, wl_mark);
 #endif
 #if XLAT && XLAT_EVENT_GATE
     /* A real IRQ can land on an already published entry. Do not interpret
@@ -1288,23 +1305,7 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
         firstip = XRIP_IP;
         first_esp = dwordregs[regsp];
 #if XLAT_WORKLOAD_PROFILE
-        /* Reference path: record pre-dispatch EIP and actual guest bytes.
-         * Restrict to the same direct unpaged address model as PM32 JIT.
-         * Do not read an MMIO aperture, page beyond RAM or faulting bus. */
-        if(protected_mode && (cr0 & CR0_PE) && !(cr0 & CR0_PG) && !v86 &&
-           code32 && stack32 && a20_enabled && !tf && !CS_BASE &&
-           fast_memory && fast_memory_size && extended_memory_size &&
-           extended_memory_size<=0xf00000u &&
-           extended_memory==fast_memory+PM32_EXT_BASE) {
-            const uint32_t ip=XRIP_IP;
-            uint32_t end=0;
-            if(ip<fast_memory_size) end=fast_memory_size;
-            else if(ip>=PM32_EXT_BASE && ip-PM32_EXT_BASE<extended_memory_size)
-                end=PM32_EXT_BASE+extended_memory_size;
-            if(end>ip)
-                xlat_workload_note(ip,(uint32_t)retired,fast_memory+ip,end-ip,
-                    (segment_base[reges]|segment_base[regss]|segment_base[regds])!=0u);
-        }
+        wl_dispatch();
 #endif
         register uint8_t opcode = getmem8(CS_BASE, XRIP_IP);
         StepIP(1);
@@ -3321,6 +3322,57 @@ static ST_FLASH void st_chunk(uint32_t mark, uint32_t lin, uint32_t ran, uint32_
     us = us > excl ? us - excl : 0u;
     ST_REC(ST_XRIP, flags | (excl ? 4u : 0u), mark & 0xffu, lin, mark >> 16, ran, us,
            CS_BASE + XRIP_IP);
+}
+#endif
+
+#if XLAT_WORKLOAD_PROFILE
+static WL_FLASH unsigned wl_mode(void)
+{
+    return !(cr0 & CR0_PE) ? WL_RM : v86 ? WL_V86 : code32 ? WL_PM32 : WL_PM16;
+}
+/* Every XRIP dispatch: linear CS:EIP, mode and the directly readable
+ * instruction bytes (never the VGA aperture or a bus read). */
+static WL_FLASH void wl_dispatch(void)
+{
+    const uint32_t eip = XRIP_IP, linear = CS_BASE + eip;
+    unsigned m = wl_mode();
+    if (m >= WL_PM16) {
+        if (segment_base[reges] | segment_base[regss] | segment_base[regds])
+            m |= WL_M_SEGDATA;
+        if (CS_BASE)
+            m |= WL_M_CSBASE;
+    }
+    if (stack32)
+        m |= WL_M_STACK32;
+    const uint8_t *code = NULL;
+    unsigned len = 0;
+    if (cr0 & CR0_PG) {
+        m |= WL_M_PAGED;
+    } else if (in_fast_memory(linear, 0)) {
+        code = fast_memory + linear;
+        len = fast_memory_size - linear;
+    } else {
+        for (len = 15; len; --len)
+            if ((code = far_direct_at(linear, len - 1u)))
+                break;
+    }
+    workload_step(linear, eip, XRIP_CS, (uint8_t)m, (uint32_t)retired, code,
+                  len > 15u ? 15u : len);
+}
+/* CS:IP before the delivery: a native hook may serve the IRQ. */
+static WL_FLASH uint32_t wl_irq_mark(void)
+{
+    wl_delivering = true;
+    return CS_BASE + XRIP_IP;
+}
+static WL_FLASH void wl_irq_enter(uint8_t vector, uint32_t mark)
+{
+    wl_delivering = false;
+    workload_irq(vector, CS_BASE + XRIP_IP != mark, SS_BASE + stack_top());
+}
+static WL_FLASH void wl_iret_hook(void)
+{
+    workload_iret(SS_BASE + stack_top());
 }
 #endif
 
