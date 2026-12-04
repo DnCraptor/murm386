@@ -1140,6 +1140,59 @@ The differential test in `pm32_native_test` covers these cases against
 the element-by-element reference; two more cases check a 12000-byte
 MOVSD and the budget bound of a STOSB.
 
+### Code density of the PM32 emitter
+
+The MODEBENCH XLAT_LOG run (IF=0 compile patch) showed the arena
+thrashing: 1369 compilations, 1205 evictions in a 339 KB arena, ARM code
+13x (GEOSCAPE) to 27x (MODEBENCH) the x86 bytes. A direct memory access
+cost about 140 bytes: a 54-byte hot guard and an 86-byte cold stub
+(conventional-memory check, VGA arm, inline side exit). Measured on the
+GEOSCAPE PM32 encodings (`/tmp/dens`: marginal ARM bytes per instruction
+of a 9x-repeated straight line, weighted by frequency) the average was
+76.7 bytes per x86 instruction; it is now 48.6:
+
+| x86 | before | after |
+|---|---|---|
+| `mov ebx,[eax]` | 136 | 64 |
+| `mov eax,[abs32]` | 150 | 70 |
+| `rep movsd` | 160 | 66 |
+| `cmp dword [abs32],1` | 228 | 174 |
+| `jnz rel32` (lazy flags) | 139 | 99 |
+| `jmp short` | 72 | 50 |
+
+* The hot guard of a 1/2/4-byte access admits both direct ranges with
+  one comparison each and no branch: `offset = linear - 1 MiB` below
+  `ext_lim[size]` (`ext_span - bytes + 1`, zero when nothing fits), else
+  (ITT CS) `linear` below `low_lim[size]` (`mem_size - bytes + 1`).
+  Below 1 MiB the offset wraps above any `ext_lim`; at or above it the
+  linear address is above any `low_lim` (`mem_size <= A0000h`). Other
+  sizes compare `offset + bytes` with `ext_span` and check conventional
+  memory on the cold path, which branches back. The first version checked
+  conventional memory only on the cold path (a BL per access): MODEBENCH
+  keeps its data and stack below 640 KB and its PM32 phase lost 7 %
+  (1402 against 1511 ksteps/s). `pm32_runtime_set_memory()` /
+  `PM32_MEM_INIT()` set `x.mem_size`, `ext_end`, `ext_span`, `ext_lim` and
+  `low_lim`; `pm32_runtime_ready` checks they agree (runtime +28 B).
+* One copy per region of the rare sequences, reached by BL with the
+  arguments in halfwords after it: side exit (steps to refund, EIP),
+  budget/IRQ/deadline exit (EIP), conventional-memory check for reads and
+  for writes of other sizes (returns to LR with LR = direct pointer,
+  else to LR+4),
+  plain VGA read/write callback (returns to LR+4, refusal to LR), and the
+  whole string-instruction call (GPR marshalling, `pm32_string_exec`,
+  exit). A cold stub of a MOV load is now 34 bytes. Without a free call
+  slot (`call[]`, 640 per region) or in a buffer over 64 KiB the old inline
+  sequences are emitted.
+* An absolute address is one constant (it was `mov #0` and up to three
+  ADDs).
+* A Jcc/LOOP to a region node is one conditional branch; the last edge of
+  a block is deferred and the layout places its target next, so the
+  branch disappears (fall-through of Jcc, JMP, block ends).
+
+Not yet reduced: the per-block budget/IRQ/deadline check (38 hot bytes on
+every block, every block is an entry), the lazy-flag materialization of
+CMP/SUB to memory, and the condition helper call of a non-fused Jcc.
+
 ### Open items from the GEOSCAPE workload capture (PWB2, 2026-12-03)
 
 The capture interprets every instruction, so its proportions are those of
@@ -1150,14 +1203,26 @@ each on average; about 8300 CR0.PE switches to real mode inside IRQs
 (DOS4GW reflects the timer to the BIOS). `tools/modebench` turns the
 capture into a fixed-work test; these items are measured with it.
 
-* **PM32 inside IRQ handlers.** `pm32_enter` passes
-  `pm32_compile_allowed && ifl` to `pm32_cache_probe_mode`: with IF=0 no
-  region is compiled. A handler entered through an interrupt gate runs
+* **PM32 inside IRQ handlers.** `pm32_enter` passed
+  `pm32_compile_allowed && ifl` to `pm32_cache_probe_mode`, and `begin`
+  refused with IF clear: a handler entered through an interrupt gate runs
   with IF=0 throughout, so PM32 code that only runs in IRQ handlers (the
-  game's timer/music handler, about 70 % of the IRQ instructions) is never
-  compiled and stays in XRIP. RM16 has no such condition. To check: why
-  compilation requires IF=1, and whether compiling with IF=0 is safe
-  (MODEBENCH IRQ phase before/after).
+  game's timer/music handler, about 70 % of the IRQ instructions) was never
+  compiled and stayed in XRIP. The refusal was a policy of the first
+  cache revision, not a correctness condition: native code takes IF from
+  the runtime (`rt->intr` is the constant zero with IF clear), and a
+  synchronous compilation delays a pending IRQ the same way with IF set.
+  Compilation no longer depends on IF; the credit bounds the compiler share
+  as before. A compilation inside a handler delays that handler once
+  (2-4 ms in MODEBENCH). Measure: MODEBENCH IRQ phase before/after.
+* **Compiler cost and credit.** MODEBT v2 trace: 135 PM32 compilations,
+  median 2.7 ms (mean 4.0 ms) for a median of 51 x86 bytes (1 KB ARM).
+  At nine microseconds of credit per compiler microsecond the PM32 phase
+  of the short run had 34,500 `no-credit` refusals: hot branch targets
+  waited in XRIP (2.83 M of 6.56 M PM32 instructions), loops alternated
+  between native code and XRIP for seconds. `PM32T` in xlat.log now splits
+  the compiler time: window snapshot (two pages copied from PSRAM),
+  discovery, emission, source recheck, placement, publication.
 * **INT 33h from PM32** (5644 calls): detect the native mouse driver (for
   example at firmware start) and call it directly, without the expensive
   reflection path; run the guest code only if the INT 33h vector has been

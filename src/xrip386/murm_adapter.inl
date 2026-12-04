@@ -1123,7 +1123,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     const bool segmented=(segment_base[reges]|segment_base[regss]|segment_base[regds])!=0u;
     if (!pm32_cache_probe_mode(fast_memory, fast_memory_size,
                           PM32_EXT_BASE + extended_memory_size, XRIP_IP,
-                          pm32_compile_allowed && ifl, segmented)) {
+                          pm32_compile_allowed, segmented)) {
 #if XLAT_LOG
         ++pm32_stats.gate_skips;
 #endif
@@ -1144,8 +1144,7 @@ static __attribute__((noinline)) uint32_t pm32_enter(CPU *cpu, uint32_t count, u
     pm32_runtime_t *const p = &pm32_state;
     xlat_rt_t *const rt = &p->x;
     rt->mem = fast_memory;
-    rt->mem_size = fast_memory_size;
-    p->ext_end = PM32_EXT_BASE + extended_memory_size;
+    pm32_runtime_set_memory(p, fast_memory_size, PM32_EXT_BASE + extended_memory_size);
     rt->seg_base[PM32_ES] = segment_base[reges];
     rt->seg_base[PM32_CS] = 0;
     rt->seg_base[PM32_SS] = segment_base[regss];

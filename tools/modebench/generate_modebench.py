@@ -586,12 +586,26 @@ def emit_segment(seg, out16, out32, stats):
         for ip, _, _, asm in node:
             e.op(ip, asm)
         ed = seg.edges[ni]
-        if len(ed) > 1:
+        # Direct jumps; a stub only where the segment model changes. A
+        # two-way node tests its route byte like one conditional branch.
+        stubs = []
+        labels = []
+        for k, target in enumerate(ed):
+            tm = seg.nodes[target][0][1] if target != -1 else 0
+            if bits == 32 and tm != node[0][1]:
+                stubs.append((k, target))
+                labels.append(f'{pref}_e{ni}_{k}')
+            else:
+                labels.append(f'{pref}_n{target}' if target != -1 else f'{pref}_end')
+        if len(ed) == 2:
+            e.add(f'    inc {bp}', f'    cmp byte ptr [{bp}-1],0', f'    je {labels[0]}')
+        elif len(ed) > 2:
             e.add(f'    movzx {cx},byte ptr [{bp}]', f'    inc {bp}')
             for k in range(len(ed) - 1):
-                e.add(f'    cmp {cx},{k}', f'    je {pref}_e{ni}_{k}')
-            e.add(f'    jmp {pref}_e{ni}_{len(ed) - 1}')
-        for k, target in enumerate(ed):
+                e.add(f'    cmp {cx},{k}', f'    je {labels[k]}')
+        if labels[-1] != f'{pref}_n{ni + 1}' or stubs:
+            e.add(f'    jmp {labels[-1]}')
+        for k, target in stubs:
             e.add(f'{pref}_e{ni}_{k}:')
             model(node[0][1], seg.nodes[target][0][1] if target != -1 else 0)
             e.add(f'    jmp {pref}_n{target}' if target != -1 else f'    jmp {pref}_end')
@@ -732,10 +746,13 @@ def make_source(model, args, expect, irq_expect):
           'pp_rm_back: .long 0', '    .word SEL_CODE', 'real_pointer: .word real_return,0',
           'rp_rm_call: .word rm_call_real,0', 'old_a20: .byte 0', 'old_pic_master: .byte 0',
           'old_pic_slave: .byte 0', 'old_rtc_a: .byte 0', 'old_rtc_b: .byte 0', 'failed: .byte 0',
-          'decimal_buffer: .zero 11', '.balign 4', 'irq_esp: .long 0', 'irq_ss: .word 0', '.balign 4']
+          'decimal_buffer: .zero 11', '.balign 4', 'irq_esp: .long 0', 'irq_ss: .word 0', '.balign 4',
+          'fault_vec: .long 0', 'fault_cr2: .long 0', 'fault_frame: .zero 20', 'fault_regs: .zero 32',
+          'fault_ss: .word 0', '.balign 4']
     for lbl in ('linear_base', 'irq_stack_lin', 'rm_saved_esp', 'start_tick', 'cur_ticks', 'pass_index',
                 'irq_mode', 'irq_runs', 'irq_bad', 'irq_sum', 'irq_type', 'mix_k', 'rep_pass', 'rep_phase',
-                'ck_main', 'ck_irq', 'calls_main', 'calls_irq', 'route_err_main', 'route_err_irq'):
+                'ck_main', 'ck_irq', 'calls_main', 'calls_irq', 'route_err_main', 'route_err_irq',
+                'irq8_count', 'spurious_count'):
         L.append(f'{lbl}: .long 0')
     L += ['saved_sp16_main: .long 0', 'saved_sp16_irq: .long 0', 'saved_sp32_main: .long 0', 'saved_sp32_irq: .long 0']
     L += ['phase_name: .word ' + ','.join(f'name_{i}' for i in range(len(PHASES))),
@@ -999,7 +1016,7 @@ def main():
         for s in model['segs'].values():
             seg_stats[(s.mode, s.ctx)] += s.weight
         manifest = dict(
-            benchmark_version=2, capture_sha256=hashlib.sha256(args.capture.read_bytes()).hexdigest(),
+            benchmark_version=3, capture_sha256=hashlib.sha256(args.capture.read_bytes()).hexdigest(),
             exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(), exe_bytes=exe.stat().st_size,
             passes=args.passes, phases=[p.strip() for p in PHASES],
             expected=[f'{x:08X}' for x in expect], irq_expected=[f'{x:08X}' for x in irq_last],

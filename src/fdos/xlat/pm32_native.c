@@ -15,9 +15,11 @@ typedef struct {
     arm_emit_t e;
     pm32_native_workspace_t *ws;
     unsigned nf;
+    uint16_t pending;   /* fall edge not yet emitted, or PM32_NO_EDGE */
     bool segmented;
     bool cold;          /* emitting the out-of-line stubs */
     unsigned ncold;
+    unsigned ncall, shared_used;  /* calls of the shared code, kinds used */
 } compiler_t;
 
 static void load(arm_emit_t *e, int rd, uint32_t off) { arm_ls_imm(e,LS_LDR,rd,A_R11,off); }
@@ -55,6 +57,11 @@ bool pm32_runtime_ready(const pm32_runtime_t *rt)
 {
     return rt && rt->x.mem && rt->x.mem_size && rt->x.mem_size<=0xa0000u &&
         rt->ext_end>=PM32_EXT_BASE && rt->ext_end<=UINT32_MAX-3u &&
+        rt->ext_span==rt->ext_end-PM32_EXT_BASE &&
+        rt->ext_lim[0]==PM32_LIM(rt->ext_span,1u) && rt->ext_lim[1]==PM32_LIM(rt->ext_span,2u) &&
+        rt->ext_lim[2]==PM32_LIM(rt->ext_span,4u) &&
+        rt->low_lim[0]==PM32_LIM(rt->x.mem_size,1u) && rt->low_lim[1]==PM32_LIM(rt->x.mem_size,2u) &&
+        rt->low_lim[2]==PM32_LIM(rt->x.mem_size,4u) &&
         rt->write_pages && rt->page_count>=((rt->ext_end-1u)>>PM32_PAGE_SHIFT)+1u &&
         rt->links && (rt->dispatch&1u) && (rt->leave&1u) && rt->condition && rt->resolve &&
         rt->x.gpr && rt->x.intr && rt->x.clock && rt->x.wall_deadline &&
@@ -141,14 +148,23 @@ static void putop(arm_emit_t *e,const pm32_operand_t *o,int src)
 static void effective(arm_emit_t *e,const pm32_insn_t *in)
 {
     const pm32_ea_t *a=&in->ea;
-    if(a->base!=PM32_NO_REG) getreg(e,a->base,32,A_R0);
-    else arm_mov32(e,A_R0,0);
-    if(a->index!=PM32_NO_REG) {
-        getreg(e,a->index,32,A_R1);
-        arm_dp_reg(e,DP_ADD,0,A_R0,A_R0,A_R1,SH_LSL,a->scale);
-    } else if(a->base!=PM32_NO_REG && a->scale) {
-        /* Match XRIP getea32 for a SIB with no index. */
-        arm_lsl(e,A_R0,A_R0,a->scale);
+    if(a->base==PM32_NO_REG && a->index==PM32_NO_REG) {
+        /* Absolute: one constant. */
+        arm_mov32(e,A_R0,in->addr_width==16?a->disp&0xffffu:a->disp);
+        return;
+    }
+    if(a->base==PM32_NO_REG) {
+        getreg(e,a->index,32,A_R0);
+        if(a->scale) arm_lsl(e,A_R0,A_R0,a->scale);
+    } else {
+        getreg(e,a->base,32,A_R0);
+        if(a->index!=PM32_NO_REG) {
+            getreg(e,a->index,32,A_R1);
+            arm_dp_reg(e,DP_ADD,0,A_R0,A_R0,A_R1,SH_LSL,a->scale);
+        } else if(a->scale) {
+            /* Match XRIP getea32 for a SIB with no index. */
+            arm_lsl(e,A_R0,A_R0,a->scale);
+        }
     }
     if(a->disp) arm_addw(e,A_R0,A_R0,a->disp);
     if(in->addr_width==16) arm_uxth(e,A_R0,A_R0);
@@ -207,56 +223,289 @@ static bool vga_scalar(unsigned op)
     default: return false;
     }
 }
+/* Shared region code, emitted once after the cold stubs. A cold path
+ * reaches it with BL; the halfwords after the BL carry its arguments.
+ *   side exit:   BL side;   .hword remaining, ip[15:0], ip[31:16]
+ *   budget exit: BL budget; .hword ip[15:0], ip[31:16]
+ *   string instruction: r1 = control; BL string; .hword ip[15:0], ip[31:16]
+ *     returns to LR + 4 when the helper completed in place
+ *   conventional memory, other than 1/2/4 bytes (r0 = linear, r1 = bytes):
+ *     BL low_r / low_w
+ *     returns to LR with LR = direct pointer (the caller's B resume),
+ *     or to LR + 4 on refusal (the caller's VGA arm / side exit).
+ * Without a free fixup slot, or in an oversized buffer, everything is
+ * emitted inline. */
+#if XLAT_LOG
+#define PM32_SHARED_LOW 0
+#else
+#define PM32_SHARED_LOW 1
+#endif
+enum { SH_SIDE, SH_BUDGET, SH_LOW_R, SH_LOW_W, SH_VGA_R, SH_VGA_W, SH_STRING, SH_KINDS };
+static bool shared_call(arm_emit_t *e,unsigned kind)
+{
+    compiler_t *c=(compiler_t *)e;
+    if(e->full||e->cap>0x10000u||c->ncall>=sizeof(c->ws->call)/sizeof(c->ws->call[0])) return false;
+    c->ws->call_kind[c->ncall]=(uint8_t)kind; c->shared_used|=1u<<kind;
+    c->ws->call[c->ncall++]=(uint16_t)arm_branch_slot(e);
+    return true;
+}
+static void hword_ip(arm_emit_t *e,uint32_t ip)
+{
+    arm_e16(e,(uint16_t)ip); arm_e16(e,(uint16_t)(ip>>16));
+}
+static void side_exit(arm_emit_t *e,uint32_t ip,unsigned remaining)
+{
+    if(remaining<=0xffffu && shared_call(e,SH_SIDE)) {
+        arm_e16(e,(uint16_t)remaining); hword_ip(e,ip);
+        return;
+    }
+    refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
+}
+static void budget_exit(arm_emit_t *e,uint32_t ip)
+{
+    if(shared_call(e,SH_BUDGET)) { hword_ip(e,ip); return; }
+    exit_at(e,ip,XLAT_EXIT_BUDGET);
+}
+/* r12 = LR - 1: the argument halfwords. ip -> r2. */
+static void shared_ip(arm_emit_t *e,unsigned at)
+{
+    arm_ls_imm(e,LS_LDRH,A_R2,A_R12,at); arm_ls_imm(e,LS_LDRH,A_R0,A_R12,at+2u);
+    arm_dp_reg(e,DP_ORR,0,A_R2,A_R2,A_R0,SH_LSL,16);
+}
+static void page_checks(arm_emit_t *e,unsigned bytes,uint32_t *slot);
+static void direct_pointer(arm_emit_t *e);
+static void emit_shared(compiler_t *c)
+{
+    arm_emit_t *e=&c->e;
+    uint32_t at[SH_KINDS];
+    for(unsigned kind=0;kind<SH_KINDS;kind++) {
+        at[kind]=e->pos;
+        if(!(c->shared_used>>kind&1u)) continue;
+        switch(kind) {
+        case SH_LOW_R: case SH_LOW_W: {
+            /* r0 = linear, r1 = bytes; r1, r2, r12 scratch, r3 kept.
+             * Accepted: LR = direct pointer, return to LR; else LR + 4. */
+            arm_mov(e,A_R12,A_LR);
+            dp(e,DP_ADD,1,A_R1,A_R0,A_R1);
+            const uint32_t wrap=arm_branch_slot(e);
+            load(e,A_R2,XOFF(mem_size)); cmp(e,A_R1,A_R2);
+            const uint32_t out=arm_branch_slot(e);
+            uint32_t page=NO_LABEL;
+            if(kind==SH_LOW_W) {
+                /* Pages of the first and last byte. */
+                load(e,A_R2,POFF(write_pages));
+                arm_subw(e,A_R1,A_R1,1u); arm_lsr(e,A_R1,A_R1,PM32_PAGE_SHIFT);
+                arm_ls_reg(e,LS_LDRB,A_R1,A_R2,A_R1);
+                cmpi(e,A_R1,0); const uint32_t last=arm_branch_slot(e);
+                arm_lsr(e,A_R1,A_R0,PM32_PAGE_SHIFT);
+                arm_ls_reg(e,LS_LDRB,A_R1,A_R2,A_R1);
+                cmpi(e,A_R1,0); page=arm_branch_slot(e);
+                direct_pointer(e); arm_bx(e,A_R12);
+                patch(e,last,e->pos,C_NE); patch(e,page,e->pos,C_NE);
+                page=arm_branch_slot(e);
+            } else { direct_pointer(e); arm_bx(e,A_R12); }
+            patch(e,wrap,e->pos,C_CS); patch(e,out,e->pos,C_HI);
+            if(page!=NO_LABEL) patch(e,page,e->pos,C_AL);
+            imm(e,DP_ADD,0,A_R12,A_R12,4u); arm_bx(e,A_R12);
+            break;
+        }
+        case SH_VGA_R: case SH_VGA_W: {
+            /* Read: r0 = linear, r1 = bytes -> r0 = value.
+             * Write: r0 = linear, r1 = value, r2 = bytes.
+             * Done: return to LR + 4; refused (r0 kept): LR. Admit only
+             * the whole A0000..BFFFF span. r3 kept across the call. */
+            const int nb=kind==SH_VGA_R?A_R1:A_R2;
+            imm(e,DP_SUB,0,A_R12,A_R0,0xa0000u);
+            dp(e,DP_ADD,1,A_R12,A_R12,nb);
+            const uint32_t below=arm_branch_slot(e);
+            cmpi(e,A_R12,0x20000u);
+            const uint32_t above=arm_branch_slot(e);
+            load(e,A_R12,kind==SH_VGA_R?POFF(vga_read):POFF(vga_write)); cmpi(e,A_R12,0);
+            const uint32_t missing=arm_branch_slot(e);
+            arm_push(e,(uint16_t)(1u<<A_R3|1u<<A_LR));
+            if(kind==SH_VGA_R) { /* r1 = bytes already */ }
+            arm_blx(e,A_R12);
+            arm_pop(e,(uint16_t)(1u<<A_R3|1u<<A_LR));
+            imm(e,DP_ADD,0,A_LR,A_LR,4u);
+            patch(e,below,e->pos,C_CS); patch(e,above,e->pos,C_HI); patch(e,missing,e->pos,C_EQ);
+            arm_bx(e,A_LR);
+            break;
+        }
+        case SH_STRING: {
+            /* One AAPCS call for the whole string. EAX, ECX, EDX (port
+             * strings), ESI, EDI through the GPR file; EDX is unchanged. */
+            static const uint8_t reg[]={A_R4,A_R5,A_R6,A_R9,A_R10}, off[]={0,4,8,24,28};
+            load(e,A_R12,XOFF(gpr));
+            for(unsigned i=0;i<sizeof(reg);i++) arm_ls_imm(e,LS_STR,reg[i],A_R12,off[i]);
+            arm_push(e,(uint16_t)(1u<<A_R3|1u<<A_LR));
+            arm_mov(e,A_R0,A_R11);
+            arm_mov32(e,A_R12,(uint32_t)(uintptr_t)&pm32_string_exec);
+            arm_blx(e,A_R12);
+            arm_pop(e,(uint16_t)(1u<<A_R3|1u<<A_LR));
+            load(e,A_R12,XOFF(gpr));
+            for(unsigned i=0;i<sizeof(reg);i++) if(reg[i]!=A_R6) arm_ls_imm(e,LS_LDR,reg[i],A_R12,off[i]);
+            cmpi(e,A_R0,0); const uint32_t exit=arm_branch_slot(e);
+            imm(e,DP_ADD,0,A_LR,A_LR,4u); arm_bx(e,A_LR);
+            patch(e,exit,e->pos,C_NE);
+            store(e,A_R0,XOFF(exit_kind));
+            imm(e,DP_SUB,0,A_R12,A_LR,1u); shared_ip(e,0u); store(e,A_R2,XOFF(ip));
+            tail(e,POFF(leave));
+            break;
+        }
+        default:
+            /* r12 = the argument halfwords. */
+            imm(e,DP_SUB,0,A_R12,A_LR,1u);
+            if(kind==SH_SIDE) {
+                arm_ls_imm(e,LS_LDRH,A_R1,A_R12,0);
+                load(e,A_R0,XOFF(budget)); dp(e,DP_ADD,0,A_R0,A_R0,A_R1); store(e,A_R0,XOFF(budget));
+                shared_ip(e,2u);
+            } else shared_ip(e,0u);
+            store(e,A_R2,XOFF(ip));
+            arm_mov32(e,A_R0,kind==SH_SIDE?XLAT_EXIT_SIDE:XLAT_EXIT_BUDGET); store(e,A_R0,XOFF(exit_kind));
+            tail(e,POFF(leave));
+        }
+    }
+    for(unsigned i=0;i<c->ncall;i++) {
+        const uint32_t site=c->ws->call[i];
+        if(patch(e,site,at[c->ws->call_kind[i]],C_AL)) e->buf[site+3u]|=0x40u; /* BL */
+    }
+}
 /* Hot half of a guard: direct-address checks only. bad[0..address_bad)
- * are address refusals, the rest code-page refusals. */
+ * are address refusals, the rest code-page refusals. For 1, 2 and 4 bytes
+ * the hot path admits both direct ranges, upper memory [1 MiB, ext_end)
+ * and conventional memory [0, mem_size), with one unsigned comparison
+ * each and no branch between them. Other sizes check only upper memory
+ * here; their cold half admits conventional memory and resumes here. */
 typedef struct { uint32_t bad[8]; int cc[8]; unsigned n, address_bad; } guard_hot_t;
+/* Write: refuse a protected page of the first or last byte (r0 = linear,
+ * r1/r2/r12 scratch). Direct bounds already passed: pages < page_count. */
+static void page_checks(arm_emit_t *e,unsigned bytes,uint32_t *slot)
+{
+    load(e,A_R12,POFF(write_pages));
+    arm_lsr(e,A_R2,A_R0,PM32_PAGE_SHIFT);
+    arm_ls_reg(e,LS_LDRB,A_R2,A_R12,A_R2);
+    if(bytes>1) {
+        arm_addw(e,A_R1,A_R0,bytes-1u); arm_lsr(e,A_R1,A_R1,PM32_PAGE_SHIFT);
+        arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R1);
+        dp(e,DP_ORR,1,A_R2,A_R2,A_R1);
+    } else cmpi(e,A_R2,0);
+    *slot=arm_branch_slot(e);
+}
+/* Both limit loads sit in an IT block: each must be one LDR.W. */
+_Static_assert(offsetof(pm32_runtime_t,low_lim)+8u<4096u &&
+               offsetof(pm32_runtime_t,ext_lim)+8u<4096u,"guard limits out of LDR.W range");
+static bool guard_both(unsigned bytes)
+{
+    return bytes==1||bytes==2||bytes==4;
+}
+static void direct_pointer(arm_emit_t *e)
+{
+    load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
+}
 static void guard_checks(arm_emit_t *e,unsigned bytes,bool write,guard_hot_t *h)
 {
     uint32_t *bad=h->bad; int *cc=h->cc; unsigned n=0;
 #define BAD(c) do { bad[n]=arm_branch_slot(e); cc[n++]=(c); } while(0)
-    if(bytes>1) { imm(e,DP_ADD,1,A_R1,A_R0,bytes-1u); BAD(C_CS); }
-    else arm_mov(e,A_R1,A_R0);
-    load(e,A_R2,XOFF(mem_size)); cmp(e,A_R1,A_R2);
-    uint32_t low=arm_branch_slot(e);
-    cmpi(e,A_R0,PM32_EXT_BASE); BAD(C_CC);
-    load(e,A_R2,POFF(ext_end)); cmp(e,A_R1,A_R2); BAD(C_CS);
-    patch(e,low,e->pos,C_CC);
-    const unsigned address_bad=n;
-    if(write) {
-        arm_lsr(e,A_R2,A_R1,PM32_PAGE_SHIFT);
-        /* runtime_ready guarantees page_count covers ext_end; the direct
-         * bounds above also imply last < ext_end (including low RAM). */
-        load(e,A_R12,POFF(write_pages));
-        arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2); cmpi(e,A_R1,0); BAD(C_NE);
-        if(bytes>1) {
-            arm_lsr(e,A_R2,A_R0,PM32_PAGE_SHIFT);
-            arm_ls_reg(e,LS_LDRB,A_R1,A_R12,A_R2); cmpi(e,A_R1,0); BAD(C_NE);
-        }
+    /* r1 = linear - 1 MiB, below 1 MiB wraps high. Then r1 + bytes:
+     * a carry is a wrap (below 1 MiB with the end at or above it, or
+     * beyond 4 GiB), above ext_span is out. */
+    imm(e,DP_SUB,0,A_R1,A_R0,PM32_EXT_BASE);
+    if(guard_both(bytes)) {
+        /* offset < span - bytes + 1, else linear < mem_size - bytes + 1
+         * (a limit of 0: nothing fits). Below 1 MiB the offset wraps above
+         * any ext_lim; at or above it, linear is above any low_lim. */
+        const unsigned at=4u*(bytes>>1);
+        load(e,A_R2,POFF(ext_lim)+at); cmp(e,A_R1,A_R2);
+        arm_e16(e,0xbf24u);             /* ITT CS */
+        load(e,A_R2,POFF(low_lim)+at); cmp(e,A_R0,A_R2);
+        BAD(C_CS);
+    } else {
+        imm(e,DP_ADD,1,A_R1,A_R1,bytes); BAD(C_CS);
+        load(e,A_R2,POFF(ext_span)); cmp(e,A_R1,A_R2); BAD(C_HI);
     }
-    load(e,A_LR,XOFF(mem)); dp(e,DP_ADD,0,A_LR,A_LR,A_R0);
+    const unsigned address_bad=n;
+    if(write) { page_checks(e,bytes,&bad[n]); cc[n++]=C_NE; }
+    direct_pointer(e);
 #undef BAD
     h->n=n; h->address_bad=address_bad;
 }
 static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
                          const pm32_insn_t *move);
 /* Cold half: entered only from the hot branches, with the same register
- * state, so it may sit inline or after the region's blocks. move != NULL:
- * a MOV-like or nonfaulting scalar instruction may complete using VGA
- * callbacks on a direct-address failure; return a branch to its successor.
- * Code-page refusals NEVER enter that callback path. */
+ * state, so it may sit inline or after the region's blocks. Conventional
+ * memory sets LR and branches to *resume (returned for patching). move !=
+ * NULL: a MOV-like or nonfaulting scalar instruction may complete using
+ * VGA callbacks on a direct-address failure; return a branch to its
+ * successor. Code-page refusals NEVER enter that callback path. */
+/* Shared VGA arm for a plain read (callback value -> destination) or a
+ * plain write (operand -> callback). Emits nothing and returns false when
+ * the instruction needs its own sequence or no call slot is free. */
+static bool shared_vga(arm_emit_t *e,unsigned bytes,bool write,const pm32_insn_t *move,
+                       uint32_t *done,uint32_t *refused)
+{
+    compiler_t *c=(compiler_t *)e;
+    if(bytes>0xffu||vga_scalar(move->op)) return false;
+    switch(move->op) {
+    case PM32_FPU: case PM32_BOUND: case PM32_POP: case PM32_PUSH: case PM32_CALL_IND:
+    case PM32_JMP_IND: case PM32_MULDIV: return false;
+    default: break;
+    }
+    if(e->full||e->cap>0x10000u||c->ncall>=sizeof(c->ws->call)/sizeof(c->ws->call[0])) return false;
+    if(write) {
+        if(move->op==PM32_SEG_READ)
+            arm_ls_imm(e,LS_LDRH,A_R1,A_R11,POFF(segment_selectors)+2u*move->sub);
+        else getop(e,&move->b,A_R1);
+        arm_e16(e,(uint16_t)(0x2200u|bytes));   /* MOVS r2,#bytes */
+    } else arm_e16(e,(uint16_t)(0x2100u|bytes)); /* MOVS r1,#bytes */
+    if(!shared_call(e,write?SH_VGA_W:SH_VGA_R)) return false;
+    *refused=arm_branch_slot(e);
+    if(!write) {
+        if(move->op==PM32_MOVSX) arm_sbfx(e,A_R0,A_R0,0,move->b.width);
+        putop(e,&move->a,A_R0);
+    }
+    *done=arm_branch_slot(e);
+    return true;
+}
 static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,unsigned remaining,
-                           const pm32_insn_t *move,const guard_hot_t *h)
+                           const pm32_insn_t *move,const guard_hot_t *h,uint32_t *resume)
 {
     const uint32_t *bad=h->bad; const int *cc=h->cc;
     const unsigned n=h->n, address_bad=h->address_bad;
     for(unsigned i=0;i<address_bad;i++) patch(e,bad[i],e->pos,cc[i]);
-    uint32_t slow_done=NO_LABEL;
-    if(move) {
-        /* All direct guards have already failed. Admit only the whole
-         * A0000..BFFFF span, never a crossing into RAM/ROM/EMS. */
-        arm_mov32(e,A_R2,0xa0000u); cmp(e,A_R0,A_R2);
+    /* Conventional memory: [0, mem_size), the whole access, no wrap; for
+     * 1, 2 and 4 bytes the hot half already refused it. XLAT_LOG keeps it
+     * inline: the side-exit reason (memory or code page) is only known at
+     * the refusing branch. */
+    uint32_t low_page=NO_LABEL;
+    *resume=NO_LABEL;
+    if(!guard_both(bytes)) {
+        if(bytes<=0xffu) arm_e16(e,(uint16_t)(0x2100u|bytes)); /* MOVS r1,#bytes */
+        else arm_mov32(e,A_R1,bytes);
+        if(PM32_SHARED_LOW&&shared_call(e,write?SH_LOW_W:SH_LOW_R)) {
+            *resume=arm_branch_slot(e); /* accepted: LR = direct pointer */
+        } else {
+            dp(e,DP_ADD,1,A_R1,A_R0,A_R1);
+            const uint32_t low_wrap=arm_branch_slot(e);
+            load(e,A_R2,XOFF(mem_size)); cmp(e,A_R1,A_R2);
+            const uint32_t low_out=arm_branch_slot(e);
+            if(write) page_checks(e,bytes,&low_page);
+            direct_pointer(e);
+            *resume=arm_branch_slot(e);
+            patch(e,low_wrap,e->pos,C_CS); patch(e,low_out,e->pos,C_HI);
+        }
+    }
+    uint32_t slow_done=NO_LABEL, vga_refused=NO_LABEL;
+    if(move&&!shared_vga(e,bytes,write,move,&slow_done,&vga_refused)) {
+        /* All direct guards have already failed, or a conventional page
+         * is protected: mem_size <= A0000h, so that refusal never passes
+         * the span check below and code pages stay off the callbacks.
+         * Admit only the whole
+         * A0000..BFFFF span, never a crossing into RAM/ROM/EMS:
+         * r2 = linear - A0000h + bytes, no carry, at most 128 KiB. */
+        imm(e,DP_SUB,0,A_R2,A_R0,0xa0000u);
+        imm(e,DP_ADD,1,A_R2,A_R2,bytes);
         uint32_t below=arm_branch_slot(e);
-        arm_mov32(e,A_R2,0xc0001u-bytes); cmp(e,A_R0,A_R2);
+        cmpi(e,A_R2,0x20000u);
         uint32_t above=arm_branch_slot(e);
         const bool scalar=vga_scalar(move->op);
         const bool read=scalar?move->op!=PM32_SETCC:!write;
@@ -339,21 +588,24 @@ static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,u
         }
         slow_done=arm_branch_slot(e);
         /* Refusals precede the callback, so r0 still holds the address. */
-        patch(e,below,e->pos,C_CC); patch(e,above,e->pos,C_CS);
+        patch(e,below,e->pos,C_CS); patch(e,above,e->pos,C_HI);
         if(missing_read!=NO_LABEL) patch(e,missing_read,e->pos,C_EQ);
         if(missing_write!=NO_LABEL) patch(e,missing_write,e->pos,C_EQ);
     }
+    if(vga_refused!=NO_LABEL) patch(e,vga_refused,e->pos,C_AL);
 #if XLAT_LOG
     arm_mov32(e,A_R1,PM32_SIDE_MEMORY);
-    uint32_t reason=arm_branch_slot(e);
+    const uint32_t reason=arm_branch_slot(e);
     for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+    if(low_page!=NO_LABEL) patch(e,low_page,e->pos,C_NE);
     arm_mov32(e,A_R1,PM32_SIDE_CODE);
     patch(e,reason,e->pos,C_AL);
     store(e,A_R1,POFF(side_kind)); store(e,A_R0,POFF(side_addr));
 #else
     for(unsigned i=address_bad;i<n;i++) patch(e,bad[i],e->pos,cc[i]);
+    if(low_page!=NO_LABEL) patch(e,low_page,e->pos,C_NE);
 #endif
-    refund(e,remaining); exit_at(e,ip,XLAT_EXIT_SIDE);
+    side_exit(e,ip,remaining);
     return slow_done;
 }
 #define COLD_GUARD 0u
@@ -380,13 +632,15 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
     if(s) {
         s->move=move; s->ip=ip; s->n=(uint8_t)h.n; s->address_bad=(uint8_t)h.address_bad;
         s->bytes=(uint8_t)bytes; s->remaining=(uint8_t)remaining; s->write=write;
+        s->resume=(uint16_t)e->pos;
         for(unsigned i=0;i<h.n;i++) { s->slot[i]=(uint16_t)h.bad[i]; s->cc[i]=(uint8_t)h.cc[i]; }
         const compiler_t *c=(const compiler_t *)e;
         return move?COLD_TOKEN|(c->ncold-1u):NO_LABEL;
     }
-    uint32_t pass=arm_branch_slot(e);
-    const uint32_t slow_done=guard_tail(e,bytes,write,ip,remaining,move,&h);
+    uint32_t pass=arm_branch_slot(e), resume;
+    const uint32_t slow_done=guard_tail(e,bytes,write,ip,remaining,move,&h,&resume);
     patch(e,pass,e->pos,C_AL);
+    if(resume!=NO_LABEL) patch(e,resume,e->pos,C_AL);
     return slow_done;
 }
 /* The successor of a guarded access: where a VGA completion resumes. */
@@ -1063,11 +1317,27 @@ bool pm32_native_supported(const pm32_insn_t *in)
 {
     return supported(in);
 }
+static void edge_cc(compiler_t *c,uint16_t node,int cc)
+{
+    if(c->nf<sizeof(c->ws->fixes)/sizeof(c->ws->fixes[0])) c->ws->fixes[c->nf++]=(pm32_native_fix_t){arm_branch_slot(&c->e),node,(uint8_t)cc};
+    else c->e.full=true;
+}
 static void edge(compiler_t *c,uint16_t node,uint32_t ip)
 {
     if(node==PM32_NO_EDGE) exit_at(&c->e,ip,XLAT_EXIT_BRANCH);
-    else if(c->nf<sizeof(c->ws->fixes)/sizeof(c->ws->fixes[0])) c->ws->fixes[c->nf++]=(pm32_native_fix_t){arm_branch_slot(&c->e),node,C_AL};
-    else c->e.full=true;
+    else edge_cc(c,node,C_AL);
+}
+/* The last edge of a block: deferred, so that the layout can place its
+ * target next and drop the branch (flush_fall emits it otherwise). */
+static void fall_edge(compiler_t *c,uint16_t node,uint32_t ip)
+{
+    if(node==PM32_NO_EDGE) exit_at(&c->e,ip,XLAT_EXIT_BRANCH);
+    else c->pending=node;
+}
+static void flush_fall(compiler_t *c,uint16_t next)
+{
+    if(c->pending!=PM32_NO_EDGE&&c->pending!=next) edge_cc(c,c->pending,C_AL);
+    c->pending=PM32_NO_EDGE;
 }
 static void dynamic_edge(arm_emit_t *e,int v)
 {
@@ -1104,12 +1374,14 @@ static void emit_cold(compiler_t *c)
         const pm32_native_cold_t *s=&c->ws->cold[i];
         if(s->kind==COLD_BUDGET) {
             for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
-            exit_at(e,s->ip,XLAT_EXIT_BUDGET);
+            budget_exit(e,s->ip);
             continue;
         }
         guard_hot_t h={.n=s->n,.address_bad=s->address_bad};
         for(unsigned k=0;k<s->n;k++) { h.bad[k]=s->slot[k]; h.cc[k]=s->cc[k]; }
-        const uint32_t done=guard_tail(e,s->bytes,s->write!=0,s->ip,s->remaining,s->move,&h);
+        uint32_t resume;
+        const uint32_t done=guard_tail(e,s->bytes,s->write!=0,s->ip,s->remaining,s->move,&h,&resume);
+        if(resume!=NO_LABEL) patch(e,resume,s->resume,C_AL);
         if(done==NO_LABEL) continue;
         if(s->ret==COLD_NO_RET) e->full=true; /* a caller lost its successor */
         else patch(e,done,s->ret,C_AL);
@@ -1489,7 +1761,13 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
     case PM32_SHIFT: case PM32_SHLD: case PM32_SHRD: return scalar_body(e,in,dead);
     case PM32_STRING: {
         /* One AAPCS call for the whole string, not one XRIP entry per
-         * element. Marshal only the four registers the helper may use. */
+         * element, normally through the region's shared sequence. Inline:
+         * marshal only the registers the helper may use. */
+        const uint32_t ctl=in->sub|((uint32_t)(in->width/8u)<<8)|
+            (in->addr_width==16?0x1000u:0u)|((uint32_t)in->rep<<16)|
+            ((uint32_t)(in->segment==PM32_NO_REG?PM32_DS:in->segment)<<24);
+        arm_mov32(e,A_R1,ctl);
+        if(shared_call(e,SH_STRING)) { hword_ip(e,in->ip); break; }
         load(e,A_R12,XOFF(gpr));
         arm_ls_imm(e,LS_STR,A_R4,A_R12,0);
         arm_ls_imm(e,LS_STR,A_R5,A_R12,4);
@@ -1497,9 +1775,6 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         arm_ls_imm(e,LS_STR,A_R9,A_R12,24);
         arm_ls_imm(e,LS_STR,A_R10,A_R12,28);
         arm_mov(e,A_R0,A_R11);
-        arm_mov32(e,A_R1,in->sub|((uint32_t)(in->width/8u)<<8)|
-                  (in->addr_width==16?0x1000u:0u)|((uint32_t)in->rep<<16)|
-                  ((uint32_t)(in->segment==PM32_NO_REG?PM32_DS:in->segment)<<24));
         arm_mov32(e,A_R12,(uint32_t)(uintptr_t)&pm32_string_exec);
         arm_blx(e,A_R12);
         load(e,A_R12,XOFF(gpr));
@@ -1570,7 +1845,7 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         if(in->a.imm) { load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,in->a.imm); store(e,A_R0,XOFF(sp)); }
         dynamic_edge(e,A_R3); break;
     case PM32_JMP_IND: if(!ma) getop(e,&in->a,A_R3); dynamic_edge(e,A_R3); break;
-    case PM32_JMP: edge(c,node->taken,in->target); break;
+    case PM32_JMP: fall_edge(c,node->taken,in->target); break;
     case PM32_JCC: case PM32_LOOP: {
         int cc=-1; uint32_t skip=NO_LABEL;
         if(in->op==PM32_JCC) {
@@ -1582,11 +1857,14 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
             cmpi(e,A_R1,0); cc=in->sub==3?C_EQ:C_NE;
             if(in->sub<2) { skip=arm_branch_slot(e); condition(e,in->sub==0?5u:4u); cmpi(e,A_R0,0); cc=C_NE; }
         }
-        uint32_t not_taken=arm_branch_slot(e);
-        edge(c,node->taken,in->target);
+        if(node->taken!=PM32_NO_EDGE) edge_cc(c,node->taken,cc);
+        else {
+            uint32_t not_taken=arm_branch_slot(e);
+            edge(c,node->taken,in->target);
+            patch(e,not_taken,e->pos,cc^1);
+        }
         if(skip!=NO_LABEL) patch(e,skip,e->pos,C_EQ);
-        patch(e,not_taken,e->pos,cc^1);
-        edge(c,node->fall,in->ip+in->len); break;
+        fall_edge(c,node->fall,in->ip+in->len); break;
     }
     case PM32_SETCC: return scalar_body(e,in,dead);
     case PM32_CBW: getreg(e,0,in->width==32?16u:8u,A_R1); arm_sbfx(e,A_R1,A_R1,0,in->width==32?16:8); putreg(e,0,in->width,A_R1); break;
@@ -1652,7 +1930,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
     if(!out) return false;
     out->count=0; out->size=0;
     if(!buf||((uintptr_t)buf&3u)||!g||!ws||!g->count||g->count>PM32_REGION_INSNS||!supported(&g->nodes[0].insn)) return false;
-    compiler_t c={.e={.buf=buf,.cap=cap},.ws=ws,.segmented=segmented};
+    compiler_t c={.e={.buf=buf,.cap=cap},.ws=ws,.segmented=segmented,.pending=PM32_NO_EDGE};
     for(unsigned i=0;i<g->count;i++) {
         ws->label[i]=NO_LABEL; ws->preds[i]=ws->leader[i]=ws->emitted[i]=0;
     }
@@ -1678,10 +1956,13 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
     /* Graph discovery order is not execution order (a branch enqueues both
      * successors). Follow actual fall edges to form long straight-line
      * blocks, not neighboring array indices. Emit the root first. */
-    for(unsigned pass=0;pass<2&&!c.e.full;pass++) for(unsigned i=0;i<g->count&&!c.e.full;i++) {
-        if(ws->emitted[i]||(!pass&&!ws->leader[i])) continue;
+    for(unsigned pass=0;pass<2&&!c.e.full;pass++) for(unsigned root=0;root<g->count&&!c.e.full;root++) {
+        if(ws->emitted[root]||(!pass&&!ws->leader[root])) continue;
+        /* Then the deferred successor of each block while it is free. */
+        for(unsigned i=root;!c.e.full;) {
+        flush_fall(&c,(uint16_t)i);
         const pm32_node_t *p=&g->nodes[i]; ws->label[i]=c.e.pos;
-        if(!supported(&p->insn)) { exit_at(&c.e,p->insn.ip,XLAT_EXIT_SIDE); ws->emitted[i]=1; continue; }
+        if(!supported(&p->insn)) { exit_at(&c.e,p->insn.ip,XLAT_EXIT_SIDE); ws->emitted[i]=1; break; }
         unsigned n=0, j=i;
         do {
             ws->block[n++]=(uint16_t)j; ws->emitted[j]=1;
@@ -1703,10 +1984,15 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         p=&g->nodes[ws->block[n-1]];
         if(!is_control(p->insn.op)) {
             if(p->fall!=PM32_NO_EDGE) ws->leader[p->fall]=1;
-            edge(&c,p->fall,p->insn.ip+p->insn.len);
+            fall_edge(&c,p->fall,p->insn.ip+p->insn.len);
+        }
+        if(c.pending==PM32_NO_EDGE||ws->emitted[c.pending]) break;
+        i=c.pending;
         }
     }
+    flush_fall(&c,PM32_NO_EDGE);
     emit_cold(&c);
+    emit_shared(&c);
     for(unsigned i=0;i<c.nf&&!c.e.full;i++) {
         const pm32_native_fix_t *f=&ws->fixes[i];
         patch(&c.e,f->site,ws->label[f->node],f->cc);

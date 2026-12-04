@@ -94,6 +94,9 @@ typedef struct {
     uint32_t mode_skip, moment_skip, stack_skip, xrip_steps, profile_lost;
     uint32_t covered_skips; /* roots left to XRIP inside a live region */
     uint32_t links_kept;    /* links carried into a fresh pass */
+    /* compile(): window snapshot, discovery, emission, source recheck,
+     * publication (copy, index); placement is placement_us. */
+    uint32_t compile_phase_us[5];
 #endif
 } pm32_stats_t;
 /* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These

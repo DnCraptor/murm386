@@ -134,7 +134,7 @@ static void port_string_check(void)
         const uint32_t step=df?0u-bytes:bytes;
         pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
             .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
-            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+            PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
         for(unsigned j=0;j<count;j++) {
             uint32_t v=0x12345678u+j;
             memcpy(mem+(base+step*j),&v,bytes);
@@ -159,7 +159,7 @@ static void port_string_check(void)
     g[1]=2;g[7]=0x130fffu;g[2]=0x3c0;
     pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
         .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
-        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
+        PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=pages,.page_count=sizeof(pages),.io=port_probe};
     pages[0x131]=1;port_calls=0;port_limit=8;
     CHECK(pm32_string_exec(&rt,0x6du|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24))==XLAT_EXIT_SIDE);
     CHECK(!port_calls&&g[7]==0x130fffu&&g[1]==2&&rt.x.budget==10);
@@ -213,7 +213,7 @@ static void vga_rmw_check(void)
     uint32_t g[8]={0},clk=0;uint8_t irq=0;
     pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
         .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
-        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),.resolve=resolve,
+        PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=pages,.page_count=sizeof(pages),.resolve=resolve,
         .vga_read=vga_probe_read,.vga_write=vga_probe_write,.io=vga_port_probe};
     unsigned cases=0;
     for(unsigned width=16;width<=32;width*=2) for(unsigned op=0;op<4;op++)
@@ -274,7 +274,7 @@ static void vga_string_check(void)
         g[0]=0x89abcdefu;g[1]=3;g[6]=si;g[7]=di;
         pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
             .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u|(df?0x400u:0u)},
-            .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+            PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=pages,.page_count=sizeof(pages),
             .vga_read=vga_probe_read,.vga_write=vga_probe_write};
         for(unsigned j=0;j<3;j++) {
             uint32_t a=si+step*j,b=di+step*j;
@@ -301,7 +301,7 @@ static void vga_string_check(void)
     g[1]=3;g[6]=0xa1000u;g[7]=0x130fffu;
     pm32_runtime_t rt={.x={.mem=mem,.mem_size=0xa0000u,.gpr=g,.budget=9,
         .intr=&irq,.clock=&clk,.wall_deadline=100,.eflags=0x202u},
-        .ext_end=MEM_SIZE,.write_pages=pages,.page_count=sizeof(pages),
+        PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=pages,.page_count=sizeof(pages),
         .vga_read=vga_probe_read,.vga_write=vga_probe_write};
     pages[0x131]=1;vga_reads=vga_writes=0;
     const uint32_t movsd=0xa5u|(4u<<8)|(0xf3u<<16)|(PM32_DS<<24);
@@ -379,7 +379,7 @@ static void string_check(void)
             for(unsigned k=0;k<256u;k++) a[j+k]=(uint8_t)(k^(j>>8));
         }
         memcpy(b,a,sizeof(a));
-        pm32_runtime_t rt={0};rt.x.mem=a;rt.x.mem_size=0xa0000u;rt.ext_end=MEM_SIZE;
+        pm32_runtime_t rt={0};rt.x.mem=a;pm32_runtime_set_memory(&rt,0xa0000u,MEM_SIZE);
         rt.write_pages=protected_pages;rt.page_count=sizeof(protected_pages);
         rt.x.gpr=g;rt.x.intr=&irq;rt.x.clock=&clk;rt.x.wall_deadline=1000;
         rt.x.budget=variant==0?2:15;rt.x.eflags=0x203u|(df?0x400u:0u);
@@ -398,7 +398,7 @@ static void string_check(void)
         uint32_t g[8]={0},clk=0;uint8_t irq=0;
         for(unsigned j=0;j<sizeof(a);j++) a[j]=(uint8_t)(j*13u+5u);
         memset(protected_pages,0,sizeof(protected_pages));
-        pm32_runtime_t rt={0};rt.x.mem=a;rt.x.mem_size=0xa0000u;rt.ext_end=MEM_SIZE;
+        pm32_runtime_t rt={0};rt.x.mem=a;pm32_runtime_set_memory(&rt,0xa0000u,MEM_SIZE);
         rt.write_pages=protected_pages;rt.page_count=sizeof(protected_pages);
         rt.x.gpr=g;rt.x.intr=&irq;rt.x.clock=&clk;rt.x.wall_deadline=1000;rt.x.eflags=0x202u;
         memcpy(b,a+0x120000u,12000);
@@ -560,7 +560,7 @@ static void stack_check(void)
     static uint8_t m[0x20000], ref[0x20000], p[0x20000>>PM32_PAGE_SHIFT];
     uint32_t g[8], r[8];
     pm32_runtime_t rt={.x={.mem=m,.mem_size=sizeof m,.gpr=g},
-        .ext_end=PM32_EXT_BASE,.write_pages=p,.page_count=sizeof p,.resolve=resolve};
+        PM32_MEM_INIT(sizeof m,PM32_EXT_BASE),.write_pages=p,.page_count=sizeof p,.resolve=resolve};
     unsigned cases=0;
     for(unsigned n=2;n<=4;n*=2) for(unsigned level=0;level<32;level++)
     for(unsigned mode=0;mode<4;mode++) for(unsigned trial=0;trial<32;trial++) {
@@ -657,7 +657,7 @@ static void segment_check(void)
     static uint8_t data[MEM_SIZE], page_map[MEM_SIZE>>PM32_PAGE_SHIFT];
     uint32_t g[8]={0}, clock=0;
     uint8_t irq=0;
-    pm32_runtime_t t={.resolve=resolve,.ext_end=MEM_SIZE,.write_pages=page_map,.page_count=sizeof(page_map)};
+    pm32_runtime_t t={.resolve=resolve,PM32_MEM_INIT(0xa0000u,MEM_SIZE),.write_pages=page_map,.page_count=sizeof(page_map)};
     t.x.mem=data; t.x.mem_size=0xa0000; t.x.gpr=g; t.x.intr=&irq; t.x.clock=&clock; t.x.wall_deadline=1000;
     unsigned cases=0;
     for(unsigned i=0;i<65536;i++) for(unsigned rpl=0;rpl<4;rpl++) {
@@ -750,7 +750,7 @@ static void bit_check(void)
     /* Use a small direct window, exercise negative register bit indexes,
      * immediate masking, 16-bit address wrap and protected cross-page stores. */
     static uint8_t mem[0x10000],pages[16];
-    rt.x.mem=mem;rt.x.mem_size=sizeof(mem);rt.ext_end=PM32_EXT_BASE;
+    rt.x.mem=mem;pm32_runtime_set_memory(&rt,sizeof(mem),PM32_EXT_BASE);
     rt.write_pages=pages;rt.page_count=sizeof(pages);
     for(unsigned w=16;w<=32;w*=2) for(unsigned op=0;op<4;op++)
     for(unsigned reg=0;reg<2;reg++) for(int off=-128;off<=127;off++) {
@@ -928,7 +928,7 @@ static uint32_t rd32(uint32_t a) { return (uint32_t)mem[a]|(uint32_t)mem[a+1]<<8
 static void reset(void)
 {
     memset(&rt,0,sizeof(rt)); memset(regs,0,sizeof(regs)); memset(pages,0,sizeof(pages));memset(links,0,sizeof(links));
-    rt.x.mem=mem;rt.x.mem_size=0xa0000;rt.ext_end=MEM_SIZE;rt.write_pages=pages;rt.page_count=sizeof(pages);
+    rt.x.mem=mem;pm32_runtime_set_memory(&rt,0xa0000u,MEM_SIZE);rt.write_pages=pages;rt.page_count=sizeof(pages);
     rt.links=links;rt.x.gpr=regs;rt.x.intr=&intr;rt.x.clock=&clock_value;rt.x.wall_deadline=1000;rt.x.budget=100;
     rt.x.eflags=0x202;rt.x.lazy_cf=0;rt.condition=cond;rt.resolve=resolve;intr=0;clock_value=0;
     rt.dispatch=(uint32_t)(uintptr_t)(arena+tramp.dispatch)|1u;rt.leave=(uint32_t)(uintptr_t)(arena+tramp.leave)|1u;
@@ -1002,6 +1002,22 @@ static uint32_t system_probe(void *runtime,uint32_t ctl,uint32_t value)
     }
     return 1;
 }
+/* CMOS index/data and PIC mask ports for the RTC programming sequence. */
+static uint8_t cmos_index, cmos[16], pic_mask[2];
+static unsigned cmos_stop;
+static uint32_t cmos_probe(void *runtime,uint32_t ctl,uint32_t value)
+{
+    pm32_runtime_t *rt=runtime;
+    const unsigned port=ctl&0xffffu;
+    if(ctl&PM32_IO_OUT) {
+        if(port==0x70) cmos_index=(uint8_t)(value&15u);
+        else if(port==0x71) cmos[cmos_index]=(uint8_t)value;
+        else if(port==0x21||port==0xa1) pic_mask[port==0xa1]=(uint8_t)value;
+    } else {
+        rt->io_value=port==0x71?cmos[cmos_index]:port==0x21||port==0xa1?pic_mask[port==0xa1]:0xffu;
+    }
+    return cmos_stop?2u:1u;
+}
 static void native_check(void)
 {
     arena=mmap(NULL,CAP*4u,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(arena!=MAP_FAILED);
@@ -1033,6 +1049,52 @@ static void native_check(void)
         uint32_t entry=compile(seq,sizeof(seq),BASE);run(BASE,entry);
         CHECK(regs[4]==0x804&&rd32(0x130804)==0x12345678);
     }
+    {
+        /* Code and data in conventional memory: the cold low path of
+         * every guard (shared BL sequence), a protected data page, and a
+         * loop with a conditional exit, as in DOS-extender programs. */
+        const uint32_t low=0x8000u;
+        const uint8_t seq[]={0xc7,0x43,0x10,1,0,0,0, 0x8b,0x43,0x10, 0x03,0x43,0x14,
+            0xa3,0x00,0x60,0,0, 0x83,0x7b,0x10,1, 0x75,0x01, 0x41, 0xf1};
+        reset();regs[3]=0x5000;wr32(0x5014,7);
+        uint32_t e=compile(seq,sizeof(seq),low);run(low,e);
+        CHECK(rd32(0x5010)==1&&regs[0]==8&&rd32(0x6000)==8&&regs[1]==1);
+        CHECK(rt.x.ip==low+sizeof(seq)-1);
+        reset();regs[3]=0x5000;pages[5]=1;wr32(0x5010,0);
+        e=compile(seq,sizeof(seq),low);run(low,e);
+        CHECK(rd32(0x5010)==0&&rt.x.ip==low&&rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.budget==100);
+        const uint8_t wait[]={0x83,0x7b,0x20,3, 0x73,0x05, 0xff,0x43,0x20, 0xeb,0xf5, 0xf1};
+        reset();regs[3]=0x5000;rt.x.budget=1000;wr32(0x5020,0);
+        e=compile(wait,sizeof(wait),low);run(low,e);
+        CHECK(rd32(0x5020)==3&&rt.x.ip==low+sizeof(wait)-1);
+        /* A pending IRQ leaves the loop at a block entry. */
+        reset();regs[3]=0x5000;rt.x.budget=1000;intr=1;wr32(0x5020,0);
+        e=compile(wait,sizeof(wait),low);run(low,e);
+        CHECK(rd32(0x5020)==0&&rt.x.ip==low&&rt.x.exit_kind==XLAT_EXIT_BUDGET&&rt.x.budget==1000);
+    }
+    for(cmos_stop=0;cmos_stop<2;cmos_stop++) {
+        /* MODEBENCH rtc_start (without PUSHFD/CLI/POPFD), AL = rate 3:
+         * AH/AL partial registers around port I/O. With cmos_stop every
+         * completed I/O leaves the block; continue at the next IP. */
+        static const uint8_t rtc[]={0x88,0xc4,0xb0,0x0a,0xe6,0x70,0xe4,0x71,0x24,0xf0,0x08,0xc4,
+            0xb0,0x0a,0xe6,0x70,0x88,0xe0,0xe6,0x71,0xb0,0x0b,0xe6,0x70,0xe4,0x71,0x0c,0x40,
+            0x88,0xc4,0xb0,0x0b,0xe6,0x70,0x88,0xe0,0xe6,0x71,0xb0,0x0c,0xe6,0x70,0xe4,0x71,
+            0xe4,0xa1,0x24,0xfe,0xe6,0xa1,0xe4,0x21,0x24,0xfb,0xe6,0x21,0xf1};
+        const uint32_t low=0x9000u;
+        reset();rt.io=cmos_probe;rt.x.budget=1000;regs[0]=0x12345603u;
+        memset(cmos,0,sizeof(cmos));cmos[10]=0x26;cmos[11]=0x02;pic_mask[0]=0xb8;pic_mask[1]=0x8f;
+        uint32_t ip=low;
+        for(unsigned guard_n=0;guard_n<64&&ip!=low+sizeof(rtc)-1;guard_n++) {
+            const unsigned off=ip-low;
+            uint32_t e=compile(rtc+off,sizeof(rtc)-off,ip);run(ip,e);
+            CHECK(rt.x.ip>ip||rt.x.exit_kind!=XLAT_EXIT_SIDE);
+            ip=rt.x.ip;
+        }
+        CHECK(ip==low+sizeof(rtc)-1);
+        CHECK(cmos[10]==0x23&&cmos[11]==0x42&&pic_mask[1]==0x8e&&pic_mask[0]==0xb8);
+        CHECK((regs[0]&0xffff0000u)==0x12340000u);
+    }
+    cmos_stop=0;
     static const uint8_t loop[]={0xb9,5,0,0,0,0x31,0xc0,0x01,0xc8,0x49,0x75,0xfb,
         0x89,0x44,0xb3,0x10,0x8a,0x54,0xb3,0x10,0xb4,0x7f,0x0f,0xb6,0xfc,0xc3};
     reset(); uint32_t entry=compile(loop,sizeof(loop),BASE);regs[3]=0x120000;regs[6]=3;regs[4]=0x140000;wr32(regs[4],0xabcdef01);

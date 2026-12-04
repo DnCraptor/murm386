@@ -2,8 +2,8 @@
  * ordinary SRAM. The fault handler never allocates, logs, or walks JIT
  * descriptors. Existing MPU regions, MAIR users and other faults are kept. */
 #include "pm32_mpu.h"
-/* Only CMake's XLAT_MPU build compiles this; the host/ARM test globs of
- * src/fdos/xlat/*.c get an empty unit. */
+/* Only CMake's XLAT_MPU build compiles this; the host/ARM test globs of the
+ * src/fdos/xlat sources get an empty unit. */
 #if defined(XLAT_MPU) && XLAT_MPU
 #if !defined(__ARM_ARCH_8M_MAIN__)
 #error XLAT_MPU requires Cortex-M33 (ARMv8-M Mainline)

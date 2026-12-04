@@ -88,7 +88,7 @@ static void program(uint32_t ip,unsigned value)
 }
 int main(void)
 {
-    rt.x.mem=ram; rt.x.mem_size=0xa0000; rt.ext_end=sizeof(ram);
+    rt.x.mem=ram; pm32_runtime_set_memory(&rt,0xa0000u,sizeof(ram));
     rt.x.gpr=gpr; rt.x.intr=&irq; rt.x.clock=&clock_word; rt.x.eflags=0x202u;
     rt.condition=cond; rt.resolve=resolve;
     const uint32_t a=0x120100,b=0x223200,c=0x33affe;
@@ -163,7 +163,7 @@ int main(void)
     assert(retained<=256u);
     pm32_cache_flush(); assert(!enter(b,false));
     warm(b); pm32_cache_end();
-    rt.ext_end=0x300000; assert(!enter(b,false));
+    pm32_runtime_set_memory(&rt,rt.x.mem_size,0x300000); assert(!enter(b,false));
     warm(b); pm32_cache_end();
 #if RUN_NATIVE
     /* Force a real lazy link miss within the same native frame, including
@@ -250,7 +250,7 @@ int main(void)
     storage=NULL;
     puts("PM32 guest-time compilation credit and timer wrap OK");
     compile_cost_us=0;
-    rt.ext_end=sizeof(ram);
+    pm32_runtime_set_memory(&rt,rt.x.mem_size,sizeof(ram));
 #if RUN_NATIVE
     sram=mmap(NULL,8192,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
     assert(sram!=MAP_FAILED);

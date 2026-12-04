@@ -4020,6 +4020,10 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.entries, (unsigned long)pm32_stats.refills,
                (unsigned long)pm32_stats.misses, (unsigned long)pm32_stats.insns,
                (unsigned long)pm32_stats.us, (unsigned long)pm32_stats.compile_us);
+    log_printf("PM32T snapshot=%lu discover=%lu emit=%lu verify=%lu place=%lu publish=%lu\r\n",
+               (unsigned long)pm32_stats.compile_phase_us[0], (unsigned long)pm32_stats.compile_phase_us[1],
+               (unsigned long)pm32_stats.compile_phase_us[2], (unsigned long)pm32_stats.compile_phase_us[3],
+               (unsigned long)pm32_stats.placement_us, (unsigned long)pm32_stats.compile_phase_us[4]);
     log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
                (unsigned long)pm32_stats.sram_promotions,
                (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);

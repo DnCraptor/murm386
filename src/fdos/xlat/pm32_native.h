@@ -23,6 +23,9 @@ static inline unsigned pm32_link_slot(uint32_t ip)
  * writer can modify them. Nonzero page byte means native store must exit
  * BEFORE the instruction; the caller invalidates code before reentry.
  * mem+linear is valid in [0, x.mem_size) and [1 MiB, ext_end), nowhere else.
+ * low_lim, ext_span and ext_lim are derived from x.mem_size and ext_end (the
+ * native guards read them): set them all with pm32_runtime_set_memory(), or
+ * PM32_MEM_INIT() next to the same x.mem_size.
  * x.lazy_op must be resolved or a completed XRIP lazy operation, not pending.
  * x.lazy_cf must mirror EFLAGS.CF when lazy_op=0. x.wall_deadline is required.
  * Helpers are ordinary AAPCS calls; they cannot run guest code or change mode.
@@ -31,6 +34,9 @@ static inline unsigned pm32_link_slot(uint32_t ip)
 typedef struct {
     xlat_rt_t x; /* must be first, for existing flag helper ABI */
     uint32_t ext_end;
+    uint32_t ext_span;          /* ext_end - 1 MiB */
+    uint32_t ext_lim[3];        /* 1/2/4-byte access: offset from 1 MiB < lim */
+    uint32_t low_lim[3];        /* 1/2/4-byte access: linear < lim */
     const uint8_t *write_pages;
     uint32_t page_count;
     const pm32_link_t *links;
@@ -71,6 +77,19 @@ typedef struct {
     uint32_t side_kind, side_addr;
 #endif
 } pm32_runtime_t;
+/* Accesses of b bytes at offset o fit in [0, end) iff o < PM32_LIM(end, b). */
+#define PM32_LIM(end,b) ((end)>=(b)?(end)-(b)+1u:0u)
+#define PM32_LIMS(end) {PM32_LIM(end,1u),PM32_LIM(end,2u),PM32_LIM(end,4u)}
+#define PM32_MEM_INIT(low,end) .ext_end=(end),.ext_span=(end)-PM32_EXT_BASE, \
+    .ext_lim=PM32_LIMS((end)-PM32_EXT_BASE),.low_lim=PM32_LIMS(low)
+static inline void pm32_runtime_set_memory(pm32_runtime_t *rt,uint32_t low,uint32_t end)
+{
+    const uint32_t span=end-PM32_EXT_BASE;
+    rt->x.mem_size=low; rt->ext_end=end; rt->ext_span=span;
+    for(unsigned i=0;i<3u;i++) {
+        rt->ext_lim[i]=PM32_LIM(span,1u<<i); rt->low_lim[i]=PM32_LIM(low,1u<<i);
+    }
+}
 #define PM32_IO_OUT 0x100000u
 #define PM32_IO_CLI 0x200000u
 #define PM32_IO_STI 0x400000u
@@ -123,6 +142,7 @@ typedef struct {
     const pm32_insn_t *move;    /* guard: VGA-capable instruction or NULL */
     uint32_t ip;
     uint16_t ret;               /* guard with move: successor of the access */
+    uint16_t resume;            /* guard: hot code after the direct pointer */
     uint16_t slot[PM32_COLD_SLOTS];
     uint8_t cc[PM32_COLD_SLOTS];
     uint8_t kind, n, address_bad, bytes, remaining, write;
@@ -131,6 +151,10 @@ typedef struct {
     uint32_t label[PM32_REGION_INSNS];
     pm32_native_fix_t fixes[PM32_REGION_INSNS*2u];
     pm32_native_cold_t cold[PM32_COLD_STUBS];
+    /* BL sites of the region's shared code (pm32_native.c SH_*). A full
+     * table makes the emitter fall back to inline code. */
+    uint16_t call[PM32_COLD_STUBS*4u];
+    uint8_t call_kind[PM32_COLD_STUBS*4u];
     uint8_t preds[PM32_REGION_INSNS], leader[PM32_REGION_INSNS], emitted[PM32_REGION_INSNS];
     uint16_t block[PM32_BLOCK_INSNS];
 } pm32_native_workspace_t;

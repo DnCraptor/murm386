@@ -54,6 +54,14 @@ change (the generator checks this with two injection patterns).
 The IRQ handler is entered through a 32-bit interrupt gate, so its PM32
 code runs with IF=0, as the game's handlers do.
 
+Spurious IRQ7 and IRQ15 (vectors 0Fh and 77h) are counted and ignored:
+when the RTC is stopped with IF=0 while IRQ8 is already requested, the
+PIC delivers IR7 after the next STI. Every other vector of the
+protected-mode IDT stops the test: it prints the vector, error code,
+EIP, CS, EFLAGS, CR2 and the registers (also on screen line 23, written
+directly to video memory before leaving protected mode). An abort sends
+EOI to both PICs, so IRQ8 is not left in service for the next program.
+
 ## Build on x86-64 Linux / WSL
 
 Requires Python 3, GNU x86 binutils and `pip install unicorn`.

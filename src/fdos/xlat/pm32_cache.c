@@ -684,7 +684,7 @@ static pm32_gap_t compact_gap(const void *context,unsigned n,unsigned i)
  * Only raw Thumb pointers (the published links) must be withdrawn first. */
 static bool compact(unsigned n,uint32_t need,uint32_t limit,uint32_t *at)
 {
-    pm32_compact_plan_t plan;
+    pm32_compact_plan_t plan={0};
     if(active || !limit || !pm32_compact_plan(n,need,limit,
                                    cache,compact_gap,&plan)) return false;
     clear_published_links();
@@ -910,14 +910,26 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     }
     const uint32_t base=ip&~(PAGE_SIZE-1u);
     uint32_t n=end-base; if(n>WINDOW)n=WINDOW;
+#if XLAT_LOG
+    uint32_t phase=*rt->x.clock;
+#define PM32_PHASE(i) do { const uint32_t now_=*rt->x.clock; \
+        pm32_stats.compile_phase_us[i]+=now_-phase; phase=now_; } while(0)
+#else
+#define PM32_PHASE(i) ((void)0)
+#endif
     xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
+    PM32_PHASE(0);
     ST_PM32_SET(reject,ST_RJ_DISCOVER);
     /* End the region at code already published by another live region:
      * the branch exit links to it. Translating it again per root multiplied
      * the native footprint (XIP cache misses) and the arena churn. */
-    if(!pm32_discover_until(cache->snapshot,n,base,ip,&cache->graph,published,NULL)) return false;
+    const bool discovered=pm32_discover_until(cache->snapshot,n,base,ip,&cache->graph,published,NULL);
+    PM32_PHASE(1);
+    if(!discovered) return false;
     ST_PM32_SET(reject,ST_RJ_EMIT);
-    if(!pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented)) return false;
+    const bool emitted=pm32_emit_region_mode(cache->code,sizeof(cache->code),&cache->graph,&cache->ws,&cache->output,cache->segmented);
+    PM32_PHASE(2);
+    if(!emitted) return false;
     ST_PM32_SET(reject,ST_RJ_CHANGED);
     uint32_t lo=ip,hi=ip;
     for(unsigned i=0;i<cache->graph.count;i++) {
@@ -931,8 +943,10 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
      * in any aligned SRAM mirror; leave the ARM entry four-byte aligned. */
     const uint32_t source_off=code_size+((uintptr_t)(rt->x.mem+lo)&3u);
     const uint32_t need=ALIGN4(source_off+len);
-    if(need>cache->arena_size||!direct(rt,lo,len)||
-       xlat_memcmp(rt->x.mem+lo,cache->snapshot+(lo-base),len)) return false;
+    const bool unchanged=need<=cache->arena_size&&direct(rt,lo,len)&&
+                         !xlat_memcmp(rt->x.mem+lo,cache->snapshot+(lo-base),len);
+    PM32_PHASE(3);
+    if(!unchanged) return false;
     /* Serial wrap is practically unreachable, but never allow stale index
      * entries to become live again. No links have been executed yet. */
     if(cache->serial==UINT32_MAX) { clear_cache(); cache->pass=1; }
@@ -943,6 +957,7 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     const uint32_t at=place(need,&slot,rt->x.clock);
 #if XLAT_LOG
     pm32_stats.placement_us+=*rt->x.clock-place_start;
+    phase=*rt->x.clock;
 #endif
     xlat_memcpy(cache->arena+at,cache->code,cache->output.size);
     xlat_memcpy(cache->arena+at+source_off,cache->snapshot+(lo-base),len);
@@ -955,6 +970,8 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         const pm32_native_entry_t *e=&cache->output.entries[i-1];
         put_entry((index_t){e->eip,r->serial,e->offset,slot});
     }
+    PM32_PHASE(4);
+#undef PM32_PHASE
     ++pm32_stats.translations;
     ST_PM32_SET(reject,ST_RJ_OK);
     return true;
@@ -991,11 +1008,13 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         if(h->ip!=key) *h=(hot_t){.ip=key};
         if(h->wait) { --h->wait; ST_PM32_SET(why,ST_WHY_WAIT); return 0; }
         if(h->hits<HOT_THRESHOLD) ++h->hits;
-        if(h->hits<HOT_THRESHOLD||!compile_allowed||!*compile_allowed||
-           !(rt->x.eflags&0x200u)||expired(rt)) {
+        /* Guest IF does not matter: code that only runs in IRQ handlers
+         * (interrupt gates, IF=0 throughout) must be compiled too. The
+         * credit bounds the compiler share as everywhere else. */
+        if(h->hits<HOT_THRESHOLD||!compile_allowed||!*compile_allowed||expired(rt)) {
             ST_PM32_SET(why,h->hits<HOT_THRESHOLD?ST_WHY_COLD:
                             (!compile_allowed||!*compile_allowed)?ST_WHY_NOCOMPILE:
-                            !(rt->x.eflags&0x200u)?ST_WHY_IF0:ST_WHY_PRECOND);
+                            ST_WHY_PRECOND);
             return 0;
         }
         const uint32_t start=*rt->x.clock;

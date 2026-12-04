@@ -163,6 +163,82 @@ pm_entry:
 pm_abort:
     cli
     ljmp SEL_CODE16,OFFSET FLAT:abort16
+/* One stub per IDT vector: push the vector, record the fault. Each stub
+ * is exactly 8 bytes (push imm8, jmp rel32, nop). */
+pm_vec_stubs:
+.set vec,0
+.rept 256
+    .byte 0x6a,vec&0xff
+    .byte 0xe9
+    .long pm_fault_common-(.+4)
+    nop
+.set vec,vec+1
+.endr
+/* Stack: vector, [error code,] EIP, CS, EFLAGS. Saves the vector, the
+ * next five dwords as found, CR2 and the general registers for the
+ * report (no assumption about EBX or the stack segment). */
+pm_fault_common:
+    push ds
+    push eax
+    mov ax,SEL_REL
+    mov ds,ax
+    pop eax
+    mov dword ptr [fault_regs],eax
+    mov dword ptr [fault_regs+4],ecx
+    mov dword ptr [fault_regs+8],edx
+    mov dword ptr [fault_regs+12],ebx
+    mov dword ptr [fault_regs+16],esp
+    mov dword ptr [fault_regs+20],ebp
+    mov dword ptr [fault_regs+24],esi
+    mov dword ptr [fault_regs+28],edi
+    mov eax,dword ptr [esp+4]
+    and eax,0xff
+    mov dword ptr [fault_vec],eax
+    /* Read only the frame the CPU pushed: past it may lie beyond a
+     * 16-bit stack segment's limit (a nested #SS would hang). Vectors
+     * 8, 10-14 and 17 push an error code; it is stored as 0 otherwise. */
+    xor ecx,ecx
+    cmp al,8
+    je fault_err
+    cmp al,17
+    je fault_err
+    cmp al,10
+    jb fault_noerr
+    cmp al,14
+    ja fault_noerr
+fault_err:
+    mov ecx,dword ptr [esp+8]
+    add esp,4
+fault_noerr:
+    mov dword ptr [fault_frame],ecx
+    mov eax,dword ptr [esp+8]
+    mov dword ptr [fault_frame+4],eax
+    mov eax,dword ptr [esp+12]
+    mov dword ptr [fault_frame+8],eax
+    mov eax,dword ptr [esp+16]
+    mov dword ptr [fault_frame+12],eax
+    mov eax,cr2
+    mov dword ptr [fault_cr2],eax
+    mov ax,ss
+    mov word ptr [fault_ss],ax
+    /* Also on screen (line 23), in case the way back to DOS hangs:
+     * vector, error code, EIP, CS, EFLAGS, CR2. */
+    mov ax,SEL_DATA
+    mov es,ax
+    mov edi,0xb8000+23*160
+    mov eax,dword ptr [fault_vec]
+    call scr_hex
+    mov eax,dword ptr [fault_frame]
+    call scr_hex
+    mov eax,dword ptr [fault_frame+4]
+    call scr_hex
+    mov eax,dword ptr [fault_frame+8]
+    call scr_hex
+    mov eax,dword ptr [fault_frame+12]
+    call scr_hex
+    mov eax,dword ptr [fault_cr2]
+    call scr_hex
+    jmp pm_abort
 set_gate:
     mov word ptr [edi],ax
     mov word ptr [edi+2],SEL_CODE
@@ -172,17 +248,27 @@ set_gate:
     ret
 init_tables:
     lea edi,[ebx+idt]
+    lea edx,[ebx+pm_vec_stubs]
     mov ecx,256
 idt_loop:
-    lea eax,[ebx+pm_abort]
+    mov eax,edx
     call set_gate
     add edi,8
+    add edx,8
     loop idt_loop
     lea edi,[ebx+idt+8*8]
     lea eax,[ebx+pm_timer]
     call set_gate
     lea edi,[ebx+idt+0x70*8]
     lea eax,[ebx+irq8]
+    call set_gate
+    /* Spurious IRQ7/IRQ15: an IRQ withdrawn before acknowledge (masked,
+     * or RTC register C read under CLI) is delivered as IR7 of its PIC. */
+    lea edi,[ebx+idt+0x0f*8]
+    lea eax,[ebx+spurious7]
+    call set_gate
+    lea edi,[ebx+idt+0x77*8]
+    lea eax,[ebx+spurious15]
     call set_gate
     movzx eax,word ptr [ebx+real_pointer+2]
     shl eax,16
@@ -216,6 +302,47 @@ pm_motor_ok:
     pop ds
     pop eax
     iretd
+/* A spurious IR7 needs no EOI at its own PIC; IR15 is still the
+ * master's IR2 and needs a master EOI. */
+spurious7:
+    push ds
+    push eax
+    mov ax,SEL_REL
+    mov ds,ax
+    inc dword ptr [spurious_count]
+    pop eax
+    pop ds
+    iretd
+spurious15:
+    push ds
+    push eax
+    mov ax,SEL_REL
+    mov ds,ax
+    inc dword ptr [spurious_count]
+    mov al,0x20
+    out 0x20,al
+    pop eax
+    pop ds
+    iretd
+/* EAX as 8 hex digits and a blank at ES:EDI (EDI advances). */
+scr_hex:
+    mov ecx,8
+1:
+    rol eax,4
+    mov dl,al
+    and dl,15
+    add dl,'0'
+    cmp dl,'9'
+    jbe 2f
+    add dl,7
+2:
+    mov dh,0x1f
+    mov word ptr es:[edi],dx
+    add edi,2
+    loop 1b
+    mov word ptr es:[edi],0x1f20
+    add edi,2
+    ret
 /* IRQ8 (RTC periodic): DOS4GW-like handler shell. May interrupt PM32
  * code or PM16 code with a 16-bit stack; runs the synthetic chain on its
  * own flat stack with IF=0 throughout (interrupt gate). */
@@ -224,6 +351,7 @@ irq8:
     push eax
     mov ax,SEL_REL
     mov ds,ax
+    inc dword ptr [irq8_count]
     mov dword ptr [irq_esp],esp
     mov word ptr [irq_ss],ss
     mov ax,SEL_DATA
@@ -391,6 +519,11 @@ normal16:
     xor dx,dx
     jmp leave16
 abort16:
+    /* An unexpected vector may be an IRQ in service: release both PICs,
+     * or IRQ8 stays blocked for the next program. */
+    mov al,0x20
+    out 0xa0,al
+    out 0x20,al
     mov dx,1
 leave16:
     mov ax,SEL_DATA16
@@ -571,6 +704,30 @@ report_exit:
 report_abort:
     mov dx,OFFSET FLAT:msg_fault
     call puts
+    mov dx,OFFSET FLAT:msg_fvec
+    call puts
+    mov eax,dword ptr [fault_vec]
+    call hex32
+    mov dx,OFFSET FLAT:msg_fss
+    call puts
+    movzx eax,word ptr [fault_ss]
+    call hex32
+    mov dx,OFFSET FLAT:msg_fcr2
+    call puts
+    mov eax,dword ptr [fault_cr2]
+    call hex32
+    mov dx,OFFSET FLAT:msg_fframe
+    call puts
+    mov si,OFFSET FLAT:fault_frame
+    mov cx,4
+    call hexlist
+    mov dx,OFFSET FLAT:msg_fregs
+    call puts
+    mov si,OFFSET FLAT:fault_regs
+    mov cx,8
+    call hexlist
+    mov dx,OFFSET FLAT:msg_newline
+    call puts
     mov ax,0x4c03
     int 0x21
 puts:
@@ -583,6 +740,18 @@ putc:
     pushad
     mov ah,2
     int 0x21
+    popad
+    ret
+/* CX dwords at SI, space separated. */
+hexlist:
+    pushad
+hexlist_loop:
+    mov eax,dword ptr [si]
+    call hex32
+    mov dl,' '
+    call putc
+    add si,4
+    loop hexlist_loop
     popad
     ret
 hex32:
@@ -669,7 +838,7 @@ rate_invalid:
 rate_done:
     popad
     ret
-msg_title: .ascii "MODEBENCH v2 passes=$"
+msg_title: .ascii "MODEBENCH v3 passes=$"
 msg_p: .ascii "P$"
 msg_agg: .ascii "P2-N $"
 msg_ticks: .ascii " ticks=$"
@@ -684,4 +853,9 @@ msg_bad: .ascii " FAIL err=$"
 msg_err: .ascii "$"
 msg_newline: .ascii "\r\n$"
 msg_fault: .ascii "MODEBENCH: unexpected protected-mode exception\r\n$"
+msg_fvec: .ascii "vec=$"
+msg_fss: .ascii " ss=$"
+msg_fcr2: .ascii " cr2=$"
+msg_fframe: .ascii "\r\nerr eip cs efl: $"
+msg_fregs: .ascii "\r\nregs: $"
 msg_incompatible: .ascii "MODEBENCH: requires real-mode DOS (no EMM386/DPMI)\r\n$"
