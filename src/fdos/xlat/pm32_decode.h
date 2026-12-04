@@ -72,6 +72,10 @@ typedef struct {
 typedef struct {
     uint16_t count;
     pm32_node_t nodes[PM32_REGION_INSNS];
+    /* Discovery only: nodes[i].insn.ip and .len, packed. One overlap scan
+     * reads 480 bytes instead of every 52-byte node. */
+    uint32_t start[PM32_REGION_INSNS];
+    uint8_t len[PM32_REGION_INSNS];
 } pm32_graph_t;
 /* Reachable instruction graph from entry within a single direct code window.
  * Follow near direct branches/fall-through, never cross a CALL/RET boundary.
@@ -87,4 +91,12 @@ typedef bool (*pm32_discover_stop_fn)(void *context, uint32_t ip);
 bool pm32_discover_until(const uint8_t *bytes, size_t available, uint32_t base,
                          uint32_t entry, pm32_graph_t *graph,
                          pm32_discover_stop_fn stop, void *context);
+/* As pm32_discover_until, but bytes is filled on demand: before decoding at
+ * offset off, fill(fill_context, off, n) must make bytes[off, off+n) valid
+ * (n <= 15). The cache copies only the guest chunks the graph reads. */
+typedef void (*pm32_discover_fill_fn)(void *context, uint32_t off, uint32_t n);
+bool pm32_discover_fill(const uint8_t *bytes, size_t available, uint32_t base,
+                        uint32_t entry, pm32_graph_t *graph,
+                        pm32_discover_stop_fn stop, void *context,
+                        pm32_discover_fill_fn fill, void *fill_context);
 #endif

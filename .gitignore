@@ -20,3 +20,4 @@ initnet
 release
 .vscode/
 apps/elf2ez/build-host/
+tools/jitmem/JITMEM.COM

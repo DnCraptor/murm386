@@ -408,6 +408,28 @@ void xlat_forget_range(uint32_t linear, uint32_t len);
  * table): forget it; the next hot spot allocates a new one. */
 void xlat_release(void);
 
+/* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
+ * live in one span of the native PSRAM pool, which XMS shares.
+ * arena: the RM16 ring including the PM32 loan, bytes; 0: no JIT memory.
+ * pm32:  cap of the PM32 ring loaned from it, bytes; 0: PM32 off.
+ * The current block is returned to the pool at once, or when the native
+ * call in progress returns; the next hot spot allocates the new sizes. */
+#define XLAT_ARENA_MIN  (64u * 1024u)
+#define XLAT_ARENA_MAX  (8u * 1024u * 1024u)
+#define XLAT_PM32_MAX   (1024u * 1024u)
+typedef struct {
+    uint32_t arena, pm32;           /* configured */
+    uint32_t arena_now, pm32_now;   /* allocated now, 0 if none */
+    bool pending;                   /* release deferred */
+} xlat_arena_info_t;
+bool xlat_set_arenas(uint32_t arena, uint32_t pm32);
+void xlat_get_arenas(xlat_arena_info_t *out);
+/* The build defaults (XLAT_ARENA_KB, XLAT_PM32_ARENA_KB). */
+void xlat_default_arenas(uint32_t *arena, uint32_t *pm32);
+#if XLAT_PM32
+uint32_t xlat_pm32_arena_cap(void);
+#endif
+
 /* XLAT_LOG builds: append the collected regions and counters to
  * SD_DATA_DIR/xlat.log. Only at a safe point (a DOS program has ended). */
 void xlat_log_write(uint16_t psp, const char *name);

@@ -272,6 +272,19 @@ typedef struct {
 
 static state_t *st;
 static bool disabled;
+/* Run-time sizes (xlat_set_arenas); the build options are the defaults. */
+/* KiB in 16 bits: 5 bytes of SRAM with release_pending. */
+static uint16_t cfg_arena_kb = XLAT_ARENA_SIZE >> 10;
+#define cfg_arena ((uint32_t)cfg_arena_kb << 10)
+_Static_assert((XLAT_ARENA_MAX >> 10) <= 0xffffu && (XLAT_ARENA_SIZE & 1023u) == 0, "cfg_arena_kb");
+#if XLAT_PM32
+#ifndef XLAT_PM32_ARENA_SIZE
+#define XLAT_PM32_ARENA_SIZE (256u * 1024u)
+#endif
+static uint16_t cfg_pm32_kb = XLAT_PM32_ARENA_SIZE >> 10;
+uint32_t xlat_pm32_arena_cap(void) { return (uint32_t)cfg_pm32_kb << 10; }
+#endif
+static bool release_pending;
 #if XLAT_LINK_PRIMARY_SRAM
 /* Authoritative primary bank, not a copy of the PSRAM table. Main SRAM
  * (ordinary BSS), deliberately outside RAM_4_EXT and its stack reserve. */
@@ -339,6 +352,7 @@ bool xlat_call_queue_blocked;
 #if defined(XLAT_HOST_TEST)
 void *xlat_test_calloc(size_t size);   /* executable, zeroed */
 #define XLAT_ALLOC(size) xlat_test_calloc(size)
+#define XLAT_FREE() ((void)0)   /* test blocks are never reused */
 static uint32_t stack_free(void)
 {
     return 0xffffffffu;
@@ -359,6 +373,10 @@ static void *XLAT_ALLOC(size_t size)
     if (!span)
         return NULL;
     return (void *)((uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + span->base);
+}
+static void XLAT_FREE(void)
+{
+    fdos_native_span_release_owner(XLAT_SPAN_OWNER);
 }
 
 /* Native stack left below SP, as native_stack_free() in task.c: the core-0
@@ -392,7 +410,7 @@ static __attribute__((noinline)) bool ready(bool optional);
 void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
 {
     const uint32_t rm16_min=64u*1024u;
-    if (gap_rt || flush_pending || !arena_size || *arena_size<minimum ||
+    if (gap_rt || flush_pending || release_pending || !arena_size || *arena_size<minimum ||
         (!st && !ready(true)) || st->rm16_full_size || st->arena.size<rm16_min)
         return NULL;
     const size_t room=(st->arena.size-rm16_min)&~(size_t)7u;
@@ -998,13 +1016,13 @@ static __attribute__((noinline)) bool ready(bool optional)
 {
     if (st)
         return true;
-    if (disabled)
+    if (disabled || release_pending || !cfg_arena)
         return false;
     const size_t ctx_off = ALIGN8(sizeof(state_t));
     /* L2 is always in PSRAM: the arena as configured, or as large as
      * the native pool still gives (down to 32 KiB). */
     const size_t arena_off = ALIGN8(ctx_off + xlat_translate_ctx_size());
-    uint32_t arena_size = XLAT_ARENA_SIZE;
+    uint32_t arena_size = cfg_arena;
     uint8_t *block;
     size_t log_off;
     for (;;) {
@@ -1099,8 +1117,77 @@ void xlat_flush(void)
     xlat_stats.flushes++;
 }
 
+/* Free the block, outside any native call. */
+static void free_block(void)
+{
+    const bool had = st != NULL;
+#if XLAT_PM32
+    if (!pm32_cache_release())
+        return;             /* PM32 native code still on the stack */
+#endif
+    xlat_release();
+    release_pending = false;
+    if (had)
+        XLAT_FREE();
+}
+
+bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
+{
+    if (arena && (arena < XLAT_ARENA_MIN || arena > XLAT_ARENA_MAX))
+        return false;
+#if XLAT_PM32
+    if (pm32 > XLAT_PM32_MAX)
+        return false;
+    cfg_pm32_kb = (uint16_t)(pm32 >> 10);
+#else
+    (void)pm32;
+#endif
+    cfg_arena_kb = (uint16_t)(arena >> 10);
+    /* A native call in progress (gap_rt) still returns into the block,
+     * and PM32 native code may be on the stack: defer. */
+    if (gap_rt
+#if XLAT_PM32
+        || !pm32_cache_release()
+#endif
+       ) {
+        release_pending = true;
+        xlat_flush();
+    } else {
+        free_block();
+    }
+    return true;
+}
+
+void xlat_default_arenas(uint32_t *arena, uint32_t *pm32)
+{
+    *arena = XLAT_ARENA_SIZE;
+#if XLAT_PM32
+    *pm32 = XLAT_PM32_ARENA_SIZE;
+#else
+    *pm32 = 0;
+#endif
+}
+
+void xlat_get_arenas(xlat_arena_info_t *out)
+{
+    out->arena = cfg_arena;
+#if XLAT_PM32
+    out->arena_now = st ? (st->rm16_full_size ? st->rm16_full_size : st->arena.size) : 0;
+    out->pm32 = xlat_pm32_arena_cap();
+    out->pm32_now = pm32_cache_arena_size();
+#else
+    out->arena_now = st ? st->arena.size : 0;
+    out->pm32 = out->pm32_now = 0;
+#endif
+    out->pending = release_pending;
+}
+
 void xlat_process_exit(void)
 {
+    if (release_pending && !gap_rt) {
+        free_block();
+        return;
+    }
 #if XLAT_PM32
     if (st && st->rm16_full_size) st->pm32_return=true;
 #endif
@@ -2586,6 +2673,8 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
     if (rt->budget > (int32_t)XLAT_LINK_HLE_CHARGE)
         return false;
 #endif
+    if (release_pending && !gap_rt)
+        free_block();
     if (!st) {
         /* Allocate on a repeated burst start or a hot CALL (leave BIOS
          * POST and other cold paths to XRIP). */
@@ -4024,6 +4113,9 @@ void xlat_log_write(uint16_t psp, const char *name)
                (unsigned long)pm32_stats.compile_phase_us[0], (unsigned long)pm32_stats.compile_phase_us[1],
                (unsigned long)pm32_stats.compile_phase_us[2], (unsigned long)pm32_stats.compile_phase_us[3],
                (unsigned long)pm32_stats.placement_us, (unsigned long)pm32_stats.compile_phase_us[4]);
+    log_printf("PM32X evict_cold=%lu evict_hot=%lu recompile_cold=%lu recompile_hot=%lu\r\n",
+               (unsigned long)pm32_stats.evict_cold, (unsigned long)pm32_stats.evict_hot,
+               (unsigned long)pm32_stats.recompile_cold, (unsigned long)pm32_stats.recompile_hot);
     log_printf("PM32S promote=%lu hits=%lu copy_us=%lu\r\n",
                (unsigned long)pm32_stats.sram_promotions,
                (unsigned long)pm32_stats.sram_hits, (unsigned long)pm32_stats.sram_copy_us);

@@ -379,47 +379,70 @@ bool pm32_decode(const uint8_t *bytes, size_t available, uint32_t eip, pm32_insn
     *out=in;return true;
 }
 
-typedef struct { pm32_discover_stop_fn stop; void *context; } discover_stop_t;
+typedef struct {
+    pm32_discover_stop_fn stop; void *context;
+    pm32_discover_fill_fn fill; void *fill_context;
+} discover_stop_t;
 static uint16_t discover_one(const uint8_t *bytes,size_t size,uint32_t base,uint32_t ip,pm32_graph_t *g,
                              const discover_stop_t *stop)
 {
     const uint32_t off=ip-base;
     if(ip<base || (size_t)off>=size)return PM32_NO_EDGE;
+    /* One scan: a known start, an address inside a known instruction, and
+     * the nearest known start above ip (overlap with the new instruction). */
+    uint32_t next=UINT32_MAX;
     for(unsigned i=0;i<g->count;i++){
-        const pm32_insn_t *p=&g->nodes[i].insn;
-        if(p->ip==ip)return (uint16_t)i;
-        if(ip>p->ip && ip-p->ip<p->len)return PM32_NO_EDGE;
+        const uint32_t d=ip-g->start[i];
+        if(!d)return (uint16_t)i;
+        if(d<g->len[i])return PM32_NO_EDGE;
+        const uint32_t up=g->start[i]-ip;
+        if(up<next)next=up;
     }
     if(g->count==PM32_REGION_INSNS)return PM32_NO_EDGE;
     if(g->count && stop->stop && stop->stop(stop->context,ip))return PM32_NO_EDGE;
+    size_t n=size-off;
+    if(n>15u)n=15u;
+    if(stop->fill)stop->fill(stop->fill_context,off,(uint32_t)n);
     pm32_insn_t in;
-    if(!pm32_decode(bytes+off,size-off,ip,&in))return PM32_NO_EDGE;
+    if(!pm32_decode(bytes+off,n,ip,&in))return PM32_NO_EDGE;
     if((uint64_t)ip+in.len>UINT64_C(0x100000000))return PM32_NO_EDGE;
-    for(unsigned i=0;i<g->count;i++){
-        uint32_t old=g->nodes[i].insn.ip;
-        if(old>ip && old-ip<in.len)return PM32_NO_EDGE;
-    }
+    if(next<in.len)return PM32_NO_EDGE;
     const uint16_t i=g->count++;
     g->nodes[i]=(pm32_node_t){.insn=in,.fall=PM32_NO_EDGE,.taken=PM32_NO_EDGE};
+    g->start[i]=ip; g->len[i]=in.len;
     return i;
 }
+static bool discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
+                     const discover_stop_t *stop);
 bool pm32_discover_until(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
                          pm32_discover_stop_fn stop_fn,void *context)
+{
+    const discover_stop_t stop={stop_fn,context,NULL,NULL};
+    return discover(bytes,available,base,entry,g,&stop);
+}
+bool pm32_discover_fill(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
+                        pm32_discover_stop_fn stop_fn,void *context,
+                        pm32_discover_fill_fn fill,void *fill_context)
+{
+    const discover_stop_t stop={stop_fn,context,fill,fill_context};
+    return discover(bytes,available,base,entry,g,&stop);
+}
+static bool discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
+                     const discover_stop_t *stop)
 {
     if(!g)return false;
     g->count=0;
     if(!bytes || (uint64_t)available>UINT64_C(0x100000000)-base)return false;
-    const discover_stop_t stop={stop_fn,context};
-    if(discover_one(bytes,available,base,entry,g,&stop)==PM32_NO_EDGE)return false;
+    if(discover_one(bytes,available,base,entry,g,stop)==PM32_NO_EDGE)return false;
     for(unsigned i=0;i<g->count;i++){
         pm32_node_t *p=&g->nodes[i];const pm32_insn_t *in=&p->insn;
         switch(in->op){
         case PM32_CALL:case PM32_CALL_IND:case PM32_JMP_IND:case PM32_RET:case PM32_FAR:case PM32_TRAP:break;
-        case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g,&stop);break;
+        case PM32_JMP:p->taken=discover_one(bytes,available,base,in->target,g,stop);break;
         case PM32_JCC:case PM32_LOOP:
-            p->taken=discover_one(bytes,available,base,in->target,g,&stop);
+            p->taken=discover_one(bytes,available,base,in->target,g,stop);
             /* fall through */
-        default:p->fall=discover_one(bytes,available,base,in->ip+in->len,g,&stop);break;
+        default:p->fall=discover_one(bytes,available,base,in->ip+in->len,g,stop);break;
         }
     }
     return true;

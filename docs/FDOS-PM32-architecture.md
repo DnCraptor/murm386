@@ -1223,6 +1223,28 @@ capture into a fixed-work test; these items are measured with it.
   between native code and XRIP for seconds. `PM32T` in xlat.log now splits
   the compiler time: window snapshot (two pages copied from PSRAM),
   discovery, emission, source recheck, placement, publication.
+  MODEB with XLAT_LOG (2026-12-04): 1057 compilations, 4.29 s, i.e. 4.1 ms
+  each: snapshot 0.74, discovery 0.54, emission 1.80, placement 0.43,
+  publication 0.25 ms. The compiler runs XIP from Flash and its data is in
+  PSRAM: both share the 16 KiB XIP cache with the guest. Host profile of
+  the 4626 hot MODEBENCH roots: 38 nodes, 2.8 KB ARM, 123 k x86-64
+  instructions per region. Reduced since:
+  * the snapshot is filled in 256-byte chunks as discovery reaches them
+    (`pm32_discover_fill`), not the whole 8 KiB window. The source recheck
+    and the stored copy cover [lo, hi), which includes bytes between the
+    nodes that discovery never read (a jumped-over gap): those chunks are
+    copied before the recheck. The first version did not, and its MODEB
+    log showed `reject=75` (0 before): such roots waited in XRIP and the
+    MIX phase lost 15 %. The
+    `snapshot` phase of PM32T is now near zero, the copies are counted in
+    `discover`;
+  * discovery checks a known start and both overlap cases in one scan of a
+    packed start/length array (480 bytes) instead of two scans of the
+    52-byte nodes;
+  * `arm_thumb_imm` derives the only rotation from the top set bit instead
+    of trying 24.
+  Host instructions per region -14 %; graphs are identical for all 5829
+  MODEBENCH PM32 EIPs.
 * **INT 33h from PM32** (5644 calls): detect the native mouse driver (for
   example at firmware start) and call it directly, without the expensive
   reflection path; run the guest code only if the INT 33h vector has been

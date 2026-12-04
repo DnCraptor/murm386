@@ -48,11 +48,12 @@ int arm_thumb_imm(uint32_t value)
     byte = value & 0xffu;
     if (byte && value == byte * 0x01010101u)
         return (int)(0x300u | byte);
-    for (unsigned rot = 8; rot < 32; ++rot) {
-        const uint32_t unrotated = value << rot | value >> (32u - rot);
-        if (unrotated <= 0xffu && (unrotated & 0x80u))
-            return (int)(rot << 7 | (unrotated & 0x7fu));
-    }
+    /* 1imm7 ROR rot, rot 8..31: the top set bit (8..31) becomes bit 7 of
+     * value ROL rot, so it fixes the only candidate rotation. */
+    const unsigned rot = (39u - (31u - (unsigned)__builtin_clz(value))) & 31u;
+    const uint32_t unrotated = value << rot | value >> (32u - rot);
+    if (unrotated <= 0xffu)
+        return (int)(rot << 7 | (unrotated & 0x7fu));
     return -1;
 }
 

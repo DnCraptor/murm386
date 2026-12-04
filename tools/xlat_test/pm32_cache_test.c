@@ -22,6 +22,10 @@ static size_t storage_limit=SIZE_MAX;
 #define XLAT_PM32_ARENA_SIZE (256u*1024u)
 #endif
 static uint32_t clock_word, compile_cost_us;
+#ifndef XLAT_PM32_ARENA_SIZE
+#define XLAT_PM32_ARENA_SIZE (256u*1024u)
+#endif
+uint32_t xlat_pm32_arena_cap(void) { return XLAT_PM32_ARENA_SIZE; }
 static uint8_t *sram;
 uint8_t *xlat_pm32_sram(uint32_t *size)
 {
@@ -165,6 +169,21 @@ int main(void)
     warm(b); pm32_cache_end();
     pm32_runtime_set_memory(&rt,rt.x.mem_size,0x300000); assert(!enter(b,false));
     warm(b); pm32_cache_end();
+    {
+        /* JMP over 0x300 bytes that discovery never reads: the source
+         * recheck covers the whole [lo, hi), so the gap must be copied. */
+        const uint32_t g=0x2c0010;
+        uint8_t over[]={0xe9,0,0,0,0};
+        const uint32_t rel=0x300u-sizeof(over);
+        for(unsigned i=0;i<4;i++) over[1+i]=(uint8_t)(rel>>(8*i));
+        memset(ram+g,0x90,0x300);
+        memcpy(ram+g,over,sizeof(over));
+        const uint8_t tail[]={0xb8,1,0,0,0,0xc3};
+        memcpy(ram+g+0x300,tail,sizeof(tail));
+        const uint32_t rejected=pm32_stats.rejected;
+        warm(g); pm32_cache_end();
+        assert(pm32_stats.rejected==rejected);
+    }
 #if RUN_NATIVE
     /* Force a real lazy link miss within the same native frame, including
      * preservation of guest GPRs across the AAPCS resolver call. */

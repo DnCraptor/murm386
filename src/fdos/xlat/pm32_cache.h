@@ -97,6 +97,9 @@ typedef struct {
     /* compile(): window snapshot, discovery, emission, source recheck,
      * publication (copy, index); placement is placement_us. */
     uint32_t compile_phase_us[5];
+    /* Placement victims by LRU-2 class (cold: one validated pass), and
+     * compilations of a root whose region was evicted in that class. */
+    uint32_t evict_cold, evict_hot, recompile_cold, recompile_hot;
 #endif
 } pm32_stats_t;
 /* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These

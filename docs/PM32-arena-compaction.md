@@ -26,6 +26,12 @@ whole arena or scan all 2048 index entries for each moved region.
   for each victim of the chosen window used in two passes (LRU-2, likely to
   be recompiled), `PM32_COMPACT_COLD_BYTES` (2 KiB) for a victim used once. Copy cost is included
   in existing compilation/placement accounting and compile credit.
+  `PM32X evict_cold/evict_hot/recompile_cold/recompile_hot` (XLAT_LOG)
+  measures the assumption: placement victims by class, and compilations
+  of a root whose region was last evicted in that class (512-entry
+  direct-mapped table, collisions forget). recompile/evict per class is
+  the reuse probability; with relocation at 0.083 ms/KiB and a compile at
+  2.9 ms (MODEB, 2026-12-04) a class is worth p * 35 KiB per victim.
 - `XLAT_MPU_TIMING` defaults OFF. It requires `XLAT_MPU=ON` and
   `XLAT_LOG=ON`. Ordinary logging no longer enables DWT sampling.
 

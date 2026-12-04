@@ -66,6 +66,9 @@ _Static_assert(XLAT_PM32_ARENA_SIZE>=MIN_ARENA,"PM32 arena too small");
 typedef struct {
     uint32_t serial, pass, offset, end, lo, len, source;
     uint32_t previous_pass; /* second most recent validated use */
+#if XLAT_LOG
+    uint32_t root;          /* compiled entry EIP, for PM32X */
+#endif
     uint8_t sram_slot, heat, segmented;
 #if XLAT_MPU
     uint8_t mpu_slot, mpu_heat;
@@ -109,6 +112,12 @@ typedef struct {
      * can delay a branch cut, never authorize native execution. */
     uint32_t resume_tags[HOT_SLOTS];
     region_t regions[REGION_SLOTS];
+#if XLAT_LOG
+    /* PM32X: roots compiled before, direct-mapped (collisions forget).
+     * Value root+1; class of the last eviction: 0 live, 1 cold, 2 hot. */
+    uint32_t seen_root[512];
+    uint8_t seen_class[512];
+#endif
     /* Address-ordered live slots; invalidations are removed at allocation. */
     uint8_t order[REGION_SLOTS];
     unsigned n_order;
@@ -261,7 +270,7 @@ static bool ready(void)
     if(!pm32_emit_trampoline(trampoline,sizeof(trampoline),&tramp)) {
         disabled=true; ++pm32_stats.init_failed; return false;
     }
-    uint32_t arena_size=XLAT_PM32_ARENA_SIZE;
+    uint32_t arena_size=xlat_pm32_arena_cap();
     cache=xlat_pm32_alloc(sizeof(*cache),MIN_ARENA,&arena_size);
     if(!cache) { disabled=true; ++pm32_stats.alloc_failed; return false; }
     cache->arena_size=arena_size;
@@ -271,6 +280,9 @@ static bool ready(void)
     if(sram_size<SRAM_TRAMP_BYTES+SRAM_SLOTS*128u) cache->sram=NULL;
     cache->sram_slot_size=cache->sram?((sram_size-SRAM_TRAMP_BYTES)/SRAM_SLOTS)&~3u:0;
     clear_cache(); cache->mem=NULL;
+#if XLAT_LOG
+    xlat_memset(cache->seen_root,0,sizeof(cache->seen_root));
+#endif
     cache->tramp=tramp;
     uint8_t *dst=cache->sram?cache->sram:cache->trampoline;
     xlat_memcpy(dst,trampoline,tramp.size);
@@ -653,9 +665,22 @@ static uint32_t refill(void *runtime,uint32_t ip)
 #endif
     return code;
 }
+#if XLAT_LOG
+static unsigned seen_slot(uint32_t ip)
+{
+    return (ip*2654435761u)>>23; /* 9 bits */
+}
+#endif
 static void evict(region_t *r)
 {
-    if(r->serial) { r->serial=0; ++pm32_stats.evicted; }
+    if(!r->serial) return;
+    r->serial=0; ++pm32_stats.evicted;
+#if XLAT_LOG
+    const unsigned k=seen_slot(r->root);
+    const bool hot=r->previous_pass!=0;
+    if(hot) ++pm32_stats.evict_hot; else ++pm32_stats.evict_cold;
+    if(cache->seen_root[k]==r->root+1u) cache->seen_class[k]=hot?2u:1u;
+#endif
 }
 /* LRU-2, measured in distinct validation passes. A region used only once
  * ranks below a reused region. The latter ages naturally by its second
@@ -880,6 +905,19 @@ static bool covered(uint32_t ip)
     }
     return false;
 }
+#define FILL_CHUNK 256u
+_Static_assert(WINDOW<=32u*FILL_CHUNK,"window_fill_t.filled has 32 chunks");
+typedef struct { uint8_t *snap; const uint8_t *live; uint32_t size, filled; } window_fill_t;
+static void fill_window(void *context,uint32_t off,uint32_t n)
+{
+    window_fill_t *w=context;
+    for(uint32_t c=off/FILL_CHUNK;c<=(off+n-1u)/FILL_CHUNK;c++) {
+        if(w->filled&(1u<<c)) continue;
+        const uint32_t at=c*FILL_CHUNK, len=w->size-at<FILL_CHUNK?w->size-at:FILL_CHUNK;
+        xlat_memcpy(w->snap+at,w->live+at,len);
+        w->filled|=1u<<c;
+    }
+}
 static bool compile(pm32_runtime_t *rt,uint32_t ip)
 {
     uint32_t end=ip<rt->x.mem_size?rt->x.mem_size:rt->ext_end;
@@ -917,13 +955,18 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
 #else
 #define PM32_PHASE(i) ((void)0)
 #endif
-    xlat_memcpy(cache->snapshot,rt->x.mem+base,n);
+    /* The snapshot is filled in 256-byte chunks as discovery reaches them
+     * (copying the whole 8 KiB window cost 0.7 ms of PSRAM bandwidth per
+     * compilation; a region reads about 150 bytes). The rest of [lo, hi),
+     * which the source recheck and the stored copy cover, is filled below. */
+    window_fill_t window={cache->snapshot,rt->x.mem+base,n,0};
     PM32_PHASE(0);
     ST_PM32_SET(reject,ST_RJ_DISCOVER);
     /* End the region at code already published by another live region:
      * the branch exit links to it. Translating it again per root multiplied
      * the native footprint (XIP cache misses) and the arena churn. */
-    const bool discovered=pm32_discover_until(cache->snapshot,n,base,ip,&cache->graph,published,NULL);
+    const bool discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,published,NULL,
+                                             fill_window,&window);
     PM32_PHASE(1);
     if(!discovered) return false;
     ST_PM32_SET(reject,ST_RJ_EMIT);
@@ -938,6 +981,9 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
         if(in->ip+in->len>hi)hi=in->ip+in->len;
     }
     const uint32_t len=hi-lo,code_size=ALIGN4(cache->output.size);
+    /* [lo, hi) also covers bytes between the nodes that discovery never
+     * read (a jumped-over gap); the recheck and the stored copy need them. */
+    fill_window(&window,lo-base,len);
     /* dos_api_memcmp uses its word loop only when both pointers have the
      * same low two bits. Preserve the guest source alignment in PSRAM and
      * in any aligned SRAM mirror; leave the ARM entry four-byte aligned. */
@@ -965,6 +1011,17 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     region_t *r=&cache->regions[slot];
     *r=(region_t){.serial=++cache->serial,.offset=at,.end=at+need,
                   .lo=lo,.len=len,.source=at+source_off,.segmented=cache->segmented};
+#if XLAT_LOG
+    r->root=ip;
+    {
+        const unsigned k=seen_slot(ip);
+        if(cache->seen_root[k]==ip+1u) {
+            if(cache->seen_class[k]==1u) ++pm32_stats.recompile_cold;
+            if(cache->seen_class[k]==2u) ++pm32_stats.recompile_hot;
+        }
+        cache->seen_root[k]=ip+1u; cache->seen_class[k]=0;
+    }
+#endif
     /* Root published last so collisions cannot hide the entry we built. */
     for(unsigned i=cache->output.count;i>0;i--) {
         const pm32_native_entry_t *e=&cache->output.entries[i-1];

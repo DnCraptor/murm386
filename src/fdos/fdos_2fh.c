@@ -1082,6 +1082,65 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
     return false;
 }
 
+#if XLAT
+/*
+ * INT 2Fh AH=E3h: JIT memory (tools/jitmem/README.md).
+ *   AX=E300h  installation check: AL=FFh, BX=4A54h ('JT'), CX=version
+ *   AX=E301h  query, KiB: BX=arena, CX=PM32 cap (configured),
+ *             DX=arena, SI=PM32 (allocated now), DI=largest free block of
+ *             the native PSRAM pool; AL bit 0: release deferred
+ *   AX=E302h  set, KiB: BX=arena (0: no JIT memory), CX=PM32 cap
+ *             (0: PM32 off). CF=1 AX=0001h: out of range.
+ *   AX=E303h  restore the build defaults; BX, CX = them (KiB).
+ * The JIT block is returned to the pool at once (or when the native call
+ * in progress returns); the next hot spot allocates the new sizes.
+ */
+static bool jit_2fh(CPU *cpu)
+{
+    xlat_arena_info_t info;
+    switch (CPU_AL) {
+    case 0x00:
+        CPU_AL = 0xFF; CPU_BX = 0x4A54; CPU_CX = 1;
+        cf = 0;
+        break;
+    case 0x01:
+        xlat_get_arenas(&info);
+        CPU_BX = (UWORD)(info.arena >> 10);
+        CPU_CX = (UWORD)(info.pm32 >> 10);
+        CPU_DX = (UWORD)(info.arena_now >> 10);
+        CPU_SI = (UWORD)(info.pm32_now >> 10);
+        {
+            const uint32_t largest = fdos_native_span_largest() >> 10;
+            CPU_DI = (UWORD)(largest > 0xFFFFu ? 0xFFFFu : largest);
+        }
+        CPU_AL = info.pending ? 1 : 0;
+        cf = 0;
+        break;
+    case 0x02:
+        if (xlat_set_arenas((uint32_t)CPU_BX << 10, (uint32_t)CPU_CX << 10)) {
+            cf = 0;
+        } else {
+            CPU_AX = 1;
+            cf = 1;
+        }
+        break;
+    case 0x03: {
+        uint32_t arena, pm32;
+        xlat_default_arenas(&arena, &pm32);
+        xlat_set_arenas(arena, pm32);
+        CPU_BX = (UWORD)(arena >> 10);
+        CPU_CX = (UWORD)(pm32 >> 10);
+        cf = 0;
+        break;
+    }
+    default:
+        cf = 1;
+        break;
+    }
+    return true;
+}
+#endif
+
 bool fdos_2fh(CPU* cpu) {
     static bool handler_installed = false;
     static bios_callback_params_t params = {
@@ -1734,6 +1793,11 @@ bool fdos_2fh(CPU* cpu) {
         SET_ES ( params.expected_cs );
         CPU_BX = params.expected_ip ;
     }
+#if XLAT
+    else
+    if (CPU_AH == 0xE3)
+        return jit_2fh(cpu);
+#endif
     else { 
         /// TODO:
         /// no_handler(cpu);

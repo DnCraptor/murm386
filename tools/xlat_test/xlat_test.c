@@ -2643,6 +2643,13 @@ static xlat_rt_t exec_test_rt(uint16_t cs, uint16_t ip)
     };
 }
 
+static bool arenas_inflight_ok;
+static void set_arenas_inflight(void)
+{
+    exec_inflight = NULL;
+    arenas_inflight_ok = xlat_set_arenas(XLAT_ARENA_MIN, 0);
+}
+
 static void try_exec_inflight(void)
 {
     exec_inflight = NULL;
@@ -2775,6 +2782,46 @@ static int precompile_check(void)
         return 1;
     }
     printf("EXEC precompile: cold entry, bounds, far target, invalidation, deferred flush, capacity (%u regions) OK\n", built);
+
+    /* Run-time JIT memory sizes (INT 2Fh AX=E302h). */
+    xlat_arena_info_t a;
+    xlat_get_arenas(&a);
+    if (!a.arena_now || a.arena != XLAT_ARENA_SIZE ||
+        xlat_set_arenas(XLAT_ARENA_MIN - 1024u, 0) || xlat_set_arenas(XLAT_ARENA_MAX + 1024u, 0)) {
+        puts("arena query or range check");
+        return 1;
+    }
+    /* From inside a native frame: deferred until the frame is gone. */
+    xlat_flush();
+    memcpy(mem + entry, exec_loop, sizeof(exec_loop) - 2u);
+    mem[entry + 6u] = 0xcc;
+    prepare_exec_test(cs, ip, entry, 7);
+    exec_inflight = set_arenas_inflight;
+    rt = exec_test_rt(cs, ip);
+    xlat_run(&rt);
+    xlat_get_arenas(&a);
+    const bool deferred = arenas_inflight_ok && a.arena == XLAT_ARENA_MIN && a.pending && a.arena_now;
+    xlat_process_exit();
+    xlat_get_arenas(&a);
+    if (!deferred || a.arena_now || a.pending) {
+        puts("arena change inside a native frame was not deferred to a safe point");
+        return 1;
+    }
+    prepare_exec_test(cs, ip, entry, 7);
+    xlat_get_arenas(&a);
+    if (a.arena_now != XLAT_ARENA_MIN) {
+        printf("new arena size not applied (%lu)\n", (unsigned long)a.arena_now);
+        return 1;
+    }
+    if (!xlat_set_arenas(0, 0)) return 1;
+    prepare_exec_test(cs, ip, entry, 7);
+    xlat_get_arenas(&a);
+    if (a.arena_now || a.pending) {
+        puts("arena 0 still allocated JIT memory");
+        return 1;
+    }
+    xlat_set_arenas(XLAT_ARENA_SIZE, 0);
+    puts("JIT arenas: query, range, deferred release, resize, off OK");
     return 0;
 }
 #endif
