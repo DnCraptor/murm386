@@ -271,6 +271,7 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		if (pc->fdc)
 			return fdc_ioport_read(pc->fdc, addr);
 		return 0xff;
+	case 0x3b4: case 0x3b5: case 0x3ba:
 	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
 	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
 	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
@@ -425,6 +426,10 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 	u16 val;
 
 	switch(addr) {
+	/* Indexed CRTC ports are adjacent byte registers. */
+	case 0x3b4: case 0x3d4:
+		val = _pc_io_read(o, addr);
+		return val | ((u16)_pc_io_read(o, addr + 1) << 8);
 	/* VGA Input Status 1 is byte-wide. Preserve its live status and
 	 * attribute-controller flip-flop side effect for IN AX,DX as well. */
 	case 0x3ba: case 0x3da:
@@ -844,6 +849,7 @@ static void pc_io_write(void *o, int addr, u8 val)
 		if (pc->fdc)
 			fdc_ioport_write(pc->fdc, addr, val);
 		return;
+	case 0x3b4: case 0x3b5: case 0x3ba:
 	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
 	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
 	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
@@ -1063,6 +1069,7 @@ static void pc_io_write16(void *o, int addr, u16 val)
 		pc_io_write(o, addr, (uint8_t) val);
 		pc_io_write(o, addr + 1, val >> 8);
         return;
+	case 0x3b4: case 0x3b5: case 0x3ba:
 	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
 	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
 	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
