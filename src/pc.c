@@ -888,11 +888,15 @@ static void pc_io_write(void *o, int addr, u8 val)
 		return;
 	case 0x61:
 		pcspk_ioport_write(pc->pcspk, val);
+		i8042_xt_port_b(pc->i8042, (uint8_t)val);
 		return;
 	case 0x63:
 		/* External XT firmware explicitly configures the 8255. */
-		if (pc->bios && pc->bios[0])
+		if (pc->bios && pc->bios[0]) {
 			pcspk_xt_ppi_write(pc->pcspk, val);
+			if (val == 0x99)
+				i8042_xt_mode(pc->i8042, 1);
+		}
 		return;
 	case 0x220: case 0x221: case 0x222: case 0x223:
 		if (pc->adlib_enabled) adlib_write(pc->adlib, addr, val);
@@ -2710,6 +2714,7 @@ void load_bios_and_reset(PC *pc)
     xlat_flush();  /* ROM images / guest backing can be replaced here */
 #endif
 	pcspk_xt_reset(pc->pcspk);
+	i8042_xt_mode(pc->i8042, 0);
 	int bios_size = 0;
 	int vga_loaded = 0;
 	if (pc->bios && pc->bios[0]) {

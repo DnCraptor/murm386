@@ -109,6 +109,12 @@ struct KBDState {
     uint8_t pending;
     PS2KbdState *kbd;
     PS2MouseState *mouse;
+    /* XT keyboard interface, enabled by the external BIOS PPI mode-set. */
+    bool xt_mode;
+    uint8_t xt_port_b;
+    bool xt_reply_pending;
+    uint32_t xt_clock_low_since;
+    uint32_t xt_reply_deadline;
 
     int irq_kbd;
     int irq_mouse;
@@ -144,6 +150,16 @@ static void kbd_update_irq(KBDState *s)
     irq_kbd_level = 0;
     irq_mouse_level = 0;
     s->status &= ~(KBD_STAT_OBF | KBD_STAT_MOUSE_OBF);
+    if (s->xt_mode) {
+        /* PB6 releases the clock; PB7 holds the receive latch clear. */
+        const int ready = (s->xt_port_b & 0xc0) == 0x40 &&
+                          !s->xt_reply_pending && (s->pending & KBD_PENDING_KBD);
+        if (ready)
+            s->status |= KBD_STAT_OBF;
+        s->set_irq(s->pic, s->irq_kbd, ready);
+        s->set_irq(s->pic, s->irq_mouse, 0);
+        return;
+    }
     if (s->pending) {
         s->status |= KBD_STAT_OBF;
         /* kbd data takes priority over aux data.  */
@@ -275,10 +291,14 @@ void kbd_write_command(void *opaque, uint32_t addr, uint32_t val)
     }
 }
 
+static uint32_t kbd_xt_read_data(KBDState *s);
+
 uint32_t kbd_read_data(void *opaque, uint32_t addr)
 {
     KBDState *s = opaque;
     uint32_t val;
+    if (s->xt_mode)
+        return kbd_xt_read_data(s);
     if (s->pending == KBD_PENDING_AUX)
         val = ps2_read_data(s->mouse);
     else
@@ -468,6 +488,7 @@ struct  PS2KbdState {
        conversions we do the translation (if any) in the PS/2 emulation
        not the keyboard controller.  */
     int translate;
+    bool xt_resetting;
     bool delay;
     bool delay_critical;
     uint32_t delay_time;
@@ -555,6 +576,8 @@ static const uint8_t linux_input_to_keycode_set1[INPUT_MAKE_KEY_MAX - INPUT_MAKE
    keycode set 1 */
 void ps2_put_keycode(PS2KbdState *s, int is_down, int keycode)
 {
+    if (s->xt_resetting)
+        return;
 #if XLAT_WORKLOAD_PROFILE
     workload_input(get_uticks(),WL_KEY,keycode,is_down,0,0);
 #endif
@@ -645,6 +668,13 @@ void __not_in_flash_func(kbd_step)(void *opaque)
 {
     KBDState *s = opaque;
     PS2KbdState *kbd = s->kbd;
+    if (s->xt_mode && s->xt_reply_pending &&
+        (s->xt_port_b & 0xc0) == 0x40 &&
+        after_eq(get_uticks(), s->xt_reply_deadline)) {
+        s->xt_reply_pending = false;
+        kbd->xt_resetting = false;
+        ps2_queue(&kbd->common, KBD_REPLY_POR);
+    }
     if (kbd->delay && after_eq(get_uticks(), kbd->delay_time)) {
         kbd->delay = false;
         ps2_kbd_queue(kbd, kbd->delay_keycode, kbd->delay_critical);
@@ -698,6 +728,92 @@ uint32_t ps2_read_data(void *opaque)
 static void ps2_reset_keyboard(PS2KbdState *s)
 {
     s->scan_enabled = 1;
+}
+
+/* XT uses a receive latch acknowledged by PB7, not an AT data-port read.
+ * Reuse the existing set-1 queue as the keyboard-side FIFO. */
+static uint32_t kbd_xt_read_data(KBDState *s)
+{
+    PS2Queue *q = &s->kbd->common.queue;
+    if ((s->xt_port_b & 0xc0) != 0x40 || s->xt_reply_pending)
+        return 0;
+#ifdef BUILD_ESP32
+    xSemaphoreTake(q->mutex, portMAX_DELAY);
+#elif !defined(RP2350_BUILD) && !defined(__wasm__)
+    pthread_mutex_lock(&q->mutex);
+#endif
+    uint32_t val = q->count ? q->data[q->rptr] : 0;
+#ifdef BUILD_ESP32
+    xSemaphoreGive(q->mutex);
+#elif !defined(RP2350_BUILD) && !defined(__wasm__)
+    pthread_mutex_unlock(&q->mutex);
+#endif
+    return val;
+}
+
+static void kbd_xt_clear_queue(KBDState *s)
+{
+    PS2KbdState *kbd = s->kbd;
+    PS2Queue *q = &kbd->common.queue;
+#ifdef BUILD_ESP32
+    xSemaphoreTake(q->mutex, portMAX_DELAY);
+#elif !defined(RP2350_BUILD) && !defined(__wasm__)
+    pthread_mutex_lock(&q->mutex);
+#endif
+    q->rptr = q->wptr = q->count = 0;
+    kbd->common.write_cmd = -1;
+    kbd->delay = false;
+#ifdef BUILD_ESP32
+    xSemaphoreGive(q->mutex);
+#elif !defined(RP2350_BUILD) && !defined(__wasm__)
+    pthread_mutex_unlock(&q->mutex);
+#endif
+    s->pending &= ~KBD_PENDING_KBD;
+    kbd_update_irq(s);
+}
+
+void i8042_xt_mode(KBDState *s, int enable)
+{
+    if (!enable && !s->xt_mode)
+        return;
+    s->xt_mode = !!enable;
+    s->xt_port_b = 0; /* 8255 mode-set clears port B */
+    s->xt_clock_low_since = get_uticks();
+    s->xt_reply_pending = false;
+    s->kbd->xt_resetting = false;
+    kbd_xt_clear_queue(s);
+    if (enable) {
+        s->kbd->scan_enabled = 1;
+        s->kbd->translate = 1;
+    } else {
+        kbd_reset(s);
+        kbd_update_irq(s);
+    }
+}
+
+void i8042_xt_port_b(KBDState *s, uint8_t val)
+{
+    if (!s->xt_mode)
+        return;
+    const uint8_t old = s->xt_port_b;
+    const uint32_t now = get_uticks();
+    s->xt_port_b = val;
+    if ((old & 0x40) && !(val & 0x40))
+        s->xt_clock_low_since = now;
+    if (!(old & 0x40) && (val & 0x40) &&
+        (uint32_t)(now - s->xt_clock_low_since) >= 20000u) {
+        /* Model F soft reset: clock held low ~20 ms, BAT byte ~7 ms
+         * after release. No AT command ACK is generated. */
+        s->xt_reply_pending = true;
+        s->xt_reply_deadline = now + 7000u;
+        s->kbd->xt_resetting = true;
+        kbd_xt_clear_queue(s);
+    } else if ((old & 0xc0) == 0x40 && (val & 0x80) &&
+               !s->xt_reply_pending && (s->pending & KBD_PENDING_KBD)) {
+        /* Rising PB7 acknowledges exactly the current byte. */
+        (void)ps2_read_data(s->kbd);
+    }
+    kbd_update_irq(s);
 }
 
 void ps2_write_keyboard(void *opaque, int val)

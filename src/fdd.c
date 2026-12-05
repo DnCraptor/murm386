@@ -270,6 +270,9 @@ static void fdc_lower_irq(FDCState *s)
 /* Schedule a deferred IRQ (fired by fdc_tick) */
 static void fdc_schedule_irq(FDCState *s, uint8_t st0, uint8_t pcn)
 {
+    /* A new command completion supersedes the reset polling statuses,
+     * as in QEMU. Do not let stale C0..C3 hide SEEK/RECALIBRATE status. */
+    s->reset_sensei      = 0;
     s->pending_st0       = st0;
     s->pending_pcn       = pcn;
     s->int_result_valid  = 1;
@@ -588,15 +591,11 @@ static void fdc_execute_command(FDCState *s)
                 s->drive[idx & 0x01].track
             };
             fdc_set_result(s, res, 2);
-            /* Keep IRQ asserted until queue drained.
-             * Use irq_pending directly — NOT fdc_schedule_irq, which would
-             * corrupt int_result_valid used by SEEK/RECALIBRATE. */
-            if (s->reset_sensei > 0) {
-                s->irq_pending = 1;
-                s->irq_delay   = FDC_IRQ_DELAY_MS;
-            } else {
-                fdc_lower_irq(s);
-            }
+            /* 82077AA: reset INT is cleared by the first SENSEI.
+             * The remaining polling statuses are readable without IRQs. */
+            s->irq_pending = 0;
+            s->irq_delay   = 0;
+            fdc_lower_irq(s);
         } else if (s->int_result_valid) {
             /* Normal post-seek/recalibrate interrupt */
             uint8_t res[2] = { s->pending_st0, s->pending_pcn };
