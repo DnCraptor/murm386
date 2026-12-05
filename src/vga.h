@@ -182,6 +182,8 @@ struct VGAState {
     uint8_t cga_cr1, cga_cr6;
     uint8_t cga_text_cols, cga_text_rows; /* zero cols = VGA/EGA path */
     uint8_t cga_mode_control; /* legacy 3D8h color-burst selection */
+    uint8_t cga_color_select; /* last explicit 3D9h write */
+    uint8_t cga_color_select_valid;
 };
 
 uint32_t get_uticks();

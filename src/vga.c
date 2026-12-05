@@ -1472,6 +1472,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         s->cga_text_cols = 0;
         s->cga_cr1 = s->cga_cr6 = 0;
         s->cga_mode_control = 0;
+        s->cga_color_select_valid = 0;
         s->msr = val & ~0x10;
         break;
     case 0x3c4:
@@ -1558,6 +1559,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
          * character rows and an 8-scanline ROM font. Do not reinterpret
          * arbitrary VGA modes or replace guest-loaded VGA fonts. */
         unsigned cols = (val & 1) ? 80u : 40u;
+        const unsigned burst_changed = (s->cga_mode_control ^ val) & 4u;
         s->cga_mode_control = val;
         s->cga_text_cols = 0;
         if ((val & 0x0a) == 0x08 && s->cga_cr1 == cols &&
@@ -1565,9 +1567,21 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
             s->cga_text_rows = s->cga_cr6;
             s->cga_text_cols = cols;
         }
+        /* A color-burst change also selects the third RGB palette.  Reuse
+         * the last explicit color-select write, without modifying geometry
+         * or a native VGA palette that has never used the legacy latch. */
+        if (burst_changed && s->cga_color_select_valid &&
+            (s->gr[6] & 0x0du) == 0x0du &&
+            (s->gr[5] & 0x60u) == 0x20u && s->cr[1] < 79) {
+            val = s->cga_color_select;
+            goto cga_apply_color_select;
+        }
         break;
     }
     case 0x3d9:
+        s->cga_color_select = val & 0x3fu;
+        s->cga_color_select_valid = 1;
+    cga_apply_color_select:
         /* Legacy CGA color-select compatibility for B800 graphics.
          * Map RGBI into the same DAC indices as the native VGA BIOS.
          * Leave non-CGA graphics and text palette registers alone. */
