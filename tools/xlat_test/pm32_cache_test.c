@@ -503,9 +503,9 @@ int main(void)
 #endif
     storage=NULL;
     pm32_cache_credit(32768u);
-    /* MOV EAX,1; JMP +0; RET: two published entries, b and b+7. The kept
+    /* MOV EAX,1; JZ +0; RET: two published entries, b and b+7. The kept
      * link enters b+7; promotion happens at the root b. */
-    const uint8_t two[]={0xb8,1,0,0,0,0xeb,0x00,0xc3};
+    const uint8_t two[]={0xb8,1,0,0,0,0x74,0x00,0xc3};
     memcpy(ram+b,two,sizeof(two));
     const uint32_t b7=b+7u;
     const uint32_t sa=warm(a); pm32_cache_end();

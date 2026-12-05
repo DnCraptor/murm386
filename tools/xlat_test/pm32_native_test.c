@@ -880,6 +880,9 @@ static void compiler_check(void)
         0x89,0x44,0xb3,0x10,0x8a,0x54,0xb3,0x10,0xb4,0x7f,0x0f,0xb6,0xfc,0xc3};
     CHECK(pm32_discover(program,sizeof(program),BASE,BASE,&graph));
     CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
+    /* Root, loop head (two predecessors), and the block after JNZ: its
+     * only predecessor is the branch, so it has a light head and its
+     * exported entry is a cold stub with the full checks. */
     CHECK(region.count==3&&region.entries[0].eip==BASE&&region.entries[0].offset==0);
     CHECK(!pm32_emit_region(code,4,&graph,&scratch,&region)&&!region.count&&!region.size);
     /* NOPs generate no body code but break stack groups. Both versions
@@ -1071,6 +1074,19 @@ static void native_check(void)
         reset();regs[3]=0x5000;rt.x.budget=1000;intr=1;wr32(0x5020,0);
         e=compile(wait,sizeof(wait),low);run(low,e);
         CHECK(rd32(0x5020)==0&&rt.x.ip==low&&rt.x.exit_kind==XLAT_EXIT_BUDGET&&rt.x.budget==1000);
+        /* INC/JMP (low+6) has one predecessor: a light head, entered from
+         * outside through its stub, which checks like a full head. */
+        const pm32_link_t in=links[pm32_link_slot(low+6u)];
+        CHECK(in.eip==low+6u&&in.code);
+        reset();regs[3]=0x5000;rt.x.budget=1000;intr=1;wr32(0x5020,0);
+        (void)compile(wait,sizeof(wait),low);run(low+6u,links[pm32_link_slot(low+6u)].code);
+        CHECK(rd32(0x5020)==0&&rt.x.ip==low+6u&&rt.x.exit_kind==XLAT_EXIT_BUDGET&&rt.x.budget==1000);
+        reset();regs[3]=0x5000;rt.x.budget=0;wr32(0x5020,0);
+        (void)compile(wait,sizeof(wait),low);run(low+6u,links[pm32_link_slot(low+6u)].code);
+        CHECK(rd32(0x5020)==0&&rt.x.ip==low+6u&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+        reset();regs[3]=0x5000;rt.x.budget=1000;wr32(0x5020,0);
+        (void)compile(wait,sizeof(wait),low);run(low+6u,links[pm32_link_slot(low+6u)].code);
+        CHECK(rd32(0x5020)==3&&rt.x.ip==low+sizeof(wait)-1);
     }
     for(cmos_stop=0;cmos_stop<2;cmos_stop++) {
         /* MODEBENCH rtc_start (without PUSHFD/CLI/POPFD), AL = rate 3:

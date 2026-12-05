@@ -156,6 +156,8 @@ typedef struct {
     uint16_t call[PM32_COLD_STUBS*4u];
     uint8_t call_kind[PM32_COLD_STUBS*4u];
     uint8_t preds[PM32_REGION_INSNS], leader[PM32_REGION_INSNS], emitted[PM32_REGION_INSNS];
+    /* Entries of light-headed blocks, redirected to their entry stubs. */
+    uint8_t light_entry[PM32_REGION_INSNS];
     uint16_t block[PM32_BLOCK_INSNS];
 } pm32_native_workspace_t;
 

@@ -235,12 +235,15 @@ static bool vga_scalar(unsigned op)
  *     or to LR + 4 on refusal (the caller's VGA arm / side exit).
  * Without a free fixup slot, or in an oversized buffer, everything is
  * emitted inline. */
+#ifndef PM32_LIGHT_HEADS
+#define PM32_LIGHT_HEADS 1
+#endif
 #if XLAT_LOG
 #define PM32_SHARED_LOW 0
 #else
 #define PM32_SHARED_LOW 1
 #endif
-enum { SH_SIDE, SH_BUDGET, SH_LOW_R, SH_LOW_W, SH_VGA_R, SH_VGA_W, SH_STRING, SH_KINDS };
+enum { SH_SIDE, SH_BUDGET, SH_LOW_R, SH_LOW_W, SH_VGA_R, SH_VGA_W, SH_VGA_RMW, SH_STRING, SH_ENTRY, SH_KINDS };
 static bool shared_call(arm_emit_t *e,unsigned kind)
 {
     compiler_t *c=(compiler_t *)e;
@@ -331,6 +334,29 @@ static void emit_shared(compiler_t *c)
             arm_bx(e,A_LR);
             break;
         }
+        case SH_VGA_RMW: {
+            /* r0 = linear, r1 = bytes -> r0 = linear, r1 = value, return
+             * to LR + 4; refused (r0 kept): LR. Both callbacks must exist
+             * before the read: the write-back cannot be refused after it. */
+            imm(e,DP_SUB,0,A_R12,A_R0,0xa0000u);
+            dp(e,DP_ADD,1,A_R12,A_R12,A_R1);
+            const uint32_t below=arm_branch_slot(e);
+            cmpi(e,A_R12,0x20000u);
+            const uint32_t above=arm_branch_slot(e);
+            load(e,A_R12,POFF(vga_write)); cmpi(e,A_R12,0);
+            const uint32_t no_write=arm_branch_slot(e);
+            load(e,A_R12,POFF(vga_read)); cmpi(e,A_R12,0);
+            const uint32_t no_read=arm_branch_slot(e);
+            arm_push(e,(uint16_t)(1u<<A_R0|1u<<A_R1|1u<<A_R3|1u<<A_LR));
+            arm_blx(e,A_R12);
+            arm_mov(e,A_R1,A_R0);
+            arm_pop(e,(uint16_t)(1u<<A_R0|1u<<A_R2|1u<<A_R3|1u<<A_LR));
+            imm(e,DP_ADD,0,A_LR,A_LR,4u);
+            patch(e,below,e->pos,C_CS); patch(e,above,e->pos,C_HI);
+            patch(e,no_write,e->pos,C_EQ); patch(e,no_read,e->pos,C_EQ);
+            arm_bx(e,A_LR);
+            break;
+        }
         case SH_STRING: {
             /* One AAPCS call for the whole string. EAX, ECX, EDX (port
              * strings), ESI, EDI through the GPR file; EDX is unchanged. */
@@ -350,6 +376,23 @@ static void emit_shared(compiler_t *c)
             store(e,A_R0,XOFF(exit_kind));
             imm(e,DP_SUB,0,A_R12,A_LR,1u); shared_ip(e,0u); store(e,A_R2,XOFF(ip));
             tail(e,POFF(leave));
+            break;
+        }
+        case SH_ENTRY: {
+            /* Entry stub of a light block: BL entry; .hword ip_lo, ip_hi;
+             * B.W body. The checks of a full head without the debit (the
+             * light head debits); refused: the budget exit at ip (SH_BUDGET
+             * reads the same halfwords). r0-r2 scratch. */
+            load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,0);
+            const uint32_t no_budget=arm_branch_slot(e);
+            load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
+            const uint32_t irq=arm_branch_slot(e);
+            load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
+            dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
+            const uint32_t time=arm_branch_slot(e);
+            imm(e,DP_ADD,0,A_LR,A_LR,4u); arm_bx(e,A_LR);
+            patch(e,no_budget,at[SH_BUDGET],C_LE); patch(e,irq,at[SH_BUDGET],C_NE);
+            patch(e,time,at[SH_BUDGET],C_PL);
             break;
         }
         default:
@@ -440,11 +483,49 @@ static uint32_t guard_ex(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,uns
 /* Shared VGA arm for a plain read (callback value -> destination) or a
  * plain write (operand -> callback). Emits nothing and returns false when
  * the instruction needs its own sequence or no call slot is free. */
+/* A VGA operand of a scalar op (ALU, INC/DEC, shifts...): the operand in
+ * an 8-byte host stack slot, LR pointing at it, as on the inline path.
+ *   read-modify-write: MOVS r1,#bytes; BL vga_rmw; B refused;
+ *     PUSH {r0,r1}; ADD LR,SP,#4; <body>; POP {r0,r1}; MOVS r2,#bytes;
+ *     BL vga_w; B.N +4; NOP; B done   (vga_rmw checked both callbacks)
+ *   read only: MOVS r1,#bytes; BL vga_r; B refused; MOV r1,r0;
+ *     PUSH {r0,r1}; ADD LR,SP,#4; <body>; POP {r0,r1}; B done
+ *   write only (SETcc): PUSH; ADD; <body>; POP; MOVS r2; BL vga_w;
+ *     B refused (r0 kept; the body only wrote the slot); B done
+ * The conditional write-backs (ARPL, SHLD/SHRD) stay inline. */
+static bool shared_vga_scalar(arm_emit_t *e,unsigned bytes,bool write,const pm32_insn_t *move,
+                              uint32_t *done,uint32_t *refused)
+{
+    compiler_t *c=(compiler_t *)e;
+    if(move->op==PM32_ARPL||move->op==PM32_SHLD||move->op==PM32_SHRD) return false;
+    const bool read=move->op!=PM32_SETCC;
+    if(!read&&!write) return false;
+    if(e->full||e->cap>0x10000u||c->ncall+2u>sizeof(c->ws->call)/sizeof(c->ws->call[0])) return false;
+    if(read) {
+        arm_e16(e,(uint16_t)(0x2100u|bytes));    /* MOVS r1,#bytes */
+        (void)shared_call(e,write?SH_VGA_RMW:SH_VGA_R);
+        *refused=arm_branch_slot(e);
+        if(!write) arm_mov(e,A_R1,A_R0);
+    }
+    arm_push(e,0x0003u);
+    arm_addw(e,A_LR,A_SP,4);
+    (void)scalar_body(e,move,false);
+    arm_pop(e,0x0003u);
+    if(write) {
+        arm_e16(e,(uint16_t)(0x2200u|bytes));    /* MOVS r2,#bytes */
+        (void)shared_call(e,SH_VGA_W);
+        if(read) { arm_e16(e,0xe000u); arm_e16(e,0xbf00u); } /* B.N LR+4; NOP */
+        else *refused=arm_branch_slot(e);
+    }
+    *done=arm_branch_slot(e);
+    return true;
+}
 static bool shared_vga(arm_emit_t *e,unsigned bytes,bool write,const pm32_insn_t *move,
                        uint32_t *done,uint32_t *refused)
 {
     compiler_t *c=(compiler_t *)e;
-    if(bytes>0xffu||vga_scalar(move->op)) return false;
+    if(bytes>0xffu) return false;
+    if(vga_scalar(move->op)) return shared_vga_scalar(e,bytes,write,move,done,refused);
     switch(move->op) {
     case PM32_FPU: case PM32_BOUND: case PM32_POP: case PM32_PUSH: case PM32_CALL_IND:
     case PM32_JMP_IND: case PM32_MULDIV: return false;
@@ -1364,6 +1445,53 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
     patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
     exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
 }
+/* A block whose only predecessor is a branch or a straight fall inside
+ * the region: any cycle through it also passes a block with two or more
+ * predecessors (or the root), whose head checks IRQ and clock. It only
+ * debits its cost (in limited mode the budget may go negative by at most
+ * one acyclic path; the next full head exits). Its exported entry is a
+ * cold stub (entry_stub) with the checks of a full head, so an outside
+ * entry cannot bypass them. Return sites (CALL falls), strings and the
+ * root keep full heads, being re-entered from outside most often. */
+static bool light_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
+{
+    if(!i||ws->preds[i]!=1||g->nodes[i].insn.op==PM32_STRING) return false;
+    for(unsigned k=0;k<g->count;k++) {
+        const pm32_node_t *p=&g->nodes[k];
+        const unsigned op=p->insn.op;
+        if(!supported(&p->insn)) { if(p->taken==i||p->fall==i) return false; continue; }
+        if(p->taken==i) return op==PM32_JCC||op==PM32_LOOP||op==PM32_JMP;
+        if(p->fall==i) return !is_control(op)||op==PM32_JCC||op==PM32_LOOP;
+    }
+    return false;
+}
+/* Outside entry of a light block (cold area): the IRQ/clock/budget checks
+ * of a full head, then the block's own debit. Same entry semantics as a
+ * full head, 12 bytes instead of 32 more in the hot path. */
+static void entry_stub(compiler_t *c,uint32_t ip,uint32_t body)
+{
+    arm_emit_t *e=&c->e;
+    if(shared_call(e,SH_ENTRY)) {
+        c->shared_used|=1u<<SH_BUDGET;
+        hword_ip(e,ip);
+        patch(e,arm_branch_slot(e),body,C_AL);
+        return;
+    }
+    load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,0);
+    const uint32_t no_budget=arm_branch_slot(e);
+    load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
+    const uint32_t irq=arm_branch_slot(e);
+    load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
+    dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
+    const uint32_t time=arm_branch_slot(e);
+    patch(e,arm_branch_slot(e),body,C_AL);
+    patch(e,no_budget,e->pos,C_LE); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
+    exit_at(e,ip,XLAT_EXIT_BUDGET);
+}
+static void light_block(arm_emit_t *e,unsigned cost)
+{
+    load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost); store(e,A_R0,XOFF(budget));
+}
 /* After every block: the rare paths, in recording order. Each one is
  * entered by a conditional branch from hot code with unchanged state. */
 static void emit_cold(compiler_t *c)
@@ -1952,7 +2080,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         }
     }
     for(unsigned i=0;i<g->count;i++) if(ws->preds[i]!=1) ws->leader[i]=1;
-    unsigned count=0;
+    unsigned count=0,nlight=0;
     /* Graph discovery order is not execution order (a branch enqueues both
      * successors). Follow actual fall edges to form long straight-line
      * blocks, not neighboring array indices. Emit the root first. */
@@ -1970,8 +2098,14 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             if(is_control(p->insn.op)||p->fall==PM32_NO_EDGE) break;
             j=p->fall;
         } while(n<PM32_BLOCK_INSNS&&!ws->leader[j]&&!ws->emitted[j]&&supported(&g->nodes[j].insn));
-        out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
-        begin_block(&c.e,g->nodes[i].insn.ip,n);
+        if(PM32_LIGHT_HEADS&&light_head(g,ws,i)) {
+            ws->light_entry[nlight++]=(uint8_t)count;
+            out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
+            light_block(&c.e,n);
+        } else {
+            out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
+            begin_block(&c.e,g->nodes[i].insn.ip,n);
+        }
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {
             const unsigned k=stack_group(&c.e,g,ws->block,j,n);
@@ -1992,6 +2126,12 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
     }
     flush_fall(&c,PM32_NO_EDGE);
     emit_cold(&c);
+    for(unsigned k=0;k<nlight&&!c.e.full;k++) {
+        pm32_native_entry_t *en=&out->entries[ws->light_entry[k]];
+        const uint32_t stub=c.e.pos;
+        entry_stub(&c,en->eip,en->offset);
+        en->offset=stub;
+    }
     emit_shared(&c);
     for(unsigned i=0;i<c.nf&&!c.e.full;i++) {
         const pm32_native_fix_t *f=&ws->fixes[i];

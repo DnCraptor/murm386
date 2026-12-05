@@ -1149,17 +1149,39 @@ cost about 140 bytes: a 54-byte hot guard and an 86-byte cold stub
 (conventional-memory check, VGA arm, inline side exit). Measured on the
 GEOSCAPE PM32 encodings (`/tmp/dens`: marginal ARM bytes per instruction
 of a 9x-repeated straight line, weighted by frequency) the average was
-76.7 bytes per x86 instruction; it is now 48.6:
+76.7 bytes per x86 instruction; it is now 45.0:
 
 | x86 | before | after |
 |---|---|---|
 | `mov ebx,[eax]` | 136 | 64 |
 | `mov eax,[abs32]` | 150 | 70 |
 | `rep movsd` | 160 | 66 |
-| `cmp dword [abs32],1` | 228 | 174 |
-| `jnz rel32` (lazy flags) | 139 | 99 |
-| `jmp short` | 72 | 50 |
+| `cmp dword [abs32],1` | 228 | 148 |
+| `jnz rel32` (lazy flags) | 139 | 74 |
+| `jmp short` | 72 | 10 |
 
+* Breakdown of the 4626 hot MODEBENCH roots (2.8 KB ARM each, host
+  profile, 2026-12-04): block heads 12 %, cold paths 29 % of which the
+  inline VGA arms of scalar memory ops 16 % (113 bytes each: a second
+  copy of the op body around the two callbacks), ALU 16 %, MOV 20 %.
+  Now 2649 bytes per region (-6.4 %):
+  * Light block heads. A block whose only predecessor is a branch or a
+    straight fall inside the region (not the root, a return site or a
+    string) only debits its cost: 10 bytes instead of 42. Any cycle
+    through it also passes a block with two or more predecessors (or the
+    root), whose head checks budget, IRQ and clock. Its exported entry is
+    a cold stub, `BL entry; .hword ip; B.W body` (12 bytes; SH_ENTRY
+    checks budget > 0, IRQ and clock and refuses through SH_BUDGET), so an
+    outside entry behaves as at a full head. In limited (MIPS) mode the
+    budget may go negative by one acyclic path. 68 % of the blocks.
+    The first version exported no entry for light blocks: MODEB with
+    XLAT_LOG ran 23.5 M PM32 instructions in XRIP instead of 12.9 M
+    (links from other regions, IRQ returns), `covered` 1250 instead of
+    864, and the PM32 phase lost 6 %.
+  * Shared VGA arm of scalar ops: `vga_rmw` checks the span and BOTH
+    callbacks, reads, returns linear and value; the op body runs once on
+    an 8-byte host stack slot (LR), `vga_w` writes it back. ARPL and
+    SHLD/SHRD (conditional write-back) keep the inline arm.
 * The hot guard of a 1/2/4-byte access admits both direct ranges with
   one comparison each and no branch: `offset = linear - 1 MiB` below
   `ext_lim[size]` (`ext_span - bytes + 1`, zero when nothing fits), else
