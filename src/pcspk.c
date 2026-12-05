@@ -41,12 +41,17 @@ struct PCSpkState {
     PITState *pit;
     int data_on;
     int dummy_refresh_clock;
+    uint8_t xt_ppi;
+    uint8_t xt_port_b;
 };
 
 uint32_t pcspk_ioport_read(void *opaque)
 {
     PCSpkState *s = opaque;
     int out;
+
+    if (s->xt_ppi)
+        return s->xt_port_b;
 
     s->dummy_refresh_clock ^= (1 << 4);
     out = pit_get_out(s->pit, 2) << 5;
@@ -57,8 +62,35 @@ uint32_t pcspk_ioport_read(void *opaque)
 void pcspk_ioport_write(void *opaque, uint32_t val)
 {
     PCSpkState *s = opaque;
+    if (s->xt_ppi)
+        s->xt_port_b = (uint8_t)val;
     s->data_on = (val >> 1) & 1;
     pit_set_gate(s->pit, 2, val & 1);
+}
+
+/* Minimal XT PPI mode-0 compatibility: A/C input, B output (99h).
+ * Keyboard data/IRQ remain on the existing controller. No simulated parity
+ * fault source exists, so the two active-high parity inputs are low. */
+void pcspk_xt_ppi_write(PCSpkState *s, uint8_t val)
+{
+    if (val == 0x99) {
+        s->xt_ppi = 1;
+        pcspk_ioport_write(s, 0); /* mode-set clears output latch */
+    }
+}
+
+uint32_t pcspk_xt_port_c(PCSpkState *s, uint8_t switches)
+{
+    if (!s->xt_ppi)
+        return 0xff; /* no XT PPI in the normal AT personality */
+    uint8_t nibble = (s->xt_port_b & 8) ? switches >> 4 : switches & 15;
+    return nibble | (pit_get_out(s->pit, 2) << 5);
+}
+
+void pcspk_xt_reset(PCSpkState *s)
+{
+    s->xt_ppi = 0;
+    s->xt_port_b = 0;
 }
 
 PCSpkState *pcspk_init(PITState *pit)

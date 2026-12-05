@@ -293,6 +293,16 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	case 0x61:
 		val = pcspk_ioport_read(pc->pcspk);
 		return val;
+	case 0x62: {
+		/* XT switch bank: planar RAM, configured FPU, VGA option ROM,
+		 * two emulated floppy slots when the FDC is present. */
+		uint8_t switches = (phys_mem_size >= 0xa0000u ? 0x0c :
+		                    phys_mem_size >= 0x90000u ? 0x08 :
+		                    phys_mem_size >= 0x80000u ? 0x04 : 0x00);
+		if (pc->fpu_enabled) switches |= 0x02;
+		if (pc->fdc) switches |= 0x40;
+		return pcspk_xt_port_c(pc->pcspk, switches);
+	}
 	case 0x220: case 0x221: case 0x222: case 0x223:
 		if (pc->adlib_enabled) return adlib_read(pc->adlib, addr);
 		return 0xff;
@@ -878,6 +888,11 @@ static void pc_io_write(void *o, int addr, u8 val)
 		return;
 	case 0x61:
 		pcspk_ioport_write(pc->pcspk, val);
+		return;
+	case 0x63:
+		/* External XT firmware explicitly configures the 8255. */
+		if (pc->bios && pc->bios[0])
+			pcspk_xt_ppi_write(pc->pcspk, val);
 		return;
 	case 0x220: case 0x221: case 0x222: case 0x223:
 		if (pc->adlib_enabled) adlib_write(pc->adlib, addr, val);
@@ -2694,6 +2709,7 @@ void load_bios_and_reset(PC *pc)
 #if XLAT
     xlat_flush();  /* ROM images / guest backing can be replaced here */
 #endif
+	pcspk_xt_reset(pc->pcspk);
 	int bios_size = 0;
 	int vga_loaded = 0;
 	if (pc->bios && pc->bios[0]) {
