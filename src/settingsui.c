@@ -852,7 +852,8 @@ static void draw_confirm_dialog2(void) {
 }
 
 bool settingsui_handle_key(int keycode, bool is_down) {
-    if (!is_down) return true;
+    // Escape takes effect on break; navigation keeps make/typematic.
+    if (keycode == KEY_ESC ? is_down : !is_down) return true;
 
     switch (settings_state) {
         case SETTINGS_MAIN:

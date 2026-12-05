@@ -145,8 +145,8 @@ void osd_show(void) {
 }
 
 void osd_hide(void) {
-    osd_visible = false;
     osd_release_buffer();
+    osd_visible = false;
 }
 
 bool __time_critical_func(osd_is_visible)(void) {

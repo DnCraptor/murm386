@@ -670,7 +670,7 @@ static bool numpad_mouse_key(int is_down, int keycode)
     return true;
 }
 
-static bool process_keycode_impl(int is_down, int keycode) {
+static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) {
     /*
      * Track Ctrl/Alt before any modal OSD handling.  Ctrl+Alt+Del is a
      * host-side emergency reset and must work even while the guest is wedged.
@@ -708,14 +708,14 @@ static bool process_keycode_impl(int is_down, int keycode) {
 
 #ifdef USB_HID_ENABLED
     // Win+F10: toggle USB HOST/DEVICE, persist it, release USB and reboot.
-    if (is_down && keycode == KEY_F10 && win_key_pressed) {
+    if (hotkey_release && keycode == KEY_F10) {
         usb_role_toggle_and_reboot();
         return false;
     }
 #endif
 
     // Win+F12: enter Disk Manager, or switch to it from Settings.
-    if (is_down && keycode == KEY_F12 && win_key_pressed) {
+    if (hotkey_release && keycode == KEY_F12) {
         if (settingsui_is_open()) {
             settingsui_close();
             diskui_open();
@@ -730,7 +730,7 @@ static bool process_keycode_impl(int is_down, int keycode) {
     }
 
     // Win+F11: enter Settings, or switch to it from Disk Manager.
-    if (is_down && keycode == KEY_F11 && win_key_pressed) {
+    if (hotkey_release && keycode == KEY_F11) {
         if (diskui_is_open()) {
             diskui_close();
             settingsui_open();
@@ -789,7 +789,54 @@ static bool process_keycode_impl(int is_down, int keycode) {
 
 static bool process_keycode(int is_down, int keycode)
 {
-    return process_keycode_impl(is_down, keycode);
+    /* These keys can cross the OSD boundary while held. Keep make/break
+     * ownership until release, and arm a Win shortcut only on its make. */
+    enum { KEY_IDLE, KEY_GUEST, KEY_HOST, KEY_HOTKEY };
+    static uint8_t owner[5];
+    unsigned slot;
+    bool shortcut = false;
+    switch (keycode) {
+    case KEY_LEFTMETA: slot = 0; break;
+    case KEY_ESC:      slot = 1; break;
+    case KEY_F10:
+        slot = 2;
+#ifdef USB_HID_ENABLED
+        shortcut = true;
+#endif
+        break;
+    case KEY_F11:      slot = 3; shortcut = true; break;
+    case KEY_F12:      slot = 4; shortcut = true; break;
+    default:
+        return process_keycode_impl(is_down, keycode, false);
+    }
+
+    if (is_down) {
+        if (owner[slot] != KEY_IDLE) {
+            /* Do not re-arm a hotkey on typematic repeats. */
+            return owner[slot] == KEY_GUEST && !diskui_is_open() &&
+                   !settingsui_is_open() && !cpu_feature_warning_until_us;
+        }
+        if (shortcut && win_key_pressed && !cpu_feature_warning_until_us) {
+            owner[slot] = KEY_HOTKEY;
+            return false;
+        }
+        const bool guest = process_keycode_impl(is_down, keycode, false);
+        owner[slot] = guest ? KEY_GUEST : KEY_HOST;
+        return guest;
+    }
+
+    const uint8_t previous = owner[slot];
+    owner[slot] = KEY_IDLE;
+    if (keycode == KEY_LEFTMETA)
+        win_key_pressed = false;
+
+    /* A guest make must receive its break even while the OSD is open.
+     * An OSD/hotkey make must never leak its break into the guest. */
+    if (previous == KEY_GUEST)
+        return true;
+    if (previous == KEY_HOST || previous == KEY_HOTKEY)
+        (void)process_keycode_impl(0, keycode, previous == KEY_HOTKEY);
+    return false;
 }
 
 typedef struct {

@@ -1031,7 +1031,8 @@ static void apply_and_close(void)
 // --------------------------------------------------------------------------
 
 bool diskui_handle_key(int keycode, bool is_down) {
-    if (!is_down) return true;
+    // Escape takes effect on break; navigation keeps make/typematic.
+    if (keycode == KEY_ESC ? is_down : !is_down) return true;
 
     switch (menu_state) {
         case MENU_MAIN:
