@@ -21,6 +21,8 @@ typedef struct KBDState KBDState;
 uint32_t kbd_read_status(void *opaque, uint32_t addr);
 void kbd_write_command(void *opaque, uint32_t addr, uint32_t val);
 uint32_t kbd_read_data(void *opaque, uint32_t addr);
+/* Native BIOS only: replay the byte already read by this IRQ1 hook. */
+int i8042_bios_irq1_scan(KBDState *s, uint8_t *code, int allow_empty);
 void kbd_write_data(void *opaque, uint32_t addr, uint32_t val);
 void kbd_step(void *opaque);
 void i8042_xt_mode(KBDState *s, int enable);

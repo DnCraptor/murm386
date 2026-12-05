@@ -36,6 +36,7 @@ static int after_eq(uint32_t a, uint32_t b)
 }
 
 #include "i8042.h"
+#include "i8259.h"
 #include "i386.h"
 #if XLAT_WORKLOAD_PROFILE
 #include "fdos/xlat/workload.h"
@@ -109,6 +110,9 @@ struct KBDState {
     uint8_t pending;
     PS2KbdState *kbd;
     PS2MouseState *mouse;
+    uint32_t irq1_read_epoch;
+    uint8_t irq1_read_byte;
+    bool irq1_bios_used;
     /* XT keyboard interface, enabled by the external BIOS PPI mode-set. */
     bool xt_mode;
     uint8_t xt_port_b;
@@ -299,14 +303,45 @@ uint32_t kbd_read_data(void *opaque, uint32_t addr)
     uint32_t val;
     if (s->xt_mode)
         return kbd_xt_read_data(s);
-    if (s->pending == KBD_PENDING_AUX)
+    if (s->pending == KBD_PENDING_AUX) {
         val = ps2_read_data(s->mouse);
-    else
+    } else {
+        const bool ready = (s->pending & KBD_PENDING_KBD) != 0;
+        const uint32_t epoch = ready ? i8259_irq1_epoch(s->pic) : 0;
         val = ps2_read_data(s->kbd);
+        /* Save only the first actual keyboard read of this acknowledged IRQ.
+         * A chained BIOS must not consume the next queued scan byte. */
+        if (epoch && s->irq1_read_epoch != epoch) {
+            s->irq1_read_epoch = epoch;
+            s->irq1_read_byte = (uint8_t)val;
+            s->irq1_bios_used = false;
+        }
+    }
 #ifdef DEBUG_KBD
     printf("kbd: read data=0x%02x\n", val);
 #endif
     return val;
+}
+
+/* Called by native INT 09h, not by ordinary guest port reads. */
+int i8042_bios_irq1_scan(KBDState *s, uint8_t *code, int allow_empty)
+{
+    const uint32_t epoch = i8259_irq1_epoch(s->pic);
+    if (!s->xt_mode && epoch && s->irq1_read_epoch == epoch) {
+        if (s->irq1_bios_used)
+            return 0;
+        s->irq1_bios_used = true;
+        *code = s->irq1_read_byte;
+        return 1;
+    }
+    if (s->pending == KBD_PENDING_AUX)
+        return 0;
+    if (!(s->pending & KBD_PENDING_KBD) && (epoch || !allow_empty))
+        return 0;
+    *code = (uint8_t)kbd_read_data(s, 0x60);
+    if (epoch && s->irq1_read_epoch == epoch)
+        s->irq1_bios_used = true;
+    return 1;
 }
 
 void kbd_write_data(void *opaque, uint32_t addr, uint32_t val)

@@ -52,6 +52,7 @@ struct PicState2 {
 	PicState pics[2];
 	void (*raise_fn)(void *, PicState2 *);
 	void *obj;
+	uint32_t irq1_epoch;
 };
 
 /* set irq level. If an edge is detected, then the IRR is set to 1 */
@@ -162,6 +163,11 @@ static inline void pic_intack(PicState *s, int irq)
 	s->irr &= ~(1 << irq);
 }
 
+uint32_t i8259_irq1_epoch(PicState2 *s)
+{
+	return (s->pics[0].isr & 2u) ? s->irq1_epoch : 0;
+}
+
 int i8259_read_irq(PicState2 *s)
 {
 	uint32_t irq_state = save_and_disable_interrupts();
@@ -170,6 +176,8 @@ int i8259_read_irq(PicState2 *s)
 	irq = pic_get_irq(&s->pics[0]);
 	if (irq >= 0) {
 		pic_intack(&s->pics[0], irq);
+		if (irq == 1 && ++s->irq1_epoch == 0)
+			++s->irq1_epoch; /* zero means no in-service IRQ1 */
 		if (irq == 2) {
 			irq2 = pic_get_irq(&s->pics[1]);
 			if (irq2 >= 0) {
@@ -380,5 +388,6 @@ PicState2 *i8259_init(void (*raise_fn)(void *, PicState2 *s), void *obj)
 	s->pics[1].pics_state = s;
 	s->raise_fn = raise_fn;
 	s->obj = obj;
+	s->irq1_epoch = 0;
 	return s;
 }

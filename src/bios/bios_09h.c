@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "286/cpu.h"
 #include "bios.h"
+#include "pc.h"
 
 #define printf(...) bios_printf(cpu, __VA_ARGS__)
 
@@ -376,31 +377,15 @@ static bios_callback_params_t params = {
  * Returns false → main loop continues execution at stub (CS:IP set here). */
 bool bios_09h(CPU* cpu)
 {
-    /* SeaBIOS handle_09(): reject AUX data, but do not require OBF.
-     * Chained legacy handlers may already have consumed the keyboard byte. */
-    uint8_t status = cpu_portin8(0x64);
-    if (status & 0x20u) {
+    /* Legacy INT 09h hooks can read port 60h and tail-chain with IF=0
+     * (Digger), or PUSHF/CALL FAR with IF=1 (Prince). Use the byte belonging
+     * to this acknowledged IRQ1, rather than guessing from IF or OBF. */
+    PC *pc = cpu->cb.io;
+    uint8_t code;
+    if (!i8042_bios_irq1_scan(pc->i8042, &code, ifl)) {
         cpu_portout8(0x20, 0x20);
         return true;
     }
-
-    /*
-     * A real hardware INT 09h enters through intcall86(), which clears IF.
-     * Prince 1.4 is different: its IRQ1 hook reads port 60h, executes STI,
-     * then chains to the previous INT 09h with PUSHF/CALL FAR.  Therefore the
-     * chained BIOS entry has OBF clear but IF set.
-     *
-     * Do not replay the i8042 last-byte latch for an OBF-clear entry that
-     * still has IF clear.  That is a spurious/duplicate hardware entry;
-     * replaying the stale byte can inject a phantom key into the BIOS buffer.
-     */
-    if (!(status & 0x01u) && !ifl) {
-        cpu_portout8(0x20, 0x20);
-        return true;
-    }
-
-    uint8_t code = cpu_portin8(0x60);
-    ///printf("[09p1] code=%02X st=%02X csip=%04X:%04X\n", code, cpu_portin8(0x64), CPU_CS, CPU_IP);
 
     /* Save raw code for diagnostics/fallback and invoke INT 15h/4Fh for
      * every keyboard byte, including E0/E1 prefixes, as SeaBIOS does. */
