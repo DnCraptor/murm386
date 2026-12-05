@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <pico/time.h>
 
 #include "tusb.h"
 #include "ff.h"
@@ -129,9 +130,18 @@ static bool lun_seek(uint8_t lun, uint32_t lba, uint32_t offset,
     return true;
 }
 
+/* DEVICE must not strand a USB-only keyboard user when no PC enumerates us.
+ * Once mounted, the existing eject/disconnect path owns session shutdown. */
+#define USBMSC_HOST_WAIT_US 30000000ull
+#define USBMSC_HOST_RETRY_US 5000000ull
+static uint64_t usb_host_wait_deadline;
+static bool usb_waiting_for_host;
+
 void usbmsc_device_init(void)
 {
     bind_first_disk();
+    usb_waiting_for_host = true;
+    usb_host_wait_deadline = time_us_64() + USBMSC_HOST_WAIT_US;
     tud_init(BOARD_TUD_RHPORT);
 }
 
@@ -147,8 +157,7 @@ void __not_in_flash_func(usbmsc_device_task)(void)
  * when the host drops the device (eject, bus reset, cable pull). We latch a
  * mounted -> unmounted transition so the main loop can treat it exactly like
  * the user pressing Esc in the Win+F12 Disk Manager. The initial
- * not-yet-mounted state is ignored (usb_was_mounted gates it), so only a real
- * host-side disconnect is reported.
+ * not-yet-mounted state is handled separately by the enumeration timeout.
  */
 static volatile bool usb_was_mounted  = false;
 static volatile bool usb_host_dropped  = false;
@@ -156,6 +165,7 @@ static volatile bool usb_host_dropped  = false;
 void tud_mount_cb(void)
 {
     DBG_PRINT("USB MSC: tud_mount_cb (host configured device)\n");
+    usb_waiting_for_host = false;
     usb_was_mounted = true;
 }
 
@@ -193,6 +203,15 @@ bool usbmsc_device_host_disconnected(void)
     if (usb_host_dropped) {
         usb_host_dropped = false;   /* one-shot: consume the event */
         return true;
+    }
+    if (usb_waiting_for_host) {
+        const uint64_t now = time_us_64();
+        if (now >= usb_host_wait_deadline) {
+            /* Retry if the existing exit path could not persist HOST. */
+            usb_host_wait_deadline = now + USBMSC_HOST_RETRY_US;
+            DBG_PRINT("USB MSC: no host enumerated; returning to HOST\n");
+            return true;
+        }
     }
     return false;
 }

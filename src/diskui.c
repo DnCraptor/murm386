@@ -557,7 +557,7 @@ static void draw_main_menu(void) {
     int help_y = MENU_Y + MENU_H - 2;
     if (config_get_usb_mode() == USB_MODE_DEVICE) {
         osd_print_center(help_y,
-                         "\x18/\x19: Navigate  Enter: Select/Eject  Esc: USB HOST + Reboot",
+                         "Esc: USB HOST + Reboot; no USB host: auto-exit in 30s",
                          OSD_ATTR_HIGHLIGHT);
     } else {
         osd_print_center(help_y,
