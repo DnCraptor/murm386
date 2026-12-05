@@ -49,6 +49,9 @@ typedef struct PITChannelState {
 	uint8_t mode;
 	uint8_t bcd; /* not supported */
 	uint8_t gate; /* timer start */
+	uint8_t count_pending; /* control word written, count not yet supplied */
+	uint8_t triggered; /* modes 1/5 require a rising GATE edge */
+	uint8_t mode_bits; /* original mode encoding for read-back */
 
 	uint32_t count_load_time;
 	uint32_t last_irq_count;
@@ -98,6 +101,13 @@ static int pit_get_out1(PITChannelState *s, uint32_t current_time)
 	uint32_t d;
 	int out;
 
+	if (s->count_pending)
+		return s->mode != 0;
+	if ((s->mode == 2 || s->mode == 3) && !s->gate)
+		return 1;
+	if ((s->mode == 1 || s->mode == 5) && !s->triggered)
+		return 1;
+
 	d = ((uint64_t) (current_time - s->count_load_time)) * PIT_FREQ / 1000000;
 	switch(s->mode) {
 	default:
@@ -105,20 +115,19 @@ static int pit_get_out1(PITChannelState *s, uint32_t current_time)
 		out = (d >= s->count);
 		break;
 	case 1:
-		out = (d < s->count);
+		out = (d >= s->count);
 		break;
 	case 2:
-		if ((d % s->count) == 0 && d != 0)
-			out = 1;
-		else
-			out = 0;
+		/* Mode 2 is high except for the last clock of each period. */
+		out = (d % s->count) != s->count - 1;
 		break;
 	case 3:
 		out = (d % s->count) < ((s->count + 1) >> 1);
 		break;
 	case 4:
 	case 5:
-		out = (d == s->count);
+		/* Modes 4/5 strobe LOW for one clock. */
+		out = (d != s->count);
 		break;
 	}
 	return out;
@@ -131,6 +140,8 @@ static inline void pit_load_count(PITState *pit, PITChannelState *s, int val)
 	s->count_load_time = get_uticks();
 	s->last_irq_count = 0;
 	s->count = val;
+	s->count_pending = 0;
+	s->triggered = 0;
 }
 
 /* if already latched, do not latch again */
@@ -161,10 +172,11 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 					}
 					if (!(val & 0x10) && !s->status_latched) {
 						/* status latch */
-						/* XXX: add BCD and null count */
+						/* Count transfer to CE is approximated at the final write. */
 						s->status = (pit_get_out1(s, get_uticks()) << 7) |
+							(s->count_pending << 6) |
 							(s->rw_mode << 4) |
-							(s->mode << 1) |
+							(s->mode_bits << 1) |
 							s->bcd;
 						s->status_latched = 1;
 					}
@@ -180,9 +192,12 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 				s->read_state = access;
 				s->write_state = access;
 
-				s->mode = (val >> 1) & 7;
+				s->mode_bits = (val >> 1) & 7;
+				/* Encodings 6 and 7 are aliases of modes 2 and 3. */
+				s->mode = s->mode_bits >= 6 ? s->mode_bits - 4 : s->mode_bits;
 				s->bcd = val & 1;
-				/* XXX: update irq timer ? */
+				s->count_pending = 1;
+				s->triggered = 0;
 			}
 		}
 	} else {
@@ -196,6 +211,9 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 			pit_load_count(pit, s, val << 8);
 			break;
 		case RW_STATE_WORD0:
+			/* In mode 0 the first byte stops the previous count. */
+			if (s->mode == 0)
+				s->count_pending = 1;
 			s->write_latch = val;
 			s->write_state = RW_STATE_WORD1;
 			break;
@@ -215,6 +233,11 @@ uint32_t i8254_ioport_read(PITState *pit, uint32_t addr)
 	PITChannelState *s;
 
 	addr &= 3;
+	if (addr == 3) {
+		/* Control port is write-only; there is no fourth channel. */
+		restore_interrupts(irq_state);
+		return 0xff;
+	}
 	s = &pit->channels[addr];
 	if (s->status_latched) {
 		s->status_latched = 0;
@@ -271,6 +294,7 @@ static void pit_reset(void *opaque)
 	for(i = 0;i < 3; i++) {
 		s = &pit->channels[i];
 		s->mode = 3;
+		s->mode_bits = 3;
 		s->gate = (i != 2);
 		pit_load_count(pit, s, 0);
 		s->irq = -1;
@@ -281,6 +305,9 @@ void __not_in_flash_func(i8254_update_irq)(PITState *pit)
 {
 	uint32_t uticks = get_uticks();
 	PITChannelState *s = pit->channels;
+
+	if (s->count_pending)
+		return;
 
 	switch(s->mode) {
 	case 2:
@@ -317,8 +344,29 @@ void __not_in_flash_func(i8254_update_irq)(PITState *pit)
 		}
 		break;
 	}
+	case 0:
+	case 1:
+	case 4:
+	case 5: {
+		/* IRQ0 is the rising edge of OUT. In modes 4/5 it comes
+		 * after the one-clock low strobe, not at its start. */
+		if (s->last_irq_count ||
+		    ((s->mode == 0 || s->mode == 4) && !s->gate) ||
+		    ((s->mode == 1 || s->mode == 5) && !s->triggered))
+			break;
+		const uint32_t deadline = s->count + (s->mode >= 4);
+		const uint64_t scaled = (uint64_t)(uticks - s->count_load_time) * PIT_FREQ;
+		if (scaled >= (uint64_t)deadline * 1000000u) {
+			s->last_irq_count = deadline;
+			if (s->irq != -1) {
+				pit->set_irq(pit->pic, s->irq, 1);
+				pit->set_irq(pit->pic, s->irq, 0);
+			}
+		}
+		break;
+	}
 	default:
-		abort();
+		break;
 	}
 }
 
@@ -360,9 +408,11 @@ void pit_set_gate(PITState *pit, int channel, int val)
 		break;
 	case 1:
 	case 5:
-		if (s->gate < val) {
-			/* restart counting on rising edge */
+		if (s->gate < val && !s->count_pending) {
+			/* Hardware-triggered one-shot/strobe. */
 			s->count_load_time = get_uticks();
+			s->last_irq_count = 0;
+			s->triggered = 1;
 		}
 		break;
 	case 2:

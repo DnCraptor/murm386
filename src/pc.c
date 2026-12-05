@@ -425,6 +425,11 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 	u16 val;
 
 	switch(addr) {
+	/* VGA Input Status 1 is byte-wide. Preserve its live status and
+	 * attribute-controller flip-flop side effect for IN AX,DX as well. */
+	case 0x3ba: case 0x3da:
+		val = _pc_io_read(o, addr);
+		return val | ((u16)_pc_io_read(o, addr + 1) << 8);
 	case 0x1ce: case 0x1cf:
 		val = vbe_read(pc->vga, addr - 0x1ce);
 		return val;
