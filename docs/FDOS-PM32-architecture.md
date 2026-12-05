@@ -1149,16 +1149,17 @@ cost about 140 bytes: a 54-byte hot guard and an 86-byte cold stub
 (conventional-memory check, VGA arm, inline side exit). Measured on the
 GEOSCAPE PM32 encodings (`/tmp/dens`: marginal ARM bytes per instruction
 of a 9x-repeated straight line, weighted by frequency) the average was
-76.7 bytes per x86 instruction; it is now 45.0:
+76.7 bytes per x86 instruction; it is now 37.4:
 
 | x86 | before | after |
 |---|---|---|
-| `mov ebx,[eax]` | 136 | 64 |
-| `mov eax,[abs32]` | 150 | 70 |
+| `mov ebx,[eax]` | 136 | 48 |
+| `mov eax,[abs32]` | 150 | 54 |
 | `rep movsd` | 160 | 66 |
-| `cmp dword [abs32],1` | 228 | 148 |
-| `jnz rel32` (lazy flags) | 139 | 74 |
-| `jmp short` | 72 | 10 |
+| `cmp dword [abs32],1` | 228 | 98 |
+| `inc ebx` (flags overwritten by the next one) | 26 | 6 |
+| `jnz rel32` (lazy flags, light-head entry stub) | 139 | 82 |
+| `jmp short` (entry stub of the light head) | 72 | 22 |
 
 * Breakdown of the 4626 hot MODEBENCH roots (2.8 KB ARM each, host
   profile, 2026-12-04): block heads 12 %, cold paths 29 % of which the
@@ -1182,6 +1183,31 @@ of a 9x-repeated straight line, weighted by frequency) the average was
     callbacks, reads, returns linear and value; the op body runs once on
     an 8-byte host stack slot (LR), `vga_w` writes it back. ARPL and
     SHLD/SHRD (conditional write-back) keep the inline arm.
+  * Now 2314 bytes per region (-12.6 % from 2649), weighted 37.4:
+    * Effective address in place: a base, index or scaled register is
+      read where it lives; only ESP and the 16-bit wrap go through R0.
+    * MOV/MOVZX/MOVSX of 1/2/4 bytes: the guard leaves `r2 = mem` (no
+      cold path resumes there) and the access is `[r2, r0]` straight from
+      or into a whole resident guest register.
+    * VGA arm of a 1/2/4-byte MOV: `MOVS; BL vga_rs/ws; .hword remaining,
+      ip` — a refusal leaves through SH_SIDE itself, so no separate side
+      exit (XLAT_LOG keeps it, it records the reason).
+    * VGA arm of a read-only scalar op (CMP/TEST, ALU reg,[mem], IMUL,
+      SCAS): the callback value goes to `io_value` (free outside the IO
+      and system callbacks), LR points at it and the arm branches back
+      into the hot body: no second copy of the body (98 instead of 144
+      bytes for `cmp dword [abs32],1`). Read-modify-write ops keep the
+      shared `vga_rmw` arm.
+    * Write page checks with 16-bit LSRS/ADDS (the flags are dead there).
+    * Lazy record: CF into bit 8 of the op halfword with `ITE CS; MOVW;
+      MOVW` (10 bytes instead of 16); the ARM flags stay for a fused Jcc.
+    * 32-bit ALU/INC/DEC/NEG use the resident guest registers in place
+      (no copies into R2/R3); with dead flags the result goes straight
+      into the destination (`add eax,ebx` is one ADD).
+    * `flags_dead`: INC/DEC followed by INC/DEC (CF passes through both)
+      skips the first record (`inc esi; dec ecx; jnz`).
+    * Exits and the condition helper call load their constants with
+      16-bit MOVS (the flags are dead there).
 * The hot guard of a 1/2/4-byte access admits both direct ranges with
   one comparison each and no branch: `offset = linear - 1 MiB` below
   `ext_lim[size]` (`ext_span - bytes + 1`, zero when nothing fits), else
