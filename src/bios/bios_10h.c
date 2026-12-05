@@ -2100,7 +2100,7 @@ Text modes:
 
 Graphics modes:
   writes character using font bitmap, BL = color.
-  Minimal BIOS emulation here supports text modes only.
+  CGA modes 04h/05h/06h use 8x8 glyphs and packed interleaved VRAM.
 */
 static bool bios_10h_09h(CPU* cpu)
 {
@@ -2120,6 +2120,71 @@ static bool bios_10h_09h(CPU* cpu)
     if (cols == 0) cols = 80;
     if (page_size == 0) page_size = 0x1000;
     if (rows_minus_1 == 0) rows_minus_1 = 24;
+
+    if (mode >= 0x04 && mode <= 0x06) {
+        /* CGA graphics have one page, 25 character rows and an 8x8 font.
+         * Write guest B800 addresses, not the internal interleaved VGA
+         * plane offsets: write86() already performs the VGA mapping. */
+        if (page != 0) {
+            cf = 1;
+            return true;
+        }
+        const unsigned cell_cols = mode == 0x06 ? 80u : 40u;
+        const unsigned cell_bytes = mode == 0x06 ? 1u : 2u;
+        const unsigned color = attr & (mode == 0x06 ? 1u : 3u);
+        const bool xor_mode = (attr & BIOS10_PIXEL_XOR) != 0;
+        const uint16_t cur = readw86(0x450);
+        const unsigned row = cur >> 8;
+        const unsigned col = cur & 0xffu;
+        if (row >= 25u || col >= cell_cols) {
+            cf = 0;
+            return true;
+        }
+        uint32_t font = bios_10h_rom_font_src(8) + (uint32_t)ch * 8u;
+        /* INT 1Fh supplies the upper 128 CGA graphics characters. */
+        if (ch >= 128u) {
+            const uint16_t off = readw86(0x1fu * 4u);
+            const uint16_t seg = readw86(0x1fu * 4u + 2u);
+            if (off || seg)
+                font = ((uint32_t)seg << 4) + off + (uint32_t)(ch - 128u) * 8u;
+        }
+        uint8_t glyph[8][2];
+        for (unsigned y = 0; y < 8u; ++y) {
+            const uint8_t bits = read86(font + y);
+            if (cell_bytes == 1u) {
+                glyph[y][0] = color ? bits : 0;
+            } else {
+                for (unsigned b = 0; b < 2u; ++b) {
+                    uint8_t pixels = 0;
+                    for (unsigned x = 0; x < 4u; ++x) {
+                        if (bits & (0x80u >> (b * 4u + x)))
+                            pixels |= color << (6u - 2u * x);
+                    }
+                    glyph[y][b] = pixels;
+                }
+            }
+        }
+        /* CX counts characters; the BIOS cursor itself is unchanged. */
+        unsigned pos = row * cell_cols + col;
+        while (cnt-- && pos < 25u * cell_cols) {
+            const unsigned x = (pos % cell_cols) * cell_bytes;
+            const unsigned y0 = (pos / cell_cols) * 8u;
+            for (unsigned y = 0; y < 8u; ++y) {
+                const unsigned scan = y0 + y;
+                const uint32_t addr = VGA_MEM_BASE_CGA +
+                    ((scan & 1u) ? 0x2000u : 0u) + (scan >> 1) * 80u + x;
+                for (unsigned b = 0; b < cell_bytes; ++b) {
+                    uint8_t pixels = glyph[y][b];
+                    if (xor_mode)
+                        pixels ^= read86(addr + b);
+                    write86(addr + b, pixels);
+                }
+            }
+            ++pos;
+        }
+        cf = 0;
+        return true;
+    }
 
     /*
      * AH=09h in text modes writes at cursor but does not move cursor.
