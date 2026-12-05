@@ -221,16 +221,14 @@ static bool fploadf64(void *cpu, int seg, uword addr, double *res)
 	return true;
 }
 
-static bool fploadf80(void *cpu, int seg, uword addr, double *res)
+static bool fploadf80(void *cpu, int seg, uword addr, F80 *res)
 {
-	F80 f80;
-	if(!cpu_load32(cpu, seg, addr, &f80.mant0))
+	if(!cpu_load32(cpu, seg, addr, &res->mant0))
 		return false;
-	if(!cpu_load32(cpu, seg, addr + 4, &f80.mant1))
+	if(!cpu_load32(cpu, seg, addr + 4, &res->mant1))
 		return false;
-	if(!cpu_load16(cpu, seg, addr + 8, &f80.high))
+	if(!cpu_load16(cpu, seg, addr + 8, &res->high))
 		return false;
-	*res = fromf80(f80);
 	return true;
 }
 
@@ -320,9 +318,8 @@ static bool fpstoref64(void *cpu, int seg, uword addr, double val)
 	return true;
 }
 
-static bool fpstoref80(void *cpu, int seg, uword addr, double val)
+static bool fpstoref80(void *cpu, int seg, uword addr, F80 f80)
 {
-	F80 f80 = tof80(val);
 	if (!cpu_store32(cpu, seg, addr, f80.mant0))
 		return false;
 	if (!cpu_store32(cpu, seg, addr + 4, f80.mant1))
@@ -577,18 +574,26 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 			cpu_setexc(cpu, 6, 0);
 			return false;
 		case 5: { // FLD float80
-			if (!fploadf80(cpu, seg, addr, &a)) {
+			F80 raw;
+			if (!fploadf80(cpu, seg, addr, &raw)) {
 				return false;
 			}
-			fppush(fpu, a);
+			/* Preserve all 80 bits until an arithmetic operation changes ST. */
+			fpu->top = (fpu->top - 1) & 7;
+			unsigned int mask = 1u << fpu->top;
+			fpu->rawst[fpu->top] = raw;
+			fpu->rawtagr &= ~mask;
+			fpu->rawtagw &= ~mask;
 			break;
 		}
 		case 6:
 			cpu_setexc(cpu, 6, 0);
 			return false;
 		case 7: { // FSTP float80
-			a = fpget(fpu, 0);
-			if (!fpstoref80(cpu, seg, addr, a)) {
+			unsigned int idx = fpu->top;
+			F80 raw = (fpu->rawtagw & (1u << idx)) ?
+				tof80(fpu->st[idx]) : fpu->rawst[idx];
+			if (!fpstoref80(cpu, seg, addr, raw)) {
 				return false;
 			}
 			fppop(fpu);
@@ -656,7 +661,8 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 				setsw(fpu, sw);
 				start += 28;
 			}
-			for (int j = 0; j < 8; j++) {
+			for (int i = 0; i < 8; i++) {
+				const unsigned int j = (fpu->top + i) & 7;
 				if (!cpu_load32(cpu, seg, start,
 						&fpu->rawst[j].mant0))
 					return false;
@@ -696,7 +702,8 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 					return false;
 				start += 28;
 			}
-			for (int j = 0; j < 8; j++) {
+			for (int i = 0; i < 8; i++) {
+				const unsigned int j = (fpu->top + i) & 7;
 				if (fpu->rawtagw & (1 << j)) {
 					fpu->rawst[j] = tof80(fpu->st[j]);
 					fpu->rawtagw &= ~(1 << j);

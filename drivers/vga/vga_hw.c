@@ -239,6 +239,7 @@ int text_cols = 80;
 // Stride in *character cells* (uint32_t per cell in gfx_buffer text layout).
 // For VGA CRTC Offset (0x13): cells_per_row = cr13 * 2 (80-col -> 40*2, 40-col -> 20*2).
 int text_stride_cells = 80;
+unsigned text_line_shift = 0;  // source glyph scanline repeat (0 or 1)
 
 inline static void vga_hw_submit_text_geom(int cols, int stride_cells) {
     if (cols != 40 && cols != 80)
@@ -800,9 +801,11 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
     if (char_height <= 0 || char_height > 32)
         char_height = 16;
 
+    const unsigned shift = text_line_shift;
+    line >>= shift;
     uint32_t char_row = line / (uint32_t)char_height;
     uint32_t glyph_line = line % (uint32_t)char_height;
-    uint32_t text_rows = (uint32_t)(active_end - active_start) / (uint32_t)char_height;
+    uint32_t text_rows = ((uint32_t)(active_end - active_start) >> shift) / (uint32_t)char_height;
 
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
@@ -824,7 +827,7 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
             if (fp) {
                 glyph = __rbit(fp[glyph_line * 4]) >> 24;
             } else {
-                glyph = font_8x16[ch * 16 + glyph_line];
+                glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
             }
             uint16_t colors = vga_text_attr_colors[attr & 0x7F];
 
@@ -971,6 +974,23 @@ static void vga_hw_new_frame_deferred(void) {
     if (vga_mode != last_vga_mode) {
         vga_hw_set_mode(vga_mode);
         last_vga_mode = vga_mode;
+    }
+
+    if (vga_mode == 1) {
+        /* Vertical display end includes the overflow bits. An 8-line
+         * font alone does not imply doubling (80x50 also uses it). */
+        unsigned lines = (vga_state->cr[0x12] |
+                          ((vga_state->cr[7] & 2u) << 7) |
+                          ((vga_state->cr[7] & 0x40u) << 3)) + 1u;
+        unsigned shift = (vga_state->cr[9] >> 7) & 1u;
+        if (!shift && lines <= N_LINES_VISIBLE / 2) {
+            shift = 1;
+            lines *= 2;
+        }
+        if (lines > N_LINES_VISIBLE) lines = N_LINES_VISIBLE;
+        text_line_shift = shift;
+        active_start = (N_LINES_VISIBLE - (int)lines) / 2;
+        active_end = active_start + (int)lines;
     }
 
     // Update palette and graphics submode for graphics modes
@@ -1662,18 +1682,10 @@ static inline void vga_hw_set_mode(int mode) {
 void __time_critical_func(vga_hw_set_cursor)(int x, int y, int start, int end, int char_height) {
     cursor_x = x;
     cursor_y = y;
-    // Scale cursor scanlines from emulated char_height to our 16-line font
-    // For example: if char_height=8 and cursor is at scanlines 6-7,
-    // we scale to 12-15 for a 16-line font (preserving bottom position)
-    if (char_height > 0 && char_height != 16) {
-        cursor_start = start * 16 / char_height;
-        cursor_end = (end + 1) * 16 / char_height - 1;
-        if (cursor_end < cursor_start) cursor_end = cursor_start;
-        if (cursor_end > 15) cursor_end = 15;
-    } else {
-        cursor_start = start;
-        cursor_end = end;
-    }
+    /* Both renderers compare the source glyph scanline, before scaling. */
+    (void)char_height;
+    cursor_start = start;
+    cursor_end = end;
 }
 
 // These setters are no longer used — ISR reads VGA registers directly.

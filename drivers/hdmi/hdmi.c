@@ -63,6 +63,7 @@ extern int cursor_blink_state;
 
 extern int active_start;
 extern int active_end;
+extern unsigned text_line_shift;
 
 #if DIAG
 extern volatile uint32_t dos_diag_code;
@@ -358,9 +359,11 @@ static inline __attribute__((always_inline)) void render_text_line_to(
     if (char_height <= 0 || char_height > 32)
         char_height = 16;
 
+    const unsigned shift = text_line_shift;
+    line >>= shift;
     uint32_t char_row = line / (uint32_t)char_height;
     uint32_t glyph_line = line % (uint32_t)char_height;
-    uint32_t text_rows = (uint32_t)(active_end - active_start) / (uint32_t)char_height;
+    uint32_t text_rows = ((uint32_t)(active_end - active_start) >> shift) / (uint32_t)char_height;
 
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
