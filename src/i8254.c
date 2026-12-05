@@ -62,6 +62,7 @@ struct PITState {
 	PITChannelState channels[3];
 	void *pic;
 	void (*set_irq)(void *pic, int irq, int level);
+	void (*withdraw_irq)(void *pic, int irq);
 };
 
 uint32_t get_uticks();
@@ -188,6 +189,10 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 			if (access == 0) {
 				pit_latch_count(s);
 			} else {
+				/* Account for any elapsed IRQ0 edge before replacing the
+				 * old mode/count. The periodic service may not have run yet. */
+				if (channel == 0)
+					i8254_update_irq(pit);
 				s->rw_mode = access;
 				s->read_state = access;
 				s->write_state = access;
@@ -198,10 +203,23 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 				s->bcd = val & 1;
 				s->count_pending = 1;
 				s->triggered = 0;
+				/* Mode 0 forces OUT low; a pending, unacknowledged
+				 * request from the previous count must not become IRQ0
+				 * of the new one-shot. Other modes keep pulse semantics. */
+				if (channel == 0 && s->mode == 0 && pit->withdraw_irq && s->irq >= 0)
+					pit->withdraw_irq(pit->pic, s->irq);
 			}
 		}
 	} else {
 		s = &pit->channels[addr];
+		/* A reload without a new control word can also erase a due
+		 * edge before the 22-us service callback observes it. */
+		if (addr == 0) {
+			i8254_update_irq(pit);
+			/* A new Mode 0 count also takes OUT low. */
+			if (s->mode == 0 && pit->withdraw_irq && s->irq >= 0)
+				pit->withdraw_irq(pit->pic, s->irq);
+		}
 		switch(s->write_state) {
 		default:
 		case RW_STATE_LSB:
@@ -380,6 +398,11 @@ PITState *i8254_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int
 	pit_reset(pit);
 	pit->channels[0].irq = irq;
 	return pit;
+}
+
+void i8254_set_irq_withdraw(PITState *pit, void (*withdraw_irq)(void *, int))
+{
+	pit->withdraw_irq = withdraw_irq;
 }
 
 int pit_get_out(PITState *pit, int channel)

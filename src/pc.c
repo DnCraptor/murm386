@@ -1420,6 +1420,11 @@ static void set_irq(void *o, int irq, int level)
 	return i8259_set_irq(s, irq, level);
 }
 
+static void withdraw_irq(void *o, int irq)
+{
+	i8259_withdraw_irq(o, irq);
+}
+
 static void set_pci_vga_bar(void *opaque, int bar_num, uint32_t addr, bool enabled)
 {
 	PC *pc = opaque;
@@ -1693,6 +1698,7 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	cb->pic_read_irq = read_irq;
 
 	pc->pit = i8254_init(0, pc->pic, set_irq);
+	i8254_set_irq_withdraw(pc->pit, withdraw_irq);
 	pc->serial = u8250_init(4, pc->pic, set_irq);
 	pc->cmos = cmos_init(conf->mem_size, 8, pc->pic, set_irq);
 	_pc_cmos_for_floppy = pc->cmos;

@@ -136,6 +136,20 @@ void __not_in_flash_func(i8259_set_irq)(PicState2 *s, int irq, int level)
 	restore_interrupts(irq_state);
 }
 
+/* Explicit withdrawal of a device request before INTA. Do not change
+ * the pulse-based set_irq contract used by other emulated devices.
+ * An already acknowledged interrupt remains in ISR until EOI. */
+void i8259_withdraw_irq(PicState2 *s, int irq)
+{
+	uint32_t irq_state = save_and_disable_interrupts();
+	PicState *p = &s->pics[irq >> 3];
+	const uint8_t mask = 1u << (irq & 7);
+	p->irr &= ~mask;
+	p->last_irr &= ~mask;
+	pic_update_irq(s);
+	restore_interrupts(irq_state);
+}
+
 /* acknowledge interrupt 'irq' */
 static inline void pic_intack(PicState *s, int irq)
 {
