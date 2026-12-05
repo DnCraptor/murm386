@@ -1471,6 +1471,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
     case 0x3c2:
         s->cga_text_cols = 0;
         s->cga_cr1 = s->cga_cr6 = 0;
+        s->cga_mode_control = 0;
         s->msr = val & ~0x10;
         break;
     case 0x3c4:
@@ -1557,6 +1558,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
          * character rows and an 8-scanline ROM font. Do not reinterpret
          * arbitrary VGA modes or replace guest-loaded VGA fonts. */
         unsigned cols = (val & 1) ? 80u : 40u;
+        s->cga_mode_control = val;
         s->cga_text_cols = 0;
         if ((val & 0x0a) == 0x08 && s->cga_cr1 == cols &&
             s->cga_cr6 > 0 && s->cga_cr6 <= 30 && s->cr[9] == 7) {
@@ -1565,6 +1567,34 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         }
         break;
     }
+    case 0x3d9:
+        /* Legacy CGA color-select compatibility for B800 graphics.
+         * Map RGBI into the same DAC indices as the native VGA BIOS.
+         * Leave non-CGA graphics and text palette registers alone. */
+        if ((s->gr[6] & 0x0d) == 0x0d) {
+            unsigned rgb = val & 0x0fu;
+            unsigned index = (rgb & 7u) | ((rgb & 8u) << 1);
+            if ((s->gr[5] & 0x60) == 0x20 && s->cr[1] < 79) {
+                unsigned bright = val & 0x10u;
+                unsigned alt = (val >> 5) & 1u;
+                s->ar[0] = index;
+                if (s->cga_mode_control & 4u) {
+                    s->ar[1] = 3u | bright;
+                    s->ar[2] = 4u | bright;
+                    s->ar[3] = 7u | bright;
+                } else {
+                    s->ar[1] = (2u | alt) | bright;
+                    s->ar[2] = (4u | alt) | bright;
+                    s->ar[3] = (6u | alt) | bright;
+                }
+                s->palette_dirty = 1;
+            } else if ((s->gr[5] & 0x60) == 0 && s->cr[1] >= 79) {
+                s->ar[0] = 0;
+                s->ar[1] = index;
+                s->palette_dirty = 1;
+            }
+        }
+        break;
     case 0x3ba:
     case 0x3da:
         s->fcr = val & 0x10;

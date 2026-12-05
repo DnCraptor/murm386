@@ -2371,11 +2371,21 @@ static void bios_10h_attr_write(CPU* cpu, uint8_t reg, uint8_t value)
  */
 static void bios_10h_apply_cga_palette(CPU* cpu, uint8_t selector)
 {
+    const uint8_t mode = read86(0x449);
+    if (mode == 0x04 || mode == 0x05) {
+        /* VGA compatibility: palette selection changes bit 0 only.
+         * Preserve intensity and the other programmed AC bits. */
+        for (uint8_t i = 1; i <= 3; ++i) {
+            uint8_t color = bios_10h_attr_read(cpu, i);
+            bios_10h_attr_write(cpu, i, (color & ~1u) | (selector & 1u));
+        }
+        return;
+    }
     bool alt = (selector & BIOS10_CGA_PALETTE_ALT) != 0;
     bool intense = (selector & BIOS10_CGA_PALETTE_INTENSE) != 0;
     uint8_t intensity = 0;
     if (intense)
-        intensity = bios_10h_uses_cga_dac(read86(0x449)) ? 0x10 : 0x08;
+        intensity = bios_10h_uses_cga_dac(mode) ? 0x10 : 0x08;
 
     uint8_t c1 = alt ? BIOS10_CGA_PAL1_COLOR1 : BIOS10_CGA_PAL0_COLOR1;
     uint8_t c2 = alt ? BIOS10_CGA_PAL1_COLOR2 : BIOS10_CGA_PAL0_COLOR2;
@@ -2410,15 +2420,25 @@ by Attribute Controller palette registers 1..3.
 static bool bios_10h_0Bh(CPU* cpu)
 {
     switch (CPU_BH) {
-    case 0x00:
-        /*
-         * VGA overscan color is a 6-bit palette index.  Masking avoids
-         * leaking unrelated high bits from non-standard callers.
-         */
-        bios_10h_attr_write(cpu, VGA_ATTR_OVERSCAN_COLOR_REG, CPU_BL & 0x3F);
+    case 0x00: {
+        const uint8_t mode = read86(0x449);
+        if (mode == 0x04 || mode == 0x05) {
+            unsigned rgb = CPU_BL & 0x0fu;
+            bios_10h_attr_write(cpu, 0, (rgb & 7u) | ((rgb & 8u) << 1));
+            for (uint8_t i = 1; i <= 3; ++i) {
+                uint8_t color = bios_10h_attr_read(cpu, i);
+                bios_10h_attr_write(cpu, i, (color & ~0x10u) | (CPU_BL & 0x10u));
+            }
+        } else if (mode == 0x06) {
+            unsigned rgb = CPU_BL & 0x0fu;
+            bios_10h_attr_write(cpu, 1, (rgb & 7u) | ((rgb & 8u) << 1));
+        } else {
+            bios_10h_attr_write(cpu, VGA_ATTR_OVERSCAN_COLOR_REG, CPU_BL & 0x3F);
+        }
         write86(0x466, CPU_BL);
         cf = 0;
         return true;
+    }
 
     case 0x01:
         bios_10h_apply_cga_palette(cpu, CPU_BL);

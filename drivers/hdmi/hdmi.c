@@ -1440,9 +1440,10 @@ static hstx_video_packet_t hstx_lines[4];
 static uint32_t hstx_single_palette[256], hstx_pair_palette[256];
 // A VGA word represents one color; pair indices encode two 4-bit colors.
 static uint32_t hstx_vga_planar_palette[16];
-static const uint32_t hstx_mono_palette[4] __not_in_flash("hstx_mono_palette") = {
+static uint32_t hstx_mono_palette[4] = {
     0x00000000, 0x7fff0000, 0x00007fff, 0x7fff7fff,
 };
+static uint32_t hstx_mono_vga[2] = {0, 0x3f3f3f3fu};
 
 static inline __attribute__((always_inline)) uint32_t hdmi_bgr555(uint8_t r, uint8_t g, uint8_t b) {
     return (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10);
@@ -1557,10 +1558,11 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
             // A paired mode took effect after vblank. Switch the shifter next frame.
             return NULL;
         } else if (palette == hstx_mono_palette) {
+            const uint32_t bg = hstx_mono_vga[0], fg = hstx_mono_vga[1];
             for (unsigned x = 0; x < SCREEN_WIDTH; ++x) {
                 const uint8_t pair = indices[x];
-                *out++ = pair & 2u ? 0x3f3f3f3fu : 0u;
-                *out++ = pair & 1u ? 0x3f3f3f3fu : 0u;
+                *out++ = pair & 2u ? fg : bg;
+                *out++ = pair & 1u ? fg : bg;
             }
         } else {
             const uint32_t *colors = palette == hstx_text_palette ?
@@ -1652,6 +1654,28 @@ void graphics_set_palette_hdmi2(
     uint64_t c2 = get_ser_diff_data(tmds_encoder(R2), tmds_encoder(G2), tmds_encoder(B2));
     conv_color64[i * 2]     = c1;
     conv_color64[i * 2 + 1] = (c1 == c2) ? (c2 ^ HDMI_DC_BAL_XOR) : c2;
+#endif
+}
+
+/* Two one-bit pixels are packed in MSB-first order by both mono renderers.
+ * Only the deferred palette update calls this function. */
+void graphics_set_mono_palette_hdmi(const uint8_t rgb[6]) {
+#if defined(M2P2_HSTX_AUDIO)
+    uint32_t colors[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint8_t *p = rgb + 3u * i;
+        colors[i] = hdmi_bgr555(p[0], p[1], p[2]);
+        hstx_mono_vga[i] = hstx_rgb888_to_vga((uint32_t)p[0] << 16 |
+                                              (uint32_t)p[1] << 8 | p[2]);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        hstx_mono_palette[i] = colors[i >> 1] | (colors[i & 1u] << 16);
+#else
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *a = rgb + 3u * (i >> 1);
+        const uint8_t *b = rgb + 3u * (i & 1u);
+        graphics_set_palette_hdmi2(a[0], a[1], a[2], b[0], b[1], b[2], i);
+    }
 #endif
 }
 

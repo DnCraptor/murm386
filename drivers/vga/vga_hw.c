@@ -281,6 +281,7 @@ static inline int c6_to_8(int v)
 }
 
 void graphics_set_palette_hdmi(const uint8_t R, const uint8_t G, const uint8_t B,  uint8_t i);
+void graphics_set_mono_palette_hdmi(const uint8_t rgb[6]);
 #if !defined(M2P2_HSTX_AUDIO)
 void hdmi_update_vga256_remap(const uint8_t *palette);
 #endif
@@ -620,8 +621,8 @@ static void __time_critical_func(render_gfx_line_mono640)(uint32_t line, uint32_
         offset = frame_vram_offset + line * stride;
     offset &= 0xFFFFu;
 
-    uint8_t bg = cga_palette[0];
-    uint8_t fg = cga_palette[3];
+    const uint8_t bg = TMPL_LINE;
+    const uint8_t fg = TMPL_LINE | 0x3f;
     for (int i = 0; i < 80; ++i) {
 #if defined(VIDEO_RUNTIME)
         uint8_t byte = (video_profile_is_vga128() || video_profile_is_mcga())
@@ -977,7 +978,8 @@ static void vga_hw_new_frame_deferred(void) {
 
     // Update VGA mode
     int vga_mode = vga_get_mode(vga_state);
-    if (vga_mode != last_vga_mode) {
+    const bool mode_changed = vga_mode != last_vga_mode;
+    if (mode_changed) {
         vga_hw_set_mode(vga_mode);
         last_vga_mode = vga_mode;
     }
@@ -1002,11 +1004,8 @@ static void vga_hw_new_frame_deferred(void) {
 
     // Update palette and graphics submode for graphics modes
     if (vga_mode == 2) {
-        // Only update palette when it actually changed
-        if (vga_is_palette_dirty(vga_state)) {
-            vga_hw_set_palette(vga_get_palette(vga_state));
-        }
-
+        const int previous_submode = gfx_submode;
+        const bool palette_dirty = vga_is_palette_dirty(vga_state);
         int gfx_w, gfx_h;
         int gfx_submode = vga_get_graphics_mode(vga_state, &gfx_w, &gfx_h);
         int line_offset = vga_get_line_offset(vga_state);
@@ -1015,7 +1014,40 @@ static void vga_hw_new_frame_deferred(void) {
                 gfx_submode = 6; // EGA 320*
             }
         }
+        const bool refresh_palette = palette_dirty || mode_changed ||
+                                     previous_submode != gfx_submode;
         vga_hw_set_gfx_mode(gfx_submode, gfx_w, gfx_h, line_offset);
+
+        if (gfx_submode == 1 || gfx_submode == 4) {
+            if (!refresh_palette) return;
+            // Resolve guest AC -> DAC once, not in a scanline ISR.
+            uint8_t rgb[48];
+            vga_get_palette16(vga_state, rgb);
+            if (gfx_submode == 1) {
+                for (unsigned i = 0; i < 4; ++i) {
+                    const uint8_t *p = rgb + 3u * i;
+                    if (SELECT_VGA)
+                        cga_palette[i] = vga_color_to_output(p[0], p[1], p[2]);
+                    else
+                        graphics_set_palette_hdmi(c6_to_8(p[0]), c6_to_8(p[1]),
+                                                  c6_to_8(p[2]), i);
+                }
+            } else if (SELECT_VGA) {
+                cga_palette[0] = vga_color_to_output(rgb[0], rgb[1], rgb[2]);
+                cga_palette[3] = vga_color_to_output(rgb[3], rgb[4], rgb[5]);
+            } else {
+                uint8_t pair_rgb[6];
+                for (unsigned i = 0; i < 6; ++i)
+                    pair_rgb[i] = c6_to_8(rgb[i]);
+                graphics_set_mono_palette_hdmi(pair_rgb);
+            }
+            return;
+        }
+
+        // Restore the full DAC LUT on transitions out of CGA, even if
+        // only the graphics geometry changed (no DAC write).
+        if (refresh_palette)
+            vga_hw_set_palette(vga_get_palette(vga_state));
 
         // For EGA mode (and VBE 102h), also update the 16-color palette
         if (gfx_submode == 2 || gfx_submode == 6 || gfx_submode == 9) {
@@ -1024,24 +1056,11 @@ static void vga_hw_new_frame_deferred(void) {
             vga_hw_set_palette16(ega_pal);
             return;
         }
-        // HDMI only:
-        if (!SELECT_VGA) {
-            // CGA 4-color
-            if(gfx_submode == 1) {
-                uint8_t c = c6_to_8(63);
-                graphics_set_palette_hdmi(0, 0, 0, 0);     // Black
-                graphics_set_palette_hdmi(0, c, c, 1);   // Cyan (bright)
-                graphics_set_palette_hdmi(c, 0, c, 2);   // Magenta (bright)
-                graphics_set_palette_hdmi(c, c, c, 3);  // White
-                return;
-            }
-            // CGA 2-color (640x200 monochrome)
-            if(gfx_submode == 4) {
-                graphics_set_palette_hdmi2(0,0,0,       0,0,0,       0b00); // Black+Black
-                graphics_set_palette_hdmi2(0,0,0,       255,255,255, 0b01); // Black+White
-                graphics_set_palette_hdmi2(255,255,255, 0,0,0,       0b10); // White+Black
-                graphics_set_palette_hdmi2(255,255,255, 255,255,255, 0b11); // White+White
-            }
+        // Mode 11h keeps its existing black/white rendering, independent
+        // of the previously selected CGA foreground/background.
+        if (gfx_submode == 8 && !SELECT_VGA && refresh_palette) {
+            const uint8_t rgb[6] = {0, 0, 0, 255, 255, 255};
+            graphics_set_mono_palette_hdmi(rgb);
         }
     }
 }
@@ -1862,6 +1881,8 @@ void __not_in_flash_func(vga_hw_process_deferred)(void) {
         required_to_repair_text_pal = false;
         // Restore the text pair palette
         dos_api_memcpy(conv_color, conv_color2, 1024 * sizeof(uint32_t));
+        if (vga_state)
+            vga_state->palette_dirty = 1;
     }
 #endif
     vga_hw_new_frame_deferred();

@@ -181,6 +181,7 @@ struct VGAState {
     /* Raw 6845 geometry is independent of VGA CRTC write protection. */
     uint8_t cga_cr1, cga_cr6;
     uint8_t cga_text_cols, cga_text_rows; /* zero cols = VGA/EGA path */
+    uint8_t cga_mode_control; /* legacy 3D8h color-burst selection */
 };
 
 uint32_t get_uticks();
