@@ -16,6 +16,7 @@
 #include "vga_hw.h"
 #include "hdmi.h"
 #include "font8x16.h"
+#include "font8x8.h"
 #if defined(M2P2_HSTX_AUDIO)
 #include "hstx_video.h"
 #endif
@@ -355,7 +356,8 @@ static uint32_t hstx_text_palette[256], hstx_vga_text_palette[16];
 // The constant output format lets the compiler specialize the hot glyph loop.
 static inline __attribute__((always_inline)) void render_text_line_to(
         uint32_t line, hdmi_text_word *out, TextOutput output) {
-    int char_height = vga_get_char_height(vga_state);
+    const bool cga_font = vga_state && vga_state->cga_text_cols;
+    int char_height = cga_font ? 8 : vga_get_char_height(vga_state);
     if (char_height <= 0 || char_height > 32)
         char_height = 16;
 
@@ -391,6 +393,8 @@ static inline __attribute__((always_inline)) void render_text_line_to(
                 glyph_line >= (uint32_t)cursor_start &&
                 glyph_line <= (uint32_t)cursor_end) {
                 glyph = 0xFF;
+            } else if (cga_font) {
+                glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {
                 const uint8_t *fp = vga_get_font_ptr(vga_state, ch, (attr >> 3) & 1);
                 if (fp) {

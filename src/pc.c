@@ -2721,6 +2721,8 @@ void load_bios_and_reset(PC *pc)
 #endif
 	pcspk_xt_reset(pc->pcspk);
 	i8042_xt_mode(pc->i8042, 0);
+	pc->vga->cga_text_cols = 0;
+	pc->vga->cga_cr1 = pc->vga->cga_cr6 = 0;
 	int bios_size = 0;
 	int vga_loaded = 0;
 	if (pc->bios && pc->bios[0]) {

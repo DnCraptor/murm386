@@ -1469,6 +1469,8 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         s->ar_flip_flop ^= 1;
         break;
     case 0x3c2:
+        s->cga_text_cols = 0;
+        s->cga_cr1 = s->cga_cr6 = 0;
         s->msr = val & ~0x10;
         break;
     case 0x3c4:
@@ -1521,6 +1523,16 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
 #ifdef DEBUG_VGA_REG
         printf("vga: write CR%x = 0x%02x\n", s->cr_index, val);
 #endif
+        /* CGA programs counts, not VGA display-end values. Capture its
+         * geometry even when VGA CR11 protects registers 0..7. */
+        if (addr == 0x3d5) {
+            if (s->cr_index == 1) s->cga_cr1 = val;
+            if (s->cr_index == 6) s->cga_cr6 = val;
+        }
+        if (s->cr_index >= 0x10 && s->cr_index <= 0x18) {
+            s->cga_text_cols = 0;
+            s->cga_cr1 = s->cga_cr6 = 0;
+        }
         /* handle CR0-7 protection */
         if ((s->cr[0x11] & 0x80) && s->cr_index <= 7) {
             /* can always write bit 4 of CR7 */
@@ -1540,6 +1552,19 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
             break;
         }
         break;
+    case 0x3d8: {
+        /* Legacy CGA text enable. A real MC6845 uses R1 columns, R6
+         * character rows and an 8-scanline ROM font. Do not reinterpret
+         * arbitrary VGA modes or replace guest-loaded VGA fonts. */
+        unsigned cols = (val & 1) ? 80u : 40u;
+        s->cga_text_cols = 0;
+        if ((val & 0x0a) == 0x08 && s->cga_cr1 == cols &&
+            s->cga_cr6 > 0 && s->cga_cr6 <= 30 && s->cr[9] == 7) {
+            s->cga_text_rows = s->cga_cr6;
+            s->cga_text_cols = cols;
+        }
+        break;
+    }
     case 0x3ba:
     case 0x3da:
         s->fcr = val & 0x10;
@@ -2557,6 +2582,7 @@ static void vga_initmode(VGAState *s)
 // In text modes this is 39 (40 cols) or 79 (80 cols).
 int __time_critical_func(vga_get_text_cols)(VGAState *s) {
     if (!s) return 80;
+    if (s->cga_text_cols) return s->cga_text_cols;
     int cols = (int)s->cr[0x01] + 1;
     if (cols == 40 || cols == 80) return cols;
     // Fallback: clamp to sane values
@@ -2566,6 +2592,7 @@ int __time_critical_func(vga_get_text_cols)(VGAState *s) {
 /* Get current VGA mode: 0=blank, 1=text, 2=graphics */
 int __not_in_flash("vga_get_mode") vga_get_mode(VGAState *s)
 {
+    if (s->cga_text_cols) return 1;
     if (!(s->ar_index & 0x20)) {
         return 0;  // blank
     } else if (s->gr[0x06] & 1) {
@@ -2605,7 +2632,7 @@ void __time_critical_func(vga_get_cursor_info)(VGAState *s, int *x, int *y, int 
     int cursor_offset = cursor_pos - start_addr;  // Relative to visible screen
 
     // Calculate x, y from offset
-    int width = (s->cr[0x01] + 1);
+    int width = s->cga_text_cols ? s->cga_text_cols : (s->cr[0x01] + 1);
     if (width <= 0) width = 80;
 
     if (x) *x = cursor_offset % width;
@@ -2762,6 +2789,7 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
  */
 int __time_critical_func(vga_get_line_offset)(VGAState *s)
 {
+    if (s->cga_text_cols) return s->cga_text_cols / 2;
     // cr[0x13] is the line offset in words (2 bytes each)
     // For planar mode, each "word" is a 32-bit value (4 planes packed)
     return s->cr[0x13];
@@ -2800,6 +2828,7 @@ int __time_critical_func(vga_get_cursor_blink_phase)(VGAState *s)
 int __time_critical_func(vga_get_char_height)(VGAState *s)
 {
     if (!s) return 16;
+    if (s->cga_text_cols) return 8;
     int cheight = (s->cr[0x09] & 0x1f) + 1;
     if (cheight <= 0) cheight = 16;
     return cheight;

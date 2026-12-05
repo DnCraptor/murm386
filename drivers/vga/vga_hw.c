@@ -14,6 +14,7 @@
 #include "vga_hw.h"
 #include "vga_osd.h"
 #include "font8x16.h"
+#include "font8x8.h"
 #include "debug.h"
 #include "board_config.h"
 #include "tsr_callback.h"
@@ -797,7 +798,8 @@ static void __time_critical_func(out16_2x_per_pixel)(uint16_t **pp, uint16_t v) 
 static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *output_buffer) {
     uint16_t *out16 = (uint16_t *)((uint8_t *)output_buffer + SHIFT_PICTURE);
 
-    int char_height = vga_get_char_height(vga_state);
+    const bool cga_font = vga_state && vga_state->cga_text_cols;
+    int char_height = cga_font ? 8 : vga_get_char_height(vga_state);
     if (char_height <= 0 || char_height > 32)
         char_height = 16;
 
@@ -823,11 +825,15 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
              * Stride between rows is 4 bytes (interleaved planes).
              * Fall back to built-in font8x16 if vga_state is unavailable. */
             register uint32_t glyph;
-            const uint8_t *fp = vga_get_font_ptr(vga_state, ch, (attr >> 3) & 1);
-            if (fp) {
-                glyph = __rbit(fp[glyph_line * 4]) >> 24;
+            if (cga_font) {
+                glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {
-                glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
+                const uint8_t *fp = vga_get_font_ptr(vga_state, ch, (attr >> 3) & 1);
+                if (fp) {
+                    glyph = __rbit(fp[glyph_line * 4]) >> 24;
+                } else {
+                    glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
+                }
             }
             uint16_t colors = vga_text_attr_colors[attr & 0x7F];
 
@@ -977,12 +983,13 @@ static void vga_hw_new_frame_deferred(void) {
     }
 
     if (vga_mode == 1) {
-        /* Vertical display end includes the overflow bits. An 8-line
-         * font alone does not imply doubling (80x50 also uses it). */
-        unsigned lines = (vga_state->cr[0x12] |
+        /* MC6845 R6 counts rows; VGA vertical display end counts lines. */
+        const bool cga_text = vga_state->cga_text_cols != 0;
+        unsigned lines = cga_text ? (unsigned)vga_state->cga_text_rows * 8u :
+                         (vga_state->cr[0x12] |
                           ((vga_state->cr[7] & 2u) << 7) |
                           ((vga_state->cr[7] & 0x40u) << 3)) + 1u;
-        unsigned shift = (vga_state->cr[9] >> 7) & 1u;
+        unsigned shift = cga_text ? 0u : (vga_state->cr[9] >> 7) & 1u;
         if (!shift && lines <= N_LINES_VISIBLE / 2) {
             shift = 1;
             lines *= 2;
