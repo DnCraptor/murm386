@@ -148,7 +148,7 @@ Additional options are forwarded to every `build.sh` / `build.bat` invocation. `
 
 The production matrix now has two firmware classes for each board/EMM combination:
 
-1. `RUNTIME` — paging firmware. Win+F11 selects `MCGA 64K`, `EGA 128K`, `EGA 256K`, `VGA 128K` or `VGA 256K`; the selected profile is stored as `video=` in `./config/286/config.ini` and takes effect after restart.
+1. `RUNTIME` — paging firmware. Win+F11 selects `MCGA 64K`, `EGA 128K`, `EGA 256K`, `VGA 128K` or `VGA 256K`; the selected profile is stored as `video=` in `./config/386/config.ini` and takes effect after restart.
 2. `VGA256 --no-paging` — separate direct-QSPI guest-RAM firmware (`-np`). `RUNTIME` cannot be combined with `--no-paging`.
 
 With five boards and two EMM states this gives 20 builds per CPU target. Both release-matrix wrappers build **40 variants** for `all`. Audio does not multiply the build matrix because it is selected at runtime.

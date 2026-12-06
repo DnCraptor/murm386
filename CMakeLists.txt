@@ -15,7 +15,7 @@ endif()
 cmake_minimum_required(VERSION 3.13)
 
 # Board configuration variant (M1, M2, PC, Z2 or C2)
-set(BOARD "M2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
+set(BOARD "Z2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
 # Enable LTEMM support (performance degradation is expected)
 option(EMM "Enable LTEMM support" OFF)
 option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)

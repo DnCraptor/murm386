@@ -26,7 +26,7 @@ The authoritative GPIO map is `src/board_config.h`. Board-specific Pico SDK head
 
 ## Video profiles
 
-The normal firmware is built as `VIDEO_MODE=RUNTIME`. Win+F11 selects the guest-visible adapter profile and stores it in `.config/286/config.ini`; the change takes effect after restart.
+The normal firmware is built as `VIDEO_MODE=RUNTIME`. Win+F11 selects the guest-visible adapter profile and stores it in `.config/386/config.ini`; the change takes effect after restart.
 
 | Runtime profile | Guest video RAM | Notes |
 |---|---:|---|
@@ -100,8 +100,8 @@ Builds use the CPU target as their data directory. For example, a 286 build uses
 ```text
 SD root/
 └── .config/
-    └── 286/config.ini
-└── 286/
+    └── 386/config.ini
+└── 386/
     └── disk images ...
 └── tmp/
     └── pagefile.sys      # created/used by SD paging when needed
