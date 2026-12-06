@@ -1,4 +1,4 @@
-# EXT logical RPC v1
+# EXT logical RPC v2
 
 The API is independent of GPIO, SIO, PIO, clocks, DMA and link framing.
 `ext_rpc.h` is the common wire ABI; `svga_rpc.h` defines the VGA service IDs.
@@ -8,14 +8,18 @@ One request or response consists of the following bytes (little endian):
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 2 | Function ID |
-| 2 | 2 | Payload length, 0..128 (header excluded) |
-| 4 | 2 | Transaction ID, echoed unchanged in response |
-| 6 | 1 | Flags: request 0 or EXPECT=1; response RESPONSE=2 |
-| 7 | 1 | Status: 0 in request; result code in response |
-| 8 | length | Payload |
+| 0 | 1 | Function ID |
+| 1 | 1 | Payload length, 0..128 (header excluded) |
+| 2 | 1 | Transaction ID, echoed unchanged in response |
+| 3 | 1 | Control: bit 0 EXPECT, bit 1 RESPONSE, bits 2..4 status, bits 5..7 reserved (zero) |
+| 4 | length | Payload |
 
-Maximum complete message: 136 bytes. For this version, the transport must
+Maximum complete message: 132 bytes. ABI v2 replaces v1, not wire-compatible.
+A request control byte must be 0 or 1. A response has bit 1 set, bit 0
+clear and the result code shifted left by 2. The transport/session must agree
+on ABI before normal traffic; GET_INFO is not a v1/v2 autodetector.
+Transaction IDs wrap modulo 256; do not reuse one while its response is
+outstanding. For this version, the transport must
 supply exact message boundaries and length. Buffers must not overlap.
 CRC, link resynchronization, flow control, timeouts and handshake are transport
 responsibilities. Transaction IDs correlate replies; they do not imply replay
@@ -29,7 +33,7 @@ unknown function, wrong argument length or invalid arguments. Bad envelopes
 or insufficient response capacity are local errors, not wire responses.
 The caller must reserve the function's maximum reply length before dispatch,
 including the header. This prevents execution of a side-effectful read
-without space for its reply. With a 136-byte reply buffer all functions fit.
+without space for its reply. With a 132-byte reply buffer all functions fit.
 
 | Status | Value |
 | --- | --- |
@@ -43,7 +47,7 @@ without space for its reply. With a 136-byte reply buffer all functions fit.
 
 ## Initial functions
 
-`u8`, `u16`, `u32` denote unsigned integers of the given width. The VGA
+`u8`, `u16`, `u24`, `u32` denote unsigned integers of the given width. The VGA
 aperture address is relative to A0000h, range 0..1FFFFh, not a backing VRAM
 address. Block reads/writes perform successive byte accesses. Writes of
 width 16/32 use the corresponding existing VGAState operation. Operations
@@ -53,31 +57,33 @@ individual byte writes. An invalid range is rejected before any access.
 
 | ID | Function | Request payload | Successful response payload |
 | --- | --- | --- | --- |
-| 0000h | GET_INFO | none | ABI version u16, max payload u16, logical VRAM bytes u32, SRAM VRAM bytes u32, capability mask u32 |
-| 0100h | VGA_IO_READ8 | port u16 | value u8 |
-| 0101h | VGA_IO_WRITE8 | port u16, value u8 | none |
-| 0102h | VBE_READ16 | port u16 (1CEh/1CFh) | value u16 |
-| 0103h | VBE_WRITE16 | port u16, value u16 | none |
-| 0104h | VGA_MEM_READ | aperture offset u32, count u16 (1..128) | count bytes |
-| 0105h | VGA_MEM_WRITE | aperture offset u32, 1..124 bytes | none |
-| 0106h | VGA_MEM_WRITE16 | aperture offset u32, value u16 | none |
-| 0107h | VGA_MEM_WRITE32 | aperture offset u32, value u32 | none |
+| 00h | GET_INFO | none | ABI version u8, max payload u8, logical VRAM KiB u16, SRAM VRAM KiB u16, capability mask u8 |
+| 10h | VGA_IO_READ8 | port offset u8 | value u8 |
+| 11h | VGA_IO_WRITE8 | port offset u8, value u8 | none |
+| 12h | VBE_READ16 | selector u8 (0=index, 1=data) | value u16 |
+| 13h | VBE_WRITE16 | selector u8 (0=index, 1=data), value u16 | none |
+| 14h | VGA_MEM_READ | aperture offset u24, count u8 (1..128) | count bytes |
+| 15h | VGA_MEM_WRITE | aperture offset u24, 1..125 bytes | none |
+| 16h | VGA_MEM_WRITE16 | aperture offset u24, value u16 | none |
+| 17h | VGA_MEM_WRITE32 | aperture offset u24, value u32 | none |
 
 GET_INFO capability bits: bit 0 SVGA service, bit 1 backed PSRAM tail.
 The logical VRAM size is 512 KiB even when bit 1 is clear. VGA I/O ports
-are restricted to 3B0h..3DFh. Unmapped accesses within the aperture are
+are encoded as offsets 0..2Fh relative to 3B0h (absolute ports
+3B0h..3DFh). VBE selectors map to 1CEh/1CFh. Function IDs 10h..1Fh
+are reserved for the initial VGA service; other IDs remain available. Unmapped accesses within the aperture are
 handled by VGAState, not interpreted as host memory addresses.
 
-Example: read VGA status port 3DAh, transaction 1234h:
+Example: read VGA status port 3DAh, transaction 34h:
 
 ```
-00 01 02 00 34 12 01 00 DA 03
+10 01 34 01 2A
 ```
 
 Example successful response with value 09h:
 
 ```
-00 01 01 00 34 12 02 00 09
+10 01 34 02 09
 ```
 
 ## Integration stage
