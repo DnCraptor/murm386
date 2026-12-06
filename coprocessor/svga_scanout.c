@@ -3,9 +3,11 @@
 
 #if defined(MURM_EXT_SLAVE)
 #define SCAN_HOT(name) __attribute__((noinline, section(".scratch_x." #name))) name
+#define SCAN_WORK(name) __attribute__((noinline, section(".time_critical." #name))) name
 #define SCAN_DATA(name) __attribute__((section(".scratch_x." #name)))
 #else
 #define SCAN_HOT(name) name
+#define SCAN_WORK(name) name
 #define SCAN_DATA(name)
 #endif
 #define INLINE static inline __attribute__((always_inline))
@@ -22,7 +24,9 @@ static struct {
     unsigned cols, char_height, font_a, font_b;
     unsigned cursor_start, cursor_end;
     int cursor_x, cursor_y;
-    bool text, blink, cursor;
+    bool text, blink, cursor, legacy;
+    svga_legacy_format_t format;
+    unsigned compare, panning;
 } scan;
 
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
@@ -37,7 +41,30 @@ bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
     scan.start = start; scan.stride = stride;
     scan.width = width; scan.height = height;
     scan.top = (OUT_H - height * scale) / 2u; scan.scale = scale;
-    scan.text = false;
+    scan.text = false; scan.legacy = false;
+    return true;
+}
+
+bool svga_scanout_legacy(const uint8_t *sram, svga_legacy_format_t format,
+                         unsigned width, unsigned height, unsigned stride,
+                         unsigned start, unsigned compare, unsigned panning) {
+    if (!sram || !height || height > OUT_H || !stride || stride > 0xffffu ||
+        panning > 7u || (unsigned)format > SVGA_LEGACY_MONO) return false;
+    if (format == SVGA_LEGACY_MODEX || format == SVGA_LEGACY_CGA4) {
+        if (width != 320) return false;
+    } else if (format == SVGA_LEGACY_EGA) {
+        if (width != 320 && width != 640) return false;
+    } else if (width != 640) return false;
+    if ((format == SVGA_LEGACY_CGA4 || format == SVGA_LEGACY_CGA2) &&
+        (height != 200 || stride != 80 || panning)) return false;
+    if (format == SVGA_LEGACY_MONO && panning) return false;
+    scan.sram = sram; scan.tail = NULL;
+    scan.start = start & 0xffffu; scan.stride = stride;
+    scan.width = width; scan.height = height;
+    scan.scale = height <= 240 ? 2 : 1;
+    scan.top = (OUT_H - height * scan.scale) / 2u;
+    scan.compare = compare; scan.panning = panning;
+    scan.format = format; scan.legacy = true; scan.text = false;
     return true;
 }
 
@@ -61,7 +88,7 @@ bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
     scan.blink = blink; scan.cursor = cursor;
     scan.cursor_x = cursor_x; scan.cursor_y = cursor_y;
     scan.cursor_start = cursor_start; scan.cursor_end = cursor_end;
-    scan.text = true;
+    scan.text = true; scan.legacy = false;
     return true;
 }
 
@@ -124,6 +151,136 @@ static void SCAN_HOT(render_indexed)(unsigned y, hstx_video_packet_t *packet, bo
     }
 }
 
+/* Transpose the four plane bytes into eight palette nibbles. This is
+ * the same plane ordering as hdmi.c's spread8_lut, without the 1 KiB LUT.
+ * MSB-first pixel nibbles are at shifts 28,20,12,4,24,16,8,0. */
+INLINE uint32_t ega_transpose(uint32_t p) {
+    uint32_t t = (p ^ (p >> 7)) & 0x00aa00aau;
+    p ^= t ^ (t << 7);
+    t = (p ^ (p >> 14)) & 0x0000ccccu;
+    return p ^ t ^ (t << 14);
+}
+INLINE uint32_t plane_word(unsigned addr) {
+    const uint8_t *p = scan.sram + ((addr & 0xffffu) * 4u);
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+INLINE uint8_t cga_byte(unsigned addr) {
+    addr &= 0xffffu;
+    return scan.sram[((addr & ~1u) << 1) | (addr & 1u)];
+}
+INLINE uint32_t ega_group(unsigned addr, unsigned pan, uint32_t low) {
+    uint32_t p = plane_word(addr);
+    if (pan)
+        p = ((p << pan) & ~low) | ((plane_word(addr + 1u) >> (8u - pan)) & low);
+    return ega_transpose(p);
+}
+INLINE uint32_t ega_pair_color(uint32_t p, unsigned a, unsigned b) {
+    return palette[(p >> a) & 15u] | (palette[(p >> b) & 15u] << 16);
+}
+
+/* Specialise by output format before the pixel loop. The 640-wide paths
+ * must fit one DMA line, not execute the old per-pixel format dispatcher. */
+static void SCAN_WORK(render_ega)(unsigned base, unsigned pan, uint32_t *out, bool analog) {
+    const uint32_t low = (0xffu >> (8u - pan)) * 0x01010101u;
+    const unsigned groups = scan.width / 8u;
+    if (!analog && scan.width == 640) {
+        for (unsigned i = 0; i < groups; ++i) {
+            uint32_t p = ega_group(base + i, pan, low);
+            *out++ = ega_pair_color(p, 28, 20);
+            *out++ = ega_pair_color(p, 12, 4);
+            *out++ = ega_pair_color(p, 24, 16);
+            *out++ = ega_pair_color(p, 8, 0);
+        }
+    } else if (analog && scan.width == 640) {
+        for (unsigned i = 0; i < groups; ++i) {
+            uint32_t p = ega_group(base + i, pan, low);
+            *out++ = palette[p >> 28];
+            *out++ = palette[(p >> 20) & 15u];
+            *out++ = palette[(p >> 12) & 15u];
+            *out++ = palette[(p >> 4) & 15u];
+            *out++ = palette[(p >> 24) & 15u];
+            *out++ = palette[(p >> 16) & 15u];
+            *out++ = palette[(p >> 8) & 15u];
+            *out++ = palette[p & 15u];
+        }
+    } else {
+        // The 320-wide path only needs half as many source pixels.
+        for (unsigned i = 0; i < groups; ++i) {
+            uint32_t p = ega_group(base + i, pan, low);
+            for (unsigned n = 0; n < 8; ++n) {
+                unsigned shift = 28u - (n & 3u) * 8u - (n >> 2) * 4u;
+                uint32_t c = palette[(p >> shift) & 15u];
+                if (analog) { *out++ = c; *out++ = c; }
+                else *out++ = c | (c << 16);
+            }
+        }
+    }
+}
+
+/* Both 640-pixel monochrome modes have the same plane-0 layout. CGA
+ * bank interleave has already been applied by the caller. */
+static void SCAN_WORK(render_mono)(unsigned base, uint32_t *out, bool analog) {
+    if (analog) {
+        for (unsigned i = 0; i < 80; ++i) {
+            unsigned p = scan.sram[((base + i) & 0xffffu) * 4u];
+            *out++ = palette[p >> 7];
+            *out++ = palette[(p >> 6) & 1u];
+            *out++ = palette[(p >> 5) & 1u];
+            *out++ = palette[(p >> 4) & 1u];
+            *out++ = palette[(p >> 3) & 1u];
+            *out++ = palette[(p >> 2) & 1u];
+            *out++ = palette[(p >> 1) & 1u];
+            *out++ = palette[p & 1u];
+        }
+    } else {
+        const uint32_t a = palette[0], b = palette[1];
+        const uint32_t pairs[4] = {a | (a << 16), a | (b << 16),
+                                   b | (a << 16), b | (b << 16)};
+        for (unsigned i = 0; i < 80; ++i) {
+            unsigned p = scan.sram[((base + i) & 0xffffu) * 4u];
+            *out++ = pairs[p >> 6];
+            *out++ = pairs[(p >> 4) & 3u];
+            *out++ = pairs[(p >> 2) & 3u];
+            *out++ = pairs[p & 3u];
+        }
+    }
+}
+
+/* Output directly into the owned DMA packet. No line LUT or line buffer. */
+static void SCAN_WORK(render_legacy)(unsigned y, hstx_video_packet_t *packet, bool analog) {
+    unsigned row = y, base = scan.start, pan = scan.panning;
+    if (y >= scan.compare) { row -= scan.compare; base = 0; pan = 0; }
+    const svga_legacy_format_t format = scan.format;
+    uint32_t *out = analog ? packet->payload.vga : packet->payload.pairs;
+    if (format == SVGA_LEGACY_MODEX) {
+        unsigned off = (base + row * scan.stride) * 4u + pan;
+        for (unsigned x = 0; x < 320; ++x) {
+            uint32_t c = palette[scan.sram[(off + x) & LEGACY_MASK]];
+            if (analog) { *out++ = c; *out++ = c; }
+            else *out++ = c | (c << 16);
+        }
+        return;
+    }
+    if (format == SVGA_LEGACY_CGA4 || format == SVGA_LEGACY_CGA2)
+        base += ((row & 1u) ? 0x2000u : 0u) + (row >> 1) * scan.stride;
+    else base += row * scan.stride;
+    if (format == SVGA_LEGACY_EGA) {
+        render_ega(base, pan, out, analog);
+    } else if (format == SVGA_LEGACY_CGA4) {
+        for (unsigned i = 0; i < 80; ++i) {
+            unsigned p = cga_byte(base + i);
+            for (unsigned j = 0; j < 4; ++j, p <<= 2) {
+                uint32_t c = palette[(p >> 6) & 3u];
+                if (analog) { *out++ = c; *out++ = c; }
+                else *out++ = c | (c << 16);
+            }
+        }
+    } else {
+        render_mono(base, out, analog);
+    }
+}
+
 /* Same plane-2 glyph format and character-pair expansion as hdmi.c.
  * Each legacy cell occupies four bytes (planes 0..3). */
 static void SCAN_HOT(render_text)(unsigned y, hstx_video_packet_t *packet,
@@ -174,5 +331,6 @@ void SCAN_HOT(svga_scanout_render)(unsigned line, hstx_video_packet_t *packet,
     }
     unsigned y = (line - scan.top) / scan.scale;
     if (scan.text) render_text(y, packet, analog, blink_phase);
+    else if (scan.legacy) render_legacy(y, packet, analog);
     else render_indexed(y, packet, analog);
 }

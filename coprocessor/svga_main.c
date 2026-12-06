@@ -178,7 +178,7 @@ static void init_vga_lut(void) {
 
 static bool analog_output __scratch_x("svga_analog");
 /* Same core owns setup and DMA IRQ. Never publish a partially updated mode. */
-enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT };
+enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY };
 static volatile uint8_t scan_mode;
 static uint8_t pending_mode;
 static volatile bool mode_pending;
@@ -192,7 +192,7 @@ static void __time_critical_func(publish_scan_mode)(void) {
 static void __attribute__((noinline, section(".scratch_x.svga_render")))
 render_line(uint32_t line, hstx_video_packet_t *packet) {
     unsigned mode = scan_mode;
-    if (mode == SCAN_INDEXED || mode == SCAN_TEXT) {
+    if (mode == SCAN_INDEXED || mode == SCAN_TEXT || mode == SCAN_LEGACY) {
         svga_scanout_render(line, packet, analog_output,
                             (hstx_video_frame_count & 32u) == 0);
         return;
@@ -371,6 +371,105 @@ static bool setup_text(void) {
         (vga_state->ar[0x10] & 8u) != 0, cx, cy, cs, ce, cv != 0);
 }
 
+/* Register-driven autonomous legacy graphics tests. Each test uses the
+ * same VGA aperture and plane write modes that a HOST will use. */
+static bool setup_legacy(svga_legacy_format_t format) {
+    vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
+                         NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
+    const bool modex = format == SVGA_LEGACY_MODEX;
+    const bool ega = format == SVGA_LEGACY_EGA;
+    const bool cga4 = format == SVGA_LEGACY_CGA4;
+    const bool cga2 = format == SVGA_LEGACY_CGA2;
+    const unsigned width = modex || cga4 ? 320u : 640u;
+    const unsigned height = modex ? 240u : ega ? 350u : (cga4 || cga2) ? 200u : 480u;
+    const unsigned stride = modex ? 80u : width / (cga4 ? 4u : 8u);
+    indexed_write(0x3c4, 4, cga4 ? 2 : 6);
+    indexed_write(0x3c4, 2, cga4 ? 3 : modex || ega ? 15 : 1);
+    indexed_write(0x3ce, 6, cga4 || cga2 ? 0x0d : 0x05);
+    indexed_write(0x3ce, 5, cga4 ? 0x30 : ega ? 2 : 0);
+    indexed_write(0x3ce, 1, 0);
+    indexed_write(0x3ce, 3, 0);
+    indexed_write(0x3ce, 8, 0xff);
+    // Set CRTC geometry, byte/word stride and disabled line compare.
+    indexed_write(0x3d4, 0x11, 0);
+    indexed_write(0x3d4, 1, (modex ? width / 4u : width / 8u) - 1u);
+    indexed_write(0x3d4, 7, 0x10u | (((height - 1u) >> 7) & 2u) | (((height - 1u) >> 3) & 0x40u));
+    indexed_write(0x3d4, 9, 0x40);
+    indexed_write(0x3d4, 0x12, (height - 1u) & 255u);
+    indexed_write(0x3d4, 0x13, stride / 2u);
+    indexed_write(0x3d4, 0x18, 255);
+    // Explicit palette via DAC; AC indices are identity for planar/CGA tests.
+    (void)vga_ioport_read(vga_state, 0x3da);
+    for (unsigned i = 0; i < 16; ++i) {
+        vga_ioport_write(vga_state, 0x3c0, 0x20u | i);
+        vga_ioport_write(vga_state, 0x3c0, i);
+    }
+    vga_ioport_write(vga_state, 0x3c0, 0x30);
+    vga_ioport_write(vga_state, 0x3c0, modex ? 0x41 : 1);
+    vga_ioport_write(vga_state, 0x3c0, 0x33);
+    vga_ioport_write(vga_state, 0x3c0, 0);
+    vga_ioport_write(vga_state, 0x3c0, 0x34);
+    vga_ioport_write(vga_state, 0x3c0, 0);
+    for (unsigned i = 0; i < 256; ++i) {
+        if (modex) dac_write(i, ((i >> 5) & 7u) * 9u, ((i >> 2) & 7u) * 9u, (i & 3u) * 21u);
+        else if (cga4) dac_write(i, i == 3 ? 63 : 0, i == 1 || i == 3 ? 63 : 0, i == 2 || i == 3 ? 63 : 0);
+        else if (cga2 || !ega) dac_write(i, i ? 63 : 0, i ? 63 : 0, i ? 63 : 0);
+        else dac_write(i, (i & 4u ? 42u : 0u) + (i & 8u ? 21u : 0u),
+                       (i & 2u ? 42u : 0u) + (i & 8u ? 21u : 0u),
+                       (i & 1u ? 42u : 0u) + (i & 8u ? 21u : 0u));
+    }
+    setup_palette(!modex);
+    if (modex) {
+        // Sequential addressing, one selected plane at a time.
+        for (unsigned plane = 0; plane < 4; ++plane) {
+            indexed_write(0x3c4, 2, 1u << plane);
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < stride; ++x) {
+                    unsigned px = x * 4u + plane;
+                    uint8_t color = y < 120 ? (px * 32u / width * 8u + y / 15u) :
+                        ((px ^ y) & 8u ? 255u : 0u);
+                    vga_mem_write(vga_state, y * stride + x, color);
+                }
+        }
+        indexed_write(0x3c4, 2, 15);
+    } else if (ega) {
+        // VGA write mode 2: color index expands into the four planes.
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < stride; ++x) {
+                unsigned color = y < 175 ? x * 16u / stride : ((x ^ (y >> 3)) & 1u ? 15u : 0u);
+                vga_mem_write(vga_state, y * stride + x, color);
+            }
+        // Single-bit masks exercise plane ordering, not just solid groups.
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            indexed_write(0x3ce, 8, 0x80u >> bit);
+            (void)vga_mem_read(vga_state, 0);
+            vga_mem_write(vga_state, 0, bit + 1u);
+        }
+        indexed_write(0x3ce, 8, 0xff);
+    } else {
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < stride; ++x) {
+                unsigned off = cga4 || cga2 ? 0x18000u + ((y & 1u) ? 0x2000u : 0u) + (y >> 1) * stride + x : y * stride + x;
+                unsigned color = cga4 ? (y < 100 ? 0x55u * (x / 20u) : 0x1bu) :
+                    (y < height / 2u ? ((x ^ y) & 1u ? 0xaau : 0x55u) : ((x ^ (y >> 3)) & 1u ? 255u : 0u));
+                vga_mem_write(vga_state, off, color);
+            }
+    }
+    // Distinguish a broken VGA aperture/write-mode path from a missed
+    // scanout deadline. These samples come from the generated test pattern.
+    if (ega) {
+        if (svga_vram_read32(5u * 4u) != 0x000000ffu ||
+            svga_vram_read32(75u * 4u) != 0xffffffffu) fail(6);
+    } else if (cga2 || format == SVGA_LEGACY_MONO) {
+        const unsigned second = cga2 ? 0x2000u : stride;
+        if (svga_vram_read8(0) != 0x55u ||
+            svga_vram_read8(second * 4u) != 0xaau) fail(6);
+    }
+    return svga_scanout_legacy(__svga_vram_start, format, width, height,
+        vga_get_line_offset(vga_state) * 2u, vga_get_start_addr(vga_state),
+        vga_get_line_compare(vga_state), vga_get_panning(vga_state));
+}
+
 static bool setup_demo(unsigned demo) {
     if (demo == 0) {
         packed_mode();
@@ -380,9 +479,16 @@ static bool setup_demo(unsigned demo) {
     } else if (demo == 1 || demo == 2) {
         if (!setup_indexed(demo == 1 ? 640u : 320u, demo == 1 ? 480u : 200u)) return false;
         pending_mode = SCAN_INDEXED;
-    } else {
+    } else if (demo == 3) {
         if (!setup_text()) return false;
         pending_mode = SCAN_TEXT;
+    } else {
+        static const svga_legacy_format_t formats[] = {
+            SVGA_LEGACY_EGA, SVGA_LEGACY_MODEX, SVGA_LEGACY_CGA4,
+            SVGA_LEGACY_CGA2, SVGA_LEGACY_MONO
+        };
+        if (!setup_legacy(formats[demo - 4u])) return false;
+        pending_mode = SCAN_LEGACY;
     }
     // IRQ sees only the finished frame/configuration, at the next vertical blank.
     __asm volatile ("" ::: "memory");
@@ -443,15 +549,23 @@ int main(void) {
     if (!hstx_video_init() || !hstx_video_start()) fail(3);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
     uint32_t changed_at = time_us_32();
+    uint32_t restart_base = 0;
+    bool led_ok = true;
     for (;;) {
-        // LED remains off after the first unexpected DMA restart.
-        if (!hstx_video_is_running() || hstx_video_restart_count) gpio_put(PICO_DEFAULT_LED_PIN, 0);
+        // Latch a failure for this demo, not for all subsequent modes.
+        if (led_ok && (!hstx_video_is_running() || hstx_video_restart_count != restart_base)) {
+            led_ok = false;
+            gpio_put(PICO_DEFAULT_LED_PIN, 0);
+        }
         if (!mode_pending && (uint32_t)(time_us_32() - changed_at) >= 4000000u) {
             // Keep the physical 640x480 timing and DMA running. Blank the
             // scanout while the same core prepares a new VGA mode and VRAM.
             scan_mode = SCAN_BLANK;
             __asm volatile ("" ::: "memory");
-            demo = (demo + 1u) & 3u;
+            demo = (demo + 1u) % 9u;
+            restart_base = hstx_video_restart_count;
+            led_ok = true;
+            gpio_put(PICO_DEFAULT_LED_PIN, 1);
             if (!setup_demo(demo)) fail(5);
             changed_at = time_us_32();
         }

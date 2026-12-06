@@ -8,6 +8,15 @@
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
                           unsigned width, unsigned height, unsigned stride,
                           uint32_t start);
+typedef enum {
+    SVGA_LEGACY_MODEX, SVGA_LEGACY_EGA,
+    SVGA_LEGACY_CGA4, SVGA_LEGACY_CGA2, SVGA_LEGACY_MONO
+} svga_legacy_format_t;
+/* CRTC start/stride are in plane words, except CGA uses its native
+ * interleaved byte offsets. compare is the first source row after split. */
+bool svga_scanout_legacy(const uint8_t *sram, svga_legacy_format_t format,
+                         unsigned width, unsigned height, unsigned stride,
+                         unsigned start, unsigned compare, unsigned panning);
 bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
                        unsigned char_height, unsigned stride_cells,
                        unsigned start_cell, unsigned font_a, unsigned font_b,

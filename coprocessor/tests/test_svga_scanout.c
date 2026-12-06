@@ -98,4 +98,122 @@ static void text(void) {
     for (unsigned x = 0; x < 640; ++x) assert(P.vga[x] == 0);
     assert(!svga_scanout_text(sram, 80, 25, 0, 80, 0, 0, 0, false, 0, 0, 0, 0, false));
 }
-int main(void) { indexed(); text(); puts("SVGA scanout tests PASS"); return 0; }
+static void legacy(void) {
+    memset(sram, 0, sizeof sram);
+    // Every possible 4-plane index, then pan across a plane-word boundary.
+    for (unsigned analog = 0; analog < 2; ++analog) {
+        for (unsigned i = 0; i < 16; ++i)
+            svga_scanout_color(i, i * 4u, 0, 0, false, analog);
+        for (unsigned group = 0; group < 2; ++group)
+            for (unsigned plane = 0; plane < 4; ++plane) {
+                unsigned byte = 0;
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    byte |= (((group * 8 + bit) >> plane) & 1u) << (7 - bit);
+                sram[group * 4 + plane] = byte;
+            }
+        for (unsigned pan = 0; pan < 8; ++pan) {
+            assert(svga_scanout_legacy(sram, SVGA_LEGACY_EGA, 640, 350, 80, 0, 1023, pan));
+            reset_packet(); svga_scanout_render(65, &buf.packet, analog, true);
+            for (unsigned x = 0; x < 16 - pan; ++x) {
+                unsigned v = (x + pan) * 4u;
+                v = (v << 2) | (v >> 4);
+                unsigned level = (v * 13u + 6u) >> 8;
+                unsigned pwm = ((level / 4u) * 0x01010101u +
+                    (level % 4 == 1 ? 1u : level % 4 == 2 ? 0x10001u : level % 4 == 3 ? 0x10101u : 0u)) << 4;
+                if (analog) assert(P.vga[x] == pwm);
+                else assert(P.pixels[x] == v >> 3);
+            }
+            check_packet();
+        }
+    }
+    colors(false);
+    memset(sram, 0, sizeof sram);
+    // Mode X wraps at 256 KiB and line compare resets the source row.
+    sram[0x3ffff] = 1; sram[0] = 2; sram[1] = 3;
+    assert(svga_scanout_legacy(sram, SVGA_LEGACY_MODEX, 320, 240, 80, 0xffff, 1, 3));
+    reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+    assert(P.pixels[0] == 31 && P.pixels[1] == 31 && P.pixels[2] == 31 << 5);
+    reset_packet(); svga_scanout_render(2, &buf.packet, false, true);
+    assert(P.pixels[0] == 31 << 5 && P.pixels[2] == 31 << 10);
+    check_packet();
+    // CGA4 uses odd/even plane interleave and independent 8 KiB banks.
+    memset(sram, 0, sizeof sram);
+    sram[0] = 0x1b; sram[1] = 0xe4; sram[0x4000] = 0xff;
+    assert(svga_scanout_legacy(sram, SVGA_LEGACY_CGA4, 320, 200, 80, 0, 1023, 0));
+    reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
+    assert(P.pixels[0] == 0 && P.pixels[2] == 31 && P.pixels[4] == 31 << 5 && P.pixels[6] == 31 << 10);
+    assert(P.pixels[8] == 31 << 10 && P.pixels[14] == 0);
+    reset_packet(); svga_scanout_render(42, &buf.packet, false, true);
+    assert(P.pixels[0] == 31 << 10);
+    check_packet();
+    // CGA2 uses plane zero, with odd line bank at plane word 0x2000.
+    sram[0] = 0x81; sram[4] = 0x40; sram[0x8000] = 0x40;
+    assert(svga_scanout_legacy(sram, SVGA_LEGACY_CGA2, 640, 200, 80, 0, 1023, 0));
+    reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
+    assert(P.pixels[0] == 31 && !P.pixels[1] && P.pixels[7] == 31 && P.pixels[9] == 31);
+    reset_packet(); svga_scanout_render(42, &buf.packet, false, true);
+    assert(!P.pixels[0] && P.pixels[1] == 31);
+    check_packet();
+    // Mono 640x480 has no CGA bank interleave.
+    sram[80 * 4] = 0x20;
+    assert(svga_scanout_legacy(sram, SVGA_LEGACY_MONO, 640, 480, 80, 0, 1023, 0));
+    reset_packet(); svga_scanout_render(1, &buf.packet, false, true);
+    assert(!P.pixels[0] && P.pixels[2] == 31);
+    check_packet();
+    assert(!svga_scanout_legacy(sram, SVGA_LEGACY_EGA, 800, 600, 100, 0, 1023, 0));
+}
+static void full_width_legacy(void) {
+    // Every possible monochrome source byte, for both output formats and
+    // both memory layouts. Verify all 640 pixels and DMA header canaries.
+    for (unsigned analog = 0; analog < 2; ++analog) {
+        colors(analog);
+        uint32_t white = analog ? 0x30303030u : 31u;
+        for (unsigned cga = 0; cga < 2; ++cga) {
+            unsigned line = cga ? 42 : 1;
+            unsigned base = cga ? 0x2000u : 80u;
+            assert(svga_scanout_legacy(sram, cga ? SVGA_LEGACY_CGA2 : SVGA_LEGACY_MONO,
+                                       640, cga ? 200 : 480, 80, 0, 1023, 0));
+            for (unsigned value = 0; value < 256; ++value) {
+                for (unsigned i = 0; i < 80; ++i) sram[(base + i) * 4u] = value + i;
+                reset_packet(); svga_scanout_render(line, &buf.packet, analog, true);
+                for (unsigned x = 0; x < 640; ++x) {
+                    uint32_t want = ((value + x / 8u) & (0x80u >> (x & 7u))) ? white : 0;
+                    assert((analog ? P.vga[x] : P.pixels[x]) == want);
+                }
+                check_packet();
+            }
+        }
+        // Every source pixel of a nonuniform planar row, all pan values,
+        // both widths, with the first plane word at the 256 KiB wrap.
+        for (unsigned i = 0; i < 16; ++i)
+            svga_scanout_color(i, i * 4u, 0, 0, false, analog);
+        for (unsigned x = 0; x < 648; x += 8) {
+            for (unsigned plane = 0; plane < 4; ++plane) {
+                unsigned byte = 0;
+                for (unsigned bit = 0; bit < 8; ++bit) {
+                    unsigned index = ((x + bit) * 7u + (x >> 3)) & 15u;
+                    byte |= ((index >> plane) & 1u) << (7 - bit);
+                }
+                sram[((0xffffu + x / 8u) & 0xffffu) * 4u + plane] = byte;
+            }
+        }
+        for (unsigned width = 320; width <= 640; width += 320) {
+            for (unsigned pan = 0; pan < 8; ++pan) {
+                assert(svga_scanout_legacy(sram, SVGA_LEGACY_EGA, width, 350,
+                                           width / 8u, 0xffff, 1023, pan));
+                reset_packet(); svga_scanout_render(65, &buf.packet, analog, true);
+                for (unsigned x = 0; x < 640; ++x) {
+                    unsigned sx = x / (640u / width) + pan;
+                    unsigned v = ((sx * 7u + (sx >> 3)) & 15u) * 4u;
+                    v = (v << 2) | (v >> 4);
+                    unsigned level = (v * 13u + 6u) >> 8;
+                    unsigned pwm = ((level / 4u) * 0x01010101u +
+                        (level % 4 == 1 ? 1u : level % 4 == 2 ? 0x10001u : level % 4 == 3 ? 0x10101u : 0u)) << 4;
+                    assert((analog ? P.vga[x] : P.pixels[x]) == (analog ? pwm : v >> 3));
+                }
+                check_packet();
+            }
+        }
+    }
+}
+int main(void) { indexed(); text(); legacy(); full_width_legacy(); puts("SVGA scanout tests PASS"); return 0; }
