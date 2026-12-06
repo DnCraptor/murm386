@@ -1334,6 +1334,7 @@ static int load_config_from_sd() {
     res = f_open(&fp, path, FA_READ);
     if (res != FR_OK) {
         DBG_PRINT("Config file not found: %s (error %d)\n", path, res);
+        return -1;
     }
 
     DBG_PRINT("Loading config: %s\n", path);
