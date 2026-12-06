@@ -16,8 +16,12 @@ endif()
 add_executable(${BUILD_NAME}
     coprocessor/svga_main.c
     coprocessor/svga_vram.c
+    coprocessor/svga_scanout.c
+    src/vga.c
     drivers/hdmi-hstx/hstx_video.c
 )
+# Keep the IRQ renderer and palette within the 4 KiB SCRATCH_X bank.
+set_source_files_properties(coprocessor/svga_scanout.c PROPERTIES COMPILE_OPTIONS "-Os")
 if(SLAVE_PSRAM)
     target_sources(${BUILD_NAME} PRIVATE drivers/psram/psram_init.c)
 endif()

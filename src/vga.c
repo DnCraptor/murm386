@@ -36,14 +36,21 @@
 #include "vga.h"
 #include "video_profile.h"
 #include "codeprofile.h"
+#ifdef MURM_EXT_SLAVE
+#include "svga_vram.h"
+#include "native_mem.h"
+#else
 #include "pci.h"
 #include "mem.h"
+#endif
 
 #ifdef BUILD_ESP32
 #include "esp_attr.h"
 #elif defined(RP2350_BUILD)
 #include "pico/stdlib.h"
+#ifndef MURM_EXT_SLAVE
 #include "vga_hw.h"
+#endif
 #define IRAM_ATTR __time_critical_func()
 #else
 #define IRAM_ATTR
@@ -54,6 +61,21 @@
 void *pcmalloc(long size);
 #else
 #define pcmalloc malloc
+#endif
+
+#ifdef MURM_EXT_SLAVE
+/* Only this translation unit: keep the register frontend in XIP until
+ * its hot paths have been profiled. Scanout placement is unchanged. */
+#undef __not_in_flash_func
+#undef __not_in_flash
+#undef __time_critical_func
+#undef __scratch_x
+#define __not_in_flash_func(name) name
+#define __not_in_flash(group)
+#define __time_critical_func(name) name
+#define __scratch_x(group)
+#define memcpy murm_native_memcpy
+#define memset murm_native_memset
 #endif
 
 inline static int after_eq(uint32_t a, uint32_t b)
@@ -435,9 +457,12 @@ static int update_palette16(VGAState *s, uint32_t *palette)
 
 /* Physical VRAM size is a build-time property. Mask only after the VGA
  * address translation has produced an offset into the backing array. */
-static inline uint32_t __attribute__((always_inline)) vga_phys_addr_mask(void)
+static inline uint32_t __attribute__((always_inline)) vga_phys_addr_mask(const VGAState *s)
 {
-#if defined(VIDEO_RUNTIME)
+#ifdef MURM_EXT_SLAVE
+    return (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)
+        ? SVGA_VRAM_BYTES - 1u : 0x3ffffu;
+#elif defined(VIDEO_RUNTIME)
     return video_vram_mask;
 #elif defined(MCGA)
     return 0x0ffffu;
@@ -448,53 +473,101 @@ static inline uint32_t __attribute__((always_inline)) vga_phys_addr_mask(void)
 #endif
 }
 
-static inline uint32_t __attribute__((always_inline)) vga_phys_offset(uint32_t addr)
+static inline uint32_t __attribute__((always_inline)) vga_phys_offset(const VGAState *s, uint32_t addr)
 {
-    return addr & vga_phys_addr_mask();
+    return addr & vga_phys_addr_mask(s);
 }
 
-static inline uint32_t __attribute__((always_inline)) vga_plane_word_offset(uint32_t addr)
+static inline uint32_t __attribute__((always_inline)) vga_plane_word_offset(const VGAState *s, uint32_t addr)
 {
-    return addr & (vga_phys_addr_mask() >> 2);
+    return addr & (vga_phys_addr_mask(s) >> 2);
+}
+
+static inline uint8_t vga_backing_read8(VGAState *s, uint32_t addr)
+{
+#ifdef MURM_EXT_SLAVE
+    return svga_vram_read8(addr);
+#else
+    return s->vga_ram[addr];
+#endif
+}
+
+static inline void vga_backing_write8(VGAState *s, uint32_t addr, uint8_t val)
+{
+#ifdef MURM_EXT_SLAVE
+    svga_vram_write8(addr, val);
+#else
+    s->vga_ram[addr] = val;
+#endif
+}
+
+static inline uint32_t vga_backing_read_word(VGAState *s, uint32_t word)
+{
+#ifdef MURM_EXT_SLAVE
+    return svga_vram_read32(word * 4u);
+#else
+    return ((uint32_t *)s->vga_ram)[word];
+#endif
+}
+
+static inline void vga_backing_write_word(VGAState *s, uint32_t word, uint32_t val)
+{
+#ifdef MURM_EXT_SLAVE
+    svga_vram_write32(word * 4u, val);
+#else
+    ((uint32_t *)s->vga_ram)[word] = val;
+#endif
 }
 
 static inline void __attribute__((always_inline))
-vga_phys_write16(uint8_t *vram, uint32_t addr, uint16_t val)
+vga_phys_write16(VGAState *s, uint32_t addr, uint16_t val)
 {
-    addr = vga_phys_offset(addr);
-    uint32_t phys_mask = vga_phys_addr_mask();
+    addr = vga_phys_offset(s, addr);
+    uint32_t phys_mask = vga_phys_addr_mask(s);
     if (addr != phys_mask) {
-        *(uint16_t *)(vram + addr) = val;
+#ifdef MURM_EXT_SLAVE
+        svga_vram_write16(addr, val);
+#else
+        *(uint16_t *)(s->vga_ram + addr) = val;
+#endif
     } else {
-        vram[addr] = (uint8_t)val;
-        vram[0] = (uint8_t)(val >> 8);
+        vga_backing_write8(s, addr, (uint8_t)val);
+        vga_backing_write8(s, 0, (uint8_t)(val >> 8));
     }
 }
 
 static inline void __attribute__((always_inline))
-vga_phys_write32(uint8_t *vram, uint32_t addr, uint32_t val)
+vga_phys_write32(VGAState *s, uint32_t addr, uint32_t val)
 {
-    addr = vga_phys_offset(addr);
-    uint32_t phys_mask = vga_phys_addr_mask();
+    addr = vga_phys_offset(s, addr);
+    uint32_t phys_mask = vga_phys_addr_mask(s);
     if (addr <= phys_mask - 3u) {
-        *(uint32_t *)(vram + addr) = val;
+#ifdef MURM_EXT_SLAVE
+        svga_vram_write32(addr, val);
+#else
+        *(uint32_t *)(s->vga_ram + addr) = val;
+#endif
     } else {
-        vram[addr] = (uint8_t)val;
-        vram[vga_phys_offset(addr + 1u)] = (uint8_t)(val >> 8);
-        vram[vga_phys_offset(addr + 2u)] = (uint8_t)(val >> 16);
-        vram[vga_phys_offset(addr + 3u)] = (uint8_t)(val >> 24);
+        vga_backing_write8(s, addr, (uint8_t)val);
+        vga_backing_write8(s, vga_phys_offset(s, addr + 1u), (uint8_t)(val >> 8));
+        vga_backing_write8(s, vga_phys_offset(s, addr + 2u), (uint8_t)(val >> 16));
+        vga_backing_write8(s, vga_phys_offset(s, addr + 3u), (uint8_t)(val >> 24));
     }
 }
 
-static inline void vga_phys_memcpy(uint8_t *vram, uint32_t addr,
+static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
                                    const uint8_t *src, size_t len)
 {
     while (len) {
-        addr = vga_phys_offset(addr);
-        size_t chunk = (size_t)vga_phys_addr_mask() + 1u - addr;
+        addr = vga_phys_offset(s, addr);
+        size_t chunk = (size_t)vga_phys_addr_mask(s) + 1u - addr;
         if (chunk > len)
             chunk = len;
-        dos_api_memcpy(vram + addr, src, chunk);
+#ifdef MURM_EXT_SLAVE
+        svga_vram_write(addr, src, chunk);
+#else
+        dos_api_memcpy(s->vga_ram + addr, src, chunk);
+#endif
         addr += (uint32_t)chunk;
         src += chunk;
         len -= chunk;
@@ -1664,7 +1737,12 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
                 const uint64_t bytes =
                     (uint64_t)s->vbe_regs[VBE_DISPI_INDEX_YRES] * s->vbe_line_offset;
                 const size_t vram_size = (size_t)s->vga_ram_size;
+#ifdef MURM_EXT_SLAVE
+                if (val & VBE_DISPI_ENABLED)
+                    svga_vram_fill(0, 0, bytes < vram_size ? (size_t)bytes : vram_size);
+#else
                 nf_memset(s->vga_ram, 0, bytes < vram_size ? (size_t)bytes : vram_size);
+#endif
             }
             break;
         case VBE_DISPI_INDEX_XRES:
@@ -1836,7 +1914,7 @@ void IRAM_ATTR vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val16)
     plane = addr & 3;
     mask = (1 << plane);
     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-        vga_phys_write16(s->vga_ram, addr, (uint16_t)val);
+        vga_phys_write16(s, addr, (uint16_t)val);
     }
 }
 
@@ -1884,7 +1962,7 @@ void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
     plane = addr & 3;
     mask = (1 << plane);
     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-        vga_phys_write32(s->vga_ram, addr, val);
+        vga_phys_write32(s, addr, val);
     }
 }
 
@@ -1893,15 +1971,23 @@ uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
     /* Plain writes in the 64 KiB A000 aperture with every plane enabled. */
     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
         (s->sr[VGA_SEQ_PLANE_WRITE] & 0x0f) != 0x0f ||
-        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 || s->bank_offset ||
+        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 ||
         addr >= 0x10000u || len > 0x10000u - addr)
         return NULL;
+#ifdef MURM_EXT_SLAVE
+    addr = vga_phys_offset(s, addr + s->bank_offset);
+    if (len > vga_phys_addr_mask(s) + 1u - addr)
+        return NULL;
+    return svga_vram_span(addr, len);
+#else
+    if (s->bank_offset) return NULL;
     return (uint8_t *)s->vga_ram + addr;
+#endif
 }
 
 bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
 {
-    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
+    if (len <= 0 || !(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
         return false;
     }
 
@@ -1938,7 +2024,7 @@ bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, in
     plane = addr & 3;
     mask = (1 << plane);
     if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-        vga_phys_memcpy(s->vga_ram, addr, buf, (size_t)len);
+        vga_phys_memcpy(s, addr, buf, (size_t)len);
         return true;
     }
     return false;
@@ -1998,7 +2084,7 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
 
 #if defined(VIDEO_RUNTIME) || defined(VGA128) || defined(MCGA)
     if ((video_profile_is_vga128() || video_profile_is_mcga()) && reduced_linear_mono_access(s)) {
-        s->vga_ram[vga_phys_offset(addr)] = (uint8_t)val;
+        vga_backing_write8(s, vga_phys_offset(s, addr), (uint8_t)val);
         return;
     }
 #endif
@@ -2008,7 +2094,7 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         plane = addr & 3;
         mask = (1 << plane);
         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-            s->vga_ram[vga_phys_offset(addr)] = val;
+            vga_backing_write8(s, vga_phys_offset(s, addr), val);
 #ifdef DEBUG_VGA_MEM
             printf("vga: chain4: [0x" TARGET_FMT_plx "]\n", addr);
 #endif
@@ -2021,8 +2107,8 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         mask = (1 << plane);
         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
             addr = ((addr & ~1) << 1) | plane;
-            addr = vga_phys_offset(addr);
-            s->vga_ram[addr] = val;
+            addr = vga_phys_offset(s, addr);
+            vga_backing_write8(s, addr, val);
 #ifdef DEBUG_VGA_MEM
             printf("vga: odd/even: [0x" TARGET_FMT_plx "]\n", addr);
 #endif
@@ -2095,10 +2181,9 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         mask = s->sr[VGA_SEQ_PLANE_WRITE];
 //        s->plane_updated |= mask; /* only used to detect font change */
         write_mask = mask16[mask];
-        addr = vga_plane_word_offset(addr);
-        ((uint32_t *)s->vga_ram)[addr] =
-            (((uint32_t *)s->vga_ram)[addr] & ~write_mask) |
-            (val & write_mask);
+        addr = vga_plane_word_offset(s, addr);
+        vga_backing_write_word(s, addr,
+            (vga_backing_read_word(s, addr) & ~write_mask) | (val & write_mask));
 #ifdef DEBUG_VGA_MEM
         printf("vga: latch: [0x" TARGET_FMT_plx "] mask=0x%08x val=0x%08x\n",
                addr * 4, write_mask, val);
@@ -2139,24 +2224,24 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
 
 #if defined(VIDEO_RUNTIME) || defined(VGA128) || defined(MCGA)
     if ((video_profile_is_vga128() || video_profile_is_mcga()) && reduced_linear_mono_access(s)) {
-        return s->vga_ram[vga_phys_offset(addr)];
+        return vga_backing_read8(s, vga_phys_offset(s, addr));
     }
 #endif
 
     if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         /* chain 4 mode : simplest access */
 //        assert(addr < s->vram_size);
-        ret = s->vga_ram[vga_phys_offset(addr)];
+        ret = vga_backing_read8(s, vga_phys_offset(s, addr));
     } else if (s->gr[VGA_GFX_MODE] & 0x10) {
         /* odd/even mode (aka text mode mapping) */
         plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
         addr = ((addr & ~1) << 1) | plane;
-        addr = vga_phys_offset(addr);
-        ret = s->vga_ram[addr];
+        addr = vga_phys_offset(s, addr);
+        ret = vga_backing_read8(s, addr);
     } else {
         /* standard VGA latched access */
-        addr = vga_plane_word_offset(addr);
-        s->latch = ((uint32_t *)s->vga_ram)[addr];
+        addr = vga_plane_word_offset(s, addr);
+        s->latch = vga_backing_read_word(s, addr);
 
         if (!(s->gr[VGA_GFX_MODE] & 0x08)) {
             /* read mode 0 */
@@ -2181,9 +2266,16 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
 {
     VGAState *s;
 
+#ifdef MURM_EXT_SLAVE
+    static VGAState state __attribute__((section(".scratch_y.vga_state")));
+    static FBDevice device __attribute__((section(".scratch_y.vga_device")));
+    s = &state;
+    FBDevice *fb_dev = &device;
+#else
     s = pcmalloc(sizeof(*s));
-    memset(s, 0, sizeof(*s));
     FBDevice *fb_dev = pcmalloc(sizeof(FBDevice));
+#endif
+    memset(s, 0, sizeof(*s));
     s->fb_dev = fb_dev;
     memset(s->fb_dev, 0, sizeof(FBDevice));
     s->graphic_mode = 0;
@@ -2215,6 +2307,7 @@ void vga_set_force_8dm(VGAState *s, int v)
     s->force_8dm = v;
 }
 
+#ifndef MURM_EXT_SLAVE
 PCIDevice *vga_pci_init(VGAState *s, PCIBus *bus,
                         void *o, void (*set_bar)(void *, int, uint32_t, bool))
 {
@@ -2228,6 +2321,7 @@ PCIDevice *vga_pci_init(VGAState *s, PCIBus *bus,
     pci_register_bar(d, 0, bar_size, PCI_ADDRESS_SPACE_MEM, o, set_bar);
     return d;
 }
+#endif
 
 // from vgabios
 // stdvga mode 2
@@ -2603,7 +2697,13 @@ static void vga_initmode(VGAState *s)
     s->msr = 0x67;
 
     // clear screen
-    for (int i = 0; i < s->vga_ram_size / 4; i++) {
+#ifdef MURM_EXT_SLAVE
+    // Legacy text/planes occupy only the first 256 KiB of physical SRAM.
+    const int text_bytes = 256 * 1024;
+#else
+    const int text_bytes = s->vga_ram_size;
+#endif
+    for (int i = 0; i < text_bytes / 4; i++) {
         s->vga_ram[i * 4] = 0x20;
         s->vga_ram[i * 4 + 1] = 0x07;
     }
