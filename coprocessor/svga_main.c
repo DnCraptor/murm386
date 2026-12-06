@@ -183,7 +183,9 @@ static volatile uint8_t scan_mode;
 static uint8_t pending_mode;
 static volatile bool mode_pending;
 static void __time_critical_func(publish_scan_mode)(void) {
-    if (mode_pending) {
+    // A pending 800-wide frame must not be rendered into the old 640-wide
+    // timing (or vice versa). The backend changes timing during vblank.
+    if (mode_pending && video_phys_cur == video_phys_target) {
         __asm volatile ("" ::: "memory");
         scan_mode = pending_mode;
         mode_pending = false;
@@ -313,6 +315,12 @@ static bool setup_indexed(unsigned width, unsigned height) {
             if (x == width - 1u || y == height - 1u) color = 0xe0u;
             vga_mem_write(vga_state, off & 0xffffu, color);
         }
+    }
+    if (width == 800 && height == 600) {
+        // The packed frame reaches bank 7 but does not touch the PSRAM tail.
+        if (svga_vram_read8(0x6ffffu) != 0 ||
+            svga_vram_read8(0x70000u) != 255 ||
+            svga_vram_read8(800u * 600u - 1u) != 0xe0) fail(6);
     }
     dispi(VBE_DISPI_INDEX_BANK, 0);
     const uint16_t *regs = vga_state->vbe_regs;
@@ -470,6 +478,51 @@ static bool setup_legacy(svga_legacy_format_t format) {
         vga_get_line_compare(vga_state), vga_get_panning(vga_state));
 }
 
+static bool setup_planar800(void) {
+    vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
+                         NULL, 800, 600);
+    dispi(VBE_DISPI_INDEX_XRES, 800);
+    dispi(VBE_DISPI_INDEX_YRES, 600);
+    dispi(VBE_DISPI_INDEX_BPP, 4);
+    dispi(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED);
+    // A0000 aperture, sequential four-plane access, write mode 2.
+    indexed_write(0x3c4, 2, 15);
+    indexed_write(0x3ce, 1, 0);
+    indexed_write(0x3ce, 3, 0);
+    indexed_write(0x3ce, 5, 2);
+    indexed_write(0x3ce, 8, 255);
+    (void)vga_ioport_read(vga_state, 0x3da);
+    for (unsigned i = 0; i < 16; ++i) {
+        vga_ioport_write(vga_state, 0x3c0, 0x20u | i);
+        vga_ioport_write(vga_state, 0x3c0, i);
+        dac_write(i, (i & 4u ? 42u : 0u) + (i & 8u ? 21u : 0u),
+                     (i & 2u ? 42u : 0u) + (i & 8u ? 21u : 0u),
+                     (i & 1u ? 42u : 0u) + (i & 8u ? 21u : 0u));
+    }
+    vga_ioport_write(vga_state, 0x3c0, 0x30);
+    vga_ioport_write(vga_state, 0x3c0, 1);
+    vga_ioport_write(vga_state, 0x3c0, 0x34);
+    vga_ioport_write(vga_state, 0x3c0, 0);
+    setup_palette(true);
+    dispi(VBE_DISPI_INDEX_BANK, 0);
+    // 60000 plane words fit in the first 64 KiB VGA aperture. The
+    // interleaved backing occupies 240000 bytes, not 60000 bytes.
+    for (unsigned y = 0; y < 600; ++y)
+        for (unsigned x = 0; x < 100; ++x) {
+            unsigned color = y < 300 ? x * 16u / 100u :
+                ((x ^ (y >> 3)) & 1u ? 15u : 0u);
+            if (y == 599 || x == 99) color = 12;
+            vga_mem_write(vga_state, y * 100u + x, color);
+        }
+    if (vga_state->vbe_line_offset != 400 ||
+        svga_vram_read32(7u * 4u) != 0x000000ffu ||
+        svga_vram_read32(59999u * 4u) != 0xffff0000u) fail(6);
+    return svga_scanout_planar800(__svga_vram_start,
+        svga_vram_span(SVGA_VRAM_SRAM_BYTES, SVGA_VRAM_TAIL_BYTES),
+        vga_state->vbe_line_offset / 4u, vga_state->vbe_start_addr,
+        vga_state->vbe_regs[VBE_DISPI_INDEX_X_OFFSET] & 7u);
+}
+
 static bool setup_demo(unsigned demo) {
     if (demo == 0) {
         packed_mode();
@@ -482,6 +535,12 @@ static bool setup_demo(unsigned demo) {
     } else if (demo == 3) {
         if (!setup_text()) return false;
         pending_mode = SCAN_TEXT;
+    } else if (demo == 9) {
+        if (!setup_planar800()) return false;
+        pending_mode = SCAN_LEGACY;
+    } else if (demo == 10) {
+        if (!setup_indexed(800, 600)) return false;
+        pending_mode = SCAN_INDEXED;
     } else {
         static const svga_legacy_format_t formats[] = {
             SVGA_LEGACY_EGA, SVGA_LEGACY_MODEX, SVGA_LEGACY_CGA4,
@@ -490,7 +549,10 @@ static bool setup_demo(unsigned demo) {
         if (!setup_legacy(formats[demo - 4u])) return false;
         pending_mode = SCAN_LEGACY;
     }
-    // IRQ sees only the finished frame/configuration, at the next vertical blank.
+    // Use the existing HSTX digital timing 2 (800x600, 50.4 MHz,
+    // extended blanking for 60 Hz). Timing 1 has a tighter 72 Hz deadline.
+    video_phys_target = demo >= 9 ? 2 : 0;
+    // Publish only at vertical blank after the requested timing is active.
     __asm volatile ("" ::: "memory");
     mode_pending = true;
     return true;
@@ -557,12 +619,14 @@ int main(void) {
             led_ok = false;
             gpio_put(PICO_DEFAULT_LED_PIN, 0);
         }
-        if (!mode_pending && (uint32_t)(time_us_32() - changed_at) >= 4000000u) {
-            // Keep the physical 640x480 timing and DMA running. Blank the
-            // scanout while the same core prepares a new VGA mode and VRAM.
+        const uint32_t demo_us = demo >= 9 ? 8000000u : 4000000u;
+        if (!mode_pending && (uint32_t)(time_us_32() - changed_at) >= demo_us) {
+            // Blank while preparing VRAM. The HSTX backend handles the
+            // planned digital timing change without counting it as a restart.
             scan_mode = SCAN_BLANK;
             __asm volatile ("" ::: "memory");
-            demo = (demo + 1u) % 9u;
+            // Analog HSTX packet format is still limited to 640 pixels.
+            demo = (demo + 1u) % (analog_output ? 9u : 11u);
             restart_base = hstx_video_restart_count;
             led_ok = true;
             gpio_put(PICO_DEFAULT_LED_PIN, 1);

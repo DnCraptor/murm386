@@ -26,21 +26,22 @@ static struct {
     int cursor_x, cursor_y;
     bool text, blink, cursor, legacy;
     svga_legacy_format_t format;
-    unsigned compare, panning;
+    unsigned compare, panning, plane_mask;
 } scan;
 
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
                           unsigned width, unsigned height, unsigned stride,
                           uint32_t start) {
-    if (!sram || (width != 320 && width != 640) || !height ||
-        height > OUT_H || stride < width) return false;
+    const bool svga = width == 800 && height == 600;
+    if (!sram || (!svga && width != 320 && width != 640) || !height ||
+        height > (svga ? 600u : OUT_H) || stride < width) return false;
     unsigned scale = height <= 200 ? 2 : 1;
     if ((uint64_t)start + (uint64_t)(height - 1u) * stride + width > SVGA_VRAM_BYTES)
         return false;
     scan.sram = sram; scan.tail = tail;
     scan.start = start; scan.stride = stride;
     scan.width = width; scan.height = height;
-    scan.top = (OUT_H - height * scale) / 2u; scan.scale = scale;
+    scan.top = ((svga ? 600u : OUT_H) - height * scale) / 2u; scan.scale = scale;
     scan.text = false; scan.legacy = false;
     return true;
 }
@@ -64,7 +65,23 @@ bool svga_scanout_legacy(const uint8_t *sram, svga_legacy_format_t format,
     scan.scale = height <= 240 ? 2 : 1;
     scan.top = (OUT_H - height * scan.scale) / 2u;
     scan.compare = compare; scan.panning = panning;
+    scan.plane_mask = LEGACY_MASK >> 2;
     scan.format = format; scan.legacy = true; scan.text = false;
+    return true;
+}
+
+/* The 800x600 VBE planar mode uses the same four-plane words as EGA,
+ * but its display address wraps at the full 512 KiB logical VRAM. */
+bool svga_scanout_planar800(const uint8_t *sram, const uint8_t *tail,
+                            unsigned stride, unsigned start, unsigned panning) {
+    if (!sram || stride < 100u || stride > SVGA_VRAM_BYTES / 4u ||
+        panning > 7u || start >= SVGA_VRAM_BYTES / 4u) return false;
+    scan.sram = sram; scan.tail = tail;
+    scan.start = start; scan.stride = stride;
+    scan.width = 800; scan.height = 600; scan.scale = 1; scan.top = 0;
+    scan.compare = UINT32_MAX; scan.panning = panning;
+    scan.plane_mask = (SVGA_VRAM_BYTES / 4u) - 1u;
+    scan.format = SVGA_LEGACY_EGA; scan.legacy = true; scan.text = false;
     return true;
 }
 
@@ -126,7 +143,7 @@ static void SCAN_HOT(render_indexed)(unsigned y, hstx_video_packet_t *packet, bo
         src = scan.tail + (off - SVGA_VRAM_SRAM_BYTES);
     if (analog) {
         uint32_t *out = packet->payload.vga;
-        if (w == OUT_W) {
+        if (w != 320u) {
             for (unsigned x = 0; x < w; ++x) *out++ = palette[src ? src[x] : indexed_byte(off + x)];
         } else {
             for (unsigned x = 0; x < w; ++x) {
@@ -136,11 +153,14 @@ static void SCAN_HOT(render_indexed)(unsigned y, hstx_video_packet_t *packet, bo
         }
     } else {
         uint32_t *out = packet->payload.pairs;
-        if (w == OUT_W) {
-            for (unsigned x = 0; x < w; x += 2) {
-                unsigned a = src ? src[x] : indexed_byte(off + x);
-                unsigned b = src ? src[x + 1] : indexed_byte(off + x + 1);
-                *out++ = palette[a] | (palette[b] << 16);
+        if (w != 320u) {
+            if (src) {
+                for (unsigned x = 0; x < w; x += 2)
+                    *out++ = palette[src[x]] | (palette[src[x + 1u]] << 16);
+            } else {
+                for (unsigned x = 0; x < w; x += 2)
+                    *out++ = palette[indexed_byte(off + x)] |
+                             (palette[indexed_byte(off + x + 1u)] << 16);
             }
         } else {
             for (unsigned x = 0; x < w; ++x) {
@@ -161,9 +181,19 @@ INLINE uint32_t ega_transpose(uint32_t p) {
     return p ^ t ^ (t << 14);
 }
 INLINE uint32_t plane_word(unsigned addr) {
-    const uint8_t *p = scan.sram + ((addr & 0xffffu) * 4u);
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    const unsigned off = (addr & scan.plane_mask) * 4u;
+    const uint8_t *p;
+    if (off < SVGA_VRAM_SRAM_BYTES) p = scan.sram + off;
+    else if (scan.tail) p = scan.tail + (off - SVGA_VRAM_SRAM_BYTES);
+    else return UINT32_MAX;
+    // Both physical regions and the split are word-aligned on the device.
+    // Constant-size builtin copy also supports unaligned native test inputs.
+    uint32_t word;
+    __builtin_memcpy(&word, p, sizeof word);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = __builtin_bswap32(word);
+#endif
+    return word;
 }
 INLINE uint8_t cga_byte(unsigned addr) {
     addr &= 0xffffu;
@@ -184,7 +214,7 @@ INLINE uint32_t ega_pair_color(uint32_t p, unsigned a, unsigned b) {
 static void SCAN_WORK(render_ega)(unsigned base, unsigned pan, uint32_t *out, bool analog) {
     const uint32_t low = (0xffu >> (8u - pan)) * 0x01010101u;
     const unsigned groups = scan.width / 8u;
-    if (!analog && scan.width == 640) {
+    if (!analog && scan.width != 320) {
         for (unsigned i = 0; i < groups; ++i) {
             uint32_t p = ega_group(base + i, pan, low);
             *out++ = ega_pair_color(p, 28, 20);
@@ -321,7 +351,10 @@ static void SCAN_HOT(render_text)(unsigned y, hstx_video_packet_t *packet,
 
 void SCAN_HOT(svga_scanout_render)(unsigned line, hstx_video_packet_t *packet,
                                    bool analog, bool blink_phase) {
-    if (line < scan.top || line >= scan.top + scan.height * scan.scale) {
+    // Analog DMA packets still contain exactly 640 pixels. Never run an
+    // 800-pixel renderer against that physical output.
+    if ((analog && scan.width > OUT_W) ||
+        line < scan.top || line >= scan.top + scan.height * scan.scale) {
         // DVI active packet has already been zeroed; VGA has not.
         if (analog) {
             volatile uint32_t *out = packet->payload.vga;

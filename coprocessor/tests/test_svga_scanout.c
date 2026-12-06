@@ -63,7 +63,8 @@ static void indexed(void) {
     const uint32_t pwm[] = {0, 0x30303030u, 0x0c0c0c0cu, 0x03030303u};
     for (unsigned x = 0; x < 640; ++x) assert(P.vga[x] == pwm[1 + x % 3]);
     check_packet();
-    assert(!svga_scanout_indexed(sram, tail, 800, 600, 800, 0));
+    assert(!svga_scanout_indexed(sram, tail, 800, 601, 800, 0));
+    assert(!svga_scanout_indexed(sram, tail, 800, 600, 799, 0));
     assert(!svga_scanout_indexed(sram, tail, 640, 480, 639, 0));
     assert(!svga_scanout_indexed(sram, tail, 640, 1, 640, SVGA_VRAM_BYTES - 639));
     assert(!svga_scanout_indexed(sram, tail, 640, 480, UINT32_MAX, 0));
@@ -216,4 +217,86 @@ static void full_width_legacy(void) {
         }
     }
 }
-int main(void) { indexed(); text(); legacy(); full_width_legacy(); puts("SVGA scanout tests PASS"); return 0; }
+static void svga800(void) {
+    const uint32_t rgb[] = {0, 31, 31u << 5, 31u << 10};
+    colors(false);
+    assert(svga_scanout_indexed(sram, NULL, 800, 600, 800, 0));
+    for (unsigned y = 0; y < 600; ++y)
+        for (unsigned x = 0; x < 800; ++x) sram[y * 800u + x] = (x + y) & 3u;
+    for (unsigned y = 0; y < 600; ++y) {
+        reset_packet();
+        P.vga[400] = 0x12345678u;
+        svga_scanout_render(y, &buf.packet, false, true);
+        for (unsigned x = 0; x < 800; ++x) assert(P.pixels[x] == rgb[(x + y) & 3u]);
+        assert(P.vga[400] == 0x12345678u);
+        check_packet();
+    }
+    // Last row crosses into optional tail when the display start is shifted.
+    unsigned start = SVGA_VRAM_SRAM_BYTES - 599u * 800u - 400u;
+    memset(sram + SVGA_VRAM_SRAM_BYTES - 400u, 1, 400);
+    memset(tail, 2, 400);
+    for (unsigned present = 0; present < 2; ++present) {
+        assert(svga_scanout_indexed(sram, present ? tail : NULL, 800, 600, 800, start));
+        reset_packet(); svga_scanout_render(599, &buf.packet, false, true);
+        for (unsigned x = 0; x < 800; ++x)
+            assert(P.pixels[x] == (x < 400 ? 31u : present ? 31u << 5 : 0x7fffu));
+        check_packet();
+    }
+    // 800x600 planar: all 800 pixels of every row, including the last
+    // group, and every possible color through the actual transpose path.
+    for (unsigned i = 0; i < 16; ++i)
+        svga_scanout_color(i, i * 4u, 0, 0, false, false);
+    assert(svga_scanout_planar800(sram, NULL, 100, 0, 0));
+    for (unsigned y = 0; y < 600; ++y)
+        for (unsigned g = 0; g < 100; ++g)
+            for (unsigned p = 0; p < 4; ++p) {
+                unsigned byte = 0;
+                for (unsigned b = 0; b < 8; ++b)
+                    byte |= ((((g * 8u + b + y) & 15u) >> p) & 1u) << (7u - b);
+                sram[(y * 100u + g) * 4u + p] = byte;
+            }
+    for (unsigned y = 0; y < 600; ++y) {
+        reset_packet(); P.vga[400] = 0x12345678u;
+        svga_scanout_render(y, &buf.packet, false, true);
+        for (unsigned x = 0; x < 800; ++x) {
+            unsigned v = ((x + y) & 15u) * 4u;
+            assert(P.pixels[x] == ((v << 2) | (v >> 4)) >> 3);
+        }
+        assert(P.vga[400] == 0x12345678u);
+        check_packet();
+    }
+    // Plane words at the SRAM/tail split and the full 512 KiB wrap.
+    memset(sram + SVGA_VRAM_SRAM_BYTES - 4, 0, 4);
+    sram[SVGA_VRAM_SRAM_BYTES - 4] = 255;
+    memset(tail, 0, 4); tail[1] = 255;
+    memset(tail + sizeof tail - 4, 0, 4); tail[2 + sizeof tail - 4] = 255;
+    memset(sram, 0, 4); sram[3] = 255;
+    for (unsigned present = 0; present < 2; ++present) {
+        for (unsigned pan = 0; pan < 8; ++pan) {
+            assert(svga_scanout_planar800(sram, present ? tail : NULL, 100,
+                                         SVGA_VRAM_SRAM_BYTES / 4u - 1u, pan));
+            reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+            for (unsigned x = 0; x < 16 - pan; ++x) {
+                unsigned i = x + pan < 8 ? 1 : present ? 2 : 15;
+                unsigned v = i * 4u;
+                assert(P.pixels[x] == ((v << 2) | (v >> 4)) >> 3);
+            }
+            check_packet();
+        }
+        assert(svga_scanout_planar800(sram, present ? tail : NULL, 100,
+                                     SVGA_VRAM_BYTES / 4u - 1u, 0));
+        reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+        assert(P.pixels[0] == (present ? 8u : 30u));
+        assert(P.pixels[8] == 16u);
+        check_packet();
+    }
+    // Accidental use on analog output must produce only 640 black words.
+    memset(P.vga, 0xff, sizeof P.vga);
+    svga_scanout_render(0, &buf.packet, true, true);
+    for (unsigned x = 0; x < 640; ++x) assert(!P.vga[x]);
+    check_packet();
+    assert(!svga_scanout_planar800(sram, tail, 99, 0, 0));
+    assert(!svga_scanout_planar800(sram, tail, 100, SVGA_VRAM_BYTES / 4u, 0));
+    assert(!svga_scanout_planar800(sram, tail, 100, 0, 8));
+}
+int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); puts("SVGA scanout tests PASS"); return 0; }

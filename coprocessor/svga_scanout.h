@@ -17,6 +17,9 @@ typedef enum {
 bool svga_scanout_legacy(const uint8_t *sram, svga_legacy_format_t format,
                          unsigned width, unsigned height, unsigned stride,
                          unsigned start, unsigned compare, unsigned panning);
+/* VBE 102h: 800x600 planar, stride/start in interleaved plane words. */
+bool svga_scanout_planar800(const uint8_t *sram, const uint8_t *tail,
+                            unsigned stride, unsigned start, unsigned panning);
 bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
                        unsigned char_height, unsigned stride_cells,
                        unsigned start_cell, unsigned font_a, unsigned font_b,
