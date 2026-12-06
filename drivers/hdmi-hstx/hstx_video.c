@@ -55,7 +55,14 @@ extern void hdmi_hstx_prepare_lines(const hstx_timing_t *timing);
 /* Blank and active packets end with payload words that last to the end of
  * the line. Their DMA completion points therefore agree, including active/blank edges.
  * Nine-word blank lists would reintroduce a sub-line rearm deadline there. */
-#if defined(HDMI_SOUND)
+#if defined(HSTX_COMPACT_SCANOUT) && defined(HDMI_SOUND)
+#error "Compact SVGA scanout initially supports DVI/VGA without HDMI audio"
+#endif
+#if defined(HSTX_COMPACT_SCANOUT)
+/* One packet per DMA slot, shared by active, blank and recovery lines.
+ * The IRQ disables and checks the completed channel before overwriting it. */
+static hstx_video_packet_t compact_packets[2];
+#elif defined(HDMI_SOUND)
 /* Each line carries its own data island, so blank and black lines cannot
  * share a packet. Two are enough: when the IRQ writes the line after next,
  * the DMA has read all of the line before (it has completed) and is on the
@@ -80,7 +87,9 @@ static hstx_video_packet_t black_packet;
 static bool initialized;
 static bool vga_output;
 static bool vga_wide = true;
+#if !defined(HSTX_COMPACT_SCANOUT)
 static uint32_t vga_blank[2][HSTX_VGA_BLANK_WORDS];
+#endif
 
 void hstx_video_set_vga(bool enabled) {
     assert(!initialized);
@@ -238,7 +247,14 @@ static void __time_critical_func(hstx_arm_transfer)(
             words = packet->commands + HSTX_PACKET_HEADER_WORDS - HSTX_VGA_HEADER_WORDS;
             count = HSTX_VGA_HEADER_WORDS + (vga_wide ? HSTX_VGA_PIXELS : HSTX_VGA_PIXELS / 2);
         } else {
+#if defined(HSTX_COMPACT_SCANOUT)
+            // Reuse this DMA slot's payload; no other slot refers to it.
+            uint32_t *blank = compact_packets[slot].payload.vga;
+            hstx_vga_blank_init(blank, timing, vsync);
+            words = blank;
+#else
             words = vga_blank[vsync];
+#endif
             count = HSTX_VGA_BLANK_WORDS;
         }
     }
@@ -262,7 +278,10 @@ static bool __time_critical_func(hstx_start_pipeline)(void) {
         const bool vsync = slot >= timing->v_front && slot < timing->v_front + timing->v_sync;
         hstx_video_packet_t *packet = NULL;
         if (!vga_output) {
-#if defined(HDMI_SOUND)
+#if defined(HSTX_COMPACT_SCANOUT)
+            packet = &compact_packets[slot];
+            hstx_packet_init(packet, timing, false, vsync);
+#elif defined(HDMI_SOUND)
             packet = &spare_packets[slot];
             hstx_packet_init(packet, timing, false, vsync);
             hstx_packet_set_island(packet, hstx_audio_island(slot, timing));
@@ -314,15 +333,34 @@ static void __time_critical_func(hstx_queue_next_transfer)(uint slot) {
     hstx_video_packet_t *packet;
     bool vsync = false;
     if (next_vline >= active_start) {
+#if defined(HSTX_COMPACT_SCANOUT)
+        packet = &compact_packets[slot];
+        if (vga_output) {
+            hstx_vga_packet_init(packet, timing);
+            if (!line_callback) {
+                const unsigned words = vga_wide ? HSTX_VGA_PIXELS : HSTX_VGA_PIXELS / 2u;
+                for (unsigned i = 0; i < words; ++i) packet->payload.vga[i] = 0;
+            }
+        } else {
+            hstx_packet_init(packet, timing, true, false);
+        }
+        if (line_callback) line_callback(next_vline - active_start, packet);
+#else
         packet = line_callback != NULL ? line_callback(next_vline - active_start) : NULL;
         if (packet == NULL || ((uintptr_t)packet & 3u))
             packet = vga_output ? NULL : BLACK_PACKET;
+#endif
     } else {
         vsync = next_vline >= timing->v_front && next_vline < timing->v_front + timing->v_sync;
 #if defined(GRAPHICS_PC_EMULATOR)
         port3DA = 9;
 #endif
+#if defined(HSTX_COMPACT_SCANOUT)
+        packet = vga_output ? NULL : &compact_packets[slot];
+        if (packet) hstx_packet_init(packet, timing, false, vsync);
+#else
         packet = vga_output ? NULL : BLANK_PACKET(vsync);
+#endif
         if (next_vline == timing->v_front) {
             ++hstx_video_frame_count;
             if (vsync_callback != NULL) vsync_callback();
@@ -344,7 +382,7 @@ static void __time_critical_func(hstx_set_mode)(unsigned mode) {
     clocks_hw->clk[clk_hstx].div =
         ((timing->clock_div & 3u) << CLOCKS_CLK_HSTX_DIV_INT_LSB);
     hdmi_hstx_prepare_lines(timing);
-#if !defined(HDMI_SOUND)
+#if !defined(HDMI_SOUND) && !defined(HSTX_COMPACT_SCANOUT)
     hstx_packet_init(&blank_packets[0], timing, false, false);
     hstx_packet_init(&blank_packets[1], timing, false, true);
     hstx_packet_init(&black_packet, timing, true, false);
@@ -467,8 +505,10 @@ bool hstx_video_init(void) {
         dma_ctrl32[slot] = config.ctrl;
     }
     if (vga_output) {
+#if !defined(HSTX_COMPACT_SCANOUT)
         hstx_vga_blank_init(vga_blank[0], &timings[0], false);
         hstx_vga_blank_init(vga_blank[1], &timings[0], true);
+#endif
     }
 #if defined(HDMI_SOUND)
     else {

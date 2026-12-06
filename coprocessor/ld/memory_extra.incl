@@ -1,0 +1,5 @@
+/* Reserve the guest-accessible part of main SRAM independently of SDK RAM. */
+MEMORY
+{
+    SVGA_VRAM (rw) : ORIGIN = 0x20000000, LENGTH = 500K
+}

@@ -1,0 +1,61 @@
+# Autonomous EXT SVGA firmware; intentionally independent of the C2 slave.
+if(NOT PICO_PLATFORM STREQUAL "rp2350-arm-s" OR NOT CPU_SPEED STREQUAL "504")
+    message(FATAL_ERROR "The initial EXT SVGA slave requires RP2350 Arm at 504 MHz")
+endif()
+if(NOT COMMAND pico_add_linker_script_override_path)
+    message(FATAL_ERROR "EXT SVGA slave requires the Pico SDK 2.3.1 linker includes")
+endif()
+option(SLAVE_PSRAM "Probe optional QMI PSRAM for the last 12 KiB of guest VRAM" ON)
+
+# Match the standalone firmware naming convention, including version.txt.
+string(APPEND BUILD_NAME "-1.6V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
+if(NOT SLAVE_PSRAM)
+    string(APPEND BUILD_NAME "-nopsram")
+endif()
+
+add_executable(${BUILD_NAME}
+    coprocessor/svga_main.c
+    coprocessor/svga_vram.c
+    drivers/hdmi-hstx/hstx_video.c
+)
+if(SLAVE_PSRAM)
+    target_sources(${BUILD_NAME} PRIVATE drivers/psram/psram_init.c)
+endif()
+target_include_directories(${BUILD_NAME} PRIVATE
+    src drivers/hdmi-hstx drivers/psram coprocessor
+)
+target_compile_definitions(${BUILD_NAME} PRIVATE
+    BOARD_M2=1 RP2350_BUILD=1 MURM_EXT_SLAVE=1 HSTX_COMPACT_SCANOUT=1
+    CPU_CLOCK_MHZ=${CPU_SPEED} CPU_VOLTAGE=${CPU_VOLTAGE}
+    PSRAM_MAX_FREQ_MHZ=${PSRAM_SPEED}
+    SLAVE_PSRAM=$<BOOL:${SLAVE_PSRAM}>
+    FORCE_VGA=$<BOOL:${FORCE_VGA}> FORCE_HDMI=$<BOOL:${FORCE_HDMI}>
+    PICO_STACK_SIZE=0x800 PICO_CORE1_STACK_SIZE=0x400
+    # No dynamic allocations or SDK default timer pool in the video slave.
+    PICO_HEAP_SIZE=0
+    PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1
+    PICO_MALLOC_PANIC=1
+)
+target_compile_options(${BUILD_NAME} PRIVATE
+    -O3 -ffunction-sections -fdata-sections -fno-unwind-tables
+    -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns
+)
+target_link_libraries(${BUILD_NAME} PRIVATE
+    pico_stdlib hardware_dma hardware_clocks hardware_vreg hardware_irq
+    hardware_resets hardware_gpio hardware_sync hardware_xip_cache
+)
+# SDK startup, vector table, and scratch/stack setup stay unchanged.
+# RAM holds only the last 12 KiB of main SRAM; the VRAM is a separate region.
+pico_set_linker_script_var(${BUILD_NAME} RAM_ORIGIN 0x2007d000)
+pico_set_linker_script_var(${BUILD_NAME} RAM_LENGTH 0x3000)
+pico_add_linker_script_override_path(${BUILD_NAME}
+    ${CMAKE_CURRENT_LIST_DIR}/ld GLOB_FILES)
+pico_enable_stdio_uart(${BUILD_NAME} 0)
+pico_enable_stdio_usb(${BUILD_NAME} 0)
+target_link_options(${BUILD_NAME} PRIVATE -Wl,--print-memory-usage,--gc-sections)
+# SDK 2.3.1 uses ARCHIVE_OUTPUT_DIRECTORY for the UF2 destination.
+set_property(TARGET ${BUILD_NAME} PROPERTY ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
+pico_add_extra_outputs(${BUILD_NAME})
+message(STATUS "  Build Name:     ${BUILD_NAME}")
+message(STATUS "  UF2 Output:     ${OUTPUT_DIR}/${BUILD_NAME}.uf2")
+message(STATUS "EXT SVGA SLAVE: 500 KiB SRAM VRAM + 12 KiB optional PSRAM; HSTX DVI/VGA")

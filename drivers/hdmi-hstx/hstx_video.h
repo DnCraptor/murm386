@@ -25,7 +25,15 @@ enum {
  * With HDMI_SOUND the driver writes the packet's data island, so every line
  * needs a packet of its own, even when two lines show the same pixels.
  * No whole-frame RGB framebuffer is allocated by this driver. */
+#if defined(HSTX_COMPACT_SCANOUT)
+/* The backend owns two complete packets, one per DMA channel. The callback
+ * fills only the pixel payload of its supplied, currently disabled slot.
+ * It must fill the whole active line and must not retain the packet pointer. */
+typedef void (*hstx_video_line_callback_t)(uint32_t output_line,
+                                           hstx_video_packet_t *packet);
+#else
 typedef hstx_video_packet_t *(*hstx_video_line_callback_t)(uint32_t output_line);
+#endif
 typedef void (*hstx_video_vsync_callback_t)(void);
 
 /* Set callbacks only while stopped. init/start/stop/deinit must run on the

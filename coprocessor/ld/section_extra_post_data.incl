@@ -1,0 +1,13 @@
+/* NOLOAD: the firmware explicitly initializes VRAM; no 500 KiB UF2 image. */
+SECTIONS
+{
+    .svga_vram (NOLOAD) : {
+        __svga_vram_start = .;
+        . += LENGTH(SVGA_VRAM);
+        __svga_vram_end = .;
+    } > SVGA_VRAM
+}
+ASSERT(ORIGIN(SVGA_VRAM) + LENGTH(SVGA_VRAM) == ORIGIN(RAM), "VRAM overlaps VIDEO_WORK")
+ASSERT(ORIGIN(RAM) == 0x2007d000 && LENGTH(RAM) == 0x3000, "invalid VIDEO_WORK")
+ASSERT(ORIGIN(RAM) + LENGTH(RAM) == ORIGIN(SCRATCH_X), "VIDEO_WORK overlaps scratch")
+ASSERT(SIZEOF(.svga_vram) == 500K, "incorrect physical SVGA VRAM size")

@@ -8,6 +8,7 @@
 #include "tsr_callback.h"
 #include "ps2kbd_wrapper.h"
 #include "guest_video.h"
+#include "native_mem.h"
 #include "../apps/api/dos_guest_ptr.h"
 #include <math.h>
 
@@ -233,32 +234,7 @@ __attribute__((optimize("no-tree-loop-distribute-patterns")))
 void *__not_in_flash_func(nf_memset)(void *ptr, int value, size_t len)
 {
     guest_note_ptr_write(ptr, len);
-    uint8_t *p = (uint8_t *)ptr;
-    uint8_t v8 = (uint8_t)value;
-
-    while (len && ((uintptr_t)p & 3u)) {
-        *p++ = v8;
-        --len;
-    }
-
-    if (len >= 4u) {
-        uint32_t v32 = v8;
-        v32 |= v32 << 8;
-        v32 |= v32 << 16;
-
-        uint32_t *p32 = (uint32_t *)p;
-        size_t n32 = len >> 2;
-        while (n32--)
-            *p32++ = v32;
-
-        p = (uint8_t *)p32;
-        len &= 3u;
-    }
-
-    while (len--)
-        *p++ = v8;
-
-    return ptr;
+    return murm_native_memset(ptr, value, len);
 }
 
 const void *__not_in_flash_func(dos_api_memchr)(const void *src,
@@ -282,33 +258,7 @@ void *__not_in_flash_func(dos_api_memcpy)(void *dst,
                                           size_t len)
 {
     guest_note_ptr_write(dst, len);
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-
-    if ((((uintptr_t)d ^ (uintptr_t)s) & 3u) == 0u) {
-        while (len && ((uintptr_t)d & 3u)) {
-            *d++ = *s++;
-            --len;
-        }
-
-        if (len >= 4u) {
-            uint32_t *d32 = (uint32_t *)d;
-            const uint32_t *s32 = (const uint32_t *)s;
-            size_t n32 = len >> 2;
-
-            while (n32--)
-                *d32++ = *s32++;
-
-            d = (uint8_t *)d32;
-            s = (const uint8_t *)s32;
-            len &= 3u;
-        }
-    }
-
-    while (len--)
-        *d++ = *s++;
-
-    return dst;
+    return murm_native_memcpy(dst, src, len);
 }
 
 static uint32_t dos_api_largest_free_block(void)

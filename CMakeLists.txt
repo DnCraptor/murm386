@@ -14,8 +14,24 @@ endif()
 # ====================================================================================
 cmake_minimum_required(VERSION 3.13)
 
+# EXT coprocessor test bench. No role keeps the original standalone build.
+option(HOST "Build the M1P2 EXT host" OFF)
+option(SLAVE "Build the M2P2 EXT video coprocessor" ON)
+if(HOST AND SLAVE)
+    message(FATAL_ERROR "HOST and SLAVE are mutually exclusive")
+endif()
+if(HOST)
+    set(_default_board M1)
+elseif(SLAVE)
+    set(_default_board M2)
+else()
+    set(_default_board Z2)
+endif()
 # Board configuration variant (M1, M2, PC, Z2 or C2)
-set(BOARD "Z2" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
+set(BOARD "${_default_board}" CACHE STRING "Board variant: M1, M2, PC, Z2 or C2")
+if((HOST AND NOT BOARD STREQUAL "M1") OR (SLAVE AND NOT BOARD STREQUAL "M2"))
+    message(FATAL_ERROR "EXT test bench requires HOST: BOARD=M1 or SLAVE: BOARD=M2; use separate build directories")
+endif()
 # Enable LTEMM support (performance degradation is expected)
 option(EMM "Enable LTEMM support" OFF)
 option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)
@@ -188,6 +204,11 @@ elseif(BOARD STREQUAL "C2")
 else()  # M2
     SET(BUILD_NAME "m2p2-${BUILD_NAME}")
 endif()
+if(HOST)
+    string(APPEND BUILD_NAME "-HOST")
+elseif(SLAVE)
+    set(BUILD_NAME "m2p2-SVGA512-SLAVE-${CPU_SPEED}MHz")
+endif()
 
 # CPU voltage selection based on speed
 if(CPU_SPEED GREATER_EQUAL 504)
@@ -231,6 +252,15 @@ message(STATUS "murm-386 version: ${FIRMWARE_VERSION}")
 pico_sdk_init()
 if(M2P2_HSTX_AUDIO AND NOT PICO_PLATFORM STREQUAL "rp2350-arm-s")
     message(FATAL_ERROR "M2P2_HSTX_AUDIO requires the RP2350 Arm platform")
+endif()
+
+if(SLAVE)
+    include(coprocessor/slave.cmake)
+    return()
+endif()
+if(HOST)
+    # The transport is added separately; do not change local VGA yet.
+    add_compile_definitions(MURM_EXT_HOST=1)
 endif()
 
 #=============================================================================
