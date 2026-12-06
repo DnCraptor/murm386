@@ -1,0 +1,137 @@
+/* Protocol/service unit test with a mock VGA backend. Real VGAState is
+ * exercised separately by svga_rpc_selftest() on the device.
+ * cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc -Icoprocessor \
+ *   coprocessor/ext_rpc.c coprocessor/svga_rpc.c \
+ *   coprocessor/tests/test_svga_rpc.c -o test_svga_rpc
+ */
+#include "../svga_rpc.h"
+#include "../svga_vram.h"
+#include "vga.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static VGAState device;
+static uint8_t aperture[0x20000], ports[0x30];
+static uint16_t vbe_index, vbe_regs[11] = {[10] = 8};
+static unsigned reads, writes, wide_writes;
+static bool direct, tail;
+static uint8_t req[EXT_RPC_FRAME], reply[EXT_RPC_FRAME];
+static size_t reply_len;
+static svga_rpc_context ctx = {&device, false};
+
+bool svga_vram_has_tail(void) { return tail; }
+void vga_ioport_write(VGAState *s, uint32_t port, uint32_t val) {
+    assert(s == &device); ++writes; ports[port - 0x3b0] = val;
+}
+uint32_t vga_ioport_read(VGAState *s, uint32_t port) {
+    assert(s == &device); ++reads; return ports[port - 0x3b0];
+}
+void vbe_write(VGAState *s, uint32_t off, uint32_t val) {
+    assert(s == &device); ++writes;
+    if (!off) vbe_index = val; else if (vbe_index < 11) vbe_regs[vbe_index] = val;
+}
+uint32_t vbe_read(VGAState *s, uint32_t off) {
+    assert(s == &device); ++reads;
+    return !off ? vbe_index : vbe_index < 11 ? vbe_regs[vbe_index] : 0;
+}
+uint8_t vga_mem_read(VGAState *s, uint32_t addr) {
+    assert(s == &device && addr < sizeof aperture); ++reads; return aperture[addr];
+}
+void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val) {
+    assert(s == &device && addr < sizeof aperture); ++writes; aperture[addr] = val;
+}
+void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val) {
+    ++wide_writes; vga_mem_write(s, addr, val); vga_mem_write(s, addr + 1, val >> 8);
+}
+void vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val) {
+    ++wide_writes;
+    for (unsigned i = 0; i < 4; ++i) vga_mem_write(s, addr + i, val >> (8 * i));
+}
+uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len) {
+    assert(s == &device && addr < sizeof aperture && len <= sizeof aperture - addr);
+    return direct ? aperture + addr : NULL;
+}
+static ext_rpc_status call(uint16_t fn, unsigned len, unsigned flags) {
+    ext_rpc_header(req, fn, len, 0xabcd, flags, 0);
+    memset(reply, 0x99, sizeof reply);
+    ext_rpc_status st = svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + len,
+                                          reply, sizeof reply, &reply_len);
+    if (flags == EXT_RPC_EXPECT) {
+        assert(reply_len >= EXT_RPC_HEADER && reply_len <= sizeof reply);
+        assert(ext_get16(reply) == fn && ext_get16(reply + 4) == 0xabcd);
+        assert(ext_get16(reply + 2) == reply_len - EXT_RPC_HEADER);
+        assert(reply[6] == EXT_RPC_RESPONSE && reply[7] == st);
+        if (st != EXT_RPC_OK) assert(reply_len == EXT_RPC_HEADER);
+    } else assert(reply_len == 0);
+    return st;
+}
+int main(void) {
+    assert(svga_rpc_selftest(&device));
+    assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
+    assert(ext_get16(reply + 8) == EXT_RPC_VERSION);
+    assert(ext_get16(reply + 10) == EXT_RPC_PAYLOAD);
+    assert(ext_get32(reply + 12) == SVGA_VRAM_BYTES);
+    assert(ext_get32(reply + 16) == SVGA_VRAM_SRAM_BYTES);
+    assert(ext_get32(reply + 20) == EXT_CAP_SVGA);
+    tail = true;
+    assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
+    assert(ext_get32(reply + 20) == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL));
+    assert(call(0xffff, 0, EXT_RPC_EXPECT) == EXT_RPC_NO_FUNCTION);
+    assert(call(0xffff, 0, 0) == EXT_RPC_NO_FUNCTION);
+    assert(call(EXT_FN_GET_INFO, 1, EXT_RPC_EXPECT) == EXT_RPC_BAD_LENGTH);
+    unsigned old = reads;
+    ext_put16(req + 8, 0x3c6);
+    assert(call(EXT_FN_VGA_IO_READ8, 2, 0) == EXT_RPC_REPLY_REQUIRED && reads == old);
+    ext_rpc_header(req, EXT_FN_VGA_IO_READ8, 2, 7, EXT_RPC_EXPECT, 0);
+    assert(svga_rpc_dispatch(&ctx, req, 10, reply, 8, &reply_len) == EXT_RPC_NO_SPACE);
+    assert(!reply_len && reads == old);
+    for (unsigned len = 0; len < 10; ++len) {
+        assert(svga_rpc_dispatch(&ctx, req, len, reply, sizeof reply, &reply_len) == EXT_RPC_BAD_FRAME);
+        assert(!reply_len && reads == old);
+    }
+    req[6] = EXT_RPC_RESPONSE;
+    assert(svga_rpc_dispatch(&ctx, req, 10, reply, sizeof reply, &reply_len) == EXT_RPC_BAD_FRAME);
+    req[6] = 0x80;
+    assert(svga_rpc_dispatch(&ctx, req, 10, reply, sizeof reply, &reply_len) == EXT_RPC_BAD_FRAME);
+    req[6] = EXT_RPC_EXPECT; req[7] = 1;
+    assert(svga_rpc_dispatch(&ctx, req, 10, reply, sizeof reply, &reply_len) == EXT_RPC_BAD_FRAME);
+    ext_put16(req + 8, 0x60);
+    assert(call(EXT_FN_VGA_IO_READ8, 2, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT);
+    assert(reads == old);
+    ext_put16(req + 8, 0x1d0);
+    assert(call(EXT_FN_VBE_READ16, 2, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT);
+    assert(reads == old);
+    for (unsigned fast = 0; fast < 2; ++fast) {
+        direct = fast != 0; old = writes;
+        ext_put32(req + 8, 0x1234);
+        for (unsigned i = 0; i < 124; ++i) req[12 + i] = i ^ 0xa5;
+        assert(call(EXT_FN_VGA_MEM_WRITE, 128, fast ? EXT_RPC_EXPECT : 0) == EXT_RPC_OK);
+        assert(writes - old == (fast ? 0 : 124));
+        ext_put16(req + 12, 128);
+        assert(call(EXT_FN_VGA_MEM_READ, 6, EXT_RPC_EXPECT) == EXT_RPC_OK);
+        assert(reply_len == EXT_RPC_FRAME);
+        for (unsigned i = 0; i < 124; ++i) assert(reply[8 + i] == (i ^ 0xa5));
+    }
+    ext_put32(req + 8, 0x1fffe); ext_put16(req + 12, 3);
+    old = reads;
+    assert(call(EXT_FN_VGA_MEM_READ, 6, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT && reads == old);
+    ext_put16(req + 12, 0);
+    assert(call(EXT_FN_VGA_MEM_READ, 6, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT);
+    ext_put16(req + 12, 129);
+    assert(call(EXT_FN_VGA_MEM_READ, 6, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT);
+    old = writes;
+    assert(call(EXT_FN_VGA_MEM_WRITE, 7, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT && writes == old);
+    ext_put32(req + 8, UINT32_MAX);
+    assert(call(EXT_FN_VGA_MEM_WRITE32, 8, EXT_RPC_EXPECT) == EXT_RPC_BAD_ARGUMENT);
+    ext_put32(req + 8, 0x1fffc); ext_put32(req + 12, 0x78563412);
+    assert(call(EXT_FN_VGA_MEM_WRITE32, 8, 0) == EXT_RPC_OK);
+    assert(wide_writes == 1 && ext_get32(aperture + 0x1fffc) == 0x78563412);
+    ext_put32(req + 8, 0x1fffe); ext_put16(req + 12, 0x1122);
+    assert(call(EXT_FN_VGA_MEM_WRITE16, 6, EXT_RPC_EXPECT) == EXT_RPC_OK);
+    assert(wide_writes == 2 && ext_get16(aperture + 0x1fffe) == 0x1122);
+    ext_put16(req + 12, 2);
+    assert(call(EXT_FN_VGA_MEM_READ, 6, EXT_RPC_EXPECT) == EXT_RPC_OK);
+    assert(reply_len == 10 && ext_get16(reply + 8) == 0x1122);
+    puts("EXT RPC tests PASS"); return 0;
+}

@@ -17,6 +17,8 @@ add_executable(${BUILD_NAME}
     coprocessor/svga_main.c
     coprocessor/svga_vram.c
     coprocessor/svga_scanout.c
+    coprocessor/ext_rpc.c
+    coprocessor/svga_rpc.c
     src/vga.c
     drivers/hdmi-hstx/hstx_video.c
 )

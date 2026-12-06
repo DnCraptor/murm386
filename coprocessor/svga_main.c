@@ -7,6 +7,7 @@
 #include "hstx_video.h"
 #include "svga_vram.h"
 #include "svga_scanout.h"
+#include "svga_rpc.h"
 #include "vga.h"
 #include "video_profile.h"
 #if SLAVE_PSRAM
@@ -295,7 +296,6 @@ static bool setup_indexed(unsigned width, unsigned height) {
     // A deterministic 3:3:2 RGB palette, programmed through VGA DAC ports.
     for (unsigned i = 0; i < 256; ++i)
         dac_write(i, ((i >> 5) & 7u) * 9u, ((i >> 2) & 7u) * 9u, (i & 3u) * 21u);
-    setup_palette(false);
     // Write each pixel through the VGA aperture; switch banks as needed.
     unsigned bank = 0;
     dispi(VBE_DISPI_INDEX_BANK, bank);
@@ -323,14 +323,7 @@ static bool setup_indexed(unsigned width, unsigned height) {
             svga_vram_read8(800u * 600u - 1u) != 0xe0) fail(6);
     }
     dispi(VBE_DISPI_INDEX_BANK, 0);
-    const uint16_t *regs = vga_state->vbe_regs;
-    unsigned stride = vga_state->vbe_line_offset;
-    uint64_t start = (uint64_t)regs[VBE_DISPI_INDEX_Y_OFFSET] * stride +
-                     regs[VBE_DISPI_INDEX_X_OFFSET];
-    return start < SVGA_VRAM_BYTES &&
-        svga_scanout_indexed(__svga_vram_start,
-            svga_vram_span(SVGA_VRAM_SRAM_BYTES, SVGA_VRAM_TAIL_BYTES),
-            regs[VBE_DISPI_INDEX_XRES], regs[VBE_DISPI_INDEX_YRES], stride, (uint32_t)start);
+    return true;
 }
 
 static void text_cell(unsigned row, unsigned col, uint8_t ch, uint8_t attr) {
@@ -363,7 +356,10 @@ static bool setup_text(void) {
     // Move cursor through the VGA CRTC ports; no direct renderer state writes.
     indexed_write(0x3d4, 0x0e, (24u * 80u + 22u) >> 8);
     indexed_write(0x3d4, 0x0f, (24u * 80u + 22u) & 255u);
-    setup_palette(true);
+    return true;
+}
+
+static bool prepare_text_scanout(void) {
     unsigned height = vga_state->cr[0x12] |
         ((vga_state->cr[7] & 2u) << 7) | ((vga_state->cr[7] & 0x40u) << 3);
     unsigned ch = vga_get_char_height(vga_state);
@@ -372,9 +368,10 @@ static bool setup_text(void) {
     unsigned font_b = ((sr3 >> 5) & 1u) | ((sr3 >> 1) & 6u);
     int cx, cy, cs, ce, cv;
     vga_get_cursor_info(vga_state, &cx, &cy, &cs, &ce, &cv);
-    // Default reset text mode: 400 scanlines, interleaved four-plane cells.
+    unsigned rows = vga_state->cga_text_cols ? vga_state->cga_text_rows :
+                    ch ? (height + 1u) / ch : 0;
     return ch && svga_scanout_text(__svga_vram_start, vga_get_text_cols(vga_state),
-        (height + 1u) / ch, ch, vga_get_line_offset(vga_state) * 2u,
+        rows, ch, vga_get_line_offset(vga_state) * 2u,
         vga_get_start_addr(vga_state), font_a, font_b,
         (vga_state->ar[0x10] & 8u) != 0, cx, cy, cs, ce, cv != 0);
 }
@@ -426,7 +423,6 @@ static bool setup_legacy(svga_legacy_format_t format) {
                        (i & 2u ? 42u : 0u) + (i & 8u ? 21u : 0u),
                        (i & 1u ? 42u : 0u) + (i & 8u ? 21u : 0u));
     }
-    setup_palette(!modex);
     if (modex) {
         // Sequential addressing, one selected plane at a time.
         for (unsigned plane = 0; plane < 4; ++plane) {
@@ -473,9 +469,7 @@ static bool setup_legacy(svga_legacy_format_t format) {
         if (svga_vram_read8(0) != 0x55u ||
             svga_vram_read8(second * 4u) != 0xaau) fail(6);
     }
-    return svga_scanout_legacy(__svga_vram_start, format, width, height,
-        vga_get_line_offset(vga_state) * 2u, vga_get_start_addr(vga_state),
-        vga_get_line_compare(vga_state), vga_get_panning(vga_state));
+    return true;
 }
 
 static bool setup_planar800(void) {
@@ -503,7 +497,6 @@ static bool setup_planar800(void) {
     vga_ioport_write(vga_state, 0x3c0, 1);
     vga_ioport_write(vga_state, 0x3c0, 0x34);
     vga_ioport_write(vga_state, 0x3c0, 0);
-    setup_palette(true);
     dispi(VBE_DISPI_INDEX_BANK, 0);
     // 60000 plane words fit in the first 64 KiB VGA aperture. The
     // interleaved backing occupies 240000 bytes, not 60000 bytes.
@@ -517,10 +510,73 @@ static bool setup_planar800(void) {
     if (vga_state->vbe_line_offset != 400 ||
         svga_vram_read32(7u * 4u) != 0x000000ffu ||
         svga_vram_read32(59999u * 4u) != 0xffff0000u) fail(6);
-    return svga_scanout_planar800(__svga_vram_start,
-        svga_vram_span(SVGA_VRAM_SRAM_BYTES, SVGA_VRAM_TAIL_BYTES),
-        vga_state->vbe_line_offset / 4u, vga_state->vbe_start_addr,
-        vga_state->vbe_regs[VBE_DISPI_INDEX_X_OFFSET] & 7u);
+    return true;
+}
+
+/* Shared register-to-scanout path, independent of how VGAState was written.
+ * Caller must first blank the scanout; the same core currently owns DMA
+ * and command execution. Unsupported geometry is rejected, never rendered
+ * with a stale configuration. No guest VRAM writes or VGA register resets. */
+static bool prepare_register_scanout(void) {
+    const uint16_t *r = vga_state->vbe_regs;
+    unsigned phys = 0, next = SCAN_BLANK;
+    bool ok = true;
+    if (vga_get_mode(vga_state) == 0 || (vga_state->sr[1] & 0x20u)) {
+        // Attribute-controller or sequencer display blanking.
+    } else if (r[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED) {
+        unsigned w = r[VBE_DISPI_INDEX_XRES], h = r[VBE_DISPI_INDEX_YRES];
+        unsigned bpp = r[VBE_DISPI_INDEX_BPP], stride = vga_state->vbe_line_offset;
+        const uint8_t *tail = svga_vram_span(SVGA_VRAM_SRAM_BYTES, SVGA_VRAM_TAIL_BYTES);
+        if (w == 800 && h == 600) {
+            if (analog_output) return false;
+            phys = 2;
+        }
+        if (bpp == 16 && w == WIDTH && h == HEIGHT && stride == WIDTH * 2u &&
+            !r[VBE_DISPI_INDEX_X_OFFSET] && !r[VBE_DISPI_INDEX_Y_OFFSET]) {
+            next = SCAN_RGB565;
+        } else if (bpp == 8) {
+            uint64_t start = (uint64_t)r[VBE_DISPI_INDEX_Y_OFFSET] * stride +
+                             r[VBE_DISPI_INDEX_X_OFFSET];
+            ok = start < SVGA_VRAM_BYTES && svga_scanout_indexed(__svga_vram_start,
+                    tail, w, h, stride, (uint32_t)start);
+            next = SCAN_INDEXED;
+            if (ok) setup_palette(false);
+        } else if (bpp == 4 && phys == 2) {
+            ok = svga_scanout_planar800(__svga_vram_start, tail, stride / 4u,
+                    vga_state->vbe_start_addr, r[VBE_DISPI_INDEX_X_OFFSET] & 7u);
+            next = SCAN_LEGACY;
+            if (ok) setup_palette(true);
+        } else return false;
+    } else if (vga_get_mode(vga_state) == 1) {
+        ok = prepare_text_scanout(); next = SCAN_TEXT;
+        if (ok) setup_palette(true);
+    } else {
+        int w = 0, h = 0;
+        int kind = vga_get_graphics_mode(vga_state, &w, &h);
+        svga_legacy_format_t format;
+        switch (kind) {
+        case 1: format = SVGA_LEGACY_CGA4; break;
+        case 2: format = SVGA_LEGACY_EGA; break;
+        case 3: /* chain4 and Mode X share interleaved four-byte scanout */
+        case 5: format = SVGA_LEGACY_MODEX; break;
+        case 4: format = SVGA_LEGACY_CGA2; break;
+        case 8: format = SVGA_LEGACY_MONO; break;
+        default: return false;
+        }
+        ok = w > 0 && h > 0 && svga_scanout_legacy(__svga_vram_start, format,
+            (unsigned)w, (unsigned)h, vga_get_line_offset(vga_state) * 2u,
+            vga_get_start_addr(vga_state), vga_get_line_compare(vga_state),
+            vga_get_panning(vga_state));
+        next = SCAN_LEGACY;
+        if (ok) setup_palette(format != SVGA_LEGACY_MODEX);
+    }
+    if (!ok) return false;
+    pending_mode = next;
+    video_phys_target = phys;
+    // Publish only at vertical blank after the requested timing is active.
+    __asm volatile ("" ::: "memory");
+    mode_pending = true;
+    return true;
 }
 
 static bool setup_demo(unsigned demo) {
@@ -528,34 +584,27 @@ static bool setup_demo(unsigned demo) {
         packed_mode();
         draw_pattern(svga_vram_has_tail());
         dispi(VBE_DISPI_INDEX_BANK, 0);
-        pending_mode = SCAN_RGB565;
     } else if (demo == 1 || demo == 2) {
         if (!setup_indexed(demo == 1 ? 640u : 320u, demo == 1 ? 480u : 200u)) return false;
-        pending_mode = SCAN_INDEXED;
     } else if (demo == 3) {
         if (!setup_text()) return false;
-        pending_mode = SCAN_TEXT;
     } else if (demo == 9) {
         if (!setup_planar800()) return false;
-        pending_mode = SCAN_LEGACY;
     } else if (demo == 10) {
         if (!setup_indexed(800, 600)) return false;
-        pending_mode = SCAN_INDEXED;
     } else {
         static const svga_legacy_format_t formats[] = {
             SVGA_LEGACY_EGA, SVGA_LEGACY_MODEX, SVGA_LEGACY_CGA4,
             SVGA_LEGACY_CGA2, SVGA_LEGACY_MONO
         };
         if (!setup_legacy(formats[demo - 4u])) return false;
-        pending_mode = SCAN_LEGACY;
     }
-    // Use the existing HSTX digital timing 2 (800x600, 50.4 MHz,
-    // extended blanking for 60 Hz). Timing 1 has a tighter 72 Hz deadline.
-    video_phys_target = demo >= 9 ? 2 : 0;
-    // Publish only at vertical blank after the requested timing is active.
-    __asm volatile ("" ::: "memory");
-    mode_pending = true;
-    return true;
+    if (!prepare_register_scanout()) return false;
+    // Self-check: the demo ID is now used only to verify mode detection,
+    // never to configure the renderer or choose physical timing.
+    const unsigned expected = demo == 0 ? SCAN_RGB565 : demo == 3 ? SCAN_TEXT :
+        (demo == 1 || demo == 2 || demo == 10) ? SCAN_INDEXED : SCAN_LEGACY;
+    return pending_mode == expected && video_phys_target == (demo >= 9 ? 2 : 0);
 }
 
 int main(void) {
@@ -591,6 +640,9 @@ int main(void) {
     vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
                          NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
     if (!vga_state_test()) fail(4);
+    vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
+                         NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
+    if (!svga_rpc_selftest(vga_state)) fail(7);
     vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
                          NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
     init_vga_lut();
