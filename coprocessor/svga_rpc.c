@@ -96,7 +96,7 @@ ext_rpc_status svga_rpc_dispatch(Ctx *ctx, const uint8_t *request, size_t reques
                             request, request_len, reply, reply_capacity, reply_len);
 }
 
-/* No permanent buffers. Run before video DMA is started. */
+/* No permanent buffers. Run with scanout blank, in the RPC context. */
 bool svga_rpc_selftest(VGAState *vga) {
     Ctx ctx = {vga, false};
     uint8_t req[EXT_RPC_HEADER + 7], reply[EXT_RPC_FRAME];

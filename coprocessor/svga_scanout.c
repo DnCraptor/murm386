@@ -16,9 +16,9 @@
 #define OUT_H 480u
 
 /* One output-specific palette, reused by both text and packed 8bpp. */
-static uint32_t palette[256] SCAN_DATA(svga_scan_palette);
-static struct {
-    const uint8_t *sram, *tail;
+static volatile uint32_t palette[256] SCAN_DATA(svga_scan_palette);
+typedef struct {
+    const volatile uint8_t *sram, *tail;
     uint32_t start, stride;
     unsigned width, height, top, scale;
     unsigned cols, char_height, font_a, font_b;
@@ -27,7 +27,23 @@ static struct {
     bool text, blink, cursor, legacy;
     svga_legacy_format_t format;
     unsigned compare, panning, plane_mask;
-} scan;
+} scan_config;
+/* Core 1 writes requested; Core 0 alone reads/writes its active copy.
+ * Palette entries are naturally aligned individual shared words. */
+static volatile scan_config requested;
+static scan_config scan;
+
+void SCAN_WORK(svga_scanout_latch)(void) {
+    // Explicit field loads avoid a library memcpy in the video IRQ.
+#define LATCH(f) scan.f = requested.f
+    LATCH(sram); LATCH(tail); LATCH(start); LATCH(stride);
+    LATCH(width); LATCH(height); LATCH(top); LATCH(scale);
+    LATCH(cols); LATCH(char_height); LATCH(font_a); LATCH(font_b);
+    LATCH(cursor_start); LATCH(cursor_end); LATCH(cursor_x); LATCH(cursor_y);
+    LATCH(text); LATCH(blink); LATCH(cursor); LATCH(legacy);
+    LATCH(format); LATCH(compare); LATCH(panning); LATCH(plane_mask);
+#undef LATCH
+}
 
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
                           unsigned width, unsigned height, unsigned stride,
@@ -38,11 +54,11 @@ bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
     unsigned scale = height <= 200 ? 2 : 1;
     if ((uint64_t)start + (uint64_t)(height - 1u) * stride + width > SVGA_VRAM_BYTES)
         return false;
-    scan.sram = sram; scan.tail = tail;
-    scan.start = start; scan.stride = stride;
-    scan.width = width; scan.height = height;
-    scan.top = ((svga ? 600u : OUT_H) - height * scale) / 2u; scan.scale = scale;
-    scan.text = false; scan.legacy = false;
+    requested.sram = sram; requested.tail = tail;
+    requested.start = start; requested.stride = stride;
+    requested.width = width; requested.height = height;
+    requested.top = ((svga ? 600u : OUT_H) - height * scale) / 2u; requested.scale = scale;
+    requested.text = false; requested.legacy = false;
     return true;
 }
 
@@ -59,14 +75,14 @@ bool svga_scanout_legacy(const uint8_t *sram, svga_legacy_format_t format,
     if ((format == SVGA_LEGACY_CGA4 || format == SVGA_LEGACY_CGA2) &&
         (height != 200 || stride != 80 || panning)) return false;
     if (format == SVGA_LEGACY_MONO && panning) return false;
-    scan.sram = sram; scan.tail = NULL;
-    scan.start = start & 0xffffu; scan.stride = stride;
-    scan.width = width; scan.height = height;
-    scan.scale = height <= 240 ? 2 : 1;
-    scan.top = (OUT_H - height * scan.scale) / 2u;
-    scan.compare = compare; scan.panning = panning;
-    scan.plane_mask = LEGACY_MASK >> 2;
-    scan.format = format; scan.legacy = true; scan.text = false;
+    requested.sram = sram; requested.tail = NULL;
+    requested.start = start & 0xffffu; requested.stride = stride;
+    requested.width = width; requested.height = height;
+    requested.scale = height <= 240 ? 2 : 1;
+    requested.top = (OUT_H - height * requested.scale) / 2u;
+    requested.compare = compare; requested.panning = panning;
+    requested.plane_mask = LEGACY_MASK >> 2;
+    requested.format = format; requested.legacy = true; requested.text = false;
     return true;
 }
 
@@ -76,12 +92,12 @@ bool svga_scanout_planar800(const uint8_t *sram, const uint8_t *tail,
                             unsigned stride, unsigned start, unsigned panning) {
     if (!sram || stride < 100u || stride > SVGA_VRAM_BYTES / 4u ||
         panning > 7u || start >= SVGA_VRAM_BYTES / 4u) return false;
-    scan.sram = sram; scan.tail = tail;
-    scan.start = start; scan.stride = stride;
-    scan.width = 800; scan.height = 600; scan.scale = 1; scan.top = 0;
-    scan.compare = UINT32_MAX; scan.panning = panning;
-    scan.plane_mask = (SVGA_VRAM_BYTES / 4u) - 1u;
-    scan.format = SVGA_LEGACY_EGA; scan.legacy = true; scan.text = false;
+    requested.sram = sram; requested.tail = tail;
+    requested.start = start; requested.stride = stride;
+    requested.width = 800; requested.height = 600; requested.scale = 1; requested.top = 0;
+    requested.compare = UINT32_MAX; requested.panning = panning;
+    requested.plane_mask = (SVGA_VRAM_BYTES / 4u) - 1u;
+    requested.format = SVGA_LEGACY_EGA; requested.legacy = true; requested.text = false;
     return true;
 }
 
@@ -94,18 +110,18 @@ bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
         !char_height || char_height > 32 || rows > OUT_H / char_height ||
         stride_cells < cols || stride_cells > 0xffffu || font_a > 7 || font_b > 7)
         return false;
-    scan.sram = sram;
-    scan.start = (start_cell & 0xffffu) * 4u;
-    scan.stride = stride_cells * 4u;
-    scan.width = cols * 8u; scan.height = rows * char_height;
-    scan.scale = scan.height <= 200 ? 2 : 1;
-    scan.top = (OUT_H - scan.height * scan.scale) / 2u;
-    scan.cols = cols; scan.char_height = char_height;
-    scan.font_a = font_a * 32768u + 2u; scan.font_b = font_b * 32768u + 2u;
-    scan.blink = blink; scan.cursor = cursor;
-    scan.cursor_x = cursor_x; scan.cursor_y = cursor_y;
-    scan.cursor_start = cursor_start; scan.cursor_end = cursor_end;
-    scan.text = true; scan.legacy = false;
+    requested.sram = sram;
+    requested.start = (start_cell & 0xffffu) * 4u;
+    requested.stride = stride_cells * 4u;
+    requested.width = cols * 8u; requested.height = rows * char_height;
+    requested.scale = requested.height <= 200 ? 2 : 1;
+    requested.top = (OUT_H - requested.height * requested.scale) / 2u;
+    requested.cols = cols; requested.char_height = char_height;
+    requested.font_a = font_a * 32768u + 2u; requested.font_b = font_b * 32768u + 2u;
+    requested.blink = blink; requested.cursor = cursor;
+    requested.cursor_x = cursor_x; requested.cursor_y = cursor_y;
+    requested.cursor_start = cursor_start; requested.cursor_end = cursor_end;
+    requested.text = true; requested.legacy = false;
     return true;
 }
 
@@ -136,7 +152,7 @@ INLINE uint8_t indexed_byte(uint32_t off) {
 static void SCAN_HOT(render_indexed)(unsigned y, hstx_video_packet_t *packet, bool analog) {
     uint32_t off = scan.start + y * scan.stride;
     unsigned w = scan.width;
-    const uint8_t *src = NULL;
+    const volatile uint8_t *src = NULL;
     if (off < SVGA_VRAM_SRAM_BYTES && w <= SVGA_VRAM_SRAM_BYTES - off)
         src = scan.sram + off;
     else if (off >= SVGA_VRAM_SRAM_BYTES && scan.tail)
@@ -182,18 +198,18 @@ INLINE uint32_t ega_transpose(uint32_t p) {
 }
 INLINE uint32_t plane_word(unsigned addr) {
     const unsigned off = (addr & scan.plane_mask) * 4u;
-    const uint8_t *p;
+    const volatile uint8_t *p;
     if (off < SVGA_VRAM_SRAM_BYTES) p = scan.sram + off;
     else if (scan.tail) p = scan.tail + (off - SVGA_VRAM_SRAM_BYTES);
     else return UINT32_MAX;
-    // Both physical regions and the split are word-aligned on the device.
-    // Constant-size builtin copy also supports unaligned native test inputs.
-    uint32_t word;
-    __builtin_memcpy(&word, p, sizeof word);
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    word = __builtin_bswap32(word);
+    // The device's two backing regions and split are word-aligned.
+#if defined(MURM_EXT_SLAVE) && defined(__arm__)
+    return *(const volatile uint32_t *)p;
+#else
+    // Native tests may supply unaligned byte arrays.
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 #endif
-    return word;
 }
 INLINE uint8_t cga_byte(unsigned addr) {
     addr &= 0xffffu;
@@ -319,7 +335,7 @@ static void SCAN_HOT(render_text)(unsigned y, hstx_video_packet_t *packet,
     uint32_t off = scan.start + row * scan.stride;
     uint32_t *out = analog ? packet->payload.vga : packet->payload.pairs;
     for (unsigned col = 0; col < scan.cols; ++col, off += 4) {
-        const uint8_t *cell = scan.sram + (off & LEGACY_MASK);
+        const volatile uint8_t *cell = scan.sram + (off & LEGACY_MASK);
         unsigned ch = cell[0], attr = cell[1];
         unsigned font = attr & 8u ? scan.font_b : scan.font_a;
         unsigned glyph = scan.sram[font + (ch * 32u + glyph_line) * 4u];

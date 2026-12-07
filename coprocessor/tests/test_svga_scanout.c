@@ -36,11 +36,13 @@ static void indexed(void) {
     colors(false);
     for (unsigned x = 0; x < 640; ++x) sram[1280 + x] = 1 + x % 3;
     assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 0));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(2, &buf.packet, false, true);
     const uint32_t rgb[] = {0, 31, 31 << 5, 31 << 10};
     for (unsigned x = 0; x < 640; ++x) assert(P.pixels[x] == rgb[1 + x % 3]);
     check_packet();
     assert(svga_scanout_indexed(sram, NULL, 320, 200, 336, 32));
+    svga_scanout_latch();
     sram[32] = 1; sram[33] = 3;
     reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
     assert(P.pixels[0] == 31 && P.pixels[1] == 31 && P.pixels[2] == (31 << 10));
@@ -53,12 +55,14 @@ static void indexed(void) {
     for (unsigned present = 0; present < 2; ++present) {
         assert(svga_scanout_indexed(sram, present ? tail : NULL, 640, 1, 640,
                                     SVGA_VRAM_SRAM_BYTES - 1));
+        svga_scanout_latch();
         reset_packet(); svga_scanout_render(239, &buf.packet, false, true);
         assert(P.pixels[0] == 31 && P.pixels[1] == (present ? (31 << 5) : 0x7fff));
         check_packet();
     }
     colors(true);
     assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 0));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(2, &buf.packet, true, true);
     const uint32_t pwm[] = {0, 0x30303030u, 0x0c0c0c0cu, 0x03030303u};
     for (unsigned x = 0; x < 640; ++x) assert(P.vga[x] == pwm[1 + x % 3]);
@@ -79,6 +83,7 @@ static void text(void) {
     sram[2 + 66 * 128] = 0xff;
     assert(svga_scanout_text(sram, 80, 25, 16, 80, 0xffff, 0, 0,
                                  true, 0, 0, 1, 2, true));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
     assert(P.pixels[0] == 31 && P.pixels[1] == (31 << 5) && P.pixels[7] == 31);
     assert(P.pixels[8] == 31 && P.pixels[15] == 31);
@@ -90,6 +95,7 @@ static void text(void) {
     colors(true);
     assert(svga_scanout_text(sram, 40, 25, 16, 40, 0xffff, 0, 0,
                                  true, -1, -1, 0, 0, false));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, true, true);
     assert(P.vga[0] == 0x30303030u && P.vga[1] == P.vga[0]);
     assert(P.vga[2] == 0x0c0c0c0cu && P.vga[3] == P.vga[2]);
@@ -114,6 +120,7 @@ static void legacy(void) {
             }
         for (unsigned pan = 0; pan < 8; ++pan) {
             assert(svga_scanout_legacy(sram, SVGA_LEGACY_EGA, 640, 350, 80, 0, 1023, pan));
+            svga_scanout_latch();
             reset_packet(); svga_scanout_render(65, &buf.packet, analog, true);
             for (unsigned x = 0; x < 16 - pan; ++x) {
                 unsigned v = (x + pan) * 4u;
@@ -132,6 +139,7 @@ static void legacy(void) {
     // Mode X wraps at 256 KiB and line compare resets the source row.
     sram[0x3ffff] = 1; sram[0] = 2; sram[1] = 3;
     assert(svga_scanout_legacy(sram, SVGA_LEGACY_MODEX, 320, 240, 80, 0xffff, 1, 3));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
     assert(P.pixels[0] == 31 && P.pixels[1] == 31 && P.pixels[2] == 31 << 5);
     reset_packet(); svga_scanout_render(2, &buf.packet, false, true);
@@ -141,6 +149,7 @@ static void legacy(void) {
     memset(sram, 0, sizeof sram);
     sram[0] = 0x1b; sram[1] = 0xe4; sram[0x4000] = 0xff;
     assert(svga_scanout_legacy(sram, SVGA_LEGACY_CGA4, 320, 200, 80, 0, 1023, 0));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
     assert(P.pixels[0] == 0 && P.pixels[2] == 31 && P.pixels[4] == 31 << 5 && P.pixels[6] == 31 << 10);
     assert(P.pixels[8] == 31 << 10 && P.pixels[14] == 0);
@@ -150,6 +159,7 @@ static void legacy(void) {
     // CGA2 uses plane zero, with odd line bank at plane word 0x2000.
     sram[0] = 0x81; sram[4] = 0x40; sram[0x8000] = 0x40;
     assert(svga_scanout_legacy(sram, SVGA_LEGACY_CGA2, 640, 200, 80, 0, 1023, 0));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
     assert(P.pixels[0] == 31 && !P.pixels[1] && P.pixels[7] == 31 && P.pixels[9] == 31);
     reset_packet(); svga_scanout_render(42, &buf.packet, false, true);
@@ -158,6 +168,7 @@ static void legacy(void) {
     // Mono 640x480 has no CGA bank interleave.
     sram[80 * 4] = 0x20;
     assert(svga_scanout_legacy(sram, SVGA_LEGACY_MONO, 640, 480, 80, 0, 1023, 0));
+    svga_scanout_latch();
     reset_packet(); svga_scanout_render(1, &buf.packet, false, true);
     assert(!P.pixels[0] && P.pixels[2] == 31);
     check_packet();
@@ -174,6 +185,7 @@ static void full_width_legacy(void) {
             unsigned base = cga ? 0x2000u : 80u;
             assert(svga_scanout_legacy(sram, cga ? SVGA_LEGACY_CGA2 : SVGA_LEGACY_MONO,
                                        640, cga ? 200 : 480, 80, 0, 1023, 0));
+            svga_scanout_latch();
             for (unsigned value = 0; value < 256; ++value) {
                 for (unsigned i = 0; i < 80; ++i) sram[(base + i) * 4u] = value + i;
                 reset_packet(); svga_scanout_render(line, &buf.packet, analog, true);
@@ -202,6 +214,7 @@ static void full_width_legacy(void) {
             for (unsigned pan = 0; pan < 8; ++pan) {
                 assert(svga_scanout_legacy(sram, SVGA_LEGACY_EGA, width, 350,
                                            width / 8u, 0xffff, 1023, pan));
+                svga_scanout_latch();
                 reset_packet(); svga_scanout_render(65, &buf.packet, analog, true);
                 for (unsigned x = 0; x < 640; ++x) {
                     unsigned sx = x / (640u / width) + pan;
@@ -221,6 +234,7 @@ static void svga800(void) {
     const uint32_t rgb[] = {0, 31, 31u << 5, 31u << 10};
     colors(false);
     assert(svga_scanout_indexed(sram, NULL, 800, 600, 800, 0));
+    svga_scanout_latch();
     for (unsigned y = 0; y < 600; ++y)
         for (unsigned x = 0; x < 800; ++x) sram[y * 800u + x] = (x + y) & 3u;
     for (unsigned y = 0; y < 600; ++y) {
@@ -237,6 +251,7 @@ static void svga800(void) {
     memset(tail, 2, 400);
     for (unsigned present = 0; present < 2; ++present) {
         assert(svga_scanout_indexed(sram, present ? tail : NULL, 800, 600, 800, start));
+        svga_scanout_latch();
         reset_packet(); svga_scanout_render(599, &buf.packet, false, true);
         for (unsigned x = 0; x < 800; ++x)
             assert(P.pixels[x] == (x < 400 ? 31u : present ? 31u << 5 : 0x7fffu));
@@ -247,6 +262,7 @@ static void svga800(void) {
     for (unsigned i = 0; i < 16; ++i)
         svga_scanout_color(i, i * 4u, 0, 0, false, false);
     assert(svga_scanout_planar800(sram, NULL, 100, 0, 0));
+    svga_scanout_latch();
     for (unsigned y = 0; y < 600; ++y)
         for (unsigned g = 0; g < 100; ++g)
             for (unsigned p = 0; p < 4; ++p) {
@@ -275,6 +291,7 @@ static void svga800(void) {
         for (unsigned pan = 0; pan < 8; ++pan) {
             assert(svga_scanout_planar800(sram, present ? tail : NULL, 100,
                                          SVGA_VRAM_SRAM_BYTES / 4u - 1u, pan));
+            svga_scanout_latch();
             reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
             for (unsigned x = 0; x < 16 - pan; ++x) {
                 unsigned i = x + pan < 8 ? 1 : present ? 2 : 15;
@@ -285,6 +302,7 @@ static void svga800(void) {
         }
         assert(svga_scanout_planar800(sram, present ? tail : NULL, 100,
                                      SVGA_VRAM_BYTES / 4u - 1u, 0));
+        svga_scanout_latch();
         reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
         assert(P.pixels[0] == (present ? 8u : 30u));
         assert(P.pixels[8] == 16u);
@@ -299,4 +317,17 @@ static void svga800(void) {
     assert(!svga_scanout_planar800(sram, tail, 100, SVGA_VRAM_BYTES / 4u, 0));
     assert(!svga_scanout_planar800(sram, tail, 100, 0, 8));
 }
-int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); puts("SVGA scanout tests PASS"); return 0; }
+static void independent_snapshot(void) {
+    colors(false);
+    sram[0] = 1; sram[640] = 2;
+    assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 0));
+    svga_scanout_latch();
+    assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 640));
+    reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+    assert(P.pixels[0] == 31); // Old active geometry, new requested geometry.
+    svga_scanout_latch();
+    reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+    assert(P.pixels[0] == (31 << 5));
+    check_packet();
+}
+int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); independent_snapshot(); puts("SVGA scanout tests PASS"); return 0; }

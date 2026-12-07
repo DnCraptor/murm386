@@ -1284,6 +1284,20 @@ static int __not_in_flash_func(vga_update_retrace)(VGAState *s)
     return ret;
 }
 
+#ifdef MURM_EXT_SLAVE
+extern volatile uint8_t svga_live_status;
+#endif
+
+static inline uint8_t vga_read_status1(const VGAState *s)
+{
+#ifdef MURM_EXT_SLAVE
+    (void)s;
+    return svga_live_status;
+#else
+    return s->st01;
+#endif
+}
+
 int __scratch_x("vga_step") vga_step(VGAState *s)
 {
 #ifdef RP2350_BUILD
@@ -1292,7 +1306,7 @@ int __scratch_x("vga_step") vga_step(VGAState *s)
      * retrace emulation — just detect the vblank rising edge from st01
      * to trigger vga_refresh() for mode change processing. */
     static int was_vblank = 0;
-    int is_vblank = (s->st01 & ST01_V_RETRACE) != 0;
+    int is_vblank = (vga_read_status1(s) & ST01_V_RETRACE) != 0;
     int ret = (is_vblank && !was_vblank) ? 1 : 0;
     was_vblank = is_vblank;
     return ret;
@@ -1400,7 +1414,7 @@ uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
 #endif
         /* st01 is updated by the VGA ISR on every scanline — just return it.
          * Wolf3D polling this port sees exact hardware vblank timing. */
-        val = s->st01;
+        val = vga_read_status1(s);
         s->ar_flip_flop = 0;
         goto done;
     }
@@ -2951,7 +2965,7 @@ int vga_get_line_compare(VGAState *s)
 /* Check if VGA is in Vertical Retrace */
 bool __not_in_flash_func(vga_in_retrace)(VGAState *s)
 {
-    return (s->st01 & ST01_V_RETRACE) != 0;
+    return (vga_read_status1(s) & ST01_V_RETRACE) != 0;
 }
 
 /* Get cursor blink phase (1 = visible, 0 = hidden during blink)

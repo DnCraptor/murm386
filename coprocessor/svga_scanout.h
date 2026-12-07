@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include "hstx_packet.h"
 
-/* Cold-path configuration, published by the caller only while scanout is
- * blank. All active-line reads use bounded native SRAM/PSRAM addresses. */
+/* Cold-path configuration writes only the requested state. The video core
+ * latches its own active copy; no wait or acknowledgement to the writer. */
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,
                           unsigned width, unsigned height, unsigned stride,
                           uint32_t start);
@@ -29,5 +29,8 @@ bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
  * RGB palette. Six-bit DAC samples are expanded here, not in the IRQ. */
 void svga_scanout_color(unsigned index, uint8_t r, uint8_t g, uint8_t b,
                         bool dac8, bool analog);
+/* Video core only. The caller checks the publication revision before using
+ * the copy. Never call render with an uninitialised or rejected snapshot. */
+void svga_scanout_latch(void);
 void svga_scanout_render(unsigned line, hstx_video_packet_t *packet,
                          bool analog, bool blink_phase);

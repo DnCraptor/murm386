@@ -1,5 +1,7 @@
 /* Autonomous SVGA512 bring-up: no x86, filesystem, USB or EXT link yet. */
 #include "pico/stdlib.h"
+#include "pico/multicore.h"
+#include "hardware/sync.h"
 #include "hardware/clocks.h"
 #include "hardware/structs/qmi.h"
 #include "hardware/vreg.h"
@@ -18,6 +20,7 @@ extern uint8_t __svga_vram_start[];
 extern uint8_t __svga_vram_end[];
 int psram_cs_override = -1;
 volatile uint8_t video_phys_target, video_phys_cur;
+volatile uint8_t svga_live_status;
 static VGAState *vga_state;
 /* Fixed legacy VGA256 profile; VBE exposes 512 KiB through VGAState. */
 VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_VGA256;
@@ -178,18 +181,37 @@ static void init_vga_lut(void) {
 }
 
 static bool analog_output __scratch_x("svga_analog");
-/* Same core owns setup and DMA IRQ. Never publish a partially updated mode. */
+/* One writer (RPC core), one independent video consumer. The low byte is
+ * the requested mode; high 24 bits change on each publication. No mailbox,
+ * lock, acknowledgement or wait for the consumer. A changed revision during
+ * a snapshot simply selects black until a later vblank. */
 enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY };
-static volatile uint8_t scan_mode;
-static uint8_t pending_mode;
-static volatile bool mode_pending;
+static volatile uint32_t scan_request;
+static uint32_t active_request;
+static uint8_t scan_mode; // Core 0 only
+static void request_scan_mode(unsigned mode) {
+    // Order shared SRAM stores, not a cross-core rendezvous.
+    __dmb();
+    scan_request = ((scan_request + 0x100u) & ~0xffu) | mode;
+    __dmb();
+}
 static void __time_critical_func(publish_scan_mode)(void) {
-    // A pending 800-wide frame must not be rendered into the old 640-wide
-    // timing (or vice versa). The backend changes timing during vblank.
-    if (mode_pending && video_phys_cur == video_phys_target) {
-        __asm volatile ("" ::: "memory");
-        scan_mode = pending_mode;
-        mode_pending = false;
+    uint32_t request = scan_request;
+    unsigned mode = request & 0xffu;
+    if (mode == SCAN_BLANK || video_phys_cur != video_phys_target) {
+        scan_mode = SCAN_BLANK;
+        return;
+    }
+    if (request != active_request || scan_mode == SCAN_BLANK) {
+        __dmb();
+        if (mode != SCAN_RGB565) svga_scanout_latch();
+        __dmb();
+        if (request != scan_request || video_phys_cur != video_phys_target) {
+            scan_mode = SCAN_BLANK;
+            return;
+        }
+        active_request = request;
+        scan_mode = mode;
     }
 }
 static void __attribute__((noinline, section(".scratch_x.svga_render")))
@@ -210,29 +232,30 @@ render_line(uint32_t line, hstx_video_packet_t *packet) {
     // This mode starts at zero and ends exactly at the reserved boundary.
     // Never use guest addresses as raw SRAM pointers outside this range.
     if (analog_output) {
-        const uint16_t *src = (const uint16_t *)(__svga_vram_start + offset);
+        const volatile uint16_t *src = (const volatile uint16_t *)(__svga_vram_start + offset);
         for (unsigned x = 0; x < WIDTH; ++x) {
             uint32_t p = src[x];
             packet->payload.vga[x] = vga5[p & 31u] |
                 (vga6[(p >> 5) & 63u] << 2) | (vga5[p >> 11] << 4);
         }
     } else {
-        const uint32_t *src = (const uint32_t *)(__svga_vram_start + offset);
+        const volatile uint32_t *src = (const volatile uint32_t *)(__svga_vram_start + offset);
         for (unsigned x = 0; x < WIDTH / 2u; ++x)
             packet->payload.pairs[x] = bgr555_pair(src[x]);
     }
 }
 
 /* HSTX backend hooks: VGA status, no x86 or OSD frontend. */
-void __time_critical_func(hdmi_hstx_prepare_lines)(const hstx_timing_t *timing) { (void)timing; }
+void __time_critical_func(hdmi_hstx_prepare_lines)(const hstx_timing_t *timing) {
+    (void)timing;
+    scan_mode = SCAN_BLANK; // Do not reuse an old configuration under new timing.
+}
 void __time_critical_func(hdmi_hstx_line_begin)(unsigned line, const hstx_timing_t *timing) {
-    if (vga_state) {
-        uint8_t status = vga_state->st01 & ~(ST01_V_RETRACE | ST01_DISP_ENABLE);
-        if (line < hstx_active_start(timing)) status |= ST01_DISP_ENABLE;
-        if (line >= timing->v_front && line < timing->v_front + timing->v_sync)
-            status |= ST01_V_RETRACE;
-        vga_state->st01 = status;
-    }
+    uint8_t status = 0;
+    if (line < hstx_active_start(timing)) status |= ST01_DISP_ENABLE;
+    if (line >= timing->v_front && line < timing->v_front + timing->v_sync)
+        status |= ST01_V_RETRACE;
+    svga_live_status = status; // Independent of RPC-owned VGAState resets.
 }
 void __time_critical_func(hdmi_hstx_line_end)(void) {}
 
@@ -513,11 +536,10 @@ static bool setup_planar800(void) {
     return true;
 }
 
-/* Shared register-to-scanout path, independent of how VGAState was written.
- * Caller must first blank the scanout; the same core currently owns DMA
- * and command execution. Unsupported geometry is rejected, never rendered
- * with a stale configuration. No guest VRAM writes or VGA register resets. */
+/* RPC-core register-to-scanout path. Publication does not wait for video.
+ * Unsupported geometry remains blank. No guest VRAM writes or VGA resets. */
 static bool prepare_register_scanout(void) {
+    request_scan_mode(SCAN_BLANK);
     const uint16_t *r = vga_state->vbe_regs;
     unsigned phys = 0, next = SCAN_BLANK;
     bool ok = true;
@@ -571,15 +593,13 @@ static bool prepare_register_scanout(void) {
         if (ok) setup_palette(format != SVGA_LEGACY_MODEX);
     }
     if (!ok) return false;
-    pending_mode = next;
     video_phys_target = phys;
-    // Publish only at vertical blank after the requested timing is active.
-    __asm volatile ("" ::: "memory");
-    mode_pending = true;
+    request_scan_mode(next);
     return true;
 }
 
 static bool setup_demo(unsigned demo) {
+    request_scan_mode(SCAN_BLANK);
     if (demo == 0) {
         packed_mode();
         draw_pattern(svga_vram_has_tail());
@@ -604,7 +624,41 @@ static bool setup_demo(unsigned demo) {
     // never to configure the renderer or choose physical timing.
     const unsigned expected = demo == 0 ? SCAN_RGB565 : demo == 3 ? SCAN_TEXT :
         (demo == 1 || demo == 2 || demo == 10) ? SCAN_INDEXED : SCAN_LEGACY;
-    return pending_mode == expected && video_phys_target == (demo >= 9 ? 2 : 0);
+    return (scan_request & 0xffu) == expected && video_phys_target == (demo >= 9 ? 2 : 0);
+}
+
+static void rpc_core_main(void) {
+    // The same RPC dispatcher and VGAState will serve the EXT transport.
+    // This self-test now executes on Core 1 while Core 0 is scanning black.
+    if (!svga_rpc_selftest(vga_state)) fail(7);
+    vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
+                         NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
+    unsigned demo = 0;
+    if (!setup_demo(demo)) fail(5);
+    gpio_put(PICO_DEFAULT_LED_PIN, 1);
+    uint32_t changed_at = time_us_32();
+    uint32_t restart_base = hstx_video_restart_count;
+    bool led_ok = true;
+    for (;;) {
+        // Latch a failure for this demo, not for all subsequent modes.
+        if (led_ok && (!hstx_video_is_running() || hstx_video_restart_count != restart_base)) {
+            led_ok = false;
+            gpio_put(PICO_DEFAULT_LED_PIN, 0);
+        }
+        const uint32_t demo_us = demo >= 9 ? 8000000u : 4000000u;
+        if ((uint32_t)(time_us_32() - changed_at) >= demo_us) {
+            // Core 1 never waits for the video core. It may still display the
+            // preceding frame while this core starts writing new VRAM.
+            // Analog HSTX packet format is still limited to 640 pixels.
+            demo = (demo + 1u) % (analog_output ? 9u : 11u);
+            restart_base = hstx_video_restart_count;
+            led_ok = true;
+            gpio_put(PICO_DEFAULT_LED_PIN, 1);
+            if (!setup_demo(demo)) fail(5);
+            changed_at = time_us_32();
+        }
+        tight_loop_contents();
+    }
 }
 
 int main(void) {
@@ -642,9 +696,6 @@ int main(void) {
     if (!vga_state_test()) fail(4);
     vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
                          NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
-    if (!svga_rpc_selftest(vga_state)) fail(7);
-    vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
-                         NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
     init_vga_lut();
 #if FORCE_VGA
     analog_output = true;
@@ -658,33 +709,8 @@ int main(void) {
                                clock_get_hz(clk_sys), 4);
     hstx_video_set_line_callback(render_line);
     hstx_video_set_vsync_callback(publish_scan_mode);
-    unsigned demo = 0;
-    if (!setup_demo(demo)) fail(5);
     if (!hstx_video_init() || !hstx_video_start()) fail(3);
-    gpio_put(PICO_DEFAULT_LED_PIN, 1);
-    uint32_t changed_at = time_us_32();
-    uint32_t restart_base = 0;
-    bool led_ok = true;
-    for (;;) {
-        // Latch a failure for this demo, not for all subsequent modes.
-        if (led_ok && (!hstx_video_is_running() || hstx_video_restart_count != restart_base)) {
-            led_ok = false;
-            gpio_put(PICO_DEFAULT_LED_PIN, 0);
-        }
-        const uint32_t demo_us = demo >= 9 ? 8000000u : 4000000u;
-        if (!mode_pending && (uint32_t)(time_us_32() - changed_at) >= demo_us) {
-            // Blank while preparing VRAM. The HSTX backend handles the
-            // planned digital timing change without counting it as a restart.
-            scan_mode = SCAN_BLANK;
-            __asm volatile ("" ::: "memory");
-            // Analog HSTX packet format is still limited to 640 pixels.
-            demo = (demo + 1u) % (analog_output ? 9u : 11u);
-            restart_base = hstx_video_restart_count;
-            led_ok = true;
-            gpio_put(PICO_DEFAULT_LED_PIN, 1);
-            if (!setup_demo(demo)) fail(5);
-            changed_at = time_us_32();
-        }
-        tight_loop_contents();
-    }
+    multicore_launch_core1(rpc_core_main);
+    // The DMA IRQ owns video work; do not busy-fetch FLASH on the idle core.
+    for (;;) __wfi();
 }

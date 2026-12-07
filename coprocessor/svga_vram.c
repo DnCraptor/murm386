@@ -1,13 +1,9 @@
 #include "svga_vram.h"
 #include "../src/native_mem.h"
 
-/* Keep the bulk transfer loops out of XIP and in unused scratch SRAM.
- * The native test build uses the same code without a Pico linker script. */
-#if defined(MURM_EXT_SLAVE)
-#define SVGA_MEM_FUNC(name) __attribute__((noinline, section(".scratch_x." #name))) name
-#else
-#define SVGA_MEM_FUNC(name) name
-#endif
+/* These bulk transfer helpers are RPC/boot code, never called by scanout.
+ * Keep native loops but place them in FLASH to make room for Core 1's stack. */
+#define SVGA_MEM_FUNC(name) __attribute__((noinline)) name
 
 static void SVGA_MEM_FUNC(svga_memset)(void *dst, int value, size_t len) {
     murm_native_memset(dst, value, len);

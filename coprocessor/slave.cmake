@@ -47,7 +47,7 @@ target_compile_options(${BUILD_NAME} PRIVATE
     -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns
 )
 target_link_libraries(${BUILD_NAME} PRIVATE
-    pico_stdlib hardware_dma hardware_clocks hardware_vreg hardware_irq
+    pico_stdlib pico_multicore hardware_dma hardware_clocks hardware_vreg hardware_irq
     hardware_resets hardware_gpio hardware_sync hardware_xip_cache
 )
 # SDK startup, vector table, and scratch/stack setup stay unchanged.

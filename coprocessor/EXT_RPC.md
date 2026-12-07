@@ -89,7 +89,7 @@ Example successful response with value 09h:
 ## Integration stage
 
 The service dispatch table and code live in FLASH. RPC owns no static
-payload buffer. The on-target self-test runs before scanout starts and the
+payload buffer. The on-target self-test runs while scanout is blank and the
 subsequent VGA reset restores the original demo initial state. The demo
 renderer is now selected from VGAState registers, not from the demo index.
 `display_dirty` is set on I/O register writes; the future transport service
@@ -98,3 +98,18 @@ an IRQ or publish partially updated scanout state. A successful write ack
 means the register/memory operation executed, not that a new video frame
 is already visible. No physical transport or live command loop is added
 in this stage. No change to HOST or C2 behavior.
+
+## Dual-core stage
+
+Core 0 owns HSTX, its DMA IRQ and the active scanout configuration. Core 1
+owns VGAState, RPC execution and the requested configuration. The autonomous
+self-test and all demo programming run on Core 1, with no external link yet.
+The producer publishes a volatile 32-bit mode/revision and never waits for
+Core 0. At vertical blank Core 0 may copy the requested parameters into its
+private active configuration, rejecting a changed revision without spinning.
+DMB orders shared SRAM accesses; there is no mutex, FIFO or acknowledgement
+in the runtime protocol. The SDK uses its own FIFO to launch the core once.
+VRAM and the per-entry palette are shared directly; transient tearing is
+allowed. VGA status is a separate volatile byte written by the video core.
+The two fixed-size DMA packets remain unchanged. Bulk native memory helpers
+run from FLASH, since scanout does not call them. Code overlay is a later step.
