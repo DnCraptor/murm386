@@ -1,10 +1,10 @@
 #include "ext_wire.h"
 
 uint16_t ext_wire_crc_byte(uint16_t crc, uint8_t value) {
-    crc ^= (uint16_t)value << 8;
-    for (unsigned i = 0; i < 8; ++i)
-        crc = (uint16_t)((crc << 1) ^ ((crc & 0x8000u) ? 0x1021u : 0u));
-    return crc;
+    // CCITT-FALSE, same polynomial, eight bits folded without a table.
+    uint32_t x = (crc >> 8) ^ value;
+    x ^= x >> 4;
+    return (uint16_t)((crc << 8) ^ (x << 12) ^ (x << 5) ^ x);
 }
 static bool send(const ext_wire_io *io, void *bus, uint8_t b) {
     return io->send(bus, b);
@@ -84,9 +84,13 @@ bool ext_wire_rate_slave(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t
     *h2s = a; *s2h = b;
     return true;
 }
+/* Host-only diagnostic state is garbage-collected from the SLAVE image. */
+static uint8_t host_error;
+unsigned ext_wire_host_error(void) { return host_error; }
 bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                    size_t n, size_t *reply_len) {
     *reply_len = 0;
+    host_error = 1; // invalid request or send failure
     if (n < EXT_RPC_HEADER || n > EXT_RPC_FRAME || b->request[1] != n - EXT_RPC_HEADER ||
         (b->request[3] & ~EXT_RPC_EXPECT)) return false;
     if (!send_sync(io, bus)) return false;
@@ -95,17 +99,26 @@ bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         crc = ext_wire_crc_byte(crc, b->request[i]);
         if (!send(io, bus, b->request[i])) return false;
     }
-    if (!send_crc(io, bus, crc) || !receive_sync(io, bus)) return false;
+    if (!send_crc(io, bus, crc)) return false;
+    host_error = 2; // reply sync: missing or wrong bytes
+    if (!receive_sync(io, bus)) return false;
+    host_error = 3; // reply status/length
     uint8_t status, len;
     if (!receive(io, bus, &status) || !receive(io, bus, &len) || len > EXT_RPC_FRAME)
         return false;
-    crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), len);
-    for (unsigned i = 0; i < len; ++i) {
+    host_error = 4; // reply body or CRC reception
+    for (unsigned i = 0; i < len; ++i)
         if (!receive(io, bus, &b->reply[i])) return false;
-        crc = ext_wire_crc_byte(crc, b->reply[i]);
-    }
     uint16_t got;
-    if (!receive_crc(io, bus, &got) || got != crc || status != EXT_WIRE_OK) return false;
+    if (!receive_crc(io, bus, &got)) return false;
+    // Drain the FIFO first; CRC calculation must not compete with RX.
+    crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), len);
+    for (unsigned i = 0; i < len; ++i) crc = ext_wire_crc_byte(crc, b->reply[i]);
+    host_error = 5;
+    if (got != crc) return false;
+    host_error = 6;
+    if (status != EXT_WIRE_OK) return false;
+    host_error = 7;
     if (b->request[3] & EXT_RPC_EXPECT) {
         if (len < EXT_RPC_HEADER || b->reply[1] != len - EXT_RPC_HEADER ||
             b->reply[0] != b->request[0] || b->reply[2] != b->request[2] ||
@@ -113,24 +126,22 @@ bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
             return false;
     } else if (len) return false;
     *reply_len = len;
+    host_error = 0;
     return true;
 }
 bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                     ext_wire_dispatch dispatch, void *ctx) {
     if (!receive_sync(io, bus)) return false;
     uint16_t crc = 0xffffu;
-    for (unsigned i = 0; i < EXT_RPC_HEADER; ++i) {
+    for (unsigned i = 0; i < EXT_RPC_HEADER; ++i)
         if (!receive(io, bus, &b->request[i])) return false;
-        crc = ext_wire_crc_byte(crc, b->request[i]);
-    }
     if (b->request[1] > EXT_RPC_PAYLOAD) return false;
     size_t n = EXT_RPC_HEADER + b->request[1];
-    for (size_t i = EXT_RPC_HEADER; i < n; ++i) {
+    for (size_t i = EXT_RPC_HEADER; i < n; ++i)
         if (!receive(io, bus, &b->request[i])) return false;
-        crc = ext_wire_crc_byte(crc, b->request[i]);
-    }
     uint16_t got;
     if (!receive_crc(io, bus, &got)) return false;
+    for (size_t i = 0; i < n; ++i) crc = ext_wire_crc_byte(crc, b->request[i]);
     size_t reply_len = 0;
     uint8_t status = EXT_WIRE_BAD_CRC;
     if (got == crc) {

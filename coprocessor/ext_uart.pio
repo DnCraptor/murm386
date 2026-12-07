@@ -30,10 +30,41 @@ bad_stop:
     wait 0 pin 0
 .wrap
 
+; Masked parallel UART. The 8-pin window ends at EXT8; only selected
+; pins are muxed to PIO. Y = number of data symbols minus one (2..4 lanes).
+; Each OSR byte holds one physical symbol. The primary lane is the only
+; start/stop reference. Other lanes are checked by the frame CRC.
+.program ext_uart_tx2
+.wrap_target
+    pull block [6]
+    mov x, y
+    set pins, 1 [7] ; SET maps only the primary start lane
+bitloop:
+    out pins, 8 [6]
+    jmp x-- bitloop
+    mov pins, null [7] ; all data lanes idle LOW
+    nop [7]
+.wrap
+
+.program ext_uart_rx2
+.wrap_target
+start:
+    wait 1 pin 7
+    mov x, y [10]
+bitloop:
+    in pins, 8
+    jmp x-- bitloop [6]
+    jmp pin bad_stop
+    push block
+    jmp start
+bad_stop:
+    irq set 0
+    wait 0 pin 7
+.wrap
 ; Two lanes: EXT6 = low bit, EXT8 = high bit / start reference.
 ; One byte = four data symbols, one start, two stops, one idle.
 ; SET (not two-bit optional side-set) leaves enough delay bits for [7].
-.program ext_uart_tx2
+.program ext_uart_tx_pair
 .wrap_target
     pull block [6]
     set x, 3
@@ -45,7 +76,7 @@ bitloop:
     nop [7]
 .wrap
 
-.program ext_uart_rx2
+.program ext_uart_rx_pair
 .wrap_target
     wait 1 pin 1
     set x, 3 [10]

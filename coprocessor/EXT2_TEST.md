@@ -245,3 +245,99 @@ by CMake. `R0` = REVERSE RPC ACK failed/not attempted; `R1` = entry/drain;
 `R4` = new-direction ACK high; `R5` = new-direction ACK low; `R6` = PIO setup;
 `R7` = local switch complete, HELLO/READY pending/failed; `R8` = HELLO/READY
 passed. The last result survives fallback to 1+1.
+
+## Masked EXT2/4/6 expansion (stage 10.9)
+
+The base EXT18 / EXT8 link is unchanged. Add optional straight-through
+wires with power off; leave NES controllers disconnected. Connect a
+common ground close to the signals. No PCB modification is required.
+
+| J2 | M1 GPIO | M2 GPIO | Optional mask bit |
+|---:|---:|---:|---:|
+| 2 | 14 | 20 | 1 |
+| 4 | 15 | 21 | 2 |
+| 6 | 16 | 26 | 4 |
+| 8 | 17 | 27 | mandatory |
+| 18 | 22 | 22 | opposite direction |
+
+The HOST probes each optional line individually, with the others Hi-Z,
+using LOW/HIGH/LOW/HIGH and readback on both sides. A pad that follows a
+different driven pad excludes both candidates. The test is not electrical
+fault protection. TEST_LANE now carries two bytes (drive mask, high mask),
+and returns the SLAVE's pad mask. TEST_WIDEN carries baud (LE32) and one
+optional-mask byte. Rebuild both peers; these commands are not compatible
+with the single-EXT6 negotiation.
+
+Select the largest eligible submask; ties prefer EXT6, then EXT4. Failed
+submasks are excluded until all candidates fail and eight successful
+narrow rounds pass, or the detected topology changes. The base fixed rate
+is unchanged. REVERSE moves the entire selected group together, and idle
+releases all optional pins. Keep RPC_EXT6_TEST_BOD as the common diagnostic
+rate for the wide group (including EXT2/4). RPC_TEST_REVERSE is unchanged.
+
+PIO uses an eight-pin window ending at EXT8. Only the negotiated GPIOs
+get the PIO mux and output-enable. Physical symbols are packed in FLASH
+lookup tables; no extra transport buffer. Each byte has 4, 3, or 2 data
+symbols for widths 2, 3, or 4, plus one start, two stops and one idle.
+The primary EXT8 start/stop reference is checked in PIO; the optional
+lanes' payload is covered by CRC16. The unused bit of a three-lane byte
+is checked for zero after unpacking. No continuous-clock line is added.
+
+OSD `P H7 S7 A7`: host and slave readback PASS masks, and active optional
+mask respectively. H/S are raw probe outcomes; a coupled or previously
+failed combination may be excluded from A. `A0` means one-bit transport.
+Widths shown in H>S and S>H include the mandatory EXT8 lane.
+
+Native codec test (both pin maps):
+
+```sh
+cc -std=c11 -O2 -DBOARD_M1 -Icoprocessor coprocessor/tests/test_ext_lane_codec.c -o /tmp/test_lane_m1 && /tmp/test_lane_m1
+cc -std=c11 -O2 -DBOARD_M2 -Icoprocessor coprocessor/tests/test_ext_lane_codec.c -o /tmp/test_lane_m2 && /tmp/test_lane_m2
+```
+
+### Contiguous pair recovery and probe trace
+
+Mask 4 uses the original UAT-proven two-bit PIO programs and byte FIFO
+format. Other masks use the eight-pin window codec. The wide program pair
+is replaced only while both SMs run the baseline UART; no extra SM or
+resident instruction memory is required.
+
+OSD `D H555 S555 C0 B00` shows the three individual four-sample patterns
+(EXT2, EXT4, EXT6 in that order, hex digits; 5 = 0101), and the mask of
+suspected coupled pins. B is the bitmap of temporarily blocked masks
+(bit n corresponds to mask n). `H005 S555 C0` is expected with only EXT6
+connected. When detected masks are all blocked, preserve the last W
+failure instead of overwriting it with W2.
+
+### Mask failure and build settings
+
+`F6 W5 R0 32000000` retains the last failed active mask, stage,
+reverse detail, and baud even after a narrower mask succeeds. W5/R0
+means ECHO failed before reversal; W5/R8 means after reversal. The
+three-pattern pre-reverse ECHO is used for generic masks only.
+`H504 F60000000 R1` reports HOST CPU MHz, fixed baud (0 = adaptive),
+and reverse preference. `T32000000 A1` reports the configured wide
+baud (0 = inherit) and SLAVE option bits (1 = PSRAM probe enabled,
+2 = force VGA, 4 = force HDMI). `S504 F60000000 P66` reports SLAVE
+CPU MHz, fixed baud and PSRAM MHz. Both images must be updated for
+the extended BUILD reply. Older 4-byte BUILD replies remain readable
+by the new HOST; a zero/unknown configuration is shown as S F0 P0.
+The generic TX uses explicit SET for the primary start bit, without
+overlapping side-set and OUT mappings. Mask 4 keeps the proven pair.
+
+### Wide receive headroom and failure retention
+
+CRC16/CCITT-FALSE is unchanged on the wire. Both receivers drain complete
+frames into the existing buffers before calculating CRC; masked-symbol
+unpacking no longer performs per-symbol FLASH table reads. No new frame buffer.
+The specialized EXT6/8 PIO programs and all GPIO assignments are unchanged.
+Failed masks remain excluded until the detected topology changes or HOST is
+reset; no automatic retry of the same known failing group after eight rounds.
+Probes still run on subsequent ordinary sessions. After a failed probe RPC
+the existing eight-round cooldown applies.
+
+The F line retains the widest failed mask until topology changes, with Eab
+where a is HOST wire stage (0 none, 1 send, 2 sync, 3 status/length, 4 body/CRC
+receive, 5 CRC mismatch, 6 peer reject, 7 reply header) and b is HOST receive
+error (0 none, 1 timeout, 2 framing, 3 RXSTALL, 4 padding). An error on the
+SLAVE may appear as a HOST timeout; these codes are local, not remote.

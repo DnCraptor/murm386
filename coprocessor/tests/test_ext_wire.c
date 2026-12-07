@@ -65,6 +65,7 @@ static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, un
         host.pos=host.sent=0; host.rx[host.len-1]^=1;
         assert(ext_wire_hello(&io,&host));
         assert(!ext_wire_host(&io,&host,&h,n,&rlen)&&rlen==0);
+        assert(ext_wire_host_error()==5);
         host.rx[host.len-1]^=1;
         size_t total=host.len;
         for(size_t i=0;i<total;++i) {
@@ -127,7 +128,18 @@ static void test_rates(void) {
     rate_record(&b,3,16);assert(!ext_wire_rate_host(&io,&b,3,12));
     b=(bus){0};assert(!ext_wire_rate_host(&io,&b,0,16) && !b.sent);
 }
+static void test_crc_fold(void) {
+    for (unsigned c = 0; c < 65536u; ++c) {
+        for (unsigned b = 0; b < 256u; ++b) {
+            uint16_t ref = (uint16_t)(c ^ (b << 8));
+            for (unsigned i = 0; i < 8; ++i)
+                ref = (uint16_t)((ref << 1) ^ ((ref & 0x8000u) ? 0x1021u : 0u));
+            assert(ext_wire_crc_byte((uint16_t)c, (uint8_t)b) == ref);
+        }
+    }
+}
 int main(void) {
+    test_crc_fold();
     test_rates();
     uint16_t crc=0xffff; const char *test="123456789";
     for (;*test;++test) crc=ext_wire_crc_byte(crc,(uint8_t)*test);

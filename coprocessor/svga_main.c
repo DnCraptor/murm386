@@ -697,16 +697,16 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
                         request[0] == EXT_WIRE_TEST_WIDEN)) {
         *reply_len = 0;
         const bool probe = request[0] == EXT_WIRE_TEST_LANE;
-        const unsigned len = probe ? 1u : 4u;
+        const unsigned len = probe ? 2u : 5u;
         const unsigned result_len = probe ? 1u : 0u;
         if (request_len != EXT_RPC_HEADER + len || request[1] != len ||
             request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + result_len)
             return EXT_RPC_BAD_FRAME;
         if (probe) {
-            bool high;
-            if (!ext_sio_lane_drive(request[4], &high)) return EXT_RPC_BAD_ARGUMENT;
-            reply[EXT_RPC_HEADER] = high;
-        } else if (!ext_sio_lane_widen(ext_get32(request + EXT_RPC_HEADER))) return EXT_RPC_BAD_ARGUMENT;
+            uint8_t levels;
+            if (!ext_sio_lane_drive(request[4], request[5], &levels)) return EXT_RPC_BAD_ARGUMENT;
+            reply[EXT_RPC_HEADER] = levels;
+        } else if (!ext_sio_lane_widen(ext_get32(request + EXT_RPC_HEADER), request[8])) return EXT_RPC_BAD_ARGUMENT;
         ext_rpc_header(reply, request[0], result_len, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
         *reply_len = EXT_RPC_HEADER + result_len;
         return EXT_RPC_OK;
@@ -727,11 +727,21 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
     if (request_len && request[0] == EXT_WIRE_TEST_BUILD) {
         *reply_len = 0;
         if (request_len != EXT_RPC_HEADER || request[1] ||
-            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + 4)
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + 13)
             return EXT_RPC_BAD_FRAME;
-        ext_rpc_header(reply, request[0], 4, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
-        ext_put32(reply + EXT_RPC_HEADER, EXT_BUILD_ID);
-        *reply_len = EXT_RPC_HEADER + 4;
+        ext_rpc_header(reply, request[0], 13, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        uint8_t *info = reply + EXT_RPC_HEADER;
+        ext_put32(info, EXT_BUILD_ID);
+#ifdef RPC_FIXED_BOD
+        ext_put32(info + 4, RPC_FIXED_BOD);
+#else
+        ext_put32(info + 4, 0);
+#endif
+        ext_put16(info + 8, CPU_CLOCK_MHZ);
+        ext_put16(info + 10, PSRAM_MAX_FREQ_MHZ);
+        info[12] = (SLAVE_PSRAM ? 1u : 0u) | (FORCE_VGA ? 2u : 0u) |
+                   (FORCE_HDMI ? 4u : 0u);
+        *reply_len = EXT_RPC_HEADER + 13;
         return EXT_RPC_OK;
     }
     // Transport-only training command. No VGAState or VRAM side effects.

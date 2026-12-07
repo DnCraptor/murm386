@@ -44,4 +44,6 @@ bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                    size_t request_len, size_t *reply_len);
 bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                     ext_wire_dispatch dispatch, void *ctx);
+/* Last host transaction failure: 0 success; 1..7 wire stage. */
+unsigned ext_wire_host_error(void);
 uint16_t ext_wire_crc_byte(uint16_t crc, uint8_t value);
