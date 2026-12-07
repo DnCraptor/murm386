@@ -41,49 +41,6 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
     *crc = (uint16_t)lo | (uint16_t)hi << 8;
     return true;
 }
-/* Control record: marker, HOST->SLAVE period, SLAVE->HOST period, CRC16.
- * Echo the exact record at the discovery rate before changing either rate. */
-uint32_t ext_wire_baud(uint8_t rate) {
-    static const uint32_t fast[] = {
-        1000000u, 2000000u, 4000000u, 6000000u, 8000000u, 12000000u, 16000000u,
-        18000000u, 20000000u, 24000000u, 28000000u, 32000000u, 36000000u,
-        42000000u, 48000000u, 56000000u, 60000000u, 63000000u
-    };
-    if (rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_BASE_BIT_US)
-        return 1000000u / rate;
-    if (rate >= EXT_WIRE_1M && rate <= EXT_WIRE_MAX_RATE)
-        return fast[rate - EXT_WIRE_1M];
-    return 0;
-}
-static bool rate_valid(uint8_t rate) {
-    return rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_MAX_RATE;
-}
-static uint16_t rate_crc(uint8_t h2s, uint8_t s2h) {
-    return ext_wire_crc_byte(ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, 0xd2), h2s), s2h);
-}
-static bool rate_send(const ext_wire_io *io, void *bus, uint8_t h2s, uint8_t s2h) {
-    return send(io, bus, 0xd2) && send(io, bus, h2s) && send(io, bus, s2h) &&
-           send_crc(io, bus, rate_crc(h2s, s2h));
-}
-static bool rate_receive(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t *s2h) {
-    uint8_t marker;
-    uint16_t crc;
-    return receive(io, bus, &marker) && marker == 0xd2 &&
-           receive(io, bus, h2s) && receive(io, bus, s2h) &&
-           receive_crc(io, bus, &crc) && rate_valid(*h2s) && rate_valid(*s2h) &&
-           crc == rate_crc(*h2s, *s2h);
-}
-bool ext_wire_rate_host(const ext_wire_io *io, void *bus, uint8_t h2s, uint8_t s2h) {
-    uint8_t a, b;
-    return rate_valid(h2s) && rate_valid(s2h) && rate_send(io, bus, h2s, s2h) &&
-           rate_receive(io, bus, &a, &b) && a == h2s && b == s2h;
-}
-bool ext_wire_rate_slave(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t *s2h) {
-    uint8_t a, b;
-    if (!rate_receive(io, bus, &a, &b) || !rate_send(io, bus, a, b)) return false;
-    *h2s = a; *s2h = b;
-    return true;
-}
 /* Host-only diagnostic state is garbage-collected from the SLAVE image. */
 static uint8_t host_error;
 unsigned ext_wire_host_error(void) { return host_error; }
@@ -129,17 +86,24 @@ bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     host_error = 0;
     return true;
 }
+static uint8_t slave_error;
+unsigned ext_wire_slave_error(void) { return slave_error; }
 bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                     ext_wire_dispatch dispatch, void *ctx) {
+    slave_error = EXT_SLAVE_SYNC;
     if (!receive_sync(io, bus)) return false;
     uint16_t crc = 0xffffu;
+    slave_error = EXT_SLAVE_HEADER;
     for (unsigned i = 0; i < EXT_RPC_HEADER; ++i)
         if (!receive(io, bus, &b->request[i])) return false;
+    slave_error = EXT_SLAVE_LENGTH;
     if (b->request[1] > EXT_RPC_PAYLOAD) return false;
     size_t n = EXT_RPC_HEADER + b->request[1];
+    slave_error = EXT_SLAVE_BODY;
     for (size_t i = EXT_RPC_HEADER; i < n; ++i)
         if (!receive(io, bus, &b->request[i])) return false;
     uint16_t got;
+    slave_error = EXT_SLAVE_CRC_READ;
     if (!receive_crc(io, bus, &got)) return false;
     for (size_t i = 0; i < n; ++i) crc = ext_wire_crc_byte(crc, b->request[i]);
     size_t reply_len = 0;
@@ -149,6 +113,7 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         status = (reply_len || result == EXT_RPC_OK) ? EXT_WIRE_OK : EXT_WIRE_REJECT;
         if (reply_len > EXT_RPC_FRAME) { status = EXT_WIRE_REJECT; reply_len = 0; }
     }
+    slave_error = EXT_SLAVE_SEND;
     if (!send_sync(io, bus) || !send(io, bus, status) || !send(io, bus, (uint8_t)reply_len))
         return false;
     crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), (uint8_t)reply_len);
@@ -156,5 +121,8 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         crc = ext_wire_crc_byte(crc, b->reply[i]);
         if (!send(io, bus, b->reply[i])) return false;
     }
-    return send_crc(io, bus, crc) && status == EXT_WIRE_OK;
+    if (!send_crc(io, bus, crc)) return false;
+    slave_error = status == EXT_WIRE_OK ? 0 :
+                  status == EXT_WIRE_BAD_CRC ? EXT_SLAVE_CRC_BAD : EXT_SLAVE_REJECT;
+    return status == EXT_WIRE_OK;
 }

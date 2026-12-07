@@ -87,46 +87,39 @@ static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, un
         assert(slave.tx[4]==EXT_WIRE_BAD_CRC);
     }
 }
-static void rate_record(bus *b, uint8_t h, uint8_t s) {
-    *b = (bus){.rx={0xd2,h,s},.len=5};
-    uint16_t crc=0xffff;
-    for(unsigned i=0;i<3;++i) crc=ext_wire_crc_byte(crc,b->rx[i]);
-    ext_put16(b->rx+3,crc);
-}
-static void test_rates(void) {
-    static const uint32_t fast[] = {1000000,2000000,4000000,6000000,8000000,12000000,16000000,
-        18000000,20000000,24000000,28000000,32000000,36000000,42000000,
-        48000000,56000000,60000000,63000000};
-    for (unsigned i=0;i<256;++i) {
-        uint32_t expected = i>=2 && i<=104 ? 1000000u/i :
-            i>=EXT_WIRE_1M && i<=EXT_WIRE_MAX_RATE ? fast[i-EXT_WIRE_1M] : 0;
-        assert(ext_wire_baud((uint8_t)i)==expected);
+static void test_slave_stages(void) {
+    ext_wire_buffers h={0}, s={0}; bus base={0};
+    ext_rpc_header(h.request,0x20,1,1,EXT_RPC_EXPECT,0);
+    h.request[EXT_RPC_HEADER]=0x7a;
+    size_t total=request(&base,&h,EXT_RPC_HEADER+1);
+    for(size_t n=2;n<total;++n) {
+        bus b=base; b.len=n;
+        assert(ext_wire_accept(&io,&b));
+        assert(!ext_wire_slave(&io,&b,&s,dispatch,NULL));
+        unsigned stage=n<4 ? EXT_SLAVE_SYNC : n<8 ? EXT_SLAVE_HEADER :
+                       n<9 ? EXT_SLAVE_BODY : EXT_SLAVE_CRC_READ;
+        assert(ext_wire_slave_error()==stage);
     }
-    for(unsigned h=2;h<=EXT_WIRE_MAX_RATE;++h) for(unsigned s=2;s<=EXT_WIRE_MAX_RATE;++s) {
-        bus slave, host={0}; uint8_t a=0,b=0;
-        rate_record(&slave,h,s);
-        assert(ext_wire_rate_slave(&io,&slave,&a,&b) && a==h && b==s);
-        assert(slave.sent==5 && !memcmp(slave.tx,slave.rx,5));
-        memcpy(host.rx,slave.tx,5);host.len=5;
-        assert(ext_wire_rate_host(&io,&host,h,s));
-        assert(host.sent==5 && !memcmp(host.tx,slave.rx,5));
-    }
-    for(unsigned i=0;i<5;++i) {
-        bus b;uint8_t a=9,c=9;
-        rate_record(&b,3,16);b.rx[i]^=1;
-        assert(!ext_wire_rate_slave(&io,&b,&a,&c) && !b.sent && a==9 && c==9);
-        b.pos=b.sent=0;
-        assert(!ext_wire_rate_host(&io,&b,3,16));
-        rate_record(&b,3,16);b.len=i;
-        assert(!ext_wire_rate_slave(&io,&b,&a,&c) && !b.sent);
-        b.pos=b.sent=0;
-        assert(!ext_wire_rate_host(&io,&b,3,16));
-    }
-    bus b;uint8_t a,c;
-    rate_record(&b,1,104);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
-    rate_record(&b,104,EXT_WIRE_MAX_RATE+1);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
-    rate_record(&b,3,16);assert(!ext_wire_rate_host(&io,&b,3,12));
-    b=(bus){0};assert(!ext_wire_rate_host(&io,&b,0,16) && !b.sent);
+    bus b=base; b.rx[2]^=1;
+    assert(ext_wire_accept(&io,&b));
+    assert(!ext_wire_slave(&io,&b,&s,dispatch,NULL));
+    assert(ext_wire_slave_error()==EXT_SLAVE_SYNC);
+    b=base; b.rx[5]=129;
+    assert(ext_wire_accept(&io,&b));
+    assert(!ext_wire_slave(&io,&b,&s,dispatch,NULL));
+    assert(ext_wire_slave_error()==EXT_SLAVE_LENGTH);
+    b=base; b.rx[total-1]^=1;
+    assert(ext_wire_accept(&io,&b));
+    assert(!ext_wire_slave(&io,&b,&s,dispatch,NULL));
+    assert(ext_wire_slave_error()==EXT_SLAVE_CRC_BAD);
+    b=base;
+    assert(ext_wire_accept(&io,&b)); b.sent=sizeof b.tx;
+    assert(!ext_wire_slave(&io,&b,&s,dispatch,NULL));
+    assert(ext_wire_slave_error()==EXT_SLAVE_SEND);
+    b=base;
+    assert(ext_wire_accept(&io,&b));
+    assert(ext_wire_slave(&io,&b,&s,dispatch,NULL));
+    assert(ext_wire_slave_error()==0);
 }
 static void test_crc_fold(void) {
     for (unsigned c = 0; c < 65536u; ++c) {
@@ -140,7 +133,7 @@ static void test_crc_fold(void) {
 }
 int main(void) {
     test_crc_fold();
-    test_rates();
+    test_slave_stages();
     uint16_t crc=0xffff; const char *test="123456789";
     for (;*test;++test) crc=ext_wire_crc_byte(crc,(uint8_t)*test);
     assert(crc==0x29b1);

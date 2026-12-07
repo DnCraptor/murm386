@@ -689,59 +689,33 @@ static bool setup_demo(unsigned demo) {
 /* Put transport storage in the free SCRATCH_Y space, not VIDEO_WORK.
  * Core 1 is the only reader/writer, and RPC owns no additional buffers. */
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
+/* First failure since the last BUILD report. A failed follow-up probe
+ * must not overwrite the operational failure that triggered discovery. */
+static uint8_t link_fault[4]; /* wire, RX, mask, nominal MBd */
+static void link_record_fault(unsigned wire, const ext_link_config *config) {
+    if(link_fault[0]) return;
+    link_fault[0]=(uint8_t)wire;
+    link_fault[1]=(uint8_t)ext_sio_rx_error();
+    link_fault[2]=config->mask;
+    link_fault[3]=(uint8_t)(config->baud/1000000u);
+}
 static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t request_len,
         uint8_t *reply, size_t reply_capacity, size_t *reply_len) {
-    // Transport-only lane negotiation, never touches VGAState. The WIDEN
-    // reply itself is sent in the new format: HOST has armed RX already.
-    if (request_len && (request[0] == EXT_WIRE_TEST_LANE ||
-                        request[0] == EXT_WIRE_TEST_WIDEN)) {
-        *reply_len = 0;
-        const bool probe = request[0] == EXT_WIRE_TEST_LANE;
-        const unsigned len = probe ? 2u : 5u;
-        const unsigned result_len = probe ? 1u : 0u;
-        if (request_len != EXT_RPC_HEADER + len || request[1] != len ||
-            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + result_len)
-            return EXT_RPC_BAD_FRAME;
-        if (probe) {
-            uint8_t levels;
-            if (!ext_sio_lane_drive(request[4], request[5], &levels)) return EXT_RPC_BAD_ARGUMENT;
-            reply[EXT_RPC_HEADER] = levels;
-        } else if (!ext_sio_lane_widen(ext_get32(request + EXT_RPC_HEADER), request[8])) return EXT_RPC_BAD_ARGUMENT;
-        ext_rpc_header(reply, request[0], result_len, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
-        *reply_len = EXT_RPC_HEADER + result_len;
-        return EXT_RPC_OK;
-    }
-    // ACK on the old link. Do not change pin directions inside dispatch:
-    // ext_wire_slave must finish transmitting this reply and its CRC first.
-    if (request_len && request[0] == EXT_WIRE_TEST_REVERSE) {
-        *reply_len = 0;
-        if (request_len != EXT_RPC_HEADER || request[1] ||
-            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER)
-            return EXT_RPC_BAD_FRAME;
-        if (!ext_sio_can_reverse()) return EXT_RPC_BAD_ARGUMENT;
-        ext_rpc_header(reply, request[0], 0, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
-        *reply_len = EXT_RPC_HEADER;
-        return EXT_RPC_OK;
-    }
-    // Report the ID of the running SLAVE, not the host's expected ID.
+    // Report the actual SLAVE configuration, not an opaque source hash.
     if (request_len && request[0] == EXT_WIRE_TEST_BUILD) {
         *reply_len = 0;
         if (request_len != EXT_RPC_HEADER || request[1] ||
-            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + 13)
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + EXT_LINK_BUILD_BYTES)
             return EXT_RPC_BAD_FRAME;
-        ext_rpc_header(reply, request[0], 13, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        ext_rpc_header(reply, request[0], EXT_LINK_BUILD_BYTES, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
         uint8_t *info = reply + EXT_RPC_HEADER;
-        ext_put32(info, EXT_BUILD_ID);
-#ifdef RPC_FIXED_BOD
-        ext_put32(info + 4, RPC_FIXED_BOD);
-#else
-        ext_put32(info + 4, 0);
-#endif
-        ext_put16(info + 8, CPU_CLOCK_MHZ);
-        ext_put16(info + 10, PSRAM_MAX_FREQ_MHZ);
-        info[12] = (SLAVE_PSRAM ? 1u : 0u) | (FORCE_VGA ? 2u : 0u) |
+        ext_put16(info, EXT_LINK_REVISION);
+        ext_put16(info + 2, CPU_CLOCK_MHZ);
+        ext_put16(info + 4, PSRAM_MAX_FREQ_MHZ);
+        info[6] = (SLAVE_PSRAM ? 1u : 0u) | (FORCE_VGA ? 2u : 0u) |
                    (FORCE_HDMI ? 4u : 0u);
-        *reply_len = EXT_RPC_HEADER + 13;
+        for(unsigned i=0;i<4;++i) info[7+i]=link_fault[i];
+        *reply_len = EXT_RPC_HEADER + EXT_LINK_BUILD_BYTES;
         return EXT_RPC_OK;
     }
     // Transport-only training command. No VGAState or VRAM side effects.
@@ -780,53 +754,24 @@ static void rpc_link_loop(void) {
     if (!setup_text() || !prepare_register_scanout()) fail(5);
     svga_rpc_context ctx = {vga_state, false};
     static const ext_wire_io io = {ext_sio_send, ext_sio_receive};
-    unsigned code = 1;
-    uint32_t last_ok = time_us_32();
     for (;;) {
-        if (code == 0 && (uint32_t)(time_us_32() - last_ok) >= 3500000u)
-            code = 1;
-        ext_sio_led(code);
-        if (!ext_sio_pending()) {
-            tight_loop_contents();
-            continue;
-        }
-        ext_level_result level = ext_sio_probe_slave();
-        if (level == EXT_LEVEL_NONE) continue;
-        code = 2;
-        if (level == EXT_LEVEL_OK) {
-            code = 3;
-            bool ready;
-#ifdef RPC_FIXED_BOD
-            // Fixed-rate peers start PIO immediately after the level handshake.
-            ready = ext_sio_set_baud(RPC_FIXED_BOD, RPC_FIXED_BOD) && ext_wire_accept(&io, NULL);
-#else
-            ready = ext_wire_accept(&io, NULL);
-            if (ready) {
-                uint8_t h2s, s2h;
-                code = 4;
-                ready = ext_wire_rate_slave(&io, NULL, &h2s, &s2h) &&
-                        ext_sio_set_rate(s2h, h2s);
-            }
-#endif
-            if (ready) {
-                for (;;) {
-                    if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
-                        code = 4;
-                        break;
-                    }
-                    if (link_buffers.request[0] == EXT_WIRE_TEST_REVERSE &&
-                        (!ext_sio_reverse() || !ext_wire_accept(&io, NULL))) {
-                        code = 4;
-                        break;
-                    }
-                    code = 0;
-                    last_ok = time_us_32();
-                    ext_sio_led(code);
-                    if (link_buffers.request[0] == EXT_WIRE_TEST_CLOSE) break;
+        ext_link_config config;
+        ext_sio_led(1);
+        if (ext_sio_discover_slave(&config)) {
+            if (!ext_wire_accept(&io,NULL)) {
+                link_record_fault(EXT_SLAVE_HELLO,&config);
+            } else for (;;) {
+                if (!ext_wire_slave(&io,NULL,&link_buffers,link_dispatch,&ctx)) {
+                    link_record_fault(ext_wire_slave_error(),&config);
+                    break;
                 }
+                if(link_buffers.request[0] == EXT_WIRE_TEST_BUILD &&
+                   link_buffers.reply[3] == EXT_RPC_RESPONSE)
+                    for(unsigned i=0;i<4;++i) link_fault[i]=0;
+                ext_sio_led(0);
+                if (link_buffers.request[0] == EXT_WIRE_TEST_CLOSE) break;
             }
         }
-        if (code == 0) last_ok = time_us_32();
         ext_sio_idle();
     }
 }
