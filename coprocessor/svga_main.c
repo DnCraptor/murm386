@@ -691,6 +691,49 @@ static bool setup_demo(unsigned demo) {
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
 static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t request_len,
         uint8_t *reply, size_t reply_capacity, size_t *reply_len) {
+    // Transport-only lane negotiation, never touches VGAState. The WIDEN
+    // reply itself is sent in the new format: HOST has armed RX already.
+    if (request_len && (request[0] == EXT_WIRE_TEST_LANE ||
+                        request[0] == EXT_WIRE_TEST_WIDEN)) {
+        *reply_len = 0;
+        const bool probe = request[0] == EXT_WIRE_TEST_LANE;
+        const unsigned len = probe ? 1u : 4u;
+        const unsigned result_len = probe ? 1u : 0u;
+        if (request_len != EXT_RPC_HEADER + len || request[1] != len ||
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + result_len)
+            return EXT_RPC_BAD_FRAME;
+        if (probe) {
+            bool high;
+            if (!ext_sio_lane_drive(request[4], &high)) return EXT_RPC_BAD_ARGUMENT;
+            reply[EXT_RPC_HEADER] = high;
+        } else if (!ext_sio_lane_widen(ext_get32(request + EXT_RPC_HEADER))) return EXT_RPC_BAD_ARGUMENT;
+        ext_rpc_header(reply, request[0], result_len, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        *reply_len = EXT_RPC_HEADER + result_len;
+        return EXT_RPC_OK;
+    }
+    // ACK on the old link. Do not change pin directions inside dispatch:
+    // ext_wire_slave must finish transmitting this reply and its CRC first.
+    if (request_len && request[0] == EXT_WIRE_TEST_REVERSE) {
+        *reply_len = 0;
+        if (request_len != EXT_RPC_HEADER || request[1] ||
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER)
+            return EXT_RPC_BAD_FRAME;
+        if (!ext_sio_can_reverse()) return EXT_RPC_BAD_ARGUMENT;
+        ext_rpc_header(reply, request[0], 0, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        *reply_len = EXT_RPC_HEADER;
+        return EXT_RPC_OK;
+    }
+    // Report the ID of the running SLAVE, not the host's expected ID.
+    if (request_len && request[0] == EXT_WIRE_TEST_BUILD) {
+        *reply_len = 0;
+        if (request_len != EXT_RPC_HEADER || request[1] ||
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER + 4)
+            return EXT_RPC_BAD_FRAME;
+        ext_rpc_header(reply, request[0], 4, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        ext_put32(reply + EXT_RPC_HEADER, EXT_BUILD_ID);
+        *reply_len = EXT_RPC_HEADER + 4;
+        return EXT_RPC_OK;
+    }
     // Transport-only training command. No VGAState or VRAM side effects.
     if (request_len && request[0] == EXT_WIRE_TEST_ECHO) {
         *reply_len = 0;
@@ -758,6 +801,11 @@ static void rpc_link_loop(void) {
             if (ready) {
                 for (;;) {
                     if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
+                        code = 4;
+                        break;
+                    }
+                    if (link_buffers.request[0] == EXT_WIRE_TEST_REVERSE &&
+                        (!ext_sio_reverse() || !ext_wire_accept(&io, NULL))) {
                         code = 4;
                         break;
                     }

@@ -29,3 +29,29 @@ bad_stop:
     irq set 0
     wait 0 pin 0
 .wrap
+
+; Two lanes: EXT6 = low bit, EXT8 = high bit / start reference.
+; One byte = four data symbols, one start, two stops, one idle.
+; SET (not two-bit optional side-set) leaves enough delay bits for [7].
+.program ext_uart_tx2
+.wrap_target
+    pull block [6]
+    set x, 3
+    set pins, 2 [7]
+bitloop:
+    out pins, 2 [6]
+    jmp x-- bitloop
+    set pins, 0 [7]
+    nop [7]
+.wrap
+
+.program ext_uart_rx2
+.wrap_target
+    wait 1 pin 1
+    set x, 3 [10]
+bitloop:
+    in pins, 2
+    jmp x-- bitloop [6]
+    in pins, 2 ; sample both stop bits (top two ISR bits)
+    push block ; byte in bits 22..29, stop symbol in bits 30..31
+.wrap

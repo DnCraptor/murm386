@@ -149,3 +149,99 @@ The test still measures ECHO throughput and exercises VGA/VRAM, but ECHO
 is a benchmark only. ERR counts failed sessions after starting the PIO
 handshake; the chosen baud never changes. The existing 2 s test display
 pause and 500 ms failure recovery interval are unchanged.
+
+
+## Optional EXT6: asymmetric 1+2 transport
+
+Both updated test firmwares reserve EXT6 (M1 GP16 input, M2 GP26 output).
+Keep EXT8 and EXT18 connected exactly as before. EXT6 is optional; connect
+pin 6 directly to pin 6, with a common ground. Disconnect NES peripherals.
+No probing of arbitrary GPIO or external drivers is supported.
+
+Every session starts in the existing 1+1 mode. Four CRC-protected LANE
+commands (0x03, one byte: 0=drive LOW, 1=drive HIGH) exercise the reserved
+EXT6 pin. Both test firmwares must own it; no external device may drive it.
+SLAVE samples its own pad after 32 us and returns one byte; HOST uses an
+input pull-up and samples 32 us after each acknowledged command. A fifth
+LANE command (2=release, one-byte reply ignored) returns the pin to Hi-Z.
+The screen shows P Hxxxx Sxxxx, the four observed levels on HOST and SLAVE
+(expected 0101 on both); P 0 means no completed probe yet. During fallback
+it preserves the last completed observations until another probe begins.
+A mismatch leaves the transport narrow. If all match, HOST configures its
+RX SM for two pins, sends WIDEN (0x04, 4-byte little-endian S->H baud) on EXT18, and SLAVE
+switches TX before replying. The response and the full ECHO benchmark
+validate the new format at the selected baud before VGA commands run.
+The two-bit format is still byte-oriented: four data symbols per byte,
+start symbol 10 (EXT8 high), two zero stop symbols, one idle symbol; the
+receiver checks both lanes at the first stop centre. Eight PIO cycles per
+symbol. Existing byte RPC and CRC framing are unchanged. No extra buffers.
+
+After an optional-lane negotiation or wide-session error, both peers
+return to 1+1 on the next base handshake, with EXT6 released. HOST skips
+width probing for eight successful narrow rounds, then tries again. Baud
+is unchanged by a width failure (including RPC_FIXED_BOD builds). In
+adaptive mode the directional baud probes remain narrow. H>S / S>H labels
+now display width (1B/2B) and nominal symbol rate. No hot-plug electrical
+protection: connect optional wire only with both boards powered or off.
+
+### EXT6 diagnostic baud and last stage
+
+Optional HOST-only `RPC_EXT6_TEST_BOD` (e.g. 8000000) selects a separate
+rate for the two-bit return channel. The base link and HOST TX keep
+their original baud. Without this setting the wide channel uses the
+base S->H baud. Both peers must be updated for the new WIDEN payload.
+SLAVE uses the requested baud, subject to its local PIO divider limit.
+W on the screen retains the last width attempt through narrow recovery:
+0 not tried, 1 probe RPC failed, 2 probe level mismatch, 3 local RX
+configuration failed, 4 WIDEN ACK failed, 5 wide ECHO failed, 6 VGA/
+display/CLOSE failed, 7 complete wide test passed. The number next to
+W is the attempted wide baud. Width failures do not reduce baseline baud.
+
+### Direction reversal (HOST preference test)
+
+HOST test defaults to `RPC_TEST_REVERSE=ON` (suffix `-rev`). Set OFF to
+compare the old 1+2 mode. No new wires or SLAVE option. After WIDEN, HOST
+requests REVERSE (0x05, empty payload, EXPECT); SLAVE sends the complete
+ACK at the old rate/width. The new HOST TX is EXT6/8 (2 bits), and new
+SLAVE TX is EXT18 (1 bit). Baud follows the physical group, not its old
+logical direction. E.g. fixed 60M and EXT6 diagnostic 32M gives H>S 2B
+32000000 BD, S>H 1B 60000000 BD. This is a direction test, not yet an
+automatic useful-throughput selection policy.
+
+Both peers drain old TX. HOST drives EXT18 high in the old direction to
+request release. SLAVE detaches EXT6 and then EXT8. HOST tests released
+EXT8 with a weak pull-up (1 ms timeout, shorter than default discovery
+qualification) before enabling its new driver; it drops EXT18
+and detaches it. SLAVE observes EXT18 low, arms RX, and leaves EXT18
+undriven until receiving both HELLO bytes; READY is the first new TX data.
+W8 = REVERSE ACK/local transition failure, W9 = new HELLO/READY failure.
+W7 still means the full RPC test passed in the displayed configuration.
+
+On CLOSE, timeout or protocol failure, all three pads are released and
+discovery uses the default directions again; HOST waits 500 ms on error
+or boot before driving discovery. Idle is high-impedance with weak
+pull-downs on the primary pins. HOST drives a 500 us LOW preamble before
+its discovery request; SLAVE must observe LOW before accepting HIGH,
+and actively drives LOW for 500 us before the ACK. Width failure retains the existing
+narrow recovery policy. The release probe depends on normal pad logic
+levels; it is not hardware contention protection against an arbitrary
+fault, miswire, or a stalled peer. Do not attach other active peripherals.
+
+### Reversal diagnostics and build IDs
+
+REVERSE now exchanges active SIO levels in the old directions, releases
+old outputs, then exchanges levels in the new directions before arming
+PIO. This avoids receiving UART starts from floating pins. The guard
+interval orders release on responsive peers; it cannot protect against
+arbitrary hardware faults. Both peers need this version.
+
+The screen starts with `Hxxxxxxxx Sxxxxxxxx`: the actual HOST build ID
+and the SLAVE ID read using transport command 0x06 (00000000 if an
+older peer reports NO_FUNCTION). The eight hex digits
+are a truncated SHA-256 of coprocessor source contents and build settings,
+not a Git commit ID. The same ID is appended to the UF2 name and printed
+by CMake. `R0` = REVERSE RPC ACK failed/not attempted; `R1` = entry/drain;
+`R2` = old-direction ACK high; `R3` = old-direction ACK low/release;
+`R4` = new-direction ACK high; `R5` = new-direction ACK low; `R6` = PIO setup;
+`R7` = local switch complete, HELLO/READY pending/failed; `R8` = HELLO/READY
+passed. The last result survives fallback to 1+1.

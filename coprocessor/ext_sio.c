@@ -8,11 +8,11 @@
 #include "ext_uart.pio.h"
 #include "board_config.h"
 
-/* Only J2.8 and J2.18. Direction is fixed; never drive the peer's output. */
+/* J2.8 and J2.18 are the baseline. J2.6 is optional SLAVE->HOST. */
 #if defined(BOARD_M1)
-enum { TX = 22, RX = 17 };
+enum { TX = 22, RX = 17, EXTRA = 16 };
 #elif defined(BOARD_M2)
-enum { TX = 27, RX = 22 };
+enum { TX = 27, RX = 22, EXTRA = 26 };
 #else
 #error EXT bench requires M1 or M2
 #endif
@@ -20,9 +20,21 @@ enum { TX = 27, RX = 22 };
  * PIO0 is reserved for EXT in both standalone test firmwares. */
 enum { RX_TIMEOUT_US = 100000, TURNAROUND_MARGIN_US = 8,
        TX_SM = 0, RX_SM = 1, RX_ERROR_IRQ = 0 };
-static uint8_t tx_offset, rx_offset, turnaround_period;
-static bool pio_active;
-static uint32_t tx_baud;
+static uint8_t tx_offset, rx_offset, tx2_offset, rx2_offset, turnaround_period;
+static bool pio_active, lane_wide, reversed;
+#if defined(BOARD_M2)
+static bool discovery_armed;
+#endif
+static uint32_t tx_baud, rx_baud;
+
+static void release_lane(void) {
+    // Set SIO direction before returning the mux from PIO. Never drive
+    // the optional pin between sessions, including failed probes.
+    gpio_set_dir(EXTRA, GPIO_IN);
+    gpio_set_function(EXTRA, GPIO_FUNC_SIO);
+    gpio_disable_pulls(EXTRA);
+    lane_wide = false;
+}
 
 /* 16.8 divider, rounded to nearest representable value. Reject rather
  * than silently clamp a rate that is too high for this local clock. */
@@ -60,6 +72,7 @@ bool ext_sio_set_baud(uint32_t tx, uint32_t rx) {
     pio_sm_set_enabled(pio0, RX_SM, true);
     pio_sm_set_enabled(pio0, TX_SM, true);
     tx_baud = tx;
+    rx_baud = rx;
     pio_active = true;
 #if defined(BOARD_M1)
     // Let SLAVE enable PIO before the first fast start (also covers the
@@ -78,9 +91,11 @@ bool ext_sio_init(void) {
     gpio_set_dir(RX, GPIO_IN);
     gpio_pull_down(RX);
     gpio_init(TX);
-    gpio_disable_pulls(TX);
+    gpio_pull_down(TX);
     gpio_put(TX, 0);
-    gpio_set_dir(TX, GPIO_OUT);
+    gpio_set_dir(TX, GPIO_IN);
+    gpio_init(EXTRA);
+    release_lane();
     pio_sm_claim(pio0, TX_SM);
     pio_sm_claim(pio0, RX_SM);
     int a = pio_add_program(pio0, &ext_uart_tx_program);
@@ -89,30 +104,250 @@ bool ext_sio_init(void) {
     if (b < 0) return false;
     tx_offset = (uint8_t)a;
     rx_offset = (uint8_t)b;
+    // Both directions must be available on either board after REVERSE.
+    int c = pio_add_program(pio0, &ext_uart_tx2_program);
+    if (c < 0) return false;
+    int d = pio_add_program(pio0, &ext_uart_rx2_program);
+    if (d < 0) return false;
+    tx2_offset = (uint8_t)c;
+    rx2_offset = (uint8_t)d;
     return true;
 }
-void ext_sio_idle(void) {
-    if (pio_active) {
-        // A queued CLOSE reply must actually leave the pin before changing
-        // the mux. FIFO empty alone does NOT mean the last byte is sent.
-        uint32_t start = time_us_32();
-        while (!pio_sm_is_tx_fifo_empty(pio0, TX_SM)) {
-            if ((uint32_t)(time_us_32() - start) >= RX_TIMEOUT_US) break;
-            tight_loop_contents();
-        }
-        // At most one byte remains in the shifter (12 bit periods incl.
-        // the pull delay). Allow 16 periods plus margin for divider rounding.
-        busy_wait_us_32((16000000u + tx_baud - 1u) / tx_baud + 2u);
-        pio_sm_set_enabled(pio0, TX_SM, false);
-        pio_sm_set_enabled(pio0, RX_SM, false);
-        gpio_put(TX, 0);
-        gpio_set_function(TX, GPIO_FUNC_SIO);
-        gpio_set_function(RX, GPIO_FUNC_SIO);
-        pio_active = false;
+static bool drain_tx(void) {
+    uint32_t start = time_us_32();
+    while (!pio_sm_is_tx_fifo_empty(pio0, TX_SM)) {
+        if ((uint32_t)(time_us_32() - start) >= RX_TIMEOUT_US) return false;
+        tight_loop_contents();
     }
-    gpio_put(TX, 0);
+    // At most one byte in the shifter; 16 symbols covers either format.
+    busy_wait_us_32((16000000u + tx_baud - 1u) / tx_baud + 2u);
+    return true;
 }
-bool ext_sio_pending(void) { return gpio_get(RX); }
+#if defined(BOARD_M1)
+bool ext_sio_lane_sample(void) {
+    gpio_pull_up(EXTRA);
+    busy_wait_us_32(32);
+    bool high = gpio_get(EXTRA);
+    gpio_disable_pulls(EXTRA);
+    return high;
+}
+#else
+bool ext_sio_lane_drive(uint8_t state, bool *high) {
+    if (!pio_active || lane_wide || state > 2u) return false;
+    // This is the dedicated bench pin, not an arbitrary GPIO. HOST must
+    // remain an input. Actively drive both levels instead of relying on
+    // the remote weak pull-up to overcome any board-side loading.
+    if (state == 2u) {
+        release_lane();
+        *high = false; // no meaningful readback of a released pad
+        return true;
+    }
+    gpio_put(EXTRA, state != 0);
+    gpio_set_dir(EXTRA, GPIO_OUT);
+    busy_wait_us_32(32);
+    *high = gpio_get(EXTRA);
+    return true;
+}
+#endif
+bool ext_sio_lane_widen(uint32_t baud) {
+    if (!pio_active || lane_wide || baud < 9615u || baud > 63000000u) return false;
+#if defined(BOARD_M1)
+    pio_sm_config c = ext_uart_rx2_program_get_default_config(rx2_offset);
+    if (!set_divider(&c, baud)) return false;
+    sm_config_set_in_pins(&c, EXTRA);
+    sm_config_set_in_shift(&c, true, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    if (pio_sm_init(pio0, RX_SM, rx2_offset, &c)) return false;
+    gpio_pull_down(EXTRA);
+    pio_sm_set_consecutive_pindirs(pio0, RX_SM, EXTRA, 2, false);
+    pio_interrupt_clear(pio0, RX_ERROR_IRQ);
+    pio_gpio_init(pio0, EXTRA);
+    pio_sm_set_enabled(pio0, RX_SM, true);
+    rx_baud = baud;
+#else
+    pio_sm_config c = ext_uart_tx2_program_get_default_config(tx2_offset);
+    if (!set_divider(&c, baud) || !drain_tx()) return false;
+    sm_config_set_out_pins(&c, EXTRA, 2);
+    sm_config_set_set_pins(&c, EXTRA, 2);
+    sm_config_set_out_shift(&c, true, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    if (pio_sm_init(pio0, TX_SM, tx2_offset, &c)) return false;
+    pio_sm_set_pins_with_mask(pio0, TX_SM, 0, (1u << TX) | (1u << EXTRA));
+    pio_sm_set_consecutive_pindirs(pio0, TX_SM, EXTRA, 2, true);
+    pio_gpio_init(pio0, EXTRA);
+    pio_sm_set_enabled(pio0, TX_SM, true);
+    tx_baud = baud; // drain_tx must use the actual widened TX rate
+#endif
+    lane_wide = true;
+    return true;
+}
+/* Disconnect all drivers before mux/direction changes. EXTRA is released
+ * first, so observing release of the primary pin also orders that release. */
+static void release_bus(void) {
+    pio_sm_set_enabled(pio0, TX_SM, false);
+    pio_sm_set_enabled(pio0, RX_SM, false);
+    release_lane();
+    gpio_set_dir(TX, GPIO_IN);
+    gpio_set_dir(RX, GPIO_IN);
+    gpio_set_function(TX, GPIO_FUNC_SIO);
+    gpio_set_function(RX, GPIO_FUNC_SIO);
+    gpio_disable_pulls(TX);
+    gpio_disable_pulls(RX);
+    pio_active = false;
+}
+void ext_sio_idle(void) {
+    if (pio_active) (void)drain_tx();
+    release_bus();
+    // Do not drive the default TX here: the peer might still be in the
+    // reversed session. The HOST recovery delay precedes discovery.
+    gpio_pull_down(TX);
+    gpio_pull_down(RX);
+    gpio_put(TX, 0);
+    reversed = false;
+#if defined(BOARD_M2)
+    discovery_armed = false;
+#endif
+}
+bool ext_sio_can_reverse(void) {
+    return pio_active && lane_wide && !reversed;
+}
+static bool wait_pin(unsigned pin, bool high, uint32_t timeout) {
+    uint32_t start = time_us_32();
+    while (gpio_get(pin) != high) {
+        if ((uint32_t)(time_us_32() - start) >= timeout) return false;
+        tight_loop_contents();
+    }
+    return true;
+}
+/* The old and new directions each get an explicit SIO level exchange.
+ * Never arm a UART receiver against a floating new transmitter. The
+ * old sender drives an ACK high, then low, before releasing its pads.
+ * The new sender waits a guard after the observed low before driving.
+ * Both peers must participate; this is not electrical fault protection. */
+enum { REVERSE_TIMEOUT_US = 20000, REVERSE_GUARD_US = 64 };
+static uint8_t reverse_stage;
+unsigned ext_sio_reverse_stage(void) { return reverse_stage; }
+static void sio_output(unsigned pin, bool high) {
+    gpio_put(pin, high);
+    gpio_set_dir(pin, GPIO_OUT);
+}
+bool ext_sio_reverse(void) {
+    reverse_stage = 1;
+    if (!ext_sio_can_reverse() || !drain_tx()) return false;
+    const uint32_t tx = rx_baud, rx = tx_baud;
+#if defined(BOARD_M1)
+    release_bus();
+    gpio_pull_down(RX);
+    sio_output(TX, false);
+    busy_wait_us_32(2000);
+    reverse_stage = 2;
+    if (!wait_pin(RX, false, REVERSE_TIMEOUT_US)) goto failed;
+    gpio_put(TX, 1);
+    // A stale peer in ordinary discovery must not see a 5 ms request.
+    if (!wait_pin(RX, true, 1000)) goto failed;
+    reverse_stage = 3;
+    gpio_put(TX, 0);
+    busy_wait_us_32(REVERSE_GUARD_US);
+    gpio_set_dir(TX, GPIO_IN);
+    gpio_pull_down(TX);
+    if (!wait_pin(RX, false, REVERSE_TIMEOUT_US)) goto failed;
+    // SLAVE has acknowledged the release request with an active LOW.
+    // Give it time to detach both pads before taking ownership.
+    busy_wait_us_32(REVERSE_GUARD_US);
+    gpio_disable_pulls(RX);
+    sio_output(EXTRA, false);
+    sio_output(RX, false);
+    busy_wait_us_32(REVERSE_GUARD_US);
+    reverse_stage = 4;
+    if (!wait_pin(TX, false, REVERSE_TIMEOUT_US)) goto failed;
+    gpio_put(RX, 1);
+    if (!wait_pin(TX, true, REVERSE_TIMEOUT_US)) goto failed;
+    reverse_stage = 5;
+    gpio_put(RX, 0);
+    if (!wait_pin(TX, false, REVERSE_TIMEOUT_US)) goto failed;
+    pio_sm_config tc = ext_uart_tx2_program_get_default_config(tx2_offset);
+    pio_sm_config rc = ext_uart_rx_program_get_default_config(rx_offset);
+    const unsigned t = EXTRA, tn = 2, r = TX, rn = 1;
+    const unsigned to = tx2_offset, ro = rx_offset;
+    sm_config_set_out_pins(&tc, t, tn);
+    sm_config_set_set_pins(&tc, t, tn);
+    sm_config_set_in_pins(&rc, r);
+    sm_config_set_jmp_pin(&rc, r);
+#else
+    // Drain ACK before detaching PIO. Drive old TX low via SIO while
+    // waiting for the release request, so no weak pull-up is required.
+    release_bus();
+    gpio_pull_down(RX);
+    sio_output(TX, false);
+    sio_output(EXTRA, false);
+    reverse_stage = 2;
+    if (!wait_pin(RX, true, REVERSE_TIMEOUT_US)) goto failed;
+    gpio_put(TX, 1);
+    reverse_stage = 3;
+    if (!wait_pin(RX, false, REVERSE_TIMEOUT_US)) goto failed;
+    gpio_put(TX, 0);
+    gpio_set_dir(EXTRA, GPIO_IN);
+    gpio_set_dir(TX, GPIO_IN);
+    gpio_pull_down(TX);
+    gpio_pull_down(EXTRA);
+    // The HOST has released EXT18 before issuing the new request on EXT8.
+    // Wait for a low preamble, then a high held by its new TX.
+    reverse_stage = 4;
+    if (!wait_pin(TX, false, REVERSE_TIMEOUT_US) ||
+        !wait_pin(TX, true, REVERSE_TIMEOUT_US)) goto failed;
+    busy_wait_us_32(16);
+    if (!gpio_get(TX)) goto failed;
+    sio_output(RX, true);
+    reverse_stage = 5;
+    if (!wait_pin(TX, false, REVERSE_TIMEOUT_US)) goto failed;
+    gpio_put(RX, 0);
+    pio_sm_config tc = ext_uart_tx_program_get_default_config(tx_offset);
+    pio_sm_config rc = ext_uart_rx2_program_get_default_config(rx2_offset);
+    const unsigned t = RX, tn = 1, r = EXTRA, rn = 2;
+    const unsigned to = tx_offset, ro = rx2_offset;
+    sm_config_set_out_pins(&tc, t, tn);
+    sm_config_set_sideset_pins(&tc, t);
+    sm_config_set_in_pins(&rc, r);
+#endif
+    reverse_stage = 6;
+    if (!set_divider(&tc, tx) || !set_divider(&rc, rx)) goto failed;
+    sm_config_set_out_shift(&tc, true, false, 32);
+    sm_config_set_fifo_join(&tc, PIO_FIFO_JOIN_TX);
+    sm_config_set_in_shift(&rc, true, false, 32);
+    sm_config_set_fifo_join(&rc, PIO_FIFO_JOIN_RX);
+    if (pio_sm_init(pio0, TX_SM, to, &tc) || pio_sm_init(pio0, RX_SM, ro, &rc)) goto failed;
+    pio_sm_set_pins_with_mask(pio0, TX_SM, 0, ((1u << tn) - 1u) << t);
+    pio_sm_set_consecutive_pindirs(pio0, TX_SM, t, tn, true);
+    pio_sm_set_consecutive_pindirs(pio0, RX_SM, r, rn, false);
+    pio_interrupt_clear(pio0, RX_ERROR_IRQ);
+    // Both SIO transmitters are already actively low. Switch TX mux
+    // first, then arm RX only after the peer's SIO LOW acknowledgement.
+    for (unsigned i = 0; i < tn; ++i) pio_gpio_init(pio0, t + i);
+    pio_sm_set_enabled(pio0, TX_SM, true);
+    for (unsigned i = 0; i < rn; ++i) pio_gpio_init(pio0, r + i);
+    pio_sm_set_enabled(pio0, RX_SM, true);
+    tx_baud = tx;
+    rx_baud = rx;
+    lane_wide = reversed = pio_active = true;
+#if defined(BOARD_M1)
+    busy_wait_us_32(2000); // allow SLAVE to arm RX after the low transition
+#endif
+    reverse_stage = 7;
+    return true;
+failed:
+    ext_sio_idle();
+    return false;
+}
+bool ext_sio_pending(void) {
+#if defined(BOARD_M2)
+    // After a reset or a reversed session, do not interpret a floating
+    // HIGH as discovery. HOST actively supplies a LOW preamble first.
+    if (!gpio_get(RX)) { discovery_armed = true; return false; }
+    return discovery_armed;
+#else
+    return gpio_get(RX);
+#endif
+}
 static inline void wait_until(uint32_t deadline) {
     while ((int32_t)(time_us_32() - deadline) < 0) tight_loop_contents();
 }
@@ -157,7 +392,17 @@ bool ext_sio_receive(void *unused, uint8_t *value) {
             if (pio_interrupt_get(pio0, RX_ERROR_IRQ) ||
                 (pio0->fdebug & (1u << (PIO_FDEBUG_RXSTALL_LSB + RX_SM)))) return false;
             if (!pio_sm_is_rx_fifo_empty(pio0, RX_SM)) {
-                *value = (uint8_t)~(pio_sm_get(pio0, RX_SM) >> 24);
+                uint32_t word = pio_sm_get(pio0, RX_SM);
+#if defined(BOARD_M1)
+                if (lane_wide && !reversed) {
+#else
+                if (lane_wide && reversed) {
+#endif
+                    if (word >> 30) return false; // both stop lanes low
+                    *value = (uint8_t)~(word >> 22);
+                    return true;
+                }
+                *value = (uint8_t)~(word >> 24);
                 return true;
             }
             if ((uint32_t)(time_us_32() - start) >= RX_TIMEOUT_US) return false;
@@ -187,8 +432,8 @@ bool ext_sio_receive(void *unused, uint8_t *value) {
 
 /* A valid start/data byte cannot hold the line high for 5 ms at 9600 baud.
  * The four-phase level handshake therefore cannot be mistaken for a byte.
- * Every exit leaves our output low. Neither peer holds the other in reset. */
-enum { LEVEL_TIMEOUT_US = 200000, LEVEL_QUALIFY_US = 5000 };
+ * Failure releases outputs. Success keeps the default TX low for discovery. */
+enum { LEVEL_TIMEOUT_US = 200000, LEVEL_QUALIFY_US = 5000, LEVEL_LOW_US = 500 };
 static bool wait_level(bool high) {
     uint32_t start = time_us_32();
     while (gpio_get(RX) != high) {
@@ -199,13 +444,16 @@ static bool wait_level(bool high) {
 }
 ext_level_result ext_sio_probe_host(void) {
     discovery_rate();
-    ext_sio_idle();
-    if (!wait_level(false)) return EXT_LEVEL_PARTIAL;
+    gpio_put(TX, 0);
+    gpio_set_dir(TX, GPIO_OUT);
+    busy_wait_us_32(LEVEL_LOW_US);
     gpio_put(TX, 1);
-    bool ack = wait_level(true);
-    ext_sio_idle();
-    if (!ack) return EXT_LEVEL_NONE;
-    if (!wait_level(false)) return EXT_LEVEL_PARTIAL;
+    // SLAVE actively presents LOW before its ACK; the idle pull-down
+    // is not assumed to read LOW on a disconnected/floating input.
+    bool ack = wait_level(false) && wait_level(true);
+    gpio_put(TX, 0);
+    if (!ack) { ext_sio_idle(); return EXT_LEVEL_NONE; }
+    if (!wait_level(false)) { ext_sio_idle(); return EXT_LEVEL_PARTIAL; }
 #ifndef RPC_FIXED_BOD
     // Adaptive mode starts with SIO serial. Fixed mode goes straight to
     // PIO and uses the guard already present in ext_sio_set_baud().
@@ -221,9 +469,13 @@ ext_level_result ext_sio_probe_slave(void) {
         if (!gpio_get(RX)) return EXT_LEVEL_NONE;
         tight_loop_contents();
     }
+    gpio_put(TX, 0);
+    gpio_set_dir(TX, GPIO_OUT);
+    busy_wait_us_32(LEVEL_LOW_US);
     gpio_put(TX, 1);
     bool released = wait_level(false);
-    ext_sio_idle();
+    gpio_put(TX, 0);
+    if (!released) ext_sio_idle();
     return released ? EXT_LEVEL_OK : EXT_LEVEL_PARTIAL;
 }
 void ext_sio_led(unsigned code) {

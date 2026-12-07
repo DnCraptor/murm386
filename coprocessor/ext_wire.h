@@ -16,7 +16,12 @@ enum { EXT_WIRE_FAST_BIT_US = 2, EXT_WIRE_BASE_BIT_US = 104,
        EXT_WIRE_32M, EXT_WIRE_36M, EXT_WIRE_42M, EXT_WIRE_48M,
        EXT_WIRE_56M, EXT_WIRE_60M, EXT_WIRE_63M,
        EXT_WIRE_MAX_RATE = EXT_WIRE_63M,
-       EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02 };
+       EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02,
+       EXT_WIRE_TEST_LANE = 0x03, EXT_WIRE_TEST_WIDEN = 0x04,
+       EXT_WIRE_TEST_REVERSE = 0x05, EXT_WIRE_TEST_BUILD = 0x06 };
+#ifndef EXT_BUILD_ID
+#define EXT_BUILD_ID 0u /* native test builds without CMake */
+#endif
 uint32_t ext_wire_baud(uint8_t rate);
 typedef struct {
     bool (*send)(void *ctx, uint8_t value);

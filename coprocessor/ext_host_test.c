@@ -20,6 +20,16 @@ static uint8_t h2s_period = EXT_WIRE_BASE_BIT_US, s2h_period = EXT_WIRE_BASE_BIT
 #endif
 static uint32_t payload_bytes, rate_errors;
 static bool rate_trial_started;
+static bool wide_rx, lane_trial, reversed;
+static uint8_t narrow_rounds, lane_host_levels, lane_slave_levels;
+static bool lane_probe_valid;
+/* Retain the last width-test outcome across narrow recovery rounds. */
+static uint32_t lane_baud, slave_build_id;
+static unsigned reverse_detail;
+enum { LANE_NONE, LANE_PROBE, LANE_MISMATCH, LANE_ARM_RX,
+       LANE_WIDEN_ACK, LANE_ECHO, LANE_VGA, LANE_PASS,
+       LANE_REVERSE, LANE_REVERSE_HELLO };
+static uint8_t lane_stage;
 static uint8_t *const p = buffers.request + EXT_RPC_HEADER;
 static const uint8_t *const r = buffers.reply + EXT_RPC_HEADER;
 
@@ -54,6 +64,62 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
         (expect ? n == EXT_RPC_HEADER + result_len && buffers.reply[3] == EXT_RPC_RESPONSE : n == 0);
     if (ok) payload_bytes += len + result_len;
     return ok;
+}
+
+/* Older SLAVE builds can explicitly report NO_FUNCTION. Keep the
+ * baseline link usable and mark their identity as unknown (zero). */
+static bool read_build_id(void) {
+    size_t n;
+    code = 4;
+    ext_rpc_header(buffers.request, EXT_WIRE_TEST_BUILD, 0, ++tag, EXT_RPC_EXPECT, 0);
+    if (!ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER, &n)) return false;
+    if (n == EXT_RPC_HEADER && buffers.reply[3] == (EXT_RPC_RESPONSE | (EXT_RPC_NO_FUNCTION << EXT_RPC_STATUS_SHIFT))) {
+        slave_build_id = 0;
+        return true;
+    }
+    if (n != EXT_RPC_HEADER + 4 || buffers.reply[3] != EXT_RPC_RESPONSE) return false;
+    slave_build_id = ext_get32(r);
+    return true;
+}
+
+/* Only the reserved EXT6 pin is probed. Read both physical pads, not
+ * merely the requested output latch. Preserve observations for the OSD. */
+static bool discover_lane(void) {
+    lane_trial = true;
+    lane_stage = LANE_PROBE;
+#ifdef RPC_EXT6_TEST_BOD
+    lane_baud = RPC_EXT6_TEST_BOD;
+#elif defined(RPC_FIXED_BOD)
+    lane_baud = RPC_FIXED_BOD;
+#else
+    lane_baud = ext_wire_baud(s2h_period);
+#endif
+    lane_probe_valid = false;
+    lane_host_levels = lane_slave_levels = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        p[0] = i & 1u;
+        if (!call(EXT_WIRE_TEST_LANE, 1, true, 1)) return false;
+        lane_slave_levels = (lane_slave_levels << 1) | (r[0] != 0);
+        lane_host_levels = (lane_host_levels << 1) | ext_sio_lane_sample();
+    }
+    // Release before reconfiguring PIO, even on mismatch.
+    p[0] = 2;
+    if (!call(EXT_WIRE_TEST_LANE, 1, true, 1)) return false;
+    lane_probe_valid = true;
+    if (lane_host_levels != 5u || lane_slave_levels != 5u) {
+        lane_stage = LANE_MISMATCH;
+        lane_trial = false;
+        return true;
+    }
+    // RX must be ready before requesting the transmitter change. The ACK
+    // is the first two-lane frame. HOST TX is untouched.
+    lane_stage = LANE_ARM_RX;
+    if (!ext_sio_lane_widen(lane_baud)) return false;
+    lane_stage = LANE_WIDEN_ACK;
+    ext_put32(p, lane_baud);
+    if (!call(EXT_WIRE_TEST_WIDEN, 4, true, 0)) return false;
+    wide_rx = true;
+    return true;
 }
 
 #ifndef RPC_FIXED_BOD
@@ -201,7 +267,7 @@ static bool exercise(bool green) {
 /* Host-generated 5x7 text in the indexed framebuffer; no extra slave
  * font or buffer. All pixels go through the ordinary VGA_MEM_WRITE RPC. */
 static uint8_t glyph(char c, unsigned col) {
-    static const char chars[] = "0123456789HS>BDRPC/EO";
+    static const char chars[] = "0123456789HS>BDRPC/EOWAF";
     static const uint8_t font[][5] = {
         {0x3e,0x51,0x49,0x45,0x3e}, {0,0x42,0x7f,0x40,0},
         {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4b,0x31},
@@ -213,7 +279,8 @@ static uint8_t glyph(char c, unsigned col) {
         {0x7f,0x41,0x41,0x22,0x1c}, {0x7f,9,0x19,0x29,0x46},
         {0x7f,9,9,9,6}, {0x3e,0x41,0x41,0x41,0x22},
         {0x20,0x10,8,4,2}, {0x7f,0x49,0x49,0x49,0x41},
-        {0x3e,0x41,0x41,0x41,0x3e}
+        {0x3e,0x41,0x41,0x41,0x3e}, {0x3f,0x40,0x38,0x40,0x3f},
+        {0x7e,9,9,9,0x7e}, {0x7f,9,9,9,1}
     };
     if (col >= 5 || c == ' ') return 0;
     for (unsigned i = 0; chars[i]; ++i) if (chars[i] == c) return font[i][col];
@@ -237,16 +304,35 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
 #else
     const unsigned long h2s = ext_wire_baud(h2s_period), s2h = ext_wire_baud(s2h_period);
 #endif
-    snprintf(label, sizeof label, "H>S %lu BD", h2s);
+    snprintf(label, sizeof label, "H>S %uB %lu BD", reversed ? 2u : 1u,
+             reversed ? (unsigned long)lane_baud : h2s);
     if (!draw_label(24, label)) return false;
-    snprintf(label, sizeof label, "S>H %lu BD", s2h);
+    snprintf(label, sizeof label, "S>H %uB %lu BD", wide_rx && !reversed ? 2u : 1u,
+             reversed ? h2s : wide_rx ? (unsigned long)lane_baud : s2h);
     if (!draw_label(36, label)) return false;
     snprintf(label, sizeof label, "RPC %lu B/S", (unsigned long)useful_bps);
     if (!draw_label(48, label)) return false;
     snprintf(label, sizeof label, "ECHO %lu B/S", (unsigned long)echo_bps);
     if (!draw_label(60, label)) return false;
     snprintf(label, sizeof label, "ERR %lu", (unsigned long)rate_errors);
-    return draw_label(72, label);
+    if (!draw_label(72, label)) return false;
+    if (!lane_probe_valid) {
+        if (!draw_label(84, "P 0")) return false;
+    } else {
+        snprintf(label, sizeof label, "P H%u%u%u%u S%u%u%u%u",
+             (lane_host_levels >> 3) & 1u, (lane_host_levels >> 2) & 1u,
+             (lane_host_levels >> 1) & 1u, lane_host_levels & 1u,
+             (lane_slave_levels >> 3) & 1u, (lane_slave_levels >> 2) & 1u,
+             (lane_slave_levels >> 1) & 1u, lane_slave_levels & 1u);
+        if (!draw_label(84, label)) return false;
+    }
+    snprintf(label, sizeof label, "W%u %lu BD", (unsigned)lane_stage, (unsigned long)lane_baud);
+    if (!draw_label(112, label)) return false;
+    snprintf(label, sizeof label, "R%u", reverse_detail);
+    if (!draw_label(124, label)) return false;
+    snprintf(label, sizeof label, "H%08lX S%08lX",
+             (unsigned long)EXT_BUILD_ID, (unsigned long)slave_build_id);
+    return draw_label(8, label);
 }
 /* Same QMI timing as the tested 504 MHz SLAVE. Execute from SRAM
  * while changing the flash timing; the default 150 MHz test needs no OC. */
@@ -275,6 +361,7 @@ static bool run_round(ext_rate_search *search, bool *green) {
     h2s_period = periods[search->h];
     s2h_period = periods[search->s];
 #endif
+    wide_rx = lane_trial = reversed = false;
     uint32_t start = time_us_32();
     if (!open_link()) goto failed;
     uint32_t discovery_us = time_us_32() - start;
@@ -290,25 +377,64 @@ static bool run_round(ext_rate_search *search, bool *green) {
     }
 #endif
 
+    if (!read_build_id()) goto failed;
+
+    // Directional adaptive trials above remain one-bit. At the chosen
+    // rate, discover width independently and exercise all four symbols
+    // in the ECHO benchmark before touching the VGA state.
+    if (!narrow_rounds) {
+        uint32_t lane_start = time_us_32();
+        if (!discover_lane()) goto failed;
+        discovery_us += time_us_32() - lane_start;
+    }
+#if RPC_TEST_REVERSE
+    if (wide_rx) {
+        uint32_t reverse_start = time_us_32();
+        lane_stage = LANE_REVERSE;
+        reverse_detail = 0;
+        if (!call(EXT_WIRE_TEST_REVERSE, 0, true, 0)) goto failed;
+        bool switched = ext_sio_reverse();
+        reverse_detail = ext_sio_reverse_stage();
+        if (!switched) goto failed;
+        lane_stage = LANE_REVERSE_HELLO;
+        if (!ext_wire_hello(&io, NULL)) goto failed;
+        reversed = true;
+        reverse_detail = 8;
+        discovery_us += time_us_32() - reverse_start;
+    }
+#endif
     // In fixed mode ECHO is a benchmark only, not rate training.
     uint32_t echo_bps;
+    if (wide_rx) lane_stage = LANE_ECHO;
     if (!measure_echo(&echo_bps)) goto failed;
+    if (wide_rx) lane_stage = LANE_VGA;
     payload_bytes = 0;
     start = time_us_32();
     if (!exercise(*green)) goto failed;
     uint32_t elapsed = discovery_us + (uint32_t)(time_us_32() - start);
     uint32_t useful_bps = elapsed ? (uint32_t)((uint64_t)payload_bytes * 1000000u / elapsed) : 0;
-    if (!show_rates(useful_bps, echo_bps) || !call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
+    if (wide_rx) lane_stage = LANE_PASS;
+    if (!show_rates(useful_bps, echo_bps) || !call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) {
+        if (wide_rx) lane_stage = LANE_VGA;
+        goto failed;
+    }
     ext_sio_idle();
 #ifndef RPC_FIXED_BOD
     ext_rate_search_pass(search);
 #endif
+    if (narrow_rounds) --narrow_rounds;
     code = 0;
     *green = !*green;
     return true;
 failed:
     ext_sio_idle();
-    if (rate_trial_started) {
+    if (lane_trial) {
+        // Do not confuse an optional lane failure with a bad baud. Retest
+        // after eight successful narrow sessions, so an attached cable
+        // or improved signal can be detected without a reset.
+        ++rate_errors;
+        narrow_rounds = 8;
+    } else if (rate_trial_started) {
         ++rate_errors;
 #ifndef RPC_FIXED_BOD
         ext_rate_search_fail(search);
@@ -323,7 +449,9 @@ int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
-    busy_wait_us_32(300000);
+    // A rebooted HOST may have left SLAVE in the reversed session.
+    // Leave pads undriven while its receive/drain timeout expires.
+    busy_wait_us_32(500000);
     if (!host_clock_init() || !ext_sio_init()) for (;;) ext_sio_led(4);
 #ifdef RPC_FIXED_BOD
     ext_rate_search *search = NULL;
