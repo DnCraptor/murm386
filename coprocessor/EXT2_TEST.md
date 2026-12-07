@@ -35,8 +35,8 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r10`. Both firmware images must be updated;
-the bench checks matching revision numbers. The r7 wire format is unchanged.
+names include `-pio604832-r12` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
 
@@ -187,7 +187,15 @@ The return PIO instruction/timing model (not an assembler or hardware test):
 python3 coprocessor/tests/test_ext_return_pio.py
 ```
 
-## r10 HOST DMA TX
+## r11 optional HOST DMA TX
+
+The r10 UAT showed lower throughput than r9. CPU FIFO TX is therefore
+the default (`RPC_HOST_DMA_TX=OFF`, screen T0). Set `RPC_HOST_DMA_TX=ON`
+(screen T1) to compare the experimental DMA path using the same SLAVE
+firmware. The OFF build allocates neither the TX DMA channel nor its
+544-byte buffer. RX DMA remains enabled in both builds.
+
+## r10 HOST DMA TX (experimental path in r11)
 
 All operational HOST RPC requests are encoded in a 136-word (544-byte)
 HOST-only buffer and transmitted by a second DMA channel paced by PIO TX
@@ -203,4 +211,26 @@ Native TX packing test:
 cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   coprocessor/tests/test_ext_tx_frame.c coprocessor/ext_wire.c \
   -o /tmp/ext-tx-frame && /tmp/ext-tx-frame
+```
+
+## r12 full-mask physical frames
+
+Each direction independently uses 16-bit physical frames if its mask is
+F (four lanes); all smaller masks retain the r11 byte format. Discovery
+broadcasts and rate/mask selection are unchanged. The selected forward
+mask applies to the four-byte return selection, then HELLO/READY and RPC
+use the selected frame sizes. Both peers must run r12.
+
+The existing PIO programs use four data symbols instead of two on full
+masks. No new SM, instruction, DMA channel or DMA buffer is needed.
+Each wide RX DMA word carries two logical bytes. An odd-length RPC
+envelope has a zero pad after the CRC, checked before dispatch or
+accepting the reply. The pad is not part of the RPC ABI or CRC.
+CPU TX and optional HOST DMA TX implement the same encoding.
+The finite RX buffers retain their original sizes for narrow fallback.
+
+Native frame and padding test:
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
+  coprocessor/tests/test_ext_frame16.c coprocessor/ext_wire.c -o /tmp/ext-frame16 && /tmp/ext-frame16
 ```

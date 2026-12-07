@@ -12,7 +12,8 @@
 #include <string.h>
 
 static ext_wire_buffers buffers;
-static const ext_wire_io io = {ext_sio_send, ext_sio_receive};
+static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
+                               ext_sio_finish_tx, ext_sio_finish_rx};
 static uint8_t tag;
 static unsigned code;
 static uint32_t payload_bytes, rate_errors, handshake_us, sessions, discovery_misses;
@@ -33,7 +34,11 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     code = 4;
     size_t n;
     ext_rpc_header(buffers.request, fn, len, ++tag, expect ? EXT_RPC_EXPECT : 0, 0);
+#if RPC_HOST_DMA_TX
     bool ok = ext_wire_host_tx(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n, ext_sio_send_request) &&
+#else
+    bool ok = ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n) &&
+#endif
         (expect ? n == EXT_RPC_HEADER + result_len && buffers.reply[3] == EXT_RPC_RESPONSE : n == 0);
     if (ok) payload_bytes += len + result_len;
     return ok;
@@ -231,7 +236,7 @@ static bool draw_label(unsigned y, const char *text) {
 }
 static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps,uint32_t read_bps) {
     char label[24];
-    snprintf(label,sizeof label,"H%u S%u SM1/3",(unsigned)EXT_LINK_REVISION,(unsigned)slave_revision);
+    snprintf(label,sizeof label,"H%u S%u SM1/3 T%u",(unsigned)EXT_LINK_REVISION,(unsigned)slave_revision,(unsigned)RPC_HOST_DMA_TX);
     if(!draw_label(8,label)) return false;
     snprintf(label,sizeof label,"H>S %uB %lu BD",ext_width(link.mask),(unsigned long)link.baud);
     if(!draw_label(24,label)) return false;

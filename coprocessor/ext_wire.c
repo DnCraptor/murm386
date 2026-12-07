@@ -12,6 +12,12 @@ static bool send(const ext_wire_io *io, void *bus, uint8_t b) {
 static bool receive(const ext_wire_io *io, void *bus, uint8_t *b) {
     return io->receive(bus, b);
 }
+static bool finish_tx(const ext_wire_io *io, void *bus) {
+    return !io->finish_tx || io->finish_tx(bus);
+}
+static bool finish_rx(const ext_wire_io *io, void *bus) {
+    return !io->finish_rx || io->finish_rx(bus);
+}
 static bool receive_pair(const ext_wire_io *io, void *bus, uint8_t first, uint8_t second) {
     uint8_t a, b;
     return receive(io, bus, &a) && a == first && receive(io, bus, &b) && b == second;
@@ -62,6 +68,7 @@ bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         }
         if (!send_crc(io, bus, crc)) return false;
     }
+    if (!finish_tx(io, bus)) return false;
     host_error = 2; // reply sync: missing or wrong bytes
     if (!receive_sync(io, bus)) return false;
     host_error = 3; // reply status/length
@@ -72,7 +79,7 @@ bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     for (unsigned i = 0; i < len; ++i)
         if (!receive(io, bus, &b->reply[i])) return false;
     uint16_t got;
-    if (!receive_crc(io, bus, &got)) return false;
+    if (!receive_crc(io, bus, &got) || !finish_rx(io, bus)) return false;
     // Drain the FIFO first; CRC calculation must not compete with RX.
     crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), len);
     for (unsigned i = 0; i < len; ++i) crc = ext_wire_crc_byte(crc, b->reply[i]);
@@ -113,7 +120,7 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         if (!receive(io, bus, &b->request[i])) return false;
     uint16_t got;
     slave_error = EXT_SLAVE_CRC_READ;
-    if (!receive_crc(io, bus, &got)) return false;
+    if (!receive_crc(io, bus, &got) || !finish_rx(io, bus)) return false;
     for (size_t i = 0; i < n; ++i) crc = ext_wire_crc_byte(crc, b->request[i]);
     size_t reply_len = 0;
     uint8_t status = EXT_WIRE_BAD_CRC;
@@ -130,7 +137,7 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         crc = ext_wire_crc_byte(crc, b->reply[i]);
         if (!send(io, bus, b->reply[i])) return false;
     }
-    if (!send_crc(io, bus, crc)) return false;
+    if (!send_crc(io, bus, crc) || !finish_tx(io, bus)) return false;
     slave_error = status == EXT_WIRE_OK ? 0 :
                   status == EXT_WIRE_BAD_CRC ? EXT_SLAVE_CRC_BAD : EXT_SLAVE_REJECT;
     return status == EXT_WIRE_OK;

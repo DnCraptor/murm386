@@ -17,7 +17,7 @@ static bool receive(void *opaque, uint8_t *rx) {
     if (b->pos == b->len) return false;
     *rx = b->rx[b->pos++]; return true;
 }
-static const ext_wire_io io = {send, receive};
+static const ext_wire_io io = {.send=send, .receive=receive};
 static bool send_request(void *opaque, const uint8_t *request, size_t n, uint16_t crc) {
     if (!send(opaque, EXT_WIRE_SYNC0) || !send(opaque, EXT_WIRE_SYNC1)) return false;
     for (size_t i = 0; i < n; ++i) if (!send(opaque, request[i])) return false;

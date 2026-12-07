@@ -11,6 +11,7 @@
 #include "hardware/dma.h"
 #include "hardware/sync.h"
 #include "ext_rx_frame.h"
+#include "ext_frame16.h"
 
 /* Fixed directions: EXT2/4/6/8 forward, EXT18/22/24/26 return.
  * No SIO signalling, no direction reversal, no separate clock. */
@@ -30,12 +31,15 @@ static const uint8_t return_pins[4]={22,10,11,9};
 static uint8_t tx_offset, rx_offset, group_offset, probe_offset, rx_error;
 static uint8_t mask, return_mask;
 static bool active;
+static uint16_t tx_pending, rx_pending; /* 0 or VALID | byte */
 #if defined(BOARD_M1)
 static uint32_t tx_words[256]; /* HOST only. */
+#if RPC_HOST_DMA_TX
 #include "ext_tx_frame.h"
 static uint32_t tx_frame[EXT_TX_REQUEST_WORDS];
 static int tx_dma_channel;
 _Static_assert(sizeof(tx_frame) == 544u, "maximum DMA request size");
+#endif
 #else
 static const pio_program_t *return_program;
 #endif
@@ -80,6 +84,7 @@ static void rx_dma_start(void) {
  * message. The opposite side cannot send its next message until then.
  * Never overwrite an unconsumed word or accept bytes past the frame. */
 static bool rx_dma_before_send(void) {
+    if (rx_pending) { rx_error = 5; return false; }
     if (!rx_consumed) return true;
     dma_channel_hw_t *hw = dma_channel_hw_addr((unsigned)rx_dma_channel);
     uint32_t remaining = hw->transfer_count;
@@ -143,7 +148,7 @@ bool ext_sio_init(void) {
     pio_sm_claim(pio0,RX_SM);
     rx_dma_channel = dma_claim_unused_channel(false);
     if (rx_dma_channel < 0) return false;
-#if defined(BOARD_M1)
+#if defined(BOARD_M1) && RPC_HOST_DMA_TX
     tx_dma_channel = dma_claim_unused_channel(false);
     if (tx_dma_channel < 0) {
         dma_channel_unclaim((unsigned)rx_dma_channel);
@@ -196,7 +201,7 @@ static bool drain(void) {
     return true;
 }
 void ext_sio_idle(void) {
-#if defined(BOARD_M1)
+#if defined(BOARD_M1) && RPC_HOST_DMA_TX
     dma_channel_cleanup((unsigned)tx_dma_channel);
 #endif
     if(active) (void)drain();
@@ -206,6 +211,7 @@ void ext_sio_idle(void) {
     clear_sm(pio0,RX_SM);
     release_outputs();
     active=false; mask=return_mask=0;
+    tx_pending=rx_pending=0;
 }
 /* Same receive program and 8-pin window size in either direction. */
 static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref) {
@@ -220,7 +226,7 @@ static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref)
     if(pio_sm_init(pio0,RX_SM,group_offset,&c)) return false;
     pio0->instr_mem[group_offset]=pio_encode_wait_pin(true,ref-base);
     pio0->instr_mem[group_offset+8]=pio_encode_wait_pin(false,ref-base);
-    pio_sm_exec_wait_blocking(pio0,RX_SM,pio_encode_set(pio_y,ext_symbols(lanes)-1));
+    pio_sm_exec_wait_blocking(pio0,RX_SM,pio_encode_set(pio_y,ext_frame_symbols(lanes)-1));
     pio_interrupt_clear(pio0,RX_ERROR_IRQ);
     pio_sm_set_enabled(pio0,RX_SM,true);
     return true;
@@ -308,7 +314,7 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
         clear_sm(pio0,TX_SM);
         for(unsigned i=0;i<256;++i) tx_words[i]=ext_lane_pack(cfg->mask,(uint8_t)~i);
         if(!arm_data_rx(cfg->baud,back,22,RETURN_PIN) ||
-           !arm_host_tx(cfg->baud,cfg->mask,ext_symbols(cfg->mask))) goto fail;
+           !arm_host_tx(cfg->baud,cfg->mask,ext_frame_symbols(cfg->mask))) goto fail;
         rx_dma_start();
         mask=cfg->mask;return_mask=cfg->return_mask;active=true;
         uint8_t select[4];ext_return_select(select,back);
@@ -347,7 +353,7 @@ static bool arm_slave_tx(uint32_t baud,unsigned lanes,bool probe) {
     sm_config_set_fifo_join(&c,PIO_FIFO_JOIN_TX);
     if(pio_sm_init(pio0,TX_SM,tx_offset,&c)) return false;
     if(!probe && lanes!=1) {
-        unsigned ns=ext_symbols(lanes);
+        unsigned ns=ext_frame_symbols(lanes);
         // Restore patched instructions when reusing the same program.
         pio0->instr_mem[tx_offset+6]=ns==2 ? pio_encode_jmp(tx_offset+9) : pio_encode_mov(pio_osr,pio_isr);
         pio0->instr_mem[tx_offset+7]=pio_encode_out(pio_pins,16)|pio_encode_delay(ns==3?6:7);
@@ -472,21 +478,34 @@ fail:
 #endif
 bool ext_sio_send(void *unused,uint8_t value) {
     (void)unused;
-#if defined(BOARD_M1)
-    return active && rx_dma_before_send() && fifo_put(tx_words[value]);
-#else
     if(!active || !rx_dma_before_send()) return false;
+#if defined(BOARD_M1)
+    if(mask==15) {
+        uint16_t pair;
+        if(!ext_frame16_queue(&tx_pending,value,&pair)) return true;
+        return fifo_put((uint16_t)~pair);
+    }
+    return fifo_put(tx_words[value]);
+#else
+    if(return_mask==15) {
+        uint16_t pair;
+        if(!ext_frame16_queue(&tx_pending,value,&pair)) return true;
+        return fifo_put(ext_return_pack4((uint8_t)~(pair>>8))) &&
+               fifo_put(ext_return_pack4((uint8_t)~pair));
+    }
     if(return_mask==1) return fifo_put((uint8_t)~value);
     uint64_t packed=ext_return_pack(return_mask,(uint8_t)~value);
     return fifo_put((uint32_t)(packed>>32)) && fifo_put((uint32_t)packed);
 #endif
 }
-#if defined(BOARD_M1)
+#if defined(BOARD_M1) && RPC_HOST_DMA_TX
 bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc) {
     (void)unused;
     rx_error = 0;
     if (!active) return false;
-    const size_t count = ext_tx_request_words(tx_frame, tx_words, request, n, crc);
+    if (tx_pending) return false;
+    const size_t count = mask==15 ? ext_tx_request_words16(tx_frame, request, n, crc) :
+        ext_tx_request_words(tx_frame, tx_words, request, n, crc);
     if (!count || !rx_dma_before_send()) return false;
     const unsigned ch = (unsigned)tx_dma_channel;
     dma_channel_hw_t *hw = dma_channel_hw_addr(ch);
@@ -515,6 +534,15 @@ bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16
     return false;
 }
 #endif
+bool ext_sio_finish_tx(void *unused) {
+    return active && (!tx_pending || ext_sio_send(unused,0));
+}
+bool ext_sio_finish_rx(void *unused) {
+    (void)unused;
+    if (!active) return false;
+    if (!ext_frame16_finish(&rx_pending)) { rx_error=4; return false; }
+    return true;
+}
 unsigned ext_sio_rx_error(void){return rx_error;}
 bool ext_sio_receive(void *unused,uint8_t *value) {
     (void)unused; rx_error=0;
@@ -524,14 +552,23 @@ bool ext_sio_receive(void *unused,uint8_t *value) {
     for(;;) {
         if(pio_interrupt_get(pio0,RX_ERROR_IRQ)) {rx_error=2;return false;}
         if(pio0->fdebug&(1u<<(PIO_FDEBUG_RXSTALL_LSB+RX_SM))) {rx_error=3;return false;}
+        if (ext_frame16_take(&rx_pending,value)) return true;
         uint32_t word;
         int got = rx_dma_get(&word);
         if (got < 0) return false;
         if (got > 0) {
 #if defined(BOARD_M2)
+            if(mask==15) {
+                *value=ext_frame16_split(&rx_pending,ext_frame16_forward(word));
+                return true;
+            }
             if(mask&(mask-1u)) {
                 unsigned v=ext_lane_unpack(mask,word);
 #else
+            if(return_mask==15) {
+                *value=ext_frame16_split(&rx_pending,ext_frame16_return(word));
+                return true;
+            }
             if(return_mask&(return_mask-1u)) {
                 unsigned v=ext_return_unpack(return_mask,word);
 #endif
