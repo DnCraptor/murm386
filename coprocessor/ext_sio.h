@@ -7,6 +7,8 @@ bool ext_sio_pending(void);
 bool ext_sio_send(void *unused, uint8_t value);
 bool ext_sio_receive(void *unused, uint8_t *value);
 void ext_sio_idle(void);
+/* Local TX and RX bit periods. Discovery automatically restores BASE. */
+void ext_sio_set_rate(uint8_t tx_us, uint8_t rx_us);
 
 /* Slow GPIO level handshake, independent of serial encoding. */
 typedef enum {

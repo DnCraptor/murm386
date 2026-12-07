@@ -28,14 +28,15 @@ clock). SLAVE has suffix `-ext2`, keeps HSTX on Core 0, and runs the link
 on Core 1. `EXT_LINK_TEST=OFF` retains the autonomous 11-mode demo.
 
 Both outputs idle low, both inputs have pull-downs. Software serial,
-inverted 8N2, LSB first, 104 us/bit (approximately 9600 baud), at least
+inverted 8N2, LSB first, 104 us/bit (approximately 9600 baud) for discovery,
+then independently selected bit periods for the two directions, at least
 three extra idle bit periods before each start. A receive waits up to
 100 ms for a start bit and checks the start and first stop-bit centres.
 No PIO, DMA, dedicated clock or additional handshake GPIO. Interrupts
 are locally disabled only while transmitting or sampling a byte. This is
-intentionally slow, not the eventual high-bandwidth EXT transport.
+a timing-limited SIO test, not the eventual high-bandwidth EXT transport.
 
-Each round begins with a slow four-phase GPIO level handshake, before serial:
+Each session begins with a slow four-phase GPIO level handshake, before serial:
 HOST raises EXT18; SLAVE sees at least 5 ms high and raises EXT8;
 HOST lowers EXT18; SLAVE lowers EXT8. The phase timeouts are 200 ms.
 HOST waits 2 ms after the final falling edge before transmitting serial.
@@ -43,7 +44,13 @@ This distinguishes wiring/level failures from serial framing failures.
 Then:
 
 * HOST sends `96 69` (HELLO); SLAVE answers `C3 3C` (READY).
-* HOST sends `A5 5A` + RPC v2 request + CRC16 (little endian).
+* At the discovery rate, HOST sends `D2` + HOST->SLAVE bit period (u8,
+  microseconds) + SLAVE->HOST bit period (u8) + CRC16 of these three bytes.
+  SLAVE validates periods 2..104 and echoes the exact five bytes. Both
+  switch rates after the echo. Turnaround is guarded using the previous
+  receive period, even when the transmit period is shorter.
+* HOST sends `A5 5A` + RPC v2 request + CRC16 (little endian) at the
+  selected rates. Multiple requests follow in the same session.
 * SLAVE validates CRC, dispatches, then sends `A5 5A` + transport status
   (u8) + total RPC reply length (u8) + RPC reply + CRC16. CRC covers
   status, length and RPC reply; request CRC covers the RPC request.
@@ -51,14 +58,33 @@ Then:
   Transport status: 0 OK, 1 CRC error, 2 dispatch rejected. Even writes
   without RPC response get a transport status in this diagnostic version.
 
+HOST first tries 2 us/bit (500000 baud) in both directions. On failure,
+coordinate descent tests HOST->SLAVE from fastest to slowest with the
+reverse direction at 104 us/bit, then SLAVE->HOST with the chosen forward
+rate. Candidate periods: 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104 us.
+Each candidate pair must complete three full 128-byte ECHO round trips
+with different patterns and exact payload comparison. The first passing
+pair is retained for subsequent rounds. This is the fastest passing pair
+in the tested grid under current conditions, not a measured electrical limit.
+`01h` is the transport-only ECHO test command; `02h` closes the session
+with an acknowledged empty payload. Neither changes VGAState. A failed
+session is abandoned, with a 500 ms recovery interval before discovery.
+The slave also abandons an incomplete session after a byte timeout.
+Neither command is part of the VGA service API. Both firmwares must be
+updated together; the prior bench does not understand rate selection.
+
 HOST executes GET_INFO, VGA I/O and VBE register writes/readbacks, and
 all VRAM write widths plus block readback. The entire 320x200x8 mode is
 programmed remotely each round. The background alternates blue/green
 after each successful round; a white/red stripe is written and verified
 through the aperture. Bank 7 tests the reported SRAM/PSRAM split (missing
 PSRAM must read as FF). The maximum 128-byte payload is exercised in
-both directions, including a write without an RPC response.
-No USB CDC or debugger is required. Both LEDs
+both directions, including a write without an RPC response. HOST draws
+three white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
+`S>H ... BD` (nominal selected baud), and `RPC ... B/S` (successful request
+plus reply RPC payload bytes divided by measured elapsed time of discovery
+and the VGA exercise; excludes training, display labels, and session close).
+The stripe remains for visual regression. No USB CDC or debugger is required. Both LEDs
 show repeating groups (120 ms on, 180 ms off, 2 s period):
 
 | LED | Meaning |
@@ -67,7 +93,7 @@ show repeating groups (120 ms on, 180 ms off, 2 s period):
 | 1 flash | No peer level detected (slave: no qualified host request) |
 | 2 flashes | Partial GPIO handshake; peer did not release its line |
 | 3 flashes | GPIO handshake passed, serial HELLO/READY failed |
-| 4 flashes | Serial HELLO/READY passed, RPC failed or GET_INFO mismatch |
+| 4 flashes | Rate negotiation, training, RPC failed or GET_INFO mismatch |
 | 5 flashes | HOST: VGA/VBE register readback mismatch |
 | 6 flashes | HOST: VRAM readback or bank test mismatch |
 

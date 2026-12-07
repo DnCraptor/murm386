@@ -41,6 +41,37 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
     *crc = (uint16_t)lo | (uint16_t)hi << 8;
     return true;
 }
+/* Control record: marker, HOST->SLAVE period, SLAVE->HOST period, CRC16.
+ * Echo the exact record at the discovery rate before changing either rate. */
+static bool rate_valid(uint8_t period) {
+    return period >= EXT_WIRE_FAST_BIT_US && period <= EXT_WIRE_BASE_BIT_US;
+}
+static uint16_t rate_crc(uint8_t h2s, uint8_t s2h) {
+    return ext_wire_crc_byte(ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, 0xd2), h2s), s2h);
+}
+static bool rate_send(const ext_wire_io *io, void *bus, uint8_t h2s, uint8_t s2h) {
+    return send(io, bus, 0xd2) && send(io, bus, h2s) && send(io, bus, s2h) &&
+           send_crc(io, bus, rate_crc(h2s, s2h));
+}
+static bool rate_receive(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t *s2h) {
+    uint8_t marker;
+    uint16_t crc;
+    return receive(io, bus, &marker) && marker == 0xd2 &&
+           receive(io, bus, h2s) && receive(io, bus, s2h) &&
+           receive_crc(io, bus, &crc) && rate_valid(*h2s) && rate_valid(*s2h) &&
+           crc == rate_crc(*h2s, *s2h);
+}
+bool ext_wire_rate_host(const ext_wire_io *io, void *bus, uint8_t h2s, uint8_t s2h) {
+    uint8_t a, b;
+    return rate_valid(h2s) && rate_valid(s2h) && rate_send(io, bus, h2s, s2h) &&
+           rate_receive(io, bus, &a, &b) && a == h2s && b == s2h;
+}
+bool ext_wire_rate_slave(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t *s2h) {
+    uint8_t a, b;
+    if (!rate_receive(io, bus, &a, &b) || !rate_send(io, bus, a, b)) return false;
+    *h2s = a; *s2h = b;
+    return true;
+}
 bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                    size_t n, size_t *reply_len) {
     *reply_len = 0;

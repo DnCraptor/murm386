@@ -1,4 +1,5 @@
 #include "ext_sio.h"
+#include "ext_wire.h"
 #include "pico/stdlib.h"
 #include "hardware/sync.h"
 #include "board_config.h"
@@ -12,8 +13,18 @@ enum { TX = 27, RX = 22 };
 #error EXT bench requires M1 or M2
 #endif
 /* Inverted 8N2, idle low. The input pull-down makes an unplugged link idle.
- * Slow initial bench: 104 us per bit, no dependence on clk_sys. */
-enum { BIT_US = 104, RX_TIMEOUT_US = 100000 };
+ * Rate is selected independently for each direction, in timer microseconds. */
+enum { RX_TIMEOUT_US = 100000, TURNAROUND_MARGIN_US = 8 };
+static uint8_t tx_period = EXT_WIRE_BASE_BIT_US, rx_period = EXT_WIRE_BASE_BIT_US;
+static uint8_t turnaround_period;
+void ext_sio_set_rate(uint8_t tx_us, uint8_t rx_us) {
+    tx_period = tx_us;
+    rx_period = rx_us;
+}
+static void discovery_rate(void) {
+    ext_sio_set_rate(EXT_WIRE_BASE_BIT_US, EXT_WIRE_BASE_BIT_US);
+    turnaround_period = 0;
+}
 
 bool ext_sio_init(void) {
     gpio_init(RX);
@@ -32,19 +43,25 @@ static inline void wait_until(uint32_t deadline) {
 }
 bool ext_sio_send(void *unused, uint8_t value) {
     (void)unused;
-    // A receiver returns at the first stop-bit centre, before the peer's
-    // transmitter has finished both stop bits. Allow turnaround first.
-    busy_wait_us_32(3u * BIT_US);
+    // At asymmetric rates a fast reply could start before the slow peer
+    // finishes transmitting its stop bits. Guard direction changes, not
+    // every byte, with a delay independent of the newly selected rate.
+    if (turnaround_period) {
+        busy_wait_us_32(2u * turnaround_period + TURNAROUND_MARGIN_US);
+        turnaround_period = 0;
+    }
+    const uint32_t bit_us = tx_period;
+    busy_wait_us_32(3u * bit_us);
     uint32_t irq = save_and_disable_interrupts();
     uint32_t at = time_us_32();
     gpio_put(TX, 1); // inverted start bit
     for (unsigned i = 0; i < 8; ++i) {
-        at += BIT_US; wait_until(at);
+        at += bit_us; wait_until(at);
         gpio_put(TX, !(value & 1u)); value >>= 1;
     }
-    at += BIT_US; wait_until(at);
+    at += bit_us; wait_until(at);
     gpio_put(TX, 0); // two stop bits, also allow time for the peer's CRC
-    wait_until(at + 2u * BIT_US);
+    wait_until(at + 2u * bit_us);
     restore_interrupts(irq);
     return true;
 }
@@ -56,18 +73,19 @@ bool ext_sio_receive(void *unused, uint8_t *value) {
         tight_loop_contents();
     }
     uint32_t irq = save_and_disable_interrupts();
-    uint32_t at = time_us_32() + BIT_US / 2u;
+    const uint32_t bit_us = rx_period;
+    uint32_t at = time_us_32() + bit_us / 2u;
     wait_until(at);
     if (!gpio_get(RX)) { restore_interrupts(irq); return false; }
     uint8_t result = 0;
     for (unsigned i = 0; i < 8; ++i) {
-        at += BIT_US; wait_until(at);
+        at += bit_us; wait_until(at);
         result |= (uint8_t)(!gpio_get(RX)) << i;
     }
-    at += BIT_US; wait_until(at);
+    at += bit_us; wait_until(at);
     bool ok = !gpio_get(RX);
     restore_interrupts(irq);
-    if (ok) *value = result;
+    if (ok) { *value = result; turnaround_period = bit_us; }
     return ok;
 }
 
@@ -84,6 +102,7 @@ static bool wait_level(bool high) {
     return true;
 }
 ext_level_result ext_sio_probe_host(void) {
+    discovery_rate();
     ext_sio_idle();
     if (!wait_level(false)) return EXT_LEVEL_PARTIAL;
     gpio_put(TX, 1);
@@ -96,6 +115,7 @@ ext_level_result ext_sio_probe_host(void) {
     return EXT_LEVEL_OK;
 }
 ext_level_result ext_sio_probe_slave(void) {
+    discovery_rate();
     if (!gpio_get(RX)) return EXT_LEVEL_NONE;
     uint32_t start = time_us_32();
     while ((uint32_t)(time_us_32() - start) < LEVEL_QUALIFY_US) {

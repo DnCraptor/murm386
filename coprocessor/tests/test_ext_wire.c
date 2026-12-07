@@ -86,7 +86,41 @@ static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, un
         assert(slave.tx[4]==EXT_WIRE_BAD_CRC);
     }
 }
+static void rate_record(bus *b, uint8_t h, uint8_t s) {
+    *b = (bus){.rx={0xd2,h,s},.len=5};
+    uint16_t crc=0xffff;
+    for(unsigned i=0;i<3;++i) crc=ext_wire_crc_byte(crc,b->rx[i]);
+    ext_put16(b->rx+3,crc);
+}
+static void test_rates(void) {
+    for(unsigned h=2;h<=104;++h) for(unsigned s=2;s<=104;++s) {
+        bus slave, host={0}; uint8_t a=0,b=0;
+        rate_record(&slave,h,s);
+        assert(ext_wire_rate_slave(&io,&slave,&a,&b) && a==h && b==s);
+        assert(slave.sent==5 && !memcmp(slave.tx,slave.rx,5));
+        memcpy(host.rx,slave.tx,5);host.len=5;
+        assert(ext_wire_rate_host(&io,&host,h,s));
+        assert(host.sent==5 && !memcmp(host.tx,slave.rx,5));
+    }
+    for(unsigned i=0;i<5;++i) {
+        bus b;uint8_t a=9,c=9;
+        rate_record(&b,3,16);b.rx[i]^=1;
+        assert(!ext_wire_rate_slave(&io,&b,&a,&c) && !b.sent && a==9 && c==9);
+        b.pos=b.sent=0;
+        assert(!ext_wire_rate_host(&io,&b,3,16));
+        rate_record(&b,3,16);b.len=i;
+        assert(!ext_wire_rate_slave(&io,&b,&a,&c) && !b.sent);
+        b.pos=b.sent=0;
+        assert(!ext_wire_rate_host(&io,&b,3,16));
+    }
+    bus b;uint8_t a,c;
+    rate_record(&b,1,104);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
+    rate_record(&b,104,105);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
+    rate_record(&b,3,16);assert(!ext_wire_rate_host(&io,&b,3,12));
+    b=(bus){0};assert(!ext_wire_rate_host(&io,&b,0,16) && !b.sent);
+}
 int main(void) {
+    test_rates();
     uint16_t crc=0xffff; const char *test="123456789";
     for (;*test;++test) crc=ext_wire_crc_byte(crc,(uint8_t)*test);
     assert(crc==0x29b1);

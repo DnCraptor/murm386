@@ -691,7 +691,36 @@ static bool setup_demo(unsigned demo) {
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
 static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t request_len,
         uint8_t *reply, size_t reply_capacity, size_t *reply_len) {
-    return svga_rpc_dispatch(opaque, request, request_len, reply, reply_capacity, reply_len);
+    // Transport-only training command. No VGAState or VRAM side effects.
+    if (request_len && request[0] == EXT_WIRE_TEST_ECHO) {
+        *reply_len = 0;
+        if (request_len != EXT_RPC_FRAME || request[1] != EXT_RPC_PAYLOAD ||
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_FRAME)
+            return EXT_RPC_BAD_FRAME;
+        ext_rpc_header(reply, EXT_WIRE_TEST_ECHO, EXT_RPC_PAYLOAD, request[2],
+                       EXT_RPC_RESPONSE, EXT_RPC_OK);
+        for (unsigned i = EXT_RPC_HEADER; i < EXT_RPC_FRAME; ++i) reply[i] = request[i];
+        *reply_len = EXT_RPC_FRAME;
+        return EXT_RPC_OK;
+    }
+    if (request_len && request[0] == EXT_WIRE_TEST_CLOSE) {
+        *reply_len = 0;
+        if (request_len != EXT_RPC_HEADER || request[1] ||
+            request[3] != EXT_RPC_EXPECT || reply_capacity < EXT_RPC_HEADER)
+            return EXT_RPC_BAD_FRAME;
+        ext_rpc_header(reply, EXT_WIRE_TEST_CLOSE, 0, request[2], EXT_RPC_RESPONSE, EXT_RPC_OK);
+        *reply_len = EXT_RPC_HEADER;
+        return EXT_RPC_OK;
+    }
+    svga_rpc_context *ctx = opaque;
+    ext_rpc_status result = svga_rpc_dispatch(ctx, request, request_len, reply, reply_capacity, reply_len);
+    if (ctx->display_dirty) {
+        ctx->display_dirty = false;
+        // Finish RPC-side publication before replying: the next frame can
+        // arrive immediately after the response, with no slow handshake.
+        (void)prepare_register_scanout();
+    }
+    return result;
 }
 static void rpc_link_loop(void) {
     if (!ext_sio_init()) fail(8);
@@ -714,14 +743,22 @@ static void rpc_link_loop(void) {
         if (level == EXT_LEVEL_OK) {
             code = 3;
             if (ext_wire_accept(&io, NULL)) {
-                code = ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx) ? 0u : 4u;
+                uint8_t h2s, s2h;
+                code = 4;
+                if (ext_wire_rate_slave(&io, NULL, &h2s, &s2h)) {
+                    ext_sio_set_rate(s2h, h2s);
+                    for (;;) {
+                        if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
+                            code = 4;
+                            break;
+                        }
+                        code = 0;
+                        last_ok = time_us_32();
+                        ext_sio_led(code);
+                        if (link_buffers.request[0] == EXT_WIRE_TEST_CLOSE) break;
+                    }
+                }
             }
-        }
-        if (ctx.display_dirty) {
-            ctx.display_dirty = false;
-            // The RPC core owns VGAState and publishes new scanout parameters.
-            // Unsupported intermediate guest modes blank the display, not the link.
-            (void)prepare_register_scanout();
         }
         if (code == 0) last_ok = time_us_32();
         ext_sio_idle();

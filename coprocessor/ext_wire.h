@@ -7,6 +7,10 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
        EXT_WIRE_HELLO0 = 0x96, EXT_WIRE_HELLO1 = 0x69,
        EXT_WIRE_READY0 = 0xc3, EXT_WIRE_READY1 = 0x3c,
        EXT_WIRE_OK = 0, EXT_WIRE_BAD_CRC = 1, EXT_WIRE_REJECT = 2 };
+/* Timer-based SIO limits, in microseconds per bit. The rate-control
+ * exchange itself always uses BASE, even when the next frame is fast. */
+enum { EXT_WIRE_FAST_BIT_US = 2, EXT_WIRE_BASE_BIT_US = 104,
+       EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02 };
 typedef struct {
     bool (*send)(void *ctx, uint8_t value);
     bool (*receive)(void *ctx, uint8_t *value);
@@ -17,9 +21,13 @@ typedef struct {
     uint8_t request[EXT_RPC_FRAME], reply[EXT_RPC_FRAME];
 } ext_wire_buffers;
 /* The caller supplies separate buffers; no heap or permanent wire state. */
-/* A fresh HELLO/READY exchange precedes each transaction. */
+/* A fresh HELLO/READY and rate exchange precedes each session. */
 bool ext_wire_hello(const ext_wire_io *io, void *bus);
 bool ext_wire_accept(const ext_wire_io *io, void *bus);
+/* Request/echo of two directional bit periods, protected by CRC16.
+ * The caller changes the physical rate only after success. */
+bool ext_wire_rate_host(const ext_wire_io *io, void *bus, uint8_t h2s, uint8_t s2h);
+bool ext_wire_rate_slave(const ext_wire_io *io, void *bus, uint8_t *h2s, uint8_t *s2h);
 bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                    size_t request_len, size_t *reply_len);
 bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
