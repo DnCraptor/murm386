@@ -9,7 +9,7 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
        EXT_WIRE_OK = 0, EXT_WIRE_BAD_CRC = 1, EXT_WIRE_REJECT = 2 };
 enum { EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02,
        EXT_WIRE_TEST_BUILD = 0x06 };
-#define EXT_LINK_REVISION 9u /* r7 TX timing, optimized full-width codecs */
+#define EXT_LINK_REVISION 10u /* HOST request DMA */
 enum { EXT_LINK_BUILD_BYTES = 11 };
 /* SLAVE-side wire failure, captured before rediscovery. */
 enum { EXT_SLAVE_SYNC = 1, EXT_SLAVE_HEADER, EXT_SLAVE_LENGTH,
@@ -30,6 +30,13 @@ bool ext_wire_hello(const ext_wire_io *io, void *bus);
 bool ext_wire_accept(const ext_wire_io *io, void *bus);
 bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                    size_t request_len, size_t *reply_len);
+/* Optional complete request transmitter: SYNC, request bytes, CRC LE.
+ * Return only after all bytes have been handed to the physical transmitter.
+ * The response must already be armed. No retry of a partial transmission. */
+typedef bool (*ext_wire_request_tx)(void *bus, const uint8_t *request,
+                                   size_t request_len, uint16_t crc);
+bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
+                      size_t request_len, size_t *reply_len, ext_wire_request_tx tx);
 bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                     ext_wire_dispatch dispatch, void *ctx);
 /* Last host transaction failure: 0 success; 1..7 wire stage. */

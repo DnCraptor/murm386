@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 /* Historical file name; transport is PIO-only, directions are permanent. */
 typedef struct {
@@ -15,6 +16,8 @@ bool ext_sio_init(void);
 bool ext_sio_discover_host(unsigned offered, unsigned probe_mask, unsigned return_limit, ext_link_config *config);
 bool ext_sio_discover_slave(ext_link_config *config);
 bool ext_sio_send(void *unused, uint8_t value);
+/* HOST only: DMA a complete RPC request using the active forward mask. */
+bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc);
 bool ext_sio_receive(void *unused, uint8_t *value);
 void ext_sio_idle(void);
 unsigned ext_sio_rx_error(void);

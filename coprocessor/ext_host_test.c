@@ -33,7 +33,7 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     code = 4;
     size_t n;
     ext_rpc_header(buffers.request, fn, len, ++tag, expect ? EXT_RPC_EXPECT : 0, 0);
-    bool ok = ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n) &&
+    bool ok = ext_wire_host_tx(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n, ext_sio_send_request) &&
         (expect ? n == EXT_RPC_HEADER + result_len && buffers.reply[3] == EXT_RPC_RESPONSE : n == 0);
     if (ok) payload_bytes += len + result_len;
     return ok;

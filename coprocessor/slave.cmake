@@ -13,7 +13,7 @@ if(NOT SLAVE_PSRAM)
     string(APPEND BUILD_NAME "-nopsram")
 endif()
 if(EXT_LINK_TEST)
-    string(APPEND BUILD_NAME "-ext2-pio604832-r9")
+    string(APPEND BUILD_NAME "-ext2-pio604832-r10")
     message(STATUS "EXT RPC: passive PIO listeners at 60/48/32 MBd; DMA RX during RPC")
 endif()
 

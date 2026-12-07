@@ -18,6 +18,16 @@ static bool receive(void *opaque, uint8_t *rx) {
     *rx = b->rx[b->pos++]; return true;
 }
 static const ext_wire_io io = {send, receive};
+static bool send_request(void *opaque, const uint8_t *request, size_t n, uint16_t crc) {
+    if (!send(opaque, EXT_WIRE_SYNC0) || !send(opaque, EXT_WIRE_SYNC1)) return false;
+    for (size_t i = 0; i < n; ++i) if (!send(opaque, request[i])) return false;
+    return send(opaque, (uint8_t)crc) && send(opaque, (uint8_t)(crc >> 8));
+}
+static bool fail_request(void *opaque, const uint8_t *request, size_t n, uint16_t crc) {
+    (void)request; (void)n; (void)crc;
+    assert(send(opaque, EXT_WIRE_SYNC0));
+    return false;
+}
 static unsigned calls;
 static ext_rpc_status handler(void *ctx, const uint8_t *in, size_t n, uint8_t *out, size_t *len) {
     (void)ctx; ++calls;
@@ -56,6 +66,16 @@ static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, un
     assert(ext_wire_host(&io,&host,&h,n,&rlen)==accepted);
     assert(host.sent==phase);
     assert(!memcmp(host.tx,slave.rx,phase));
+    // The optional bulk sender must be byte-identical, including CRC.
+    host.pos = host.sent = 0;
+    assert(ext_wire_hello(&io,&host));
+    assert(ext_wire_host_tx(&io,&host,&h,n,&rlen,send_request)==accepted);
+    assert(host.sent==phase && !memcmp(host.tx,slave.rx,phase));
+    bus failed=host;
+    failed.sent=failed.pos=0;
+    size_t failed_len=99;
+    assert(!ext_wire_host_tx(&io,&failed,&h,n,&failed_len,fail_request));
+    assert(failed_len==0 && failed.sent==1 && failed.pos==0 && ext_wire_host_error()==1);
     if (accepted && expect) {
         assert(rlen==EXT_RPC_HEADER+reply_payload);
         assert((unsigned)((h.reply[3]&EXT_RPC_STATUS_MASK)>>EXT_RPC_STATUS_SHIFT)==status);

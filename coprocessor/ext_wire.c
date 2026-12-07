@@ -44,19 +44,24 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
 /* Host-only diagnostic state is garbage-collected from the SLAVE image. */
 static uint8_t host_error;
 unsigned ext_wire_host_error(void) { return host_error; }
-bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
-                   size_t n, size_t *reply_len) {
+bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
+                      size_t n, size_t *reply_len, ext_wire_request_tx tx) {
     *reply_len = 0;
     host_error = 1; // invalid request or send failure
     if (n < EXT_RPC_HEADER || n > EXT_RPC_FRAME || b->request[1] != n - EXT_RPC_HEADER ||
         (b->request[3] & ~EXT_RPC_EXPECT)) return false;
-    if (!send_sync(io, bus)) return false;
     uint16_t crc = 0xffffu;
-    for (size_t i = 0; i < n; ++i) {
-        crc = ext_wire_crc_byte(crc, b->request[i]);
-        if (!send(io, bus, b->request[i])) return false;
+    if (tx) {
+        for (size_t i = 0; i < n; ++i) crc = ext_wire_crc_byte(crc, b->request[i]);
+        if (!tx(bus, b->request, n, crc)) return false;
+    } else {
+        if (!send_sync(io, bus)) return false;
+        for (size_t i = 0; i < n; ++i) {
+            crc = ext_wire_crc_byte(crc, b->request[i]);
+            if (!send(io, bus, b->request[i])) return false;
+        }
+        if (!send_crc(io, bus, crc)) return false;
     }
-    if (!send_crc(io, bus, crc)) return false;
     host_error = 2; // reply sync: missing or wrong bytes
     if (!receive_sync(io, bus)) return false;
     host_error = 3; // reply status/length
@@ -85,6 +90,10 @@ bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     *reply_len = len;
     host_error = 0;
     return true;
+}
+bool ext_wire_host(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
+                   size_t n, size_t *reply_len) {
+    return ext_wire_host_tx(io, bus, b, n, reply_len, NULL);
 }
 static uint8_t slave_error;
 unsigned ext_wire_slave_error(void) { return slave_error; }

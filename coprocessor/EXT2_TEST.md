@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r9`. Both firmware images must be updated;
+names include `-pio604832-r10`. Both firmware images must be updated;
 the bench checks matching revision numbers. The r7 wire format is unchanged.
 
 ## Discovery
@@ -185,4 +185,22 @@ The return PIO instruction/timing model (not an assembler or hardware test):
 
 ```
 python3 coprocessor/tests/test_ext_return_pio.py
+```
+
+## r10 HOST DMA TX
+
+All operational HOST RPC requests are encoded in a 136-word (544-byte)
+HOST-only buffer and transmitted by a second DMA channel paced by PIO TX
+DREQ. RX is re-armed before TX starts; the HOST may begin consuming RX
+only after DMA has handed the full request to PIO. Discovery, HELLO, PIO
+programs, physical frame format, SLAVE TX and SLAVE memory are unchanged.
+On TX DMA error/timeout the channel is cleaned up and the session fails;
+no partial write is replayed. E16 is a request-send DMA failure.
+
+Native TX packing test:
+
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
+  coprocessor/tests/test_ext_tx_frame.c coprocessor/ext_wire.c \
+  -o /tmp/ext-tx-frame && /tmp/ext-tx-frame
 ```

@@ -32,6 +32,10 @@ static uint8_t mask, return_mask;
 static bool active;
 #if defined(BOARD_M1)
 static uint32_t tx_words[256]; /* HOST only. */
+#include "ext_tx_frame.h"
+static uint32_t tx_frame[EXT_TX_REQUEST_WORDS];
+static int tx_dma_channel;
+_Static_assert(sizeof(tx_frame) == 544u, "maximum DMA request size");
 #else
 static const pio_program_t *return_program;
 #endif
@@ -139,6 +143,13 @@ bool ext_sio_init(void) {
     pio_sm_claim(pio0,RX_SM);
     rx_dma_channel = dma_claim_unused_channel(false);
     if (rx_dma_channel < 0) return false;
+#if defined(BOARD_M1)
+    tx_dma_channel = dma_claim_unused_channel(false);
+    if (tx_dma_channel < 0) {
+        dma_channel_unclaim((unsigned)rx_dma_channel);
+        return false;
+    }
+#endif
     for(unsigned i=0;i<4;++i) {
         mux_input(pins[i]);
         mux_input(return_pins[i]);
@@ -185,6 +196,9 @@ static bool drain(void) {
     return true;
 }
 void ext_sio_idle(void) {
+#if defined(BOARD_M1)
+    dma_channel_cleanup((unsigned)tx_dma_channel);
+#endif
     if(active) (void)drain();
     pio_sm_set_enabled(pio0,RX_SM,false);
     rx_dma_stop();
@@ -467,6 +481,40 @@ bool ext_sio_send(void *unused,uint8_t value) {
     return fifo_put((uint32_t)(packed>>32)) && fifo_put((uint32_t)packed);
 #endif
 }
+#if defined(BOARD_M1)
+bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc) {
+    (void)unused;
+    rx_error = 0;
+    if (!active) return false;
+    const size_t count = ext_tx_request_words(tx_frame, tx_words, request, n, crc);
+    if (!count || !rx_dma_before_send()) return false;
+    const unsigned ch = (unsigned)tx_dma_channel;
+    dma_channel_hw_t *hw = dma_channel_hw_addr(ch);
+    hw->al1_ctrl = DMA_CH0_CTRL_TRIG_READ_ERROR_BITS | DMA_CH0_CTRL_TRIG_WRITE_ERROR_BITS;
+    dma_channel_config c = dma_channel_get_default_config(ch);
+    channel_config_set_transfer_data_size(&c, DMA_SIZE_32);
+    channel_config_set_read_increment(&c, true);
+    channel_config_set_write_increment(&c, false);
+    channel_config_set_dreq(&c, pio_get_dreq(pio0, TX_SM, true));
+    channel_config_set_irq_quiet(&c, true);
+    __dmb();
+    dma_channel_configure(ch, &c, &pio0->txf[TX_SM], tx_frame,
+                          dma_encode_transfer_count(count), true);
+    const uint32_t start = time_us_32();
+    for (;;) {
+        const uint32_t ctrl = hw->ctrl_trig;
+        if (ctrl & DMA_CH0_CTRL_TRIG_AHB_ERROR_BITS) break;
+        if (!(ctrl & DMA_CH0_CTRL_TRIG_BUSY_BITS)) {
+            if (!hw->transfer_count) return true;
+            break;
+        }
+        if ((uint32_t)(time_us_32() - start) >= RX_TIMEOUT_US) break;
+    }
+    dma_channel_cleanup(ch);
+    rx_error = 6;
+    return false;
+}
+#endif
 unsigned ext_sio_rx_error(void){return rx_error;}
 bool ext_sio_receive(void *unused,uint8_t *value) {
     (void)unused; rx_error=0;
