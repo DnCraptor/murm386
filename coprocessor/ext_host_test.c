@@ -1,4 +1,7 @@
 #include "pico/stdlib.h"
+#include "hardware/clocks.h"
+#include "hardware/structs/qmi.h"
+#include "hardware/vreg.h"
 #include "board_config.h"
 #include "ext_sio.h"
 #include "ext_wire.h"
@@ -41,6 +44,9 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
  * coordinate being tested. The other direction stays at a verified rate.
  * Failed training commands are safe to retry: ECHO has no side effects. */
 static const uint8_t periods[] = {
+    EXT_WIRE_63M, EXT_WIRE_60M, EXT_WIRE_56M, EXT_WIRE_48M,
+    EXT_WIRE_42M, EXT_WIRE_36M, EXT_WIRE_32M, EXT_WIRE_28M,
+    EXT_WIRE_24M, EXT_WIRE_20M, EXT_WIRE_18M,
     EXT_WIRE_16M, EXT_WIRE_12M, EXT_WIRE_8M, EXT_WIRE_6M,
     EXT_WIRE_4M, EXT_WIRE_2M, EXT_WIRE_1M,
     2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104
@@ -72,15 +78,22 @@ failed:
     return false;
 }
 static bool train_link(void) {
+    // Both SMs need eight cycles/bit. The SLAVE clock is fixed at 504 MHz
+    // by slave.cmake. Skip rates impossible on the local or remote SM.
+    uint32_t ceiling = clock_get_hz(clk_sys) / 8u;
+    if (ceiling > 63000000u) ceiling = 63000000u;
+    unsigned first = 0;
+    while (first < sizeof periods && ext_wire_baud(periods[first]) > ceiling) ++first;
+    if (first == sizeof periods) { code = 4; return false; }
     // First try the maximum in both directions, then coordinate descent.
-    if (train_pair(periods[0], periods[0])) return true;
+    if (train_pair(periods[first], periods[first])) return true;
     if (code == 1 || code == 2) return false;
-    for (unsigned h = 0; h < sizeof periods; ++h) {
+    for (unsigned h = first; h < sizeof periods; ++h) {
         if (!train_pair(periods[h], EXT_WIRE_BASE_BIT_US)) {
             if (code == 1 || code == 2) return false;
             continue;
         }
-        for (unsigned s = 0; s < sizeof periods; ++s) {
+        for (unsigned s = first; s < sizeof periods; ++s) {
             if (train_pair(periods[h], periods[s])) return true;
             if (code == 1 || code == 2) return false;
         }
@@ -88,7 +101,7 @@ static bool train_link(void) {
     return false;
 }
 static bool measure_echo(uint32_t *bps) {
-    const unsigned rounds = 16;
+    const unsigned rounds = 64;
     uint32_t start = time_us_32();
     for (unsigned i = 0; i < rounds; ++i)
         if (!echo(i % 3u)) return false;
@@ -237,12 +250,29 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
     snprintf(label, sizeof label, "ECHO %lu B/S", (unsigned long)echo_bps);
     return draw_label(60, label);
 }
+/* Same QMI timing as the tested 504 MHz SLAVE. Execute from SRAM
+ * while changing the flash timing; the default 150 MHz test needs no OC. */
+static void __no_inline_not_in_flash_func(host_flash_clock)(void) {
+    qmi_hw->m[0].timing = 0x60007000u |
+        (6u << QMI_M0_TIMING_RXDELAY_LSB) | (6u << QMI_M0_TIMING_CLKDIV_LSB);
+}
+static bool host_clock_init(void) {
+    if (CPU_CLOCK_MHZ > 150) {
+        vreg_disable_voltage_limit();
+        vreg_set_voltage(CPU_VOLTAGE);
+        sleep_ms(100);
+        host_flash_clock();
+    }
+    return (clock_get_hz(clk_sys) == CPU_CLOCK_MHZ * 1000000u ||
+            set_sys_clock_khz(CPU_CLOCK_MHZ * 1000u, false)) &&
+           clock_get_hz(clk_sys) == CPU_CLOCK_MHZ * 1000000u;
+}
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
     busy_wait_us_32(300000);
-    if (!ext_sio_init()) for (;;) ext_sio_led(4);
+    if (!host_clock_init() || !ext_sio_init()) for (;;) ext_sio_led(4);
     bool green = false, trained = false;
     for (;;) {
         if (!trained) trained = train_link();

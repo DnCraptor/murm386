@@ -45,16 +45,18 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
  * Echo the exact record at the discovery rate before changing either rate. */
 uint32_t ext_wire_baud(uint8_t rate) {
     static const uint32_t fast[] = {
-        1000000u, 2000000u, 4000000u, 6000000u, 8000000u, 12000000u, 16000000u
+        1000000u, 2000000u, 4000000u, 6000000u, 8000000u, 12000000u, 16000000u,
+        18000000u, 20000000u, 24000000u, 28000000u, 32000000u, 36000000u,
+        42000000u, 48000000u, 56000000u, 60000000u, 63000000u
     };
     if (rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_BASE_BIT_US)
         return 1000000u / rate;
-    if (rate >= EXT_WIRE_1M && rate <= EXT_WIRE_16M)
+    if (rate >= EXT_WIRE_1M && rate <= EXT_WIRE_MAX_RATE)
         return fast[rate - EXT_WIRE_1M];
     return 0;
 }
 static bool rate_valid(uint8_t rate) {
-    return rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_16M;
+    return rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_MAX_RATE;
 }
 static uint16_t rate_crc(uint8_t h2s, uint8_t s2h) {
     return ext_wire_crc_byte(ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, 0xd2), h2s), s2h);

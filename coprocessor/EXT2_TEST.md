@@ -20,11 +20,15 @@ protocol. Other EXT pins are not configured by this test.
 Use separate CMake build directories. Set `-DEXT_LINK_TEST=ON` in addition
 to the role options:
 
-* HOST: `-DBOARD=M1 -DHOST=ON -DSLAVE=OFF -DEXT_LINK_TEST=ON`
+* HOST: `-DBOARD=M1 -DHOST=ON -DSLAVE=OFF -DCPU_SPEED=504 -DEXT_LINK_TEST=ON`
 * SLAVE: `-DBOARD=M2 -DHOST=OFF -DSLAVE=ON -DCPU_SPEED=504 -DEXT_LINK_TEST=ON`
 
-HOST builds `m1p2-EXT2-HOST-TEST-v*.uf2` (standalone test, LED only, SDK
-clock). SLAVE has suffix `-ext2`, keeps HSTX on Core 0, and runs the link
+HOST builds `m1p2-EXT2-HOST-TEST-504MHz-v*.uf2` (standalone test,
+LED only). It now applies CPU_SPEED, including the same voltage and
+QMI flash timing scheme as the 504 MHz SLAVE. Use CPU_SPEED=150 for a
+non-overclocked control build; 252 and 378 are also selectable. Both
+PIO state machines require eight cycles per bit; the HOST skips rates
+above min(clk_sys/8, 63 Mbaud). SLAVE has suffix `-ext2`, keeps HSTX on Core 0, and runs the link
 on Core 1. `EXT_LINK_TEST=OFF` retains the autonomous 11-mode demo.
 
 Both outputs idle low, both inputs have pull-downs. Discovery uses the
@@ -46,9 +50,10 @@ Then:
 * HOST sends `96 69` (HELLO); SLAVE answers `C3 3C` (READY).
 * At the discovery rate, HOST sends `D2` + HOST->SLAVE rate code (u8) +
   SLAVE->HOST rate code (u8) + CRC16 of these three bytes.
-  SLAVE validates codes 2..111 and echoes the exact five bytes. Codes
-  2..104 denote the original us/bit periods, 105..111 denote 1, 2, 4, 6,
-  8, 12, 16 Mbaud. Both enable PIO after the echo; HOST waits 2 ms for
+  SLAVE validates codes 2..122 and echoes the exact five bytes. Codes
+  2..104 denote the original us/bit periods, 105..122 denote 1, 2, 4, 6,
+  8, 12, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 60, 63 Mbaud.
+  Both enable PIO after the echo; HOST waits 2 ms for
   the slave receiver before sending data.
 * HOST sends `A5 5A` + RPC v2 request + CRC16 (little endian) at the
   selected rates. Multiple requests follow in the same session.
@@ -59,10 +64,11 @@ Then:
   Transport status: 0 OK, 1 CRC error, 2 dispatch rejected. Even writes
   without RPC response get a transport status in this diagnostic version.
 
-HOST first tries 16 Mbaud in both directions. On failure,
-coordinate descent tests HOST->SLAVE from fastest to slowest with the
-reverse direction at 104 us/bit, then SLAVE->HOST with the chosen forward
-rate. Candidates: 16, 12, 8, 6, 4, 2, 1 Mbaud, then the previous
+HOST first tries the highest supported candidate in both directions
+(63 Mbaud at 504 MHz). On failure, coordinate descent tests HOST->SLAVE
+from fastest to slowest with the reverse direction at 104 us/bit, then
+SLAVE->HOST with the chosen forward rate. Candidates: 63, 60, 56, 48,
+42, 36, 32, 28, 24, 20, 18, 16, 12, 8, 6, 4, 2, 1 Mbaud, then the previous
 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104 us/bit rates.
 Each candidate pair must complete three full 128-byte ECHO round trips
 with different patterns and exact payload comparison. The first passing
@@ -86,7 +92,7 @@ four white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
 `S>H ... BD` (nominal selected baud), and `RPC ... B/S` (successful request
 plus reply RPC payload bytes divided by measured elapsed time of discovery
 and the VGA exercise; excludes training, display labels, and session close),
-and `ECHO ... B/S` (4096 echoed payload bytes in 16 round trips, excluding
+and `ECHO ... B/S` (16384 echoed payload bytes in 64 round trips, excluding
 discovery; includes framing, CRC, dispatch and response latency).
 The stripe remains for visual regression. No USB CDC or debugger is required. Both LEDs
 show repeating groups (120 ms on, 180 ms off, 2 s period):
@@ -97,7 +103,7 @@ show repeating groups (120 ms on, 180 ms off, 2 s period):
 | 1 flash | No peer level detected (slave: no qualified host request) |
 | 2 flashes | Partial GPIO handshake; peer did not release its line |
 | 3 flashes | GPIO handshake passed, serial HELLO/READY failed |
-| 4 flashes | Rate negotiation, training, RPC failed or GET_INFO mismatch |
+| 4 flashes | HOST clock setup, rate negotiation, training, RPC failed or GET_INFO mismatch |
 | 5 flashes | HOST: VGA/VBE register readback mismatch |
 | 6 flashes | HOST: VRAM readback or bank test mismatch |
 

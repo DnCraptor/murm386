@@ -93,13 +93,15 @@ static void rate_record(bus *b, uint8_t h, uint8_t s) {
     ext_put16(b->rx+3,crc);
 }
 static void test_rates(void) {
-    static const uint32_t fast[] = {1000000,2000000,4000000,6000000,8000000,12000000,16000000};
+    static const uint32_t fast[] = {1000000,2000000,4000000,6000000,8000000,12000000,16000000,
+        18000000,20000000,24000000,28000000,32000000,36000000,42000000,
+        48000000,56000000,60000000,63000000};
     for (unsigned i=0;i<256;++i) {
         uint32_t expected = i>=2 && i<=104 ? 1000000u/i :
-            i>=EXT_WIRE_1M && i<=EXT_WIRE_16M ? fast[i-EXT_WIRE_1M] : 0;
+            i>=EXT_WIRE_1M && i<=EXT_WIRE_MAX_RATE ? fast[i-EXT_WIRE_1M] : 0;
         assert(ext_wire_baud((uint8_t)i)==expected);
     }
-    for(unsigned h=2;h<=EXT_WIRE_16M;++h) for(unsigned s=2;s<=EXT_WIRE_16M;++s) {
+    for(unsigned h=2;h<=EXT_WIRE_MAX_RATE;++h) for(unsigned s=2;s<=EXT_WIRE_MAX_RATE;++s) {
         bus slave, host={0}; uint8_t a=0,b=0;
         rate_record(&slave,h,s);
         assert(ext_wire_rate_slave(&io,&slave,&a,&b) && a==h && b==s);
@@ -121,7 +123,7 @@ static void test_rates(void) {
     }
     bus b;uint8_t a,c;
     rate_record(&b,1,104);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
-    rate_record(&b,104,EXT_WIRE_16M+1);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
+    rate_record(&b,104,EXT_WIRE_MAX_RATE+1);assert(!ext_wire_rate_slave(&io,&b,&a,&c));
     rate_record(&b,3,16);assert(!ext_wire_rate_host(&io,&b,3,12));
     b=(bus){0};assert(!ext_wire_rate_host(&io,&b,0,16) && !b.sent);
 }
