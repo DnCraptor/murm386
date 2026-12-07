@@ -27,14 +27,14 @@ HOST builds `m1p2-EXT2-HOST-TEST-v*.uf2` (standalone test, LED only, SDK
 clock). SLAVE has suffix `-ext2`, keeps HSTX on Core 0, and runs the link
 on Core 1. `EXT_LINK_TEST=OFF` retains the autonomous 11-mode demo.
 
-Both outputs idle low, both inputs have pull-downs. Software serial,
-inverted 8N2, LSB first, 104 us/bit (approximately 9600 baud) for discovery,
-then independently selected bit periods for the two directions, at least
-three extra idle bit periods before each start. A receive waits up to
-100 ms for a start bit and checks the start and first stop-bit centres.
-No PIO, DMA, dedicated clock or additional handshake GPIO. Interrupts
-are locally disabled only while transmitting or sampling a byte. This is
-a timing-limited SIO test, not the eventual high-bandwidth EXT transport.
+Both outputs idle low, both inputs have pull-downs. Discovery uses the
+previous inverted 8N2 SIO serial at 104 us/bit. After rate negotiation,
+PIO0 SM0 TX and SM1 RX use independent dividers, eight cycles per bit,
+joined FIFOs, inverted 8N2, and a one-bit pull interval between bytes.
+RX checks the first stop bit; framing errors and RX FIFO stalls abort the
+session. Byte timeouts remain 100 ms. No DMA, additional wires or CPU IRQ
+handlers. SIO is restored after draining queued TX (including the shifter).
+Both boards must use this new firmware.
 
 Each session begins with a slow four-phase GPIO level handshake, before serial:
 HOST raises EXT18; SLAVE sees at least 5 ms high and raises EXT8;
@@ -44,11 +44,12 @@ This distinguishes wiring/level failures from serial framing failures.
 Then:
 
 * HOST sends `96 69` (HELLO); SLAVE answers `C3 3C` (READY).
-* At the discovery rate, HOST sends `D2` + HOST->SLAVE bit period (u8,
-  microseconds) + SLAVE->HOST bit period (u8) + CRC16 of these three bytes.
-  SLAVE validates periods 2..104 and echoes the exact five bytes. Both
-  switch rates after the echo. Turnaround is guarded using the previous
-  receive period, even when the transmit period is shorter.
+* At the discovery rate, HOST sends `D2` + HOST->SLAVE rate code (u8) +
+  SLAVE->HOST rate code (u8) + CRC16 of these three bytes.
+  SLAVE validates codes 2..111 and echoes the exact five bytes. Codes
+  2..104 denote the original us/bit periods, 105..111 denote 1, 2, 4, 6,
+  8, 12, 16 Mbaud. Both enable PIO after the echo; HOST waits 2 ms for
+  the slave receiver before sending data.
 * HOST sends `A5 5A` + RPC v2 request + CRC16 (little endian) at the
   selected rates. Multiple requests follow in the same session.
 * SLAVE validates CRC, dispatches, then sends `A5 5A` + transport status
@@ -58,10 +59,11 @@ Then:
   Transport status: 0 OK, 1 CRC error, 2 dispatch rejected. Even writes
   without RPC response get a transport status in this diagnostic version.
 
-HOST first tries 2 us/bit (500000 baud) in both directions. On failure,
+HOST first tries 16 Mbaud in both directions. On failure,
 coordinate descent tests HOST->SLAVE from fastest to slowest with the
 reverse direction at 104 us/bit, then SLAVE->HOST with the chosen forward
-rate. Candidate periods: 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104 us.
+rate. Candidates: 16, 12, 8, 6, 4, 2, 1 Mbaud, then the previous
+2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104 us/bit rates.
 Each candidate pair must complete three full 128-byte ECHO round trips
 with different patterns and exact payload comparison. The first passing
 pair is retained for subsequent rounds. This is the fastest passing pair
@@ -80,10 +82,12 @@ after each successful round; a white/red stripe is written and verified
 through the aperture. Bank 7 tests the reported SRAM/PSRAM split (missing
 PSRAM must read as FF). The maximum 128-byte payload is exercised in
 both directions, including a write without an RPC response. HOST draws
-three white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
+four white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
 `S>H ... BD` (nominal selected baud), and `RPC ... B/S` (successful request
 plus reply RPC payload bytes divided by measured elapsed time of discovery
-and the VGA exercise; excludes training, display labels, and session close).
+and the VGA exercise; excludes training, display labels, and session close),
+and `ECHO ... B/S` (4096 echoed payload bytes in 16 round trips, excluding
+discovery; includes framing, CRC, dispatch and response latency).
 The stripe remains for visual regression. No USB CDC or debugger is required. Both LEDs
 show repeating groups (120 ms on, 180 ms off, 2 s period):
 

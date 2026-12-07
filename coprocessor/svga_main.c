@@ -745,8 +745,8 @@ static void rpc_link_loop(void) {
             if (ext_wire_accept(&io, NULL)) {
                 uint8_t h2s, s2h;
                 code = 4;
-                if (ext_wire_rate_slave(&io, NULL, &h2s, &s2h)) {
-                    ext_sio_set_rate(s2h, h2s);
+                if (ext_wire_rate_slave(&io, NULL, &h2s, &s2h) &&
+                    ext_sio_set_rate(s2h, h2s)) {
                     for (;;) {
                         if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
                             code = 4;

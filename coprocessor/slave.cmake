@@ -28,6 +28,8 @@ add_executable(${BUILD_NAME}
 if(EXT_LINK_TEST)
     target_sources(${BUILD_NAME} PRIVATE coprocessor/ext_sio.c coprocessor/ext_wire.c)
     target_compile_definitions(${BUILD_NAME} PRIVATE EXT_LINK_TEST=1)
+    pico_generate_pio_header(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/ext_uart.pio)
+    target_link_libraries(${BUILD_NAME} PRIVATE hardware_pio)
 endif()
 # Keep the resident dispatcher and overlay renderer code compact.
 set_source_files_properties(coprocessor/svga_scanout.c PROPERTIES COMPILE_OPTIONS "-Os;-fno-ipa-cp-clone")

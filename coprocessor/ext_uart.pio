@@ -1,0 +1,31 @@
+; Inverted 8N2, LSB first, idle low. Eight SM cycles per bit.
+; TX joins its FIFO and accepts the inverted byte in bits 0..7.
+.program ext_uart_tx
+.side_set 1 opt
+.wrap_target
+    pull block       side 0 [7]
+    set x, 7         side 1 [7]
+bitloop:
+    out pins, 1             [6]
+    jmp x-- bitloop
+    nop              side 0 [7]
+    nop              side 0 [7]
+.wrap
+
+; Same sampling schedule as the SDK UART RX example, inverted polarity.
+; IRQ flag 0 belongs exclusively to this standalone EXT PIO instance.
+.program ext_uart_rx
+.wrap_target
+start:
+    wait 1 pin 0
+    set x, 7 [10]
+bitloop:
+    in pins, 1
+    jmp x-- bitloop [6]
+    jmp pin bad_stop
+    push block
+    jmp start
+bad_stop:
+    irq set 0
+    wait 0 pin 0
+.wrap

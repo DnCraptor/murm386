@@ -43,8 +43,18 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
 }
 /* Control record: marker, HOST->SLAVE period, SLAVE->HOST period, CRC16.
  * Echo the exact record at the discovery rate before changing either rate. */
-static bool rate_valid(uint8_t period) {
-    return period >= EXT_WIRE_FAST_BIT_US && period <= EXT_WIRE_BASE_BIT_US;
+uint32_t ext_wire_baud(uint8_t rate) {
+    static const uint32_t fast[] = {
+        1000000u, 2000000u, 4000000u, 6000000u, 8000000u, 12000000u, 16000000u
+    };
+    if (rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_BASE_BIT_US)
+        return 1000000u / rate;
+    if (rate >= EXT_WIRE_1M && rate <= EXT_WIRE_16M)
+        return fast[rate - EXT_WIRE_1M];
+    return 0;
+}
+static bool rate_valid(uint8_t rate) {
+    return rate >= EXT_WIRE_FAST_BIT_US && rate <= EXT_WIRE_16M;
 }
 static uint16_t rate_crc(uint8_t h2s, uint8_t s2h) {
     return ext_wire_crc_byte(ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, 0xd2), h2s), s2h);

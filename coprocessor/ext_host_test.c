@@ -25,8 +25,7 @@ static bool open_link(void) {
     if (!ext_wire_hello(&io, NULL)) return false;
     code = 4;
     if (!ext_wire_rate_host(&io, NULL, h2s_period, s2h_period)) return false;
-    ext_sio_set_rate(h2s_period, s2h_period);
-    return true;
+    return ext_sio_set_rate(h2s_period, s2h_period);
 }
 /* No automatic retry of an individual write after a lost reply. */
 static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
@@ -38,24 +37,31 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     if (ok) payload_bytes += len + result_len;
     return ok;
 }
-/* Start at the fastest timer-supported candidate, descend only the
+/* Start at the fastest PIO candidate, descend only the
  * coordinate being tested. The other direction stays at a verified rate.
  * Failed training commands are safe to retry: ECHO has no side effects. */
-static const uint8_t periods[] = {2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104};
+static const uint8_t periods[] = {
+    EXT_WIRE_16M, EXT_WIRE_12M, EXT_WIRE_8M, EXT_WIRE_6M,
+    EXT_WIRE_4M, EXT_WIRE_2M, EXT_WIRE_1M,
+    2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104
+};
 static uint8_t training_byte(unsigned pattern, unsigned i) {
     if (pattern == 0) return (i & 1u) ? 0xff : 0;
     if (pattern == 1) return (i & 1u) ? 0x55 : 0xaa;
     return (uint8_t)(i * 73u + 19u);
 }
+static bool echo(unsigned pattern) {
+    for (unsigned i = 0; i < EXT_RPC_PAYLOAD; ++i) p[i] = training_byte(pattern, i);
+    if (!call(EXT_WIRE_TEST_ECHO, EXT_RPC_PAYLOAD, true, EXT_RPC_PAYLOAD)) return false;
+    for (unsigned i = 0; i < EXT_RPC_PAYLOAD; ++i)
+        if (r[i] != training_byte(pattern, i)) return false;
+    return true;
+}
 static bool train_pair(uint8_t h2s, uint8_t s2h) {
     h2s_period = h2s; s2h_period = s2h;
     if (!open_link()) goto failed;
-    for (unsigned pattern = 0; pattern < 3; ++pattern) {
-        for (unsigned i = 0; i < EXT_RPC_PAYLOAD; ++i) p[i] = training_byte(pattern, i);
-        if (!call(EXT_WIRE_TEST_ECHO, EXT_RPC_PAYLOAD, true, EXT_RPC_PAYLOAD)) goto failed;
-        for (unsigned i = 0; i < EXT_RPC_PAYLOAD; ++i)
-            if (r[i] != training_byte(pattern, i)) goto failed;
-    }
+    for (unsigned pattern = 0; pattern < 3; ++pattern)
+        if (!echo(pattern)) goto failed;
     if (!call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
     return true;
 failed:
@@ -80,6 +86,15 @@ static bool train_link(void) {
         }
     }
     return false;
+}
+static bool measure_echo(uint32_t *bps) {
+    const unsigned rounds = 16;
+    uint32_t start = time_us_32();
+    for (unsigned i = 0; i < rounds; ++i)
+        if (!echo(i % 3u)) return false;
+    uint32_t elapsed = time_us_32() - start;
+    *bps = elapsed ? (uint32_t)((uint64_t)rounds * 2u * EXT_RPC_PAYLOAD * 1000000u / elapsed) : 0;
+    return true;
 }
 static bool io_write(unsigned port, uint8_t val) {
     p[0] = port - EXT_VGA_PORT_BASE; p[1] = val;
@@ -182,7 +197,7 @@ static bool exercise(bool green) {
 /* Host-generated 5x7 text in the indexed framebuffer; no extra slave
  * font or buffer. All pixels go through the ordinary VGA_MEM_WRITE RPC. */
 static uint8_t glyph(char c, unsigned col) {
-    static const char chars[] = "0123456789HS>BDRPC/";
+    static const char chars[] = "0123456789HS>BDRPC/EO";
     static const uint8_t font[][5] = {
         {0x3e,0x51,0x49,0x45,0x3e}, {0,0x42,0x7f,0x40,0},
         {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4b,0x31},
@@ -193,7 +208,8 @@ static uint8_t glyph(char c, unsigned col) {
         {0,0x41,0x22,0x14,8}, {0x7f,0x49,0x49,0x49,0x36},
         {0x7f,0x41,0x41,0x22,0x1c}, {0x7f,9,0x19,0x29,0x46},
         {0x7f,9,9,9,6}, {0x3e,0x41,0x41,0x41,0x22},
-        {0x20,0x10,8,4,2}
+        {0x20,0x10,8,4,2}, {0x7f,0x49,0x49,0x49,0x41},
+        {0x3e,0x41,0x41,0x41,0x3e}
     };
     if (col >= 5 || c == ' ') return 0;
     for (unsigned i = 0; chars[i]; ++i) if (chars[i] == c) return font[i][col];
@@ -210,14 +226,16 @@ static bool draw_label(unsigned y, const char *text) {
     }
     return true;
 }
-static bool show_rates(uint32_t useful_bps) {
+static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
     char label[24];
-    snprintf(label, sizeof label, "H>S %lu BD", (unsigned long)(1000000u / h2s_period));
+    snprintf(label, sizeof label, "H>S %lu BD", (unsigned long)ext_wire_baud(h2s_period));
     if (!draw_label(24, label)) return false;
-    snprintf(label, sizeof label, "S>H %lu BD", (unsigned long)(1000000u / s2h_period));
+    snprintf(label, sizeof label, "S>H %lu BD", (unsigned long)ext_wire_baud(s2h_period));
     if (!draw_label(36, label)) return false;
     snprintf(label, sizeof label, "RPC %lu B/S", (unsigned long)useful_bps);
-    return draw_label(48, label);
+    if (!draw_label(48, label)) return false;
+    snprintf(label, sizeof label, "ECHO %lu B/S", (unsigned long)echo_bps);
+    return draw_label(60, label);
 }
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
@@ -236,7 +254,9 @@ int main(void) {
             // Goodput: total successful RPC payload in both directions,
             // including discovery, rate control, CRC, and all turnaround.
             uint32_t useful_bps = elapsed ? (uint32_t)((uint64_t)payload_bytes * 1000000u / elapsed) : 0;
-            if (ok) ok = show_rates(useful_bps) && call(EXT_WIRE_TEST_CLOSE, 0, true, 0);
+            uint32_t echo_bps;
+            if (ok) ok = measure_echo(&echo_bps) && show_rates(useful_bps, echo_bps) &&
+                         call(EXT_WIRE_TEST_CLOSE, 0, true, 0);
             if (ok) { code = 0; green = !green; }
             else { trained = false; busy_wait_us_32(500000); }
         }

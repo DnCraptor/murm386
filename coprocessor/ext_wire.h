@@ -7,10 +7,13 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
        EXT_WIRE_HELLO0 = 0x96, EXT_WIRE_HELLO1 = 0x69,
        EXT_WIRE_READY0 = 0xc3, EXT_WIRE_READY1 = 0x3c,
        EXT_WIRE_OK = 0, EXT_WIRE_BAD_CRC = 1, EXT_WIRE_REJECT = 2 };
-/* Timer-based SIO limits, in microseconds per bit. The rate-control
- * exchange itself always uses BASE, even when the next frame is fast. */
+/* Codes 2..104 retain their original microseconds/bit meaning. Higher
+ * codes select faster PIO rates. Rate negotiation itself uses SIO BASE. */
 enum { EXT_WIRE_FAST_BIT_US = 2, EXT_WIRE_BASE_BIT_US = 104,
+       EXT_WIRE_1M = 105, EXT_WIRE_2M, EXT_WIRE_4M, EXT_WIRE_6M,
+       EXT_WIRE_8M, EXT_WIRE_12M, EXT_WIRE_16M,
        EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02 };
+uint32_t ext_wire_baud(uint8_t rate);
 typedef struct {
     bool (*send)(void *ctx, uint8_t value);
     bool (*receive)(void *ctx, uint8_t *value);
