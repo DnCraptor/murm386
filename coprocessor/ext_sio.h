@@ -14,5 +14,5 @@ typedef enum {
 } ext_level_result;
 ext_level_result ext_sio_probe_host(void);
 ext_level_result ext_sio_probe_slave(void);
-/* 0 = steady on; 1..4 = repeated groups of short pulses. */
+/* 0 = steady on; 1..6 = repeated groups of short pulses. */
 void ext_sio_led(unsigned code);

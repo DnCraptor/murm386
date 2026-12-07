@@ -1,4 +1,4 @@
-# EXT2: two-wire discovery and minimal RPC bench
+# EXT2: two-wire discovery and VGA RPC bench
 
 This opt-in test uses **only** EXT8 and EXT18 (J2 pin numbers), plus common
 GND. No C2 link or ordinary HOST emulator code is changed. Disconnect NES
@@ -51,24 +51,34 @@ Then:
   Transport status: 0 OK, 1 CRC error, 2 dispatch rejected. Even writes
   without RPC response get a transport status in this diagnostic version.
 
-HOST sends GET_INFO only. No USB CDC or debugger is required. Both LEDs
+HOST executes GET_INFO, VGA I/O and VBE register writes/readbacks, and
+all VRAM write widths plus block readback. The entire 320x200x8 mode is
+programmed remotely each round. The background alternates blue/green
+after each successful round; a white/red stripe is written and verified
+through the aperture. Bank 7 tests the reported SRAM/PSRAM split (missing
+PSRAM must read as FF). The maximum 128-byte payload is exercised in
+both directions, including a write without an RPC response.
+No USB CDC or debugger is required. Both LEDs
 show repeating groups (120 ms on, 180 ms off, 2 s period):
 
 | LED | Meaning |
 | --- | --- |
-| Steady on | Complete GET_INFO transaction accepted |
+| Steady on | HOST: complete VGA/VRAM test passed; SLAVE: last transaction accepted |
 | 1 flash | No peer level detected (slave: no qualified host request) |
 | 2 flashes | Partial GPIO handshake; peer did not release its line |
 | 3 flashes | GPIO handshake passed, serial HELLO/READY failed |
-| 4 flashes | Serial HELLO/READY passed, RPC failed |
+| 4 flashes | Serial HELLO/READY passed, RPC failed or GET_INFO mismatch |
+| 5 flashes | HOST: VGA/VBE register readback mismatch |
+| 6 flashes | HOST: VRAM readback or bank test mismatch |
 
-HOST emits a 300 ms startup light, then repeats every 2 s plus transaction
-time. SLAVE shows a static text demo and retains its error stage until
+HOST emits a 300 ms startup light, then repeats the full test with a
+2 s result display between rounds. SLAVE starts with a static text demo
+and changes to graphics only through HOST RPC commands. It retains its error stage until
 another qualified level handshake; a successful LED expires after 3.5 s
 without another successful transaction. No automatic replay of writes.
 
 Test HOST first, SLAVE first, reset either side, then disconnect and
 reconnect the two signal wires while both boards remain powered. In all
-cases expect discovery and GET_INFO to resume without resetting the other
+cases expect discovery and the full test to resume without resetting the other
 board. The native tests exercise framing and CRC; real GPIO timing needs
 UAT. This bench does not yet test the throughput of real applications.
