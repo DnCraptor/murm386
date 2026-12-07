@@ -65,15 +65,23 @@ Then:
   without RPC response get a transport status in this diagnostic version.
 
 HOST first tries the highest supported candidate in both directions
-(63 Mbaud at 504 MHz). On failure, coordinate descent tests HOST->SLAVE
-from fastest to slowest with the reverse direction at 104 us/bit, then
-SLAVE->HOST with the chosen forward rate. Candidates: 63, 60, 56, 48,
-42, 36, 32, 28, 24, 20, 18, 16, 12, 8, 6, 4, 2, 1 Mbaud, then the previous
-2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104 us/bit rates.
-Each candidate pair must complete three full 128-byte ECHO round trips
-with different patterns and exact payload comparison. The first passing
-pair is retained for subsequent rounds. This is the fastest passing pair
-in the tested grid under current conditions, not a measured electrical limit.
+(63 Mbaud at 504 MHz). A failure before the rate echo completes does not
+change the candidate. Once the rate echo is confirmed, a failed trial
+advances the persistent search cursor: lower both upper limits by one
+step and test HOST->SLAVE with the slowest reverse rate. After three
+successful ECHO round trips on that forward probe, descend SLAVE->HOST
+from the reduced reverse limit while retaining the proven forward rate.
+If the reverse search reaches the slowest rate and still fails, descend
+the forward coordinate and repeat. The cursor survives discovery failures;
+it is reset to the maximum only by a HOST restart. At the slowest rate
+there is no further downgrade. A previously working pair that later fails
+is retried at the next lower pair, never at the original maximum.
+Candidates: 63, 60, 56, 48, 42, 36, 32, 28, 24, 20, 18, 16, 12, 8, 6,
+4, 2, 1 Mbaud, then the previous 2, 3, 4, 5, 6, 8, 10, 12, 16, 24,
+32, 48, 64, 104 us/bit rates. A complete candidate must pass all 64
+ECHO round trips, VGA/VRAM tests, display labels and CLOSE in one session.
+The ECHO benchmark precedes the screen changes. The result is the first
+fully passing pair on this descending search, not an electrical limit.
 `01h` is the transport-only ECHO test command; `02h` closes the session
 with an acknowledged empty payload. Neither changes VGAState. A failed
 session is abandoned, with a 500 ms recovery interval before discovery.
@@ -88,12 +96,14 @@ after each successful round; a white/red stripe is written and verified
 through the aperture. Bank 7 tests the reported SRAM/PSRAM split (missing
 PSRAM must read as FF). The maximum 128-byte payload is exercised in
 both directions, including a write without an RPC response. HOST draws
-four white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
+five white text labels via ordinary VGA_MEM_WRITE: `H>S ... BD`,
 `S>H ... BD` (nominal selected baud), and `RPC ... B/S` (successful request
 plus reply RPC payload bytes divided by measured elapsed time of discovery
-and the VGA exercise; excludes training, display labels, and session close),
+and the VGA exercise; excludes ECHO, display labels, and session close),
 and `ECHO ... B/S` (16384 echoed payload bytes in 64 round trips, excluding
-discovery; includes framing, CRC, dispatch and response latency).
+discovery; includes framing, CRC, dispatch and response latency),
+and `ERR ...` (number of failed confirmed rate trials since HOST boot;
+pre-trial discovery failures are excluded).
 The stripe remains for visual regression. No USB CDC or debugger is required. Both LEDs
 show repeating groups (120 ms on, 180 ms off, 2 s period):
 

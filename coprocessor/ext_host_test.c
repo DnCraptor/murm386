@@ -5,6 +5,7 @@
 #include "board_config.h"
 #include "ext_sio.h"
 #include "ext_wire.h"
+#include "ext_rate_search.h"
 #include "svga_rpc.h"
 #include "vga.h"
 #include <stdio.h>
@@ -15,12 +16,14 @@ static const ext_wire_io io = {ext_sio_send, ext_sio_receive};
 static uint8_t tag;
 static unsigned code;
 static uint8_t h2s_period = EXT_WIRE_BASE_BIT_US, s2h_period = EXT_WIRE_BASE_BIT_US;
-static uint32_t payload_bytes;
+static uint32_t payload_bytes, rate_errors;
+static bool rate_trial_started;
 static uint8_t *const p = buffers.request + EXT_RPC_HEADER;
 static const uint8_t *const r = buffers.reply + EXT_RPC_HEADER;
 
 /* Discovery and rate negotiation run once per session. */
 static bool open_link(void) {
+    rate_trial_started = false;
     ext_level_result level = ext_sio_probe_host();
     code = level == EXT_LEVEL_NONE ? 1u : 2u;
     if (level != EXT_LEVEL_OK) return false;
@@ -28,6 +31,9 @@ static bool open_link(void) {
     if (!ext_wire_hello(&io, NULL)) return false;
     code = 4;
     if (!ext_wire_rate_host(&io, NULL, h2s_period, s2h_period)) return false;
+    // Only a confirmed rate echo enters the trial. Discovery failures
+    // are not evidence that this candidate is too fast.
+    rate_trial_started = true;
     return ext_sio_set_rate(h2s_period, s2h_period);
 }
 /* No automatic retry of an individual write after a lost reply. */
@@ -63,42 +69,13 @@ static bool echo(unsigned pattern) {
         if (r[i] != training_byte(pattern, i)) return false;
     return true;
 }
-static bool train_pair(uint8_t h2s, uint8_t s2h) {
-    h2s_period = h2s; s2h_period = s2h;
-    if (!open_link()) goto failed;
-    for (unsigned pattern = 0; pattern < 3; ++pattern)
-        if (!echo(pattern)) goto failed;
-    if (!call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
-    return true;
-failed:
-    // Peer may still be finishing a slow reply or timing out a partial
-    // packet. The next GPIO discovery starts from a clean, slow link.
-    ext_sio_idle();
-    busy_wait_us_32(500000);
-    return false;
-}
-static bool train_link(void) {
-    // Both SMs need eight cycles/bit. The SLAVE clock is fixed at 504 MHz
-    // by slave.cmake. Skip rates impossible on the local or remote SM.
+static unsigned first_candidate(void) {
+    // Both SMs need eight cycles/bit; SLAVE is fixed at 504 MHz.
     uint32_t ceiling = clock_get_hz(clk_sys) / 8u;
     if (ceiling > 63000000u) ceiling = 63000000u;
     unsigned first = 0;
     while (first < sizeof periods && ext_wire_baud(periods[first]) > ceiling) ++first;
-    if (first == sizeof periods) { code = 4; return false; }
-    // First try the maximum in both directions, then coordinate descent.
-    if (train_pair(periods[first], periods[first])) return true;
-    if (code == 1 || code == 2) return false;
-    for (unsigned h = first; h < sizeof periods; ++h) {
-        if (!train_pair(periods[h], EXT_WIRE_BASE_BIT_US)) {
-            if (code == 1 || code == 2) return false;
-            continue;
-        }
-        for (unsigned s = first; s < sizeof periods; ++s) {
-            if (train_pair(periods[h], periods[s])) return true;
-            if (code == 1 || code == 2) return false;
-        }
-    }
-    return false;
+    return first;
 }
 static bool measure_echo(uint32_t *bps) {
     const unsigned rounds = 64;
@@ -248,7 +225,9 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
     snprintf(label, sizeof label, "RPC %lu B/S", (unsigned long)useful_bps);
     if (!draw_label(48, label)) return false;
     snprintf(label, sizeof label, "ECHO %lu B/S", (unsigned long)echo_bps);
-    return draw_label(60, label);
+    if (!draw_label(60, label)) return false;
+    snprintf(label, sizeof label, "ERR %lu", (unsigned long)rate_errors);
+    return draw_label(72, label);
 }
 /* Same QMI timing as the tested 504 MHz SLAVE. Execute from SRAM
  * while changing the flash timing; the default 150 MHz test needs no OC. */
@@ -267,31 +246,62 @@ static bool host_clock_init(void) {
             set_sys_clock_khz(CPU_CLOCK_MHZ * 1000u, false)) &&
            clock_get_hz(clk_sys) == CPU_CLOCK_MHZ * 1000000u;
 }
+/* One attempt per iteration, with the candidate state kept across failures.
+ * The directional probe is short, but a working pair must pass the full
+ * ECHO benchmark, VGA/VRAM checks, labels and CLOSE in the SAME session. */
+static bool run_round(ext_rate_search *search, bool *green) {
+    h2s_period = periods[search->h];
+    s2h_period = periods[search->s];
+    uint32_t start = time_us_32();
+    if (!open_link()) goto failed;
+    uint32_t discovery_us = time_us_32() - start;
+    if (search->phase == EXT_RATE_FORWARD) {
+        for (unsigned pattern = 0; pattern < 3; ++pattern)
+            if (!echo(pattern)) goto failed;
+        if (!call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
+        ext_sio_idle();
+        ext_rate_search_pass(search);
+        // Intermediate directional success is not yet a complete test.
+        return false;
+    }
+
+    uint32_t echo_bps;
+    if (!measure_echo(&echo_bps)) goto failed;
+    payload_bytes = 0;
+    start = time_us_32();
+    if (!exercise(*green)) goto failed;
+    uint32_t elapsed = discovery_us + (uint32_t)(time_us_32() - start);
+    uint32_t useful_bps = elapsed ? (uint32_t)((uint64_t)payload_bytes * 1000000u / elapsed) : 0;
+    if (!show_rates(useful_bps, echo_bps) || !call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
+    ext_sio_idle();
+    ext_rate_search_pass(search);
+    code = 0;
+    *green = !*green;
+    return true;
+failed:
+    ext_sio_idle();
+    if (rate_trial_started) {
+        ++rate_errors;
+        ext_rate_search_fail(search);
+    }
+    // Pre-trial discovery failure leaves the candidate unchanged, including
+    // after reconnect. Never throw away a previous failed-rate decision.
+    busy_wait_us_32(500000);
+    return true;
+}
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
     busy_wait_us_32(300000);
     if (!host_clock_init() || !ext_sio_init()) for (;;) ext_sio_led(4);
-    bool green = false, trained = false;
+    unsigned first = first_candidate();
+    if (first == sizeof periods) for (;;) ext_sio_led(4);
+    ext_rate_search search = ext_rate_search_init(first, sizeof periods - 1u);
+    bool green = false;
     for (;;) {
-        if (!trained) trained = train_link();
-        if (trained) {
-            payload_bytes = 0;
-            uint32_t start = time_us_32();
-            bool ok = open_link() && exercise(green);
-            uint32_t elapsed = time_us_32() - start;
-            // Goodput: total successful RPC payload in both directions,
-            // including discovery, rate control, CRC, and all turnaround.
-            uint32_t useful_bps = elapsed ? (uint32_t)((uint64_t)payload_bytes * 1000000u / elapsed) : 0;
-            uint32_t echo_bps;
-            if (ok) ok = measure_echo(&echo_bps) && show_rates(useful_bps, echo_bps) &&
-                         call(EXT_WIRE_TEST_CLOSE, 0, true, 0);
-            if (ok) { code = 0; green = !green; }
-            else { trained = false; busy_wait_us_32(500000); }
-        }
-        ext_sio_idle();
-        // Keep the complete result visible before starting the next round.
+        if (!run_round(&search, &green)) continue;
+        // Keep the complete result/error visible before the next attempt.
         uint32_t start = time_us_32();
         do {
             ext_sio_led(code);
