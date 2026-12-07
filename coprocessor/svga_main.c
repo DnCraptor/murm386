@@ -29,7 +29,7 @@ uint32_t get_uticks(void) { return time_us_32(); }
 #define WIDTH 640u
 #define HEIGHT 400u
 #define TOP ((HSTX_VIDEO_HEIGHT - HEIGHT) / 2u)
-_Static_assert(WIDTH * HEIGHT * 2u == SVGA_VRAM_SRAM_BYTES, "RGB565 must fill SRAM VRAM exactly");
+_Static_assert(WIDTH * HEIGHT * 2u <= SVGA_VRAM_SRAM_BYTES, "RGB565 must fit SRAM VRAM");
 
 /* Cold path: use the same flash timing scheme as the existing C2 slave.
  * At 504 MHz divider 6 -> 84 MHz, RX delay 6 fits the QMI field. */
@@ -118,20 +118,21 @@ static bool vga_state_test(void) {
         if (vga_mem_read(vga_state, 0x100) != 0xa0 + bank) return false;
     }
 
-    // Bank 7 crosses the SRAM/PSRAM boundary at aperture offset 0xd000.
+    // Derive the bank 7 split from the physical SRAM reservation.
+    const uint32_t split = SVGA_VRAM_SRAM_BYTES - 7u * 65536u;
     const bool tail = svga_vram_has_tail();
     uint8_t bytes[4] = {0x78, 0x56, 0x34, 0x12};
-    if (!vga_mem_write_string(vga_state, 0xcffe, bytes, sizeof bytes) ||
-        svga_vram_read32(0x7cffe) != (tail ? 0x12345678u : 0xffff5678u) ||
-        vga_chain4_write_span(vga_state, 0xcffe, 4) != NULL ||
-        (vga_chain4_write_span(vga_state, 0xd000, 4) != NULL) != tail)
+    if (!vga_mem_write_string(vga_state, split - 2u, bytes, sizeof bytes) ||
+        svga_vram_read32(SVGA_VRAM_SRAM_BYTES - 2u) != (tail ? 0x12345678u : 0xffff5678u) ||
+        vga_chain4_write_span(vga_state, split - 2u, 4) != NULL ||
+        (vga_chain4_write_span(vga_state, split, 4) != NULL) != tail)
         return false;
-    vga_mem_write32(vga_state, 0xcffe, 0x89abcdefu);
-    if (svga_vram_read32(0x7cffe) != (tail ? 0x89abcdefu : 0xffffcdefu))
+    vga_mem_write32(vga_state, split - 2u, 0x89abcdefu);
+    if (svga_vram_read32(SVGA_VRAM_SRAM_BYTES - 2u) != (tail ? 0x89abcdefu : 0xffffcdefu))
         return false;
-    vga_mem_write16(vga_state, 0xcfff, 0x1234);
-    if (vga_mem_read(vga_state, 0xcfff) != 0x34 ||
-        vga_mem_read(vga_state, 0xd000) != (tail ? 0x12 : 0xff))
+    vga_mem_write16(vga_state, split - 1u, 0x1234);
+    if (vga_mem_read(vga_state, split - 1u) != 0x34 ||
+        vga_mem_read(vga_state, split) != (tail ? 0x12 : 0xff))
         return false;
 
     // Leaving DISPI restores the 256 KiB legacy physical-address mask.
@@ -266,7 +267,7 @@ bool __time_critical_func(hdmi_hstx_overlay_pending)(void) {
 static void __attribute__((noinline, aligned(4), section(".svga_ovl.rgb565")))
 render_rgb565(uint32_t line, hstx_video_packet_t *packet) {
     const uint32_t offset = (line - TOP) * WIDTH * 2u;
-    // This mode starts at zero and ends exactly at the reserved boundary.
+    // This mode starts at zero and fits entirely in the reserved SRAM.
     // Never use guest addresses as raw SRAM pointers outside this range.
     if (analog_output) {
         const volatile uint16_t *src = (const volatile uint16_t *)(__svga_vram_start + offset);

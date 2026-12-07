@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define SVGA_VRAM_BYTES (512u * 1024u)
-#define SVGA_VRAM_SRAM_BYTES (500u * 1024u)
+#define SVGA_VRAM_SRAM_BYTES (501u * 1024u)
 #define SVGA_VRAM_TAIL_BYTES (SVGA_VRAM_BYTES - SVGA_VRAM_SRAM_BYTES)
 
 /* Main SRAM is required. Pass NULL for an absent or failed PSRAM tail. */

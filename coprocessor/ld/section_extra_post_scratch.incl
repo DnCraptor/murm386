@@ -1,0 +1,42 @@
+/* The SDK places this include after the resident scratch sections.
+ * All overlays execute at one SRAM address; LMAs occupy separate FLASH
+ * ranges. NOCROSSREFS prohibits a call/reference into another overlay. */
+SECTIONS
+{
+    OVERLAY __scratch_x_end__ : NOCROSSREFS {
+        .svga_ovl_rgb565 { KEEP(*(.svga_ovl.rgb565)) . = ALIGN(4); }
+        .svga_ovl_indexed { KEEP(*(.svga_ovl.indexed)) . = ALIGN(4); }
+        .svga_ovl_text { KEEP(*(.svga_ovl.text)) . = ALIGN(4); }
+        .svga_ovl_ega { KEEP(*(.svga_ovl.ega)) . = ALIGN(4); }
+        .svga_ovl_mono { KEEP(*(.svga_ovl.mono)) . = ALIGN(4); }
+        .svga_ovl_modex { KEEP(*(.svga_ovl.modex)) . = ALIGN(4); }
+        .svga_ovl_cga4 { KEEP(*(.svga_ovl.cga4)) . = ALIGN(4); }
+    } > SCRATCH_X AT> FLASH
+    __svga_overlay_run = ADDR(.svga_ovl_rgb565);
+    __svga_overlay_limit = .;
+    __svga_load_rgb565 = LOADADDR(.svga_ovl_rgb565);
+    __svga_end_rgb565 = LOADADDR(.svga_ovl_rgb565) + SIZEOF(.svga_ovl_rgb565);
+    __svga_load_indexed = LOADADDR(.svga_ovl_indexed);
+    __svga_end_indexed = LOADADDR(.svga_ovl_indexed) + SIZEOF(.svga_ovl_indexed);
+    __svga_load_text = LOADADDR(.svga_ovl_text);
+    __svga_end_text = LOADADDR(.svga_ovl_text) + SIZEOF(.svga_ovl_text);
+    __svga_load_ega = LOADADDR(.svga_ovl_ega);
+    __svga_end_ega = LOADADDR(.svga_ovl_ega) + SIZEOF(.svga_ovl_ega);
+    __svga_load_mono = LOADADDR(.svga_ovl_mono);
+    __svga_end_mono = LOADADDR(.svga_ovl_mono) + SIZEOF(.svga_ovl_mono);
+    __svga_load_modex = LOADADDR(.svga_ovl_modex);
+    __svga_end_modex = LOADADDR(.svga_ovl_modex) + SIZEOF(.svga_ovl_modex);
+    __svga_load_cga4 = LOADADDR(.svga_ovl_cga4);
+    __svga_end_cga4 = LOADADDR(.svga_ovl_cga4) + SIZEOF(.svga_ovl_cga4);
+}
+ASSERT(SIZEOF(.svga_ovl_rgb565) > 0, "missing rgb565 overlay")
+ASSERT(SIZEOF(.svga_ovl_indexed) > 0, "missing indexed overlay")
+ASSERT(SIZEOF(.svga_ovl_text) > 0, "missing text overlay")
+ASSERT(SIZEOF(.svga_ovl_ega) > 0, "missing ega overlay")
+ASSERT(SIZEOF(.svga_ovl_mono) > 0, "missing mono overlay")
+ASSERT(SIZEOF(.svga_ovl_modex) > 0, "missing modex overlay")
+ASSERT(SIZEOF(.svga_ovl_cga4) > 0, "missing cga4 overlay")
+ASSERT((__svga_overlay_run & 3) == 0, "unaligned renderer overlay")
+
+ASSERT(__svga_overlay_run >= __scratch_x_end__, "overlay overlaps resident scratch X")
+ASSERT(__svga_overlay_limit <= __StackOneBottom, "overlay overlaps core 1 stack")

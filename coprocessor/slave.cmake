@@ -5,7 +5,7 @@ endif()
 if(NOT COMMAND pico_add_linker_script_override_path)
     message(FATAL_ERROR "EXT SVGA slave requires the Pico SDK 2.3.1 linker includes")
 endif()
-option(SLAVE_PSRAM "Probe optional QMI PSRAM for the last 12 KiB of guest VRAM" ON)
+option(SLAVE_PSRAM "Probe optional QMI PSRAM for the last 11 KiB of guest VRAM" ON)
 
 # Match the standalone firmware naming convention, including version.txt.
 string(APPEND BUILD_NAME "-1.6V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
@@ -51,9 +51,9 @@ target_link_libraries(${BUILD_NAME} PRIVATE
     hardware_resets hardware_gpio hardware_sync hardware_xip_cache
 )
 # SDK startup, vector table, and scratch/stack setup stay unchanged.
-# RAM holds only the last 12 KiB of main SRAM; the VRAM is a separate region.
-pico_set_linker_script_var(${BUILD_NAME} RAM_ORIGIN 0x2007d000)
-pico_set_linker_script_var(${BUILD_NAME} RAM_LENGTH 0x3000)
+# RAM holds only the last 11 KiB of main SRAM; the VRAM is a separate region.
+pico_set_linker_script_var(${BUILD_NAME} RAM_ORIGIN 0x2007d400)
+pico_set_linker_script_var(${BUILD_NAME} RAM_LENGTH 0x2c00)
 pico_add_linker_script_override_path(${BUILD_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/ld GLOB_FILES)
 pico_enable_stdio_uart(${BUILD_NAME} 0)
@@ -64,4 +64,4 @@ set_property(TARGET ${BUILD_NAME} PROPERTY ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DI
 pico_add_extra_outputs(${BUILD_NAME})
 message(STATUS "  Build Name:     ${BUILD_NAME}")
 message(STATUS "  UF2 Output:     ${OUTPUT_DIR}/${BUILD_NAME}.uf2")
-message(STATUS "EXT SVGA SLAVE: 500 KiB SRAM VRAM + 12 KiB optional PSRAM; HSTX DVI/VGA")
+message(STATUS "EXT SVGA SLAVE: 501 KiB SRAM VRAM + 11 KiB optional PSRAM; HSTX DVI/VGA")
