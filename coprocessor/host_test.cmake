@@ -6,7 +6,7 @@ if(NOT CPU_SPEED STREQUAL "504")
     message(FATAL_ERROR "EXT PIO sweep requires CPU_SPEED=504 for 60/48/32 MBd")
 endif()
 message(STATUS "EXT RPC: PIO-only 60/48/32 MBd; 4+4 EXT2/4/6/8 and EXT18/22/24/26")
-set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r7")
+set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r9")
 add_executable(${BUILD_NAME}
     coprocessor/ext_host_test.c
     coprocessor/ext_sio.c

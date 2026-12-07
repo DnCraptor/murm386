@@ -41,6 +41,17 @@ int main(void) {
             ++tested;
         }
     }
+    // All pairs of physical samples, including every state of the holes.
+    // The lower ISR half may contain stale data and must not affect RX.
+    for(unsigned pair=0;pair<65536u;++pair) {
+        unsigned expected=0;
+        for(unsigned sym=0;sym<2;++sym)
+            for(unsigned lane=0;lane<4;++lane)
+                expected|=((pair>>(8u*sym+rxpin[lane]))&1u)<<(4u*sym+lane);
+        uint32_t word=((uint32_t)pair<<16)|0xa55au;
+        assert(ext_return_unpack4(word)==expected);
+        assert(ext_return_unpack(15,word)==expected);
+    }
     for(unsigned val=0;val<256;++val)
         for(unsigned pair=0;pair<6;++pair) {
             uint32_t raw=ext_return_probe_pair((uint8_t)val,pair);

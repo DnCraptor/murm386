@@ -12,8 +12,17 @@ static inline unsigned ext_return_tx_pins(unsigned lanes) {
 static inline unsigned ext_return_rx_pins(unsigned lanes) {
     return (lanes&1u)|((lanes&14u)<<3);
 }
-/* Two physical 16-bit symbols per FIFO word. Both words are pulled
- * before START; first FIFO word contains data symbols 2/3. */
+/* Full-width reply: two physical 16-bit symbols fit one FIFO word.
+ * Spread the two nibbles into halfwords, then permute both at once.
+ * EXT18 -> bit 13, EXT22 -> bit 1, EXT24 -> bit 2, EXT26 -> bit 0. */
+static inline uint32_t ext_return_pack4(uint8_t value) {
+    uint32_t pair = (value & 15u) | ((uint32_t)(value & 0xf0u) << 12);
+    return ((pair & 0x00010001u) << 13) | (pair & 0x00060006u) |
+           ((pair & 0x00080008u) >> 3);
+}
+/* Two physical 16-bit symbols per FIFO word. The r7 TX program uses two
+ * words pulled before START; first FIFO word contains data symbols 2/3
+ * (zero at full width). */
 /* Constant-mask specializations keep the TX hot path loop-free. */
 #define RT(m,v) ( \
     (((m)&1u)?(((v)&1u)<<13):0u) | \
@@ -27,7 +36,7 @@ static inline uint64_t ext_return_pack(unsigned lanes,uint8_t value) {
     case 3:return RP(3,2); case 5:return RP(5,2); case 6:return RP(6,2);
     case 9:return RP(9,2); case 10:return RP(10,2); case 12:return RP(12,2);
     case 7:return RP(7,3); case 11:return RP(11,3); case 13:return RP(13,3); case 14:return RP(14,3);
-    case 15:return RP(15,4);
+    case 15:return ext_return_pack4(value);
     default:return 0; // one-bit frames use the original UART program
     }
 #undef RP
@@ -49,14 +58,19 @@ static inline uint32_t ext_return_probe_pair(uint8_t value,unsigned pair) {
     (((m)&2u)?((((v)>>4)&1u)<<!!((m)&1u)):0u) | \
     (((m)&4u)?((((v)>>5)&1u)<<(!!((m)&1u)+!!((m)&2u))):0u) | \
     (((m)&8u)?((((v)>>6)&1u)<<(!!((m)&1u)+!!((m)&2u)+!!((m)&4u))):0u))
+static inline unsigned ext_return_unpack4(uint32_t word) {
+    // Last two 8-bit samples occupy bits 16..31 of the ISR.
+    return ((word >> 16) & 1u) | ((word >> 19) & 14u) |
+           ((word >> 20) & 16u) | ((word >> 23) & 224u);
+}
 static inline unsigned ext_return_unpack(unsigned mask,uint32_t word) {
+    if(mask==15) return ext_return_unpack4(word);
 #define RU2(m) (RU(m,word)|(RU(m,word>>8)<<2)|(RU(m,word>>16)<<4)|(RU(m,word>>24)<<6))
 #define RU3(m) (RU(m,word>>8)|(RU(m,word>>16)<<3)|(RU(m,word>>24)<<6))
     switch(mask) {
     case 3:return RU2(3); case 5:return RU2(5); case 6:return RU2(6);
     case 9:return RU2(9); case 10:return RU2(10); case 12:return RU2(12);
     case 7:return RU3(7); case 11:return RU3(11); case 13:return RU3(13); case 14:return RU3(14);
-    case 15:return RU(15,word>>16)|(RU(15,word>>24)<<4);
     default:return 256u;
     }
 #undef RU2

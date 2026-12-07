@@ -9,7 +9,7 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
        EXT_WIRE_OK = 0, EXT_WIRE_BAD_CRC = 1, EXT_WIRE_REJECT = 2 };
 enum { EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02,
        EXT_WIRE_TEST_BUILD = 0x06 };
-#define EXT_LINK_REVISION 7u /* independent return mask, DMA RX both peers */
+#define EXT_LINK_REVISION 9u /* r7 TX timing, optimized full-width codecs */
 enum { EXT_LINK_BUILD_BYTES = 11 };
 /* SLAVE-side wire failure, captured before rediscovery. */
 enum { EXT_SLAVE_SYNC = 1, EXT_SLAVE_HEADER, EXT_SLAVE_LENGTH,

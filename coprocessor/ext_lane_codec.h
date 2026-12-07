@@ -29,14 +29,18 @@ static inline uint32_t ext_lane_broadcast(uint8_t value) {
     (((m)&2u)?((((v)>>1)&1u)<<!!((m)&1u)):0u) | \
     (((m)&4u)?((((v)>>6)&1u)<<(!!((m)&1u)+!!((m)&2u))):0u) | \
     (((m)&8u)?((((v)>>7)&1u)<<(!!((m)&1u)+!!((m)&2u)+!!((m)&4u))):0u))
+static inline unsigned ext_lane_unpack4(uint32_t word) {
+    // GP20/21 and GP26/27; middle four output bits share one shift.
+    return ((word >> 16) & 3u) | ((word >> 20) & 60u) | ((word >> 24) & 192u);
+}
 static inline unsigned ext_lane_unpack(unsigned mask, uint32_t word) {
+    if(mask==15) return ext_lane_unpack4(word);
 #define U2(m) (U(m,word)|(U(m,word>>8)<<2)|(U(m,word>>16)<<4)|(U(m,word>>24)<<6))
 #define U3(m) (U(m,word>>8)|(U(m,word>>16)<<3)|(U(m,word>>24)<<6))
     switch(mask) {
     case 3:return U2(3); case 5:return U2(5); case 6:return U2(6);
     case 9:return U2(9); case 10:return U2(10); case 12:return U2(12);
     case 7:return U3(7); case 11:return U3(11); case 13:return U3(13); case 14:return U3(14);
-    case 15:return U(15,word>>16)|(U(15,word>>24)<<4);
     default:return 256u;
     }
 #undef U2

@@ -35,8 +35,8 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r7`. Both firmware images must be updated;
-this discovery protocol is incompatible with older test images.
+names include `-pio604832-r9`. Both firmware images must be updated;
+the bench checks matching revision numbers. The r7 wire format is unchanged.
 
 ## Discovery
 
@@ -76,6 +76,8 @@ this discovery protocol is incompatible with older test images.
    EXT18 is mandatory and provides START for the return direction.
    Width 1 uses the existing UART transmitter. Widths 2..4 preload both
    data words before START, with no pull in the middle of the byte.
+   Full width retains the r7 TX program and 50-cycle byte cadence,
+   with the r8 optimized pack/unpack bit permutations. No additional SRAM.
    HELLO/READY and ECHO confirm the actual selected transport.
 5. The first full ECHO/VGA round must succeed. If no valid reply arrives,
    HOST retries the same offered rates and lane mask after 8000 us of idle.

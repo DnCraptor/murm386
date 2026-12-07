@@ -30,6 +30,16 @@ int main(void) {
             }
         }
     }
+    // All physical sample pairs, with arbitrary inactive GPIO levels.
+    for(unsigned pair=0;pair<65536u;++pair) {
+        unsigned expected=0;
+        for(unsigned sym=0;sym<2;++sym)
+            for(unsigned lane=0;lane<4;++lane)
+                expected|=((pair>>(8u*sym+pins[lane]))&1u)<<(4u*sym+lane);
+        uint32_t word=((uint32_t)pair<<16)|0x5aa5u;
+        assert(ext_lane_unpack4(word)==expected);
+        assert(ext_lane_unpack(15,word)==expected);
+    }
     for(unsigned v=0;v<256;++v) {
         uint32_t tx=ext_lane_broadcast(v);
         for(unsigned i=0;i<8;++i) assert(((tx>>(4*i))&15u)==(((v>>i)&1u)?15u:0u));
