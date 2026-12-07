@@ -21,6 +21,7 @@ cmake_minimum_required(VERSION 3.13)
 set(HOST ON)
 set(SLAVE OFF)
 set(EXT_LINK_TEST ON)
+set(RPC_FIXED_BOD 60000000)
 
 if(EXT_LINK_TEST AND NOT (HOST OR SLAVE))
     message(FATAL_ERROR "EXT_LINK_TEST requires HOST or SLAVE")

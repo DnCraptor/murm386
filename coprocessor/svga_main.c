@@ -742,21 +742,29 @@ static void rpc_link_loop(void) {
         code = 2;
         if (level == EXT_LEVEL_OK) {
             code = 3;
-            if (ext_wire_accept(&io, NULL)) {
+            bool ready;
+#ifdef RPC_FIXED_BOD
+            // Fixed-rate peers start PIO immediately after the level handshake.
+            ready = ext_sio_set_baud(RPC_FIXED_BOD, RPC_FIXED_BOD) && ext_wire_accept(&io, NULL);
+#else
+            ready = ext_wire_accept(&io, NULL);
+            if (ready) {
                 uint8_t h2s, s2h;
                 code = 4;
-                if (ext_wire_rate_slave(&io, NULL, &h2s, &s2h) &&
-                    ext_sio_set_rate(s2h, h2s)) {
-                    for (;;) {
-                        if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
-                            code = 4;
-                            break;
-                        }
-                        code = 0;
-                        last_ok = time_us_32();
-                        ext_sio_led(code);
-                        if (link_buffers.request[0] == EXT_WIRE_TEST_CLOSE) break;
+                ready = ext_wire_rate_slave(&io, NULL, &h2s, &s2h) &&
+                        ext_sio_set_rate(s2h, h2s);
+            }
+#endif
+            if (ready) {
+                for (;;) {
+                    if (!ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx)) {
+                        code = 4;
+                        break;
                     }
+                    code = 0;
+                    last_ok = time_us_32();
+                    ext_sio_led(code);
+                    if (link_buffers.request[0] == EXT_WIRE_TEST_CLOSE) break;
                 }
             }
         }

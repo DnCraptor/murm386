@@ -10,6 +10,8 @@ void ext_sio_idle(void);
 /* Switch from SIO discovery to independent PIO TX/RX rate codes.
  * Idle/discovery drains TX and restores SIO. */
 bool ext_sio_set_rate(uint8_t tx_rate, uint8_t rx_rate);
+/* Direct nominal baud, for a build with a fixed rate. */
+bool ext_sio_set_baud(uint32_t tx, uint32_t rx);
 
 /* Slow GPIO level handshake, independent of serial encoding. */
 typedef enum {

@@ -128,3 +128,24 @@ reconnect the two signal wires while both boards remain powered. In all
 cases expect discovery and the full test to resume without resetting the other
 board. The native tests exercise framing and CRC; real GPIO timing needs
 UAT. This bench does not yet test the throughput of real applications.
+
+## Fixed-rate builds
+
+Set `-DRPC_FIXED_BOD=60000000` on **both** EXT_LINK_TEST builds (HOST
+and SLAVE) to use 60 Mbaud nominal in both directions. The parameter is
+optional; empty or omitted means adaptive mode (clear a cached setting
+with `-DRPC_FIXED_BOD=`). Fixed and adaptive peers are not interoperable.
+The accepted range is 9615 baud through `CPU_SPEED * 1000000 / 8`, with
+a common upper bound of 63 Mbaud. The PIO divider rounds to its nearest
+representable 16.8 value. The UF2 filename gets `-rpc<baud>` in fixed mode.
+
+Fixed mode keeps the four-phase GPIO handshake and the 2 ms HOST guard
+when entering PIO. It sends HELLO/READY directly at the configured PIO
+rate, skipping SIO serial discovery and the rate request/echo entirely.
+No adaptive search or rate reduction is compiled into the fixed HOST
+path. On failure both sides abandon the session, return to SIO discovery
+and retry the same fixed baud. No automatic replay of individual writes.
+The test still measures ECHO throughput and exercises VGA/VRAM, but ECHO
+is a benchmark only. ERR counts failed sessions after starting the PIO
+handshake; the chosen baud never changes. The existing 2 s test display
+pause and 500 ms failure recovery interval are unchanged.

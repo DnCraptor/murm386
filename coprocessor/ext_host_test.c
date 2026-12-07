@@ -15,7 +15,9 @@ static ext_wire_buffers buffers;
 static const ext_wire_io io = {ext_sio_send, ext_sio_receive};
 static uint8_t tag;
 static unsigned code;
+#ifndef RPC_FIXED_BOD
 static uint8_t h2s_period = EXT_WIRE_BASE_BIT_US, s2h_period = EXT_WIRE_BASE_BIT_US;
+#endif
 static uint32_t payload_bytes, rate_errors;
 static bool rate_trial_started;
 static uint8_t *const p = buffers.request + EXT_RPC_HEADER;
@@ -28,6 +30,12 @@ static bool open_link(void) {
     code = level == EXT_LEVEL_NONE ? 1u : 2u;
     if (level != EXT_LEVEL_OK) return false;
     code = 3;
+#ifdef RPC_FIXED_BOD
+    // Both peers already know the baud. Do HELLO/READY directly in PIO;
+    // no SIO serial exchange, rate packet, or adaptive search.
+    rate_trial_started = true;
+    return ext_sio_set_baud(RPC_FIXED_BOD, RPC_FIXED_BOD) && ext_wire_hello(&io, NULL);
+#else
     if (!ext_wire_hello(&io, NULL)) return false;
     code = 4;
     if (!ext_wire_rate_host(&io, NULL, h2s_period, s2h_period)) return false;
@@ -35,6 +43,7 @@ static bool open_link(void) {
     // are not evidence that this candidate is too fast.
     rate_trial_started = true;
     return ext_sio_set_rate(h2s_period, s2h_period);
+#endif
 }
 /* No automatic retry of an individual write after a lost reply. */
 static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
@@ -46,6 +55,8 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     if (ok) payload_bytes += len + result_len;
     return ok;
 }
+
+#ifndef RPC_FIXED_BOD
 /* Start at the fastest PIO candidate, descend only the
  * coordinate being tested. The other direction stays at a verified rate.
  * Failed training commands are safe to retry: ECHO has no side effects. */
@@ -57,6 +68,7 @@ static const uint8_t periods[] = {
     EXT_WIRE_4M, EXT_WIRE_2M, EXT_WIRE_1M,
     2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 48, 64, 104
 };
+#endif
 static uint8_t training_byte(unsigned pattern, unsigned i) {
     if (pattern == 0) return (i & 1u) ? 0xff : 0;
     if (pattern == 1) return (i & 1u) ? 0x55 : 0xaa;
@@ -69,6 +81,7 @@ static bool echo(unsigned pattern) {
         if (r[i] != training_byte(pattern, i)) return false;
     return true;
 }
+#ifndef RPC_FIXED_BOD
 static unsigned first_candidate(void) {
     // Both SMs need eight cycles/bit; SLAVE is fixed at 504 MHz.
     uint32_t ceiling = clock_get_hz(clk_sys) / 8u;
@@ -77,6 +90,7 @@ static unsigned first_candidate(void) {
     while (first < sizeof periods && ext_wire_baud(periods[first]) > ceiling) ++first;
     return first;
 }
+#endif
 static bool measure_echo(uint32_t *bps) {
     const unsigned rounds = 64;
     uint32_t start = time_us_32();
@@ -218,9 +232,14 @@ static bool draw_label(unsigned y, const char *text) {
 }
 static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
     char label[24];
-    snprintf(label, sizeof label, "H>S %lu BD", (unsigned long)ext_wire_baud(h2s_period));
+#ifdef RPC_FIXED_BOD
+    const unsigned long h2s = RPC_FIXED_BOD, s2h = RPC_FIXED_BOD;
+#else
+    const unsigned long h2s = ext_wire_baud(h2s_period), s2h = ext_wire_baud(s2h_period);
+#endif
+    snprintf(label, sizeof label, "H>S %lu BD", h2s);
     if (!draw_label(24, label)) return false;
-    snprintf(label, sizeof label, "S>H %lu BD", (unsigned long)ext_wire_baud(s2h_period));
+    snprintf(label, sizeof label, "S>H %lu BD", s2h);
     if (!draw_label(36, label)) return false;
     snprintf(label, sizeof label, "RPC %lu B/S", (unsigned long)useful_bps);
     if (!draw_label(48, label)) return false;
@@ -250,11 +269,16 @@ static bool host_clock_init(void) {
  * The directional probe is short, but a working pair must pass the full
  * ECHO benchmark, VGA/VRAM checks, labels and CLOSE in the SAME session. */
 static bool run_round(ext_rate_search *search, bool *green) {
+#ifdef RPC_FIXED_BOD
+    (void)search;
+#else
     h2s_period = periods[search->h];
     s2h_period = periods[search->s];
+#endif
     uint32_t start = time_us_32();
     if (!open_link()) goto failed;
     uint32_t discovery_us = time_us_32() - start;
+#ifndef RPC_FIXED_BOD
     if (search->phase == EXT_RATE_FORWARD) {
         for (unsigned pattern = 0; pattern < 3; ++pattern)
             if (!echo(pattern)) goto failed;
@@ -264,7 +288,9 @@ static bool run_round(ext_rate_search *search, bool *green) {
         // Intermediate directional success is not yet a complete test.
         return false;
     }
+#endif
 
+    // In fixed mode ECHO is a benchmark only, not rate training.
     uint32_t echo_bps;
     if (!measure_echo(&echo_bps)) goto failed;
     payload_bytes = 0;
@@ -274,7 +300,9 @@ static bool run_round(ext_rate_search *search, bool *green) {
     uint32_t useful_bps = elapsed ? (uint32_t)((uint64_t)payload_bytes * 1000000u / elapsed) : 0;
     if (!show_rates(useful_bps, echo_bps) || !call(EXT_WIRE_TEST_CLOSE, 0, true, 0)) goto failed;
     ext_sio_idle();
+#ifndef RPC_FIXED_BOD
     ext_rate_search_pass(search);
+#endif
     code = 0;
     *green = !*green;
     return true;
@@ -282,7 +310,9 @@ failed:
     ext_sio_idle();
     if (rate_trial_started) {
         ++rate_errors;
+#ifndef RPC_FIXED_BOD
         ext_rate_search_fail(search);
+#endif
     }
     // Pre-trial discovery failure leaves the candidate unchanged, including
     // after reconnect. Never throw away a previous failed-rate decision.
@@ -295,12 +325,17 @@ int main(void) {
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
     busy_wait_us_32(300000);
     if (!host_clock_init() || !ext_sio_init()) for (;;) ext_sio_led(4);
+#ifdef RPC_FIXED_BOD
+    ext_rate_search *search = NULL;
+#else
     unsigned first = first_candidate();
     if (first == sizeof periods) for (;;) ext_sio_led(4);
-    ext_rate_search search = ext_rate_search_init(first, sizeof periods - 1u);
+    ext_rate_search state = ext_rate_search_init(first, sizeof periods - 1u);
+    ext_rate_search *search = &state;
+#endif
     bool green = false;
     for (;;) {
-        if (!run_round(&search, &green)) continue;
+        if (!run_round(search, &green)) continue;
         // Keep the complete result/error visible before the next attempt.
         uint32_t start = time_us_32();
         do {

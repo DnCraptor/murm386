@@ -35,7 +35,9 @@ static bool set_divider(pio_sm_config *c, uint32_t baud) {
     return true;
 }
 bool ext_sio_set_rate(uint8_t tx_rate, uint8_t rx_rate) {
-    const uint32_t tx = ext_wire_baud(tx_rate), rx = ext_wire_baud(rx_rate);
+    return ext_sio_set_baud(ext_wire_baud(tx_rate), ext_wire_baud(rx_rate));
+}
+bool ext_sio_set_baud(uint32_t tx, uint32_t rx) {
     pio_sm_config tc = ext_uart_tx_program_get_default_config(tx_offset);
     pio_sm_config rc = ext_uart_rx_program_get_default_config(rx_offset);
     if (!set_divider(&tc, tx) || !set_divider(&rc, rx)) return false;
@@ -60,8 +62,8 @@ bool ext_sio_set_rate(uint8_t tx_rate, uint8_t rx_rate) {
     tx_baud = tx;
     pio_active = true;
 #if defined(BOARD_M1)
-    // The last SIO rate-echo byte can still be finishing on SLAVE. Give
-    // its PIO receiver time to be enabled before the first fast start.
+    // Let SLAVE enable PIO before the first fast start (also covers the
+    // last SIO rate-echo byte when using adaptive negotiation).
     busy_wait_us_32(2000);
 #endif
     return true;
@@ -204,8 +206,11 @@ ext_level_result ext_sio_probe_host(void) {
     ext_sio_idle();
     if (!ack) return EXT_LEVEL_NONE;
     if (!wait_level(false)) return EXT_LEVEL_PARTIAL;
-    // Let the slave enter the serial receive loop before the first byte.
+#ifndef RPC_FIXED_BOD
+    // Adaptive mode starts with SIO serial. Fixed mode goes straight to
+    // PIO and uses the guard already present in ext_sio_set_baud().
     busy_wait_us_32(2000);
+#endif
     return EXT_LEVEL_OK;
 }
 ext_level_result ext_sio_probe_slave(void) {
