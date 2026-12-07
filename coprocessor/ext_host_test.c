@@ -138,7 +138,7 @@ static bool exercise(bool green) {
 
     // Eight rows of a visible stripe, max-size write payload. The first
     // write has no RPC reply, but the existing wire status still confirms it.
-    const uint32_t base = 96u * 320u + 96u;
+    const uint32_t base = 104u * 320u + 96u;
     for (unsigned y = 0; y < 8; ++y) {
         ext_put24(p, base + y * 320u);
         for (unsigned x = 0; x < EXT_RPC_PAYLOAD - 3; ++x) p[3 + x] = stripe(x);
@@ -170,6 +170,29 @@ static bool exercise(bool green) {
         if (!dispi(VBE_DISPI_INDEX_BANK, 0) || !read_mem(base, 1)) return false;
         if (r[0] != stripe(0)) { code = 6; return false; }
     }
+    return true;
+}
+
+/* Off-screen VRAM benchmark: real RPC writes and reads, not ECHO.
+ * Exercise has already selected bank 0 and packed 320x200x8. */
+static bool measure_vram(uint32_t *write_bps,uint32_t *read_bps) {
+    enum { rounds=64, count=EXT_RPC_PAYLOAD-3, addr=64000+32 };
+    uint32_t start=time_us_32();
+    for(unsigned i=0;i<rounds;++i) {
+        ext_put24(p,addr);
+        for(unsigned j=0;j<count;++j) p[3+j]=(uint8_t)(i+j*73u);
+        if(!call(EXT_FN_VGA_MEM_WRITE,count+3,false,0)) return false;
+    }
+    uint32_t elapsed=time_us_32()-start;
+    *write_bps=elapsed?(uint32_t)((uint64_t)rounds*count*1000000u/elapsed):0;
+    start=time_us_32();
+    for(unsigned i=0;i<rounds;++i) {
+        if(!read_mem(addr,count)) return false;
+        for(unsigned j=0;j<count;++j)
+            if(r[j]!=(uint8_t)(rounds-1+j*73u)) {code=6;return false;}
+    }
+    elapsed=time_us_32()-start;
+    *read_bps=elapsed?(uint32_t)((uint64_t)rounds*count*1000000u/elapsed):0;
     return true;
 }
 
@@ -206,13 +229,13 @@ static bool draw_label(unsigned y, const char *text) {
     }
     return true;
 }
-static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
+static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps,uint32_t read_bps) {
     char label[24];
     snprintf(label,sizeof label,"H%u S%u SM1/3",(unsigned)EXT_LINK_REVISION,(unsigned)slave_revision);
     if(!draw_label(8,label)) return false;
     snprintf(label,sizeof label,"H>S %uB %lu BD",ext_width(link.mask),(unsigned long)link.baud);
     if(!draw_label(24,label)) return false;
-    snprintf(label,sizeof label,"S>H 1B %lu BD",(unsigned long)link.baud);
+    snprintf(label,sizeof label,"S>H %uB %lu BD",ext_width(link.return_mask),(unsigned long)link.baud);
     if(!draw_label(36,label)) return false;
     snprintf(label,sizeof label,"RPC %lu B/S",(unsigned long)useful_bps);
     if(!draw_label(48,label)) return false;
@@ -220,8 +243,10 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps) {
     if(!draw_label(60,label)) return false;
     snprintf(label,sizeof label,"ERR %lu",(unsigned long)rate_errors);
     if(!draw_label(72,label)) return false;
-    snprintf(label,sizeof label,"M60 %X 48 %X 32 %X A%X",link.masks[0],link.masks[1],link.masks[2],link.mask);
+    snprintf(label,sizeof label,"M60%X 48%X 32%X A%X B%X",link.masks[0],link.masks[1],link.masks[2],link.mask,link.return_mask);
     if(!draw_label(84,label)) return false;
+    snprintf(label,sizeof label,"W%lu R%lu",(unsigned long)write_bps,(unsigned long)read_bps);
+    if(!draw_label(94,label)) return false;
     snprintf(label,sizeof label,"HS %lu US",(unsigned long)handshake_us);
     if(!draw_label(112,label)) return false;
     snprintf(label,sizeof label,"C %lu R%u E%u%u",(unsigned long)sessions,
@@ -270,8 +295,11 @@ static bool work_round(bool green) {
     if (!exercise(green)) return false;
     uint32_t elapsed=time_us_32()-start;
     uint32_t useful=elapsed ? (uint32_t)((uint64_t)payload_bytes*1000000u/elapsed):0;
+    uint32_t write_bps,read_bps;
+    work_stage=7;
+    if(!measure_vram(&write_bps,&read_bps)) return false;
     work_stage=8;
-    return show_rates(useful,echo_bps);
+    return show_rates(useful,echo_bps,write_bps,read_bps);
 }
 static void remember_failure(unsigned stage, bool runtime) {
     ++rate_errors;
@@ -293,26 +321,37 @@ static void remember_failure(unsigned stage, bool runtime) {
     ext_sio_idle();
     ext_sio_led(4);
 }
+/* First exclude widened return data, without changing the offer. Only
+ * a failed narrow-return trial may reject the forward rate/mask. */
+static void reject_trial(unsigned *offered,unsigned *probe_mask,unsigned *return_limit,
+                         bool *resuming,unsigned selected) {
+    if(link.return_mask!=1) {
+        *return_limit=1;
+        return;
+    }
+    *return_limit=15;
+    ext_discovery_reject_trial(offered,probe_mask,resuming,selected);
+}
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN,GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN,1);
     if(!host_clock_init() || !ext_sio_init()) for(;;) ext_sio_led(4);
     bool green=false;
-    unsigned offered=7, probe_mask=15;
+    unsigned offered=7, probe_mask=15, return_limit=15;
     bool resuming=false;
     uint32_t resume_start=0;
     for(;;) {
         uint32_t start=time_us_32();
         link=(ext_link_config){0};
-        if(!ext_sio_discover_host(offered,probe_mask,&link)) {
+        if(!ext_sio_discover_host(offered,probe_mask,return_limit,&link)) {
             // The peer may still be booting or timing out an old RPC session.
             // No valid selection was received: preserve both offer masks.
             ++discovery_misses;
             if(resuming && (uint32_t)(time_us_32()-resume_start)>=EXT_DISCOVERY_RESUME_US) {
                 // The previous topology may no longer exist. A missing
                 // peer is not evidence against any rate on the new sweep.
-                resuming=false; offered=7; probe_mask=15;
+                resuming=false; offered=7; probe_mask=15; return_limit=15;
             }
             ext_sio_led(1);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
@@ -322,7 +361,7 @@ int main(void) {
         session_offered=offered; session_probe_mask=probe_mask;
         if(!ext_wire_hello(&io,NULL)) {
             remember_failure(6,false);
-            ext_discovery_reject_trial(&offered,&probe_mask,&resuming,selected);
+            reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -330,7 +369,7 @@ int main(void) {
         // Collect the peer's latched fault before starting long trials.
         if(!read_build_config()) {
             remember_failure(3,false);
-            ext_discovery_reject_trial(&offered,&probe_mask,&resuming,selected);
+            reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -338,7 +377,7 @@ int main(void) {
         for(unsigned i=0;i<3 && ready;++i) ready=echo(i);
         if(!ready) {
             remember_failure(2,false);
-            ext_discovery_reject_trial(&offered,&probe_mask,&resuming,selected);
+            reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -348,7 +387,7 @@ int main(void) {
         if(!work_round(green)) {
             --sessions;
             remember_failure(work_stage,false);
-            ext_discovery_reject_trial(&offered,&probe_mask,&resuming,selected);
+            reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -369,6 +408,7 @@ int main(void) {
         // First reconnect at the qualified mode, not at rejected fast
         // rates. If it cannot be qualified, resume the full-width search.
         ext_discovery_resume(&offered,&probe_mask,selected,link.mask);
+        return_limit=link.return_mask;
         resuming=true; resume_start=time_us_32();
         busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
     }

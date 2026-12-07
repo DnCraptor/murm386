@@ -8,14 +8,19 @@ Both firmware images use the same fixed physical direction from reset:
 | 4 | GP15 | GP21 | HOST -> SLAVE, 2 |
 | 6 | GP16 | GP26 | HOST -> SLAVE, 4 |
 | 8 | GP17 | GP27 | HOST -> SLAVE, 8 |
-| 18 | GP22 | GP22 | SLAVE -> HOST, one bit |
+| 18 | GP22 | GP22 | SLAVE -> HOST, 1 |
+| 22 | GP26 | GP10 | SLAVE -> HOST, 2 |
+| 24 | GP27 | GP11 | SLAVE -> HOST, 4 |
+| 26 | GP28 | GP9 | SLAVE -> HOST, 8 |
 | 1 (and other GND pins) | GND | GND | common reference |
 
 Connect directly by EXT number with power off. Disconnect NES and tape
-accessories. The boards have separate supplies; do not join power rails.
+accessories and external audio accessories. The test images do not start
+audio drivers. The boards have separate supplies; do not join power rails.
 No changes to the boards or their protection components are required.
-EXT8 is the START reference during discovery, and EXT18 is the return
-channel. EXT2/4/6 are optional. A validated data mask may omit EXT8 after
+EXT8 is the forward START reference during discovery; EXT18 is the
+mandatory return START reference. EXT2/4/6 and EXT22/24/26 are optional.
+A validated forward data mask may omit EXT8 after
 discovery, but a missing EXT8 cannot initiate discovery.
 Only preconfigured EXT pins are probed. A common training waveform does not
 identify shorts between lanes or other external drivers; correct wiring is
@@ -30,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r6`. Both firmware images must be updated;
+names include `-pio604832-r7`. Both firmware images must be updated;
 this discovery protocol is incompatible with older test images.
 
 ## Discovery
@@ -52,18 +57,32 @@ this discovery protocol is incompatible with older test images.
    for up to 800 us after each poll. SLAVE chooses the nonempty mask
    maximizing `baud/(ceil(8/width)+4)`; ties favor higher baud. It answers
    only a valid poll at that selected baud, after an 80 us guard. The reply
-   on EXT18 is C3 3C, three valid masks, selected rate index (0=60,1=48,2=32),
-   CRC16 little-endian. HOST checks response CRC, rate, score and mask.
+   is C3 3C, three valid masks, selected rate index (0=60,1=48,2=32),
+   CRC16 little-endian. SLAVE broadcasts three spaced copies on all four
+   return lanes at the selected baud. HOST listens with the same single
+   SM using EXT18 as START reference and GP22..29 as the sampling window.
+   A return lane qualifies after two identical CRC-valid replies agreeing
+   with EXT18. HOST confirms the return mask with B7, mask, CRC16, sent
+   on the selected forward bus. SLAVE then configures the selected return
+   TX mask. HELLO/READY confirms the combined configuration. There is no
+   reverse-channel rate sweep: the common baud is selected from forward
+   goodput, exactly as in r6.
 4. Both sides use two SMs for normal RPC, with the same selected baud.
-   HOST drives only the selected pins; rejected ones are Hi-Z. HOST uses
+   Each transmitter drives only its selected pins; rejected ones are Hi-Z. HOST uses
    nibble-packed words on GP14..17; SLAVE samples GP20..27 and ignores unused
-   bits. The highest validated EXT pin supplies START timing. HELLO/READY
-   and ECHO confirm the actual selected transport.
+   bits. The highest validated forward EXT pin supplies START timing.
+   SLAVE drives GP9/10/11/22, using a 16-bit OUT window GP9..24; only the
+   selected return pads are outputs. The return RX samples GP22..29 on M1.
+   EXT18 is mandatory and provides START for the return direction.
+   Width 1 uses the existing UART transmitter. Widths 2..4 preload both
+   data words before START, with no pull in the middle of the byte.
+   HELLO/READY and ECHO confirm the actual selected transport.
 5. The first full ECHO/VGA round must succeed. If no valid reply arrives,
    HOST retries the same offered rates and lane mask after 8000 us of idle.
    A missing response is not proof of a bad rate or lane. If a CRC-valid
-   selection is received but the selected data mode fails, HOST excludes
-   that rate. Recovery uses the same 8000 us idle boundary. When all three fail initial qualification,
+   selection is received but widened return data fails qualification, HOST
+   retries the existing offer with EXT18 only before excluding a rate. A
+   failed narrow-return qualification excludes that rate. Recovery uses the same 8000 us idle boundary. When all three fail initial qualification,
    the next sweep tries the previously proven EXT6/8 pair, then EXT8 only;
    after that it returns to all four. This is a bounded fallback, not a
    combinatorial mask search. A successful session retains the selected mode for the first reconnect. If the chosen rate cannot
@@ -72,9 +91,11 @@ this discovery protocol is incompatible with older test images.
 
 Only PIO0 is used. HOST discovery runs one SM (the second is reserved but
 inactive), SLAVE discovery runs three SMs and releases SM2 on completion.
-PIO1/2 and PIO0 SM3 are untouched. The SLAVE programs occupy 27 of 32
-instruction words. SLAVE operational RX uses one additional claimed DMA
-channel, paced by the PIO RX DREQ, writing to a linear 136-word (544-byte)
+PIO1/2 and PIO0 SM3 are untouched. HOST programs occupy 28 of 32
+instruction words; SLAVE uses 21 RX words and dynamically installs one TX
+program (3, 6 or 11 words). The maximum is 32/32 instructions. Both
+operational receivers use one claimed DMA channel each. SLAVE uses its
+existing DMA channel, paced by the PIO RX DREQ, writing to a linear 136-word (544-byte)
 frame buffer in SCRATCH_X. Discovery still uses the three CPU-drained
 listeners. DMA does not use interrupts, does not share HSTX DMA channels,
 and is stopped before resetting the receive SM. The buffer holds the
@@ -82,7 +103,11 @@ maximum complete wire request (2 sync + 4 header + 128 payload + 2 CRC),
 so the CPU need not keep up with reception. It never wraps. Before the
 first byte of each response, after the request has been consumed, DMA
 is re-armed for the next request. A HELLO response also re-arms it.
-A discovery reply consumes no RX words and does not re-arm it. The buffer
+The return-mask selection and HELLO fit in the first receive capture;
+READY re-arms it. HOST uses a 138-word (552-byte) DMA buffer in ordinary
+RAM (maximum wire response includes status and length). HOST re-arms RX
+before sending the first byte of the next request. Discovery still uses
+CPU-drained PIO FIFOs. The SLAVE buffer
 is independent of the decoded request/reply storage. No stack or VRAM
 reservation changes; linker checks still protect the renderer overlay
 and Core 1 stack. Actual fit must be verified by the SDK linker.
@@ -96,9 +121,10 @@ failure restarts discovery. GPIO directions never reverse. On disconnect
 HOST releases its outputs; SLAVE keeps EXT18 idle LOW. Restarting either
 board does not require manual changes to the other board.
 
-Screen fields: H/S transport revision and discovery SM counts, H>S width and baud, S>H baud, RPC payload
+Screen fields: H/S transport revision and discovery SM counts, H>S width and baud, S>H width and baud, RPC payload
 bytes/s (VGA exercise only, excludes discovery), ECHO payload bytes/s,
-ERR failures after a valid discovery selection, `M60 F 48 F 32 F AF` (three masks and active mask in hex),
+ERR failures after a valid discovery selection, `M60F 48F 32F AF BF` (three forward masks, active forward A and return B masks in hex),
+`W... R...` (VRAM write/read payload bytes/s: 64 x 125 bytes per direction, off-screen bank 0, includes RPC and validation),
 `HS` latest successful discovery + HELLO time in microseconds, `C` qualified
 session count, `F` last qualified-selection failure stage, `E` wire/RX detail, `M`
 failed mask and nominal MBd, `O` offered rate bitmask (1=60,2=48,4=32),
@@ -115,9 +141,10 @@ SLAVE wire stages x: 1=sync, 2=header, 3=length, 4=body, 5=CRC read,
 HOST stopping, not necessarily the initiating fault.
 
 A qualified mode gets a reconnect attempt at the same baud and selected
-lanes (EXT8 additionally driven during discovery). If a CRC-valid
-selection fails qualification, the full-width search resumes without
-that rate. If discovery is unanswered for 200 ms, restore the full
+lanes in both directions (EXT8 additionally driven during discovery). If a CRC-valid
+selection fails qualification with more than one return lane, retry with
+EXT18 only. If that qualification fails, the full-width search resumes
+without the rejected rate. If discovery is unanswered for 200 ms, restore the full
 60/48/32 offer. A completed probe mask is retained across stalls on
 its listener within the same sweep; only partial frames/votes are reset.
 HS excludes the quiet recovery interval and previous attempts. The ECHO benchmark counts both request and reply payloads.
@@ -135,11 +162,25 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   -o /tmp/ext-wire && /tmp/ext-wire
 ```
 
-The RX cursor tests can be run separately:
+Return codec and RX cursor tests can be run separately:
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
+  coprocessor/tests/test_ext_return_codec.c coprocessor/ext_wire.c \
+  -o /tmp/ext-return && /tmp/ext-return
+```
+
 ```
 cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   coprocessor/tests/test_ext_rx_frame.c -o /tmp/ext-rx-frame && /tmp/ext-rx-frame
+cc -std=c11 -O2 -Wall -Wextra -Werror -DBOARD_M1 -Icoprocessor \
+  coprocessor/tests/test_ext_rx_frame.c -o /tmp/ext-rx-host && /tmp/ext-rx-host
 ```
 
 These tests validate protocol and packing; actual electrical timing and PIO
 execution require hardware UAT.
+
+The return PIO instruction/timing model (not an assembler or hardware test):
+
+```
+python3 coprocessor/tests/test_ext_return_pio.py
+```

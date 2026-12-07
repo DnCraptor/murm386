@@ -5,8 +5,8 @@ endif()
 if(NOT CPU_SPEED STREQUAL "504")
     message(FATAL_ERROR "EXT PIO sweep requires CPU_SPEED=504 for 60/48/32 MBd")
 endif()
-message(STATUS "EXT RPC: PIO-only 60/48/32 MBd; HOST -> SLAVE EXT2/4/6/8")
-set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r6")
+message(STATUS "EXT RPC: PIO-only 60/48/32 MBd; 4+4 EXT2/4/6/8 and EXT18/22/24/26")
+set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r7")
 add_executable(${BUILD_NAME}
     coprocessor/ext_host_test.c
     coprocessor/ext_sio.c
@@ -17,7 +17,7 @@ target_compile_definitions(${BUILD_NAME} PRIVATE BOARD_M1=1 RP2350_BUILD=1
     CPU_CLOCK_MHZ=${CPU_SPEED} CPU_VOLTAGE=${CPU_VOLTAGE})
 target_compile_options(${BUILD_NAME} PRIVATE -O3 -ffunction-sections -fdata-sections)
 pico_generate_pio_header(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/ext_uart.pio)
-target_link_libraries(${BUILD_NAME} PRIVATE pico_stdlib hardware_gpio hardware_sync hardware_pio hardware_clocks hardware_vreg)
+target_link_libraries(${BUILD_NAME} PRIVATE pico_stdlib hardware_gpio hardware_sync hardware_pio hardware_clocks hardware_vreg hardware_dma)
 pico_enable_stdio_uart(${BUILD_NAME} 0)
 pico_enable_stdio_usb(${BUILD_NAME} 0)
 set_property(TARGET ${BUILD_NAME} PROPERTY ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")

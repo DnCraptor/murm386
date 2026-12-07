@@ -3,7 +3,11 @@
 #include <stdio.h>
 
 int main(void) {
+#if defined(BOARD_M1)
+    assert(EXT_RX_FRAME_WORDS == 138);
+#else
     assert(EXT_RX_FRAME_WORDS == 136);
+#endif
     for (unsigned n=0;n<=EXT_RX_FRAME_WORDS;++n) {
         uint32_t remaining=EXT_RX_FRAME_WORDS-n;
         assert(ext_rx_produced(remaining)==n);
@@ -19,6 +23,6 @@ int main(void) {
         assert(ext_rx_cursor_valid(0,c));
         assert(frame[c]==0x12340000u+c);
     }
-    puts("EXT whole-request DMA cursor: PASS");
+    puts("EXT whole-frame DMA cursor: PASS");
     return 0;
 }

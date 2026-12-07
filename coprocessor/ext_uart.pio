@@ -73,3 +73,33 @@ probe_bits:
     in pins, 8
     push block
 .wrap
+
+; SLAVE discovery TX: two physical symbols per word. The CPU queues the
+; complete 12-symbol broadcast byte before enabling this SM. Pull occurs
+; only at a preloaded pair boundary or while all lanes are idle LOW.
+.program ext_return_probe_tx
+.wrap_target
+    pull block
+    out pins, 16 [7]
+    out pins, 16 [6]
+.wrap
+
+; SLAVE operational TX for 2..4 return lanes. OUT maps GP9..24 but only
+; the selected return GPIOs have output enables. Both FIFO words are
+; loaded before START; no pull or autopull can stall inside a frame.
+; Patch the jumps at offsets 6/8 for two/three data symbols respectively.
+.program ext_return_tx
+.wrap_target
+    pull block [7]
+    mov isr, osr
+    pull block
+    mov pins, ~null [7]
+    out pins, 16 [7]
+    out pins, 16 [6]
+    mov osr, isr
+    out pins, 16 [7]
+    out pins, 16 [7]
+stop:
+    mov pins, null [7]
+    nop [7]
+.wrap
