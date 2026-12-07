@@ -189,6 +189,42 @@ enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY };
 static volatile uint32_t scan_request;
 static uint32_t active_request;
 static uint8_t scan_mode; // Core 0 only
+static svga_overlay_kind overlay_loaded, overlay_requested; // Core 0 only
+
+/* Linker assigns each overlay the same SRAM execution address and a
+ * distinct FLASH load address. Copy only with the video DMA stopped. */
+extern uint8_t __svga_overlay_run[];
+#define OVL_SYMBOLS(group) \
+    extern const uint8_t __svga_load_##group[], __svga_end_##group[]
+OVL_SYMBOLS(rgb565); OVL_SYMBOLS(indexed); OVL_SYMBOLS(text);
+OVL_SYMBOLS(ega); OVL_SYMBOLS(mono); OVL_SYMBOLS(modex); OVL_SYMBOLS(cga4);
+#undef OVL_SYMBOLS
+
+void hdmi_hstx_overlay_apply(void) {
+    const uint8_t *src, *end;
+#define OVL_CASE(kind, group) \
+    case kind: src = __svga_load_##group; end = __svga_end_##group; break
+    switch (overlay_requested) {
+    OVL_CASE(SVGA_OVL_RGB565, rgb565);
+    OVL_CASE(SVGA_OVL_INDEXED, indexed);
+    OVL_CASE(SVGA_OVL_TEXT, text);
+    OVL_CASE(SVGA_OVL_EGA, ega);
+    OVL_CASE(SVGA_OVL_MONO, mono);
+    OVL_CASE(SVGA_OVL_MODEX, modex);
+    OVL_CASE(SVGA_OVL_CGA4, cga4);
+    default: return;
+    }
+#undef OVL_CASE
+    scan_mode = SCAN_BLANK;
+    volatile uint8_t *dst = __svga_overlay_run;
+    // GNU ld packs overlay LMAs consecutively; the first need not be
+    // word-aligned. A byte copy is safe even on that layout.
+    while ((uintptr_t)src < (uintptr_t)end) *dst++ = *src++;
+    // Complete instruction writes before this core can execute the overlay.
+    __asm volatile ("dsb sy\nisb sy" ::: "memory");
+    overlay_loaded = overlay_requested;
+}
+
 static void request_scan_mode(unsigned mode) {
     // Order shared SRAM stores, not a cross-core rendezvous.
     __dmb();
@@ -198,7 +234,8 @@ static void request_scan_mode(unsigned mode) {
 static void __time_critical_func(publish_scan_mode)(void) {
     uint32_t request = scan_request;
     unsigned mode = request & 0xffu;
-    if (mode == SCAN_BLANK || video_phys_cur != video_phys_target) {
+    if (mode == SCAN_BLANK) {
+        overlay_requested = SVGA_OVL_NONE;
         scan_mode = SCAN_BLANK;
         return;
     }
@@ -206,7 +243,13 @@ static void __time_critical_func(publish_scan_mode)(void) {
         __dmb();
         if (mode != SCAN_RGB565) svga_scanout_latch();
         __dmb();
-        if (request != scan_request || video_phys_cur != video_phys_target) {
+        if (request != scan_request) {
+            overlay_requested = SVGA_OVL_NONE;
+            scan_mode = SCAN_BLANK;
+            return;
+        }
+        overlay_requested = mode == SCAN_RGB565 ? SVGA_OVL_RGB565 : svga_scanout_overlay_kind();
+        if (overlay_requested != overlay_loaded || video_phys_cur != video_phys_target) {
             scan_mode = SCAN_BLANK;
             return;
         }
@@ -214,20 +257,14 @@ static void __time_critical_func(publish_scan_mode)(void) {
         scan_mode = mode;
     }
 }
-static void __attribute__((noinline, section(".scratch_x.svga_render")))
-render_line(uint32_t line, hstx_video_packet_t *packet) {
-    unsigned mode = scan_mode;
-    if (mode == SCAN_INDEXED || mode == SCAN_TEXT || mode == SCAN_LEGACY) {
-        svga_scanout_render(line, packet, analog_output,
-                            (hstx_video_frame_count & 32u) == 0);
-        return;
-    }
-    if (mode == SCAN_BLANK || line < TOP || line >= TOP + HEIGHT) {
-        // DVI's active packet initializer already cleared its payload.
-        if (analog_output)
-            for (unsigned x = 0; x < WIDTH; ++x) packet->payload.vga[x] = 0;
-        return;
-    }
+/* Called by the HSTX owner at the first safe vblank rearm point. Select
+ * the code before a timing change so both share a single planned restart. */
+bool __time_critical_func(hdmi_hstx_overlay_pending)(void) {
+    publish_scan_mode();
+    return overlay_requested != SVGA_OVL_NONE && overlay_requested != overlay_loaded;
+}
+static void __attribute__((noinline, aligned(4), section(".svga_ovl.rgb565")))
+render_rgb565(uint32_t line, hstx_video_packet_t *packet) {
     const uint32_t offset = (line - TOP) * WIDTH * 2u;
     // This mode starts at zero and ends exactly at the reserved boundary.
     // Never use guest addresses as raw SRAM pointers outside this range.
@@ -243,6 +280,22 @@ render_line(uint32_t line, hstx_video_packet_t *packet) {
         for (unsigned x = 0; x < WIDTH / 2u; ++x)
             packet->payload.pairs[x] = bgr555_pair(src[x]);
     }
+}
+static void __attribute__((noinline, section(".scratch_x.svga_render")))
+render_line(uint32_t line, hstx_video_packet_t *packet) {
+    unsigned mode = scan_mode;
+    if (mode == SCAN_INDEXED || mode == SCAN_TEXT || mode == SCAN_LEGACY) {
+        svga_scanout_render(line, packet, analog_output,
+                            (hstx_video_frame_count & 32u) == 0);
+        return;
+    }
+    if (mode != SCAN_RGB565 || line < TOP || line >= TOP + HEIGHT) {
+        // DVI's active packet initializer already cleared its payload.
+        if (analog_output)
+            for (unsigned x = 0; x < WIDTH; ++x) packet->payload.vga[x] = 0;
+        return;
+    }
+    render_rgb565(line, packet);
 }
 
 /* HSTX backend hooks: VGA status, no x86 or OSD frontend. */

@@ -22,8 +22,8 @@ add_executable(${BUILD_NAME}
     src/vga.c
     drivers/hdmi-hstx/hstx_video.c
 )
-# Keep the IRQ renderer and palette within the 4 KiB SCRATCH_X bank.
-set_source_files_properties(coprocessor/svga_scanout.c PROPERTIES COMPILE_OPTIONS "-Os")
+# Keep the resident dispatcher and overlay renderer code compact.
+set_source_files_properties(coprocessor/svga_scanout.c PROPERTIES COMPILE_OPTIONS "-Os;-fno-ipa-cp-clone")
 if(SLAVE_PSRAM)
     target_sources(${BUILD_NAME} PRIVATE drivers/psram/psram_init.c)
 endif()

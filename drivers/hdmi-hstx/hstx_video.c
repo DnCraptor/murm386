@@ -423,13 +423,24 @@ static void __time_critical_func(hstx_dma_irq_handler)(void) {
         running = hstx_start_pipeline();
         return;
     }
-    if (!vga_output && next_vline == 2) {
+    if (next_vline == 2) {
         const unsigned mode = video_phys_target;
-        if (mode != video_phys_cur && mode < count_of(timings)) {
+        const bool change_timing = !vga_output && mode != video_phys_cur && mode < count_of(timings);
+#if defined(MURM_EXT_SLAVE)
+        extern bool hdmi_hstx_overlay_pending(void);
+        extern void hdmi_hstx_overlay_apply(void);
+        const bool reload_code = hdmi_hstx_overlay_pending();
+#else
+        const bool reload_code = false;
+#endif
+        if (change_timing || reload_code) {
             // Both queued lines are in vblank. Drain DMA before rewriting
-            // the packets under the new timing. This is a planned resync.
+            // code or timing. This is a planned resync, not an underrun.
             hstx_halt_dma();
-            hstx_set_mode(mode);
+            if (change_timing) hstx_set_mode(mode);
+#if defined(MURM_EXT_SLAVE)
+            if (reload_code) hdmi_hstx_overlay_apply();
+#endif
             running = hstx_start_pipeline();
             return;
         }

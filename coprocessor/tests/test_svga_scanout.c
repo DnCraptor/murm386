@@ -330,4 +330,34 @@ static void independent_snapshot(void) {
     assert(P.pixels[0] == (31 << 5));
     check_packet();
 }
-int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); independent_snapshot(); puts("SVGA scanout tests PASS"); return 0; }
+static void overlay_selection(void) {
+    assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 0));
+    svga_scanout_latch();
+    assert(svga_scanout_overlay_kind() == SVGA_OVL_INDEXED);
+    assert(svga_scanout_text(sram, 80, 25, 16, 80, 0, 0, 0,
+                              false, 0, 0, 0, 0, false));
+    assert(svga_scanout_overlay_kind() == SVGA_OVL_INDEXED);
+    svga_scanout_latch();
+    assert(svga_scanout_overlay_kind() == SVGA_OVL_TEXT);
+    const struct {
+        svga_legacy_format_t fmt;
+        unsigned w, h;
+        svga_overlay_kind kind;
+    } cases[] = {
+        { SVGA_LEGACY_MODEX, 320, 240, SVGA_OVL_MODEX },
+        { SVGA_LEGACY_EGA, 640, 350, SVGA_OVL_EGA },
+        { SVGA_LEGACY_CGA4, 320, 200, SVGA_OVL_CGA4 },
+        { SVGA_LEGACY_CGA2, 640, 200, SVGA_OVL_MONO },
+        { SVGA_LEGACY_MONO, 640, 480, SVGA_OVL_MONO },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        assert(svga_scanout_legacy(sram, cases[i].fmt, cases[i].w,
+                   cases[i].h, 80, 0, 1023, 0));
+        svga_scanout_latch();
+        assert(svga_scanout_overlay_kind() == cases[i].kind);
+    }
+    assert(svga_scanout_planar800(sram, NULL, 100, 0, 0));
+    svga_scanout_latch();
+    assert(svga_scanout_overlay_kind() == SVGA_OVL_EGA);
+}
+int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); independent_snapshot(); overlay_selection(); puts("SVGA scanout tests PASS"); return 0; }

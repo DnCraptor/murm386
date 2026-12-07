@@ -5,10 +5,12 @@
 #define SCAN_HOT(name) __attribute__((noinline, section(".scratch_x." #name))) name
 #define SCAN_WORK(name) __attribute__((noinline, section(".time_critical." #name))) name
 #define SCAN_DATA(name) __attribute__((section(".scratch_x." #name)))
+#define SCAN_OVERLAY(name, group) __attribute__((noinline, aligned(4), section(".svga_ovl." #group))) name
 #else
 #define SCAN_HOT(name) name
 #define SCAN_WORK(name) name
 #define SCAN_DATA(name)
+#define SCAN_OVERLAY(name, group) name
 #endif
 #define INLINE static inline __attribute__((always_inline))
 #define LEGACY_MASK 0x3ffffu
@@ -125,6 +127,18 @@ bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
     return true;
 }
 
+svga_overlay_kind SCAN_WORK(svga_scanout_overlay_kind)(void) {
+    if (scan.text) return SVGA_OVL_TEXT;
+    if (!scan.legacy) return SVGA_OVL_INDEXED;
+    // Both enums have the same order for MODEX/EGA/CGA4. Avoid a
+    // compiler-generated FLASH jump table on the resident video path.
+    _Static_assert(SVGA_LEGACY_MODEX == 0 && SVGA_LEGACY_EGA == 1 &&
+                   SVGA_LEGACY_CGA4 == 2 && SVGA_LEGACY_CGA2 == 3,
+                   "legacy overlay order");
+    return scan.format < SVGA_LEGACY_CGA2 ?
+        (svga_overlay_kind)(SVGA_OVL_MODEX + scan.format) : SVGA_OVL_MONO;
+}
+
 /* Same analog encoding as hdmi.c and the validated RGB565 path. */
 static uint32_t vga_steps(unsigned value) {
     unsigned level = (value * 13u + 6u) >> 8;
@@ -149,7 +163,7 @@ INLINE uint8_t indexed_byte(uint32_t off) {
 }
 
 /* Four hot cases; no palette conversion, allocation or temporary row. */
-static void SCAN_HOT(render_indexed)(unsigned y, hstx_video_packet_t *packet, bool analog) {
+static void SCAN_OVERLAY(render_indexed, indexed)(unsigned y, hstx_video_packet_t *packet, bool analog) {
     uint32_t off = scan.start + y * scan.stride;
     unsigned w = scan.width;
     const volatile uint8_t *src = NULL;
@@ -227,7 +241,7 @@ INLINE uint32_t ega_pair_color(uint32_t p, unsigned a, unsigned b) {
 
 /* Specialise by output format before the pixel loop. The 640-wide paths
  * must fit one DMA line, not execute the old per-pixel format dispatcher. */
-static void SCAN_WORK(render_ega)(unsigned base, unsigned pan, uint32_t *out, bool analog) {
+static void SCAN_OVERLAY(render_ega, ega)(unsigned base, unsigned pan, uint32_t *out, bool analog) {
     const uint32_t low = (0xffu >> (8u - pan)) * 0x01010101u;
     const unsigned groups = scan.width / 8u;
     if (!analog && scan.width != 320) {
@@ -266,7 +280,7 @@ static void SCAN_WORK(render_ega)(unsigned base, unsigned pan, uint32_t *out, bo
 
 /* Both 640-pixel monochrome modes have the same plane-0 layout. CGA
  * bank interleave has already been applied by the caller. */
-static void SCAN_WORK(render_mono)(unsigned base, uint32_t *out, bool analog) {
+static void SCAN_OVERLAY(render_mono, mono)(unsigned base, uint32_t *out, bool analog) {
     if (analog) {
         for (unsigned i = 0; i < 80; ++i) {
             unsigned p = scan.sram[((base + i) & 0xffffu) * 4u];
@@ -293,43 +307,45 @@ static void SCAN_WORK(render_mono)(unsigned base, uint32_t *out, bool analog) {
     }
 }
 
-/* Output directly into the owned DMA packet. No line LUT or line buffer. */
-static void SCAN_WORK(render_legacy)(unsigned y, hstx_video_packet_t *packet, bool analog) {
-    unsigned row = y, base = scan.start, pan = scan.panning;
-    if (y >= scan.compare) { row -= scan.compare; base = 0; pan = 0; }
-    const svga_legacy_format_t format = scan.format;
+/* Address generation is inlined into each overlay. Never call another
+ * overlay: only one group exists in SRAM at a time. */
+INLINE unsigned legacy_base(unsigned y, unsigned *pan) {
+    unsigned row = y, base = scan.start;
+    *pan = scan.panning;
+    if (y >= scan.compare) { row -= scan.compare; base = 0; *pan = 0; }
+    if (scan.format == SVGA_LEGACY_CGA4 || scan.format == SVGA_LEGACY_CGA2)
+        base += ((row & 1u) ? 0x2000u : 0u) + (row >> 1) * scan.stride;
+    else base += row * scan.stride;
+    return base;
+}
+static void SCAN_OVERLAY(render_modex, modex)(unsigned y, hstx_video_packet_t *packet, bool analog) {
+    unsigned pan;
+    unsigned base = legacy_base(y, &pan);
+    unsigned off = base * 4u + pan;
     uint32_t *out = analog ? packet->payload.vga : packet->payload.pairs;
-    if (format == SVGA_LEGACY_MODEX) {
-        unsigned off = (base + row * scan.stride) * 4u + pan;
-        for (unsigned x = 0; x < 320; ++x) {
-            uint32_t c = palette[scan.sram[(off + x) & LEGACY_MASK]];
+    for (unsigned x = 0; x < 320; ++x) {
+        uint32_t c = palette[scan.sram[(off + x) & LEGACY_MASK]];
+        if (analog) { *out++ = c; *out++ = c; }
+        else *out++ = c | (c << 16);
+    }
+}
+static void SCAN_OVERLAY(render_cga4, cga4)(unsigned y, hstx_video_packet_t *packet, bool analog) {
+    unsigned pan;
+    unsigned base = legacy_base(y, &pan);
+    uint32_t *out = analog ? packet->payload.vga : packet->payload.pairs;
+    for (unsigned i = 0; i < 80; ++i) {
+        unsigned p = cga_byte(base + i);
+        for (unsigned j = 0; j < 4; ++j, p <<= 2) {
+            uint32_t c = palette[(p >> 6) & 3u];
             if (analog) { *out++ = c; *out++ = c; }
             else *out++ = c | (c << 16);
         }
-        return;
-    }
-    if (format == SVGA_LEGACY_CGA4 || format == SVGA_LEGACY_CGA2)
-        base += ((row & 1u) ? 0x2000u : 0u) + (row >> 1) * scan.stride;
-    else base += row * scan.stride;
-    if (format == SVGA_LEGACY_EGA) {
-        render_ega(base, pan, out, analog);
-    } else if (format == SVGA_LEGACY_CGA4) {
-        for (unsigned i = 0; i < 80; ++i) {
-            unsigned p = cga_byte(base + i);
-            for (unsigned j = 0; j < 4; ++j, p <<= 2) {
-                uint32_t c = palette[(p >> 6) & 3u];
-                if (analog) { *out++ = c; *out++ = c; }
-                else *out++ = c | (c << 16);
-            }
-        }
-    } else {
-        render_mono(base, out, analog);
     }
 }
 
 /* Same plane-2 glyph format and character-pair expansion as hdmi.c.
  * Each legacy cell occupies four bytes (planes 0..3). */
-static void SCAN_HOT(render_text)(unsigned y, hstx_video_packet_t *packet,
+static void SCAN_OVERLAY(render_text, text)(unsigned y, hstx_video_packet_t *packet,
                                    bool analog, bool blink_phase) {
     unsigned row = y / scan.char_height, glyph_line = y % scan.char_height;
     uint32_t off = scan.start + row * scan.stride;
@@ -380,6 +396,15 @@ void SCAN_HOT(svga_scanout_render)(unsigned line, hstx_video_packet_t *packet,
     }
     unsigned y = (line - scan.top) / scan.scale;
     if (scan.text) render_text(y, packet, analog, blink_phase);
-    else if (scan.legacy) render_legacy(y, packet, analog);
-    else render_indexed(y, packet, analog);
+    else if (scan.legacy) {
+        if (scan.format == SVGA_LEGACY_MODEX) render_modex(y, packet, analog);
+        else if (scan.format == SVGA_LEGACY_CGA4) render_cga4(y, packet, analog);
+        else {
+            unsigned pan;
+            unsigned base = legacy_base(y, &pan);
+            uint32_t *out = analog ? packet->payload.vga : packet->payload.pairs;
+            if (scan.format == SVGA_LEGACY_EGA) render_ega(base, pan, out, analog);
+            else render_mono(base, out, analog);
+        }
+    } else render_indexed(y, packet, analog);
 }

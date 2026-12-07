@@ -113,3 +113,14 @@ VRAM and the per-entry palette are shared directly; transient tearing is
 allowed. VGA status is a separate volatile byte written by the video core.
 The two fixed-size DMA packets remain unchanged. Bulk native memory helpers
 run from FLASH, since scanout does not call them. Code overlay is a later step.
+
+## Renderer code overlay
+
+The seven hot renderer groups (RGB565, indexed, text, EGA, monochrome,
+Mode X, CGA4) have distinct FLASH load images and a shared SRAM execution
+address. Core 1 still publishes mode requests without waiting. Core 0
+selects the group from a stable snapshot during vblank; its resident HSTX
+IRQ drains DMA before replacing that group's instructions, executes DSB/ISB
+and restarts the pipeline. Same-group changes do not reload code. A stale
+request can select black until the next vblank, never execute a wrong group.
+The two packet buffers remain fixed size; physical VRAM is unchanged.

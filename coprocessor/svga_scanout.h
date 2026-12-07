@@ -34,3 +34,10 @@ void svga_scanout_color(unsigned index, uint8_t r, uint8_t g, uint8_t b,
 void svga_scanout_latch(void);
 void svga_scanout_render(unsigned line, hstx_video_packet_t *packet,
                          bool analog, bool blink_phase);
+
+/* Overlay selected from the video core's stable active snapshot. */
+typedef enum {
+    SVGA_OVL_NONE, SVGA_OVL_RGB565, SVGA_OVL_INDEXED, SVGA_OVL_TEXT,
+    SVGA_OVL_MODEX, SVGA_OVL_EGA, SVGA_OVL_CGA4, SVGA_OVL_MONO
+} svga_overlay_kind;
+svga_overlay_kind svga_scanout_overlay_kind(void);
