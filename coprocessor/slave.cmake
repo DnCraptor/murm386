@@ -12,6 +12,9 @@ string(APPEND BUILD_NAME "-1.6V-P${PSRAM_SPEED}-${FIRMWARE_VERSION}")
 if(NOT SLAVE_PSRAM)
     string(APPEND BUILD_NAME "-nopsram")
 endif()
+if(EXT_LINK_TEST)
+    string(APPEND BUILD_NAME "-ext2")
+endif()
 
 add_executable(${BUILD_NAME}
     coprocessor/svga_main.c
@@ -22,6 +25,10 @@ add_executable(${BUILD_NAME}
     src/vga.c
     drivers/hdmi-hstx/hstx_video.c
 )
+if(EXT_LINK_TEST)
+    target_sources(${BUILD_NAME} PRIVATE coprocessor/ext_sio.c coprocessor/ext_wire.c)
+    target_compile_definitions(${BUILD_NAME} PRIVATE EXT_LINK_TEST=1)
+endif()
 # Keep the resident dispatcher and overlay renderer code compact.
 set_source_files_properties(coprocessor/svga_scanout.c PROPERTIES COMPILE_OPTIONS "-Os;-fno-ipa-cp-clone")
 if(SLAVE_PSRAM)

@@ -39,3 +39,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   coprocessor/svga_vram.c coprocessor/tests/test_svga_vram.c -o /tmp/svga-vram-test
 /tmp/svga-vram-test
 ```
+
+## Two-wire EXT discovery test
+
+See [EXT2_TEST.md](EXT2_TEST.md) for the opt-in two-wire test bench, wiring,
+HELLO/READY discovery and GET_INFO RPC smoke test.

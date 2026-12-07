@@ -1,0 +1,108 @@
+#include "ext_wire.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    uint8_t rx[EXT_RPC_FRAME + 16], tx[EXT_RPC_FRAME + 16];
+    size_t len, pos, sent;
+} bus;
+static bool send(void *opaque, uint8_t tx) {
+    bus *b = opaque;
+    if (b->sent == sizeof b->tx) return false;
+    b->tx[b->sent++] = tx; return true;
+}
+static bool receive(void *opaque, uint8_t *rx) {
+    bus *b = opaque;
+    if (b->pos == b->len) return false;
+    *rx = b->rx[b->pos++]; return true;
+}
+static const ext_wire_io io = {send, receive};
+static unsigned calls;
+static ext_rpc_status handler(void *ctx, const uint8_t *in, size_t n, uint8_t *out, size_t *len) {
+    (void)ctx; ++calls;
+    if (out) { memcpy(out, in, n); *len = n; }
+    return EXT_RPC_OK;
+}
+static ext_rpc_status write_handler(void *ctx, const uint8_t *in, size_t n, uint8_t *out, size_t *len) {
+    (void)ctx; (void)in; (void)n; (void)out; (void)len; ++calls; return EXT_RPC_OK;
+}
+static ext_rpc_status dispatch(void *ctx, const uint8_t *req, size_t n, uint8_t *reply, size_t cap, size_t *len) {
+    static const ext_rpc_entry table[] = {{0x20, 0, 128, 128, handler}, {0x21, 0, 128, 0, write_handler}};
+    return ext_rpc_dispatch(table, 2, ctx, req, n, reply, cap, len);
+}
+static size_t request(bus *s, const ext_wire_buffers *b, size_t n) {
+    s->rx[0] = EXT_WIRE_HELLO0; s->rx[1] = EXT_WIRE_HELLO1;
+    s->rx[2] = EXT_WIRE_SYNC0; s->rx[3] = EXT_WIRE_SYNC1;
+    memcpy(s->rx+4,b->request,n);
+    uint16_t crc = 0xffff;
+    for (size_t i=0; i<n; ++i) crc=ext_wire_crc_byte(crc,b->request[i]);
+    ext_put16(s->rx+4+n,crc);
+    s->len=n+6;
+    return s->len;
+}
+static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, unsigned reply_payload) {
+    ext_wire_buffers h={0}, s={0}; bus slave={0}, host={0}; size_t rlen=0;
+    ext_rpc_header(h.request,fn,len,0xe9,expect?EXT_RPC_EXPECT:0,0);
+    for(unsigned i=0;i<len;++i) h.request[EXT_RPC_HEADER+i]=(uint8_t)(i*29u+3u);
+    size_t n=EXT_RPC_HEADER+len, phase=request(&slave,&h,n);
+    unsigned before=calls;
+    bool accepted = expect || fn==0x21;
+    assert(ext_wire_accept(&io,&slave));
+    assert(ext_wire_slave(&io,&slave,&s,dispatch,NULL)==accepted);
+    assert(calls==before+((fn==0x20&&expect)||fn==0x21));
+    memcpy(host.rx,slave.tx,slave.sent); host.len=slave.sent;
+    assert(ext_wire_hello(&io,&host));
+    assert(ext_wire_host(&io,&host,&h,n,&rlen)==accepted);
+    assert(host.sent==phase);
+    assert(!memcmp(host.tx,slave.rx,phase));
+    if (accepted && expect) {
+        assert(rlen==EXT_RPC_HEADER+reply_payload);
+        assert((unsigned)((h.reply[3]&EXT_RPC_STATUS_MASK)>>EXT_RPC_STATUS_SHIFT)==status);
+        assert(!memcmp(h.reply+EXT_RPC_HEADER,h.request+EXT_RPC_HEADER,reply_payload));
+    } else assert(rlen==0);
+    if(accepted) {
+        host.pos=host.sent=0; host.rx[host.len-1]^=1;
+        assert(ext_wire_hello(&io,&host));
+        assert(!ext_wire_host(&io,&host,&h,n,&rlen)&&rlen==0);
+        host.rx[host.len-1]^=1;
+        size_t total=host.len;
+        for(size_t i=0;i<total;++i) {
+            host.pos=host.sent=0; host.len=i;
+            bool ready=ext_wire_hello(&io,&host);
+            assert(!ready || (!ext_wire_host(&io,&host,&h,n,&rlen)&&rlen==0));
+        }
+        before=calls;
+        for(size_t i=0;i<phase;++i) {
+            slave.pos=slave.sent=0; slave.len=i;
+            bool ready=ext_wire_accept(&io,&slave);
+            assert(!ready || !ext_wire_slave(&io,&slave,&s,dispatch,NULL));
+        }
+        assert(calls==before);
+        slave.pos=slave.sent=0; slave.len=phase; slave.rx[phase-1]^=1;
+        assert(ext_wire_accept(&io,&slave));
+        assert(!ext_wire_slave(&io,&slave,&s,dispatch,NULL));
+        assert(calls==before);
+        assert(slave.tx[4]==EXT_WIRE_BAD_CRC);
+    }
+}
+int main(void) {
+    uint16_t crc=0xffff; const char *test="123456789";
+    for (;*test;++test) crc=ext_wire_crc_byte(crc,(uint8_t)*test);
+    assert(crc==0x29b1);
+    bus b={0};
+    assert(!ext_wire_hello(&io,&b)); // absent peer
+    b=(bus){.rx={EXT_WIRE_HELLO0,0xff},.len=2};
+    assert(!ext_wire_accept(&io,&b) && b.sent==0);
+    b=(bus){.rx={EXT_WIRE_HELLO0,EXT_WIRE_HELLO1},.len=2};
+    assert(ext_wire_accept(&io,&b) && b.sent==2 && b.tx[0]==EXT_WIRE_READY0 && b.tx[1]==EXT_WIRE_READY1);
+    for(unsigned n=0;n<=128;++n) {
+        roundtrip(0x20,n,true,EXT_RPC_OK,n);
+        roundtrip(0x21,n,false,EXT_RPC_OK,0);
+    }
+    roundtrip(0x21,5,true,EXT_RPC_OK,0);
+    roundtrip(0xfe,0,true,EXT_RPC_NO_FUNCTION,0);
+    roundtrip(0xfe,0,false,EXT_RPC_NO_FUNCTION,0);
+    roundtrip(0x20,0,false,EXT_RPC_REPLY_REQUIRED,0);
+    puts("EXT2 HELLO/READY, roundtrip, max frames, errors, CRC and truncation OK");
+}

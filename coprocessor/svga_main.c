@@ -10,6 +10,10 @@
 #include "svga_vram.h"
 #include "svga_scanout.h"
 #include "svga_rpc.h"
+#if EXT_LINK_TEST
+#include "ext_sio.h"
+#include "ext_wire.h"
+#endif
 #include "vga.h"
 #include "video_profile.h"
 #if SLAVE_PSRAM
@@ -681,12 +685,59 @@ static bool setup_demo(unsigned demo) {
     return (scan_request & 0xffu) == expected && video_phys_target == (demo >= 9 ? 2 : 0);
 }
 
+#if EXT_LINK_TEST
+/* Put transport storage in the free SCRATCH_Y space, not VIDEO_WORK.
+ * Core 1 is the only reader/writer, and RPC owns no additional buffers. */
+static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
+static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t request_len,
+        uint8_t *reply, size_t reply_capacity, size_t *reply_len) {
+    return svga_rpc_dispatch(opaque, request, request_len, reply, reply_capacity, reply_len);
+}
+static void rpc_link_loop(void) {
+    if (!ext_sio_init()) fail(8);
+    if (!setup_text() || !prepare_register_scanout()) fail(5);
+    svga_rpc_context ctx = {vga_state, false};
+    static const ext_wire_io io = {ext_sio_send, ext_sio_receive};
+    unsigned code = 1;
+    uint32_t last_ok = time_us_32();
+    for (;;) {
+        if (code == 0 && (uint32_t)(time_us_32() - last_ok) >= 3500000u)
+            code = 1;
+        ext_sio_led(code);
+        if (!ext_sio_pending()) {
+            tight_loop_contents();
+            continue;
+        }
+        ext_level_result level = ext_sio_probe_slave();
+        if (level == EXT_LEVEL_NONE) continue;
+        code = 2;
+        if (level == EXT_LEVEL_OK) {
+            code = 3;
+            if (ext_wire_accept(&io, NULL)) {
+                code = ext_wire_slave(&io, NULL, &link_buffers, link_dispatch, &ctx) ? 0u : 4u;
+            }
+        }
+        if (ctx.display_dirty) {
+            ctx.display_dirty = false;
+            // The RPC core owns VGAState and publishes new scanout parameters.
+            // Unsupported intermediate guest modes blank the display, not the link.
+            (void)prepare_register_scanout();
+        }
+        if (code == 0) last_ok = time_us_32();
+        ext_sio_idle();
+    }
+}
+#endif
+
 static void rpc_core_main(void) {
     // The same RPC dispatcher and VGAState will serve the EXT transport.
     // This self-test now executes on Core 1 while Core 0 is scanning black.
     if (!svga_rpc_selftest(vga_state)) fail(7);
     vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
                          NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);
+#if EXT_LINK_TEST
+    rpc_link_loop();
+#else
     unsigned demo = 0;
     if (!setup_demo(demo)) fail(5);
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
@@ -713,6 +764,7 @@ static void rpc_core_main(void) {
         }
         tight_loop_contents();
     }
+#endif
 }
 
 int main(void) {
