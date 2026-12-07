@@ -99,10 +99,17 @@ static bool exercise(bool green) {
     for (unsigned x = 0; x < EXT_RPC_PAYLOAD; ++x) {
         if (r[x] != (x < EXT_RPC_PAYLOAD - 3 ? stripe(x) : 0)) { code = 6; return false; }
     }
-    if (!write16(base + 128, 0x0c0f) || !write32(base + 132, 0x0f0c0f0c) ||
-        !read_mem(base + 128, 8)) return false;
-    if (ext_get16(r) != 0x0c0f || ext_get16(r + 2) != 0 ||
-        ext_get32(r + 4) != 0x0f0c0f0c) { code = 6; return false; }
+    // Test wide writes beyond the visible 64000 bytes, still in bank 0.
+    // VBE clears only the visible frame, so initialise the guard bytes first.
+    const uint32_t probe = 320u * 200u;
+    ext_put24(p, probe);
+    for (unsigned i = 0; i < 12; ++i) p[3 + i] = 0xa5;
+    if (!call(EXT_FN_VGA_MEM_WRITE, 3 + 12, true, 0) ||
+        !write16(probe, 0x0c0f) || !write32(probe + 4, 0x0f0c0f0c) ||
+        !read_mem(probe, 12)) return false;
+    if (ext_get16(r) != 0x0c0f || ext_get16(r + 2) != 0xa5a5 ||
+        ext_get32(r + 4) != 0x0f0c0f0c ||
+        ext_get32(r + 8) != 0xa5a5a5a5u) { code = 6; return false; }
 
     // Probe across the actual SRAM/PSRAM split reported by GET_INFO.
     // The visible 320x200 frame is wholly in bank zero.
