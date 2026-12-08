@@ -12,6 +12,7 @@
 
 #include "../../src/video_profile.h"
 #include "vga_hw.h"
+#include "vga_text_attr.h"
 #include "vga_osd.h"
 #include "font8x16.h"
 #include "font8x8.h"
@@ -188,8 +189,8 @@ uint8_t gfx_buffer[GFX_BUFFER_SIZE] __attribute__((section(".bss.gfx_buffer"), a
 // VGA renderer hot palettes.  Keep these in SRAM9 so Core 1 palette
 // lookups do not contend with Core 0 for SRAM0..3.
 //
-// Text needs only the foreground/background byte for each of 128 effective
-// attributes (bit 7 is ignored by the current renderer): 128 * 2 = 256 B.
+// Text needs 128 foreground/background pairs: 128 * 2 = 256 B.
+// Bright backgrounds reuse the existing foreground entries (no extra LUT).
 // Graphics needs one 16-bit dither pair per DAC entry: 256 * 2 = 512 B.
 // The opposite dither phase is just a byte swap, so a second 256-entry table
 // is redundant.  Total SCRATCH_Y cost: 768 B.
@@ -230,6 +231,7 @@ int gfx_sram_stride = 41;  // Words per line in SRAM buffer (width/8 + 1)
 int cursor_x = 0, cursor_y = 0;
 int cursor_start = 0, cursor_end = 15;
 int cursor_blink_state = 1;
+volatile unsigned vga_text_blink_state = VGA_TEXT_INTENSITY;
 
 // Direct pointer to VGA register state (set once by core0 after vga_init).
 // ISR reads cr[], ar[] directly at the right moment — no volatile intermediates.
@@ -816,6 +818,7 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
 
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
+    const unsigned blink = vga_text_blink_state;
 
     if (char_row < text_rows) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
@@ -839,7 +842,9 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
              * Stride between rows is 4 bytes (interleaved planes).
              * Fall back to built-in font8x16 if vga_state is unavailable. */
             register uint32_t glyph;
-            if (cga_font) {
+            if (vga_text_glyph_hidden(attr, blink)) {
+                glyph = 0;
+            } else if (cga_font) {
                 glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {
                 const uint8_t *fp = vga_get_font_ptr(vga_state, ch, (attr >> 3) & 1);
@@ -849,7 +854,8 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
                     glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
                 }
             }
-            uint16_t colors = vga_text_attr_colors[attr & 0x7F];
+            uint16_t colors = vga_text_color_pair(vga_text_attr_colors,
+                                vga_text_effective_attr(attr, blink));
 
             if (cursor_blink_state && col == cursor_x &&
                 char_row == (uint32_t)cursor_y &&
@@ -1002,6 +1008,8 @@ static void vga_hw_new_frame_deferred(void) {
     }
 
     if (vga_mode == 1) {
+        /* Attribute blink is independent of cursor visibility and phase. */
+        vga_text_blink_state = vga_text_attr_state(vga_state->ar[0x10], time_us_32());
         /* MC6845 R6 counts rows; VGA vertical display end counts lines. */
         const bool cga_text = vga_state->cga_text_cols != 0;
         unsigned lines = cga_text ? (unsigned)vga_state->cga_text_rows * 8u :

@@ -2585,7 +2585,7 @@ VIDEO - TOGGLE INTENSITY / BLINKING BIT
 AX = 1003h
 BL = 00h enable intensive background colors
 BL = 01h enable blinking
-BH = 00h, required by many BIOS references
+BH = 00h recommended for compatibility; ignored here as in SeaBIOS
 
 VGA Attribute Controller register 10h:
   bit 3 = blink enable.
@@ -2596,11 +2596,6 @@ This controls interpretation of text attribute bit 7:
 */
 static bool bios_10h_1003h(CPU* cpu)
 {
-    if (CPU_BH != 0) {
-        cf = 1;
-        return true;
-    }
-
     uint8_t enable_blink = CPU_BL & 0x01;
 
     uint8_t mode_ctl = bios_10h_attr_read(cpu, VGA_ATTR_MODE_CONTROL_REG);
@@ -2611,6 +2606,10 @@ static bool bios_10h_1003h(CPU* cpu)
         mode_ctl &= ~0x08;
 
     bios_10h_attr_write(cpu, VGA_ATTR_MODE_CONTROL_REG, mode_ctl);
+    /* Keep the legacy BIOS mode-control shadow consistent for software
+     * that queries 0040:0065 instead of VGA state information. */
+    uint8_t msr = read86(BIOS10_BDA_VIDEO_MSR);
+    write86(BIOS10_BDA_VIDEO_MSR, (msr & ~0x20u) | (enable_blink << 5));
 
     cf = 0;
     return true;
@@ -2807,7 +2806,10 @@ static bool bios_10h_1B00h(CPU* cpu)
     write86 (info + 0x2A, 2);
     write86 (info + 0x2B, 0);
     write86 (info + 0x2C, 0);
-    write86 (info + 0x2D, 0);
+    /* VGA functionality/state byte: bit 5 is the actual AC blink state.
+     * Read the register mirror without changing the AC index/flip-flop. */
+    const PC *pc = cpu->cb.io;
+    write86 (info + 0x2D, (pc->vga->ar[0x10] & 8u) << 2);
     write86 (info + 0x2E, 0);
 #if defined(VIDEO_RUNTIME)
     write86 (info + 0x31, video_profile_is_mcga() ? BIOS10_EGA_INFO_MEM_64K :

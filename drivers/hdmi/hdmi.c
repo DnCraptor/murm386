@@ -14,6 +14,7 @@
 #include "vga.h"
 #include "vga_osd.h"
 #include "vga_hw.h"
+#include "vga_text_attr.h"
 #include "hdmi.h"
 #include "font8x16.h"
 #include "font8x8.h"
@@ -65,6 +66,7 @@ extern int      frame_line_compare;
 extern int cursor_x, cursor_y;
 extern int cursor_start, cursor_end;
 extern int cursor_blink_state;
+extern volatile unsigned vga_text_blink_state;
 
 extern int active_start;
 extern int active_end;
@@ -328,9 +330,9 @@ void hdmi_update_vga256_remap(const uint8_t *palette)
  *
  * Those four pairs are stored at 0xBC..0xBF instead (pair ^ 0x40), and
  * obp() sends them there. The pairs (11,12)..(11,15) give up their slots:
- * text and OSD can never produce them (one cell has a single colour >= 8),
- * in EGA graphics they only occur at a light-cyan/bright edge, shown with
- * the left pixel white. Black stays at 0, so blank fills still work, and
+ * ordinary blink-enabled text and OSD cannot produce them. With bright
+ * backgrounds enabled, or in EGA graphics, these four pairs are approximated
+ * with the left pixel white. Black stays at 0, so blank fills still work, and
  * obp() is branchless, about the cost of ob().
  */
 #define HDMI_PAIR_MOVE 0x40u
@@ -373,6 +375,7 @@ static inline __attribute__((always_inline)) void render_text_line_to(
 
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
+    const unsigned blink = vga_text_blink_state;
 
     if (char_row < text_rows) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
@@ -385,7 +388,7 @@ static inline __attribute__((always_inline)) void render_text_line_to(
 #endif
 
         // Cache the four pair indices for runs of cells with the same colors.
-        unsigned cached_attr = 0xffu;
+        unsigned cached_attr = 0x100u; // 0xff is now a valid color attribute.
         uint8_t pairs[4];
         uint16_t doubled_pairs[4];
 #if defined(M2P2_HSTX_AUDIO)
@@ -406,6 +409,8 @@ static inline __attribute__((always_inline)) void render_text_line_to(
                 glyph_line >= (uint32_t)cursor_start &&
                 glyph_line <= (uint32_t)cursor_end) {
                 glyph = 0xFF;
+            } else if (vga_text_glyph_hidden(attr, blink)) {
+                glyph = 0;
             } else if (cga_font) {
                 glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {
@@ -416,7 +421,7 @@ static inline __attribute__((always_inline)) void render_text_line_to(
                     glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
                 }
             }
-            const unsigned colors = attr & 0x7fu;
+            const unsigned colors = vga_text_effective_attr(attr, blink);
             if (colors != cached_attr) {
                 const unsigned fg = colors & 0x0fu;
                 const unsigned bg = colors >> 4;

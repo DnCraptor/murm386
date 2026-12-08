@@ -1698,6 +1698,12 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
             s->cga_text_rows = s->cga_cr6;
             s->cga_text_cols = cols;
         }
+        /* DOS software may use the CGA mode-control port solely to toggle
+         * blink in a standard VGA text mode, without programming a 6845.
+         * Keep geometry detection separate from this compatibility latch. */
+        if ((val & 0x0a) == 0x08 &&
+            (s->cga_text_cols || !(s->gr[6] & 1u)))
+            s->ar[0x10] = (s->ar[0x10] & ~8u) | ((val & 0x20u) >> 2);
         /* A color-burst change also selects the third RGB palette.  Reuse
          * the last explicit color-select write, without modifying geometry
          * or a native VGA palette that has never used the legacy latch. */
