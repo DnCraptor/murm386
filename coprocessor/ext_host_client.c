@@ -38,7 +38,8 @@ static struct {
     uint8_t data[EXT_RPC_PAYLOAD];
 } queue[QUEUE_SIZE];
 static uint32_t queue_head, queue_tail, queue_failed;
-static bool queue_active; /* Core 1 only */
+static bool queue_active, background_active; /* Core 1 only */
+static uint8_t background_data[EXT_RPC_PAYLOAD];
 static uint8_t queue_fault_fn;
 
 static bool session_started, needs_reconcile, pending_sent, guest_session_lost;
@@ -225,35 +226,45 @@ static void process_mail(void) {
     complete_mail();
 }
 
+bool ext_host_background_ready(void) {
+    return __atomic_load_n(&queue_tail,__ATOMIC_RELAXED)==
+           __atomic_load_n(&queue_head,__ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_IDLE;
+}
+
 void ext_host_poll(void) {
-    /* A synchronous mailbox can only be posted after the FIFO is empty.
-     * Publish IDLE before releasing the consumed slot, so Core 0 cannot
-     * race the consumer when posting a subsequent synchronous call. */
+    /* FIFO order first, then one staged presentation packet. No Core 0
+     * service call is needed. The background buffer is immutable until ACK. */
     const uint32_t tail=__atomic_load_n(&queue_tail,__ATOMIC_RELAXED);
-    if (!queue_active && !__atomic_load_n(&queue_failed,__ATOMIC_RELAXED) &&
-        __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_IDLE &&
-        tail!=__atomic_load_n(&queue_head,__ATOMIC_ACQUIRE)) {
-        const unsigned i=tail & (QUEUE_SIZE-1u);
-        mail.fn=queue[i].fn; mail.len=queue[i].len;
-        mail.request=queue[i].data; mail.reply=NULL; mail.reply_len=0;
-        queue_active=true;
-        __atomic_store_n(&mail.state,MAIL_PENDING,__ATOMIC_RELEASE);
+    if (!queue_active && !background_active &&
+        !__atomic_load_n(&queue_failed,__ATOMIC_RELAXED) &&
+        __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_IDLE) {
+        if (tail!=__atomic_load_n(&queue_head,__ATOMIC_ACQUIRE)) {
+            const unsigned i=tail & (QUEUE_SIZE-1u);
+            mail.fn=queue[i].fn; mail.len=queue[i].len;
+            mail.request=queue[i].data; mail.reply=NULL; mail.reply_len=0;
+            queue_active=true;
+        } else if (ext_host_vga_pending() &&
+                   ext_host_vga_next(time_us_32(),&mail.fn,background_data,&mail.len)) {
+            mail.request=background_data;mail.reply=NULL;mail.reply_len=0;
+            background_active=true;
+        }
+        if (queue_active || background_active)
+            __atomic_store_n(&mail.state,MAIL_PENDING,__ATOMIC_RELEASE);
     }
     process_mail();
-    if (!queue_active) return;
+    if (!queue_active && !background_active) return;
     const uint32_t state=__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE);
-    if (state==MAIL_OK) {
-        queue_active=false;
+    if (state==MAIL_OK || state==MAIL_FAILED) {
+        if (state==MAIL_FAILED) {
+            queue_fault_fn=mail.fn;
+            __atomic_store_n(&queue_failed,1u,__ATOMIC_RELEASE);
+        }
         __atomic_store_n(&mail.state,MAIL_IDLE,__ATOMIC_RELEASE);
-        __atomic_store_n(&queue_tail,tail+1u,__ATOMIC_RELEASE);
-    } else if (state==MAIL_FAILED) {
-        /* Do not interrupt x86 asynchronously. An irrecoverable session
-         * error is reported at the next barrier/backpressure, not from
-         * Core 1. Never silently discard dependent VRAM writes. */
-        queue_fault_fn=mail.fn;
-        queue_active=false;
-        __atomic_store_n(&mail.state,MAIL_IDLE,__ATOMIC_RELEASE);
-        __atomic_store_n(&queue_failed,1u,__ATOMIC_RELEASE);
+        if (queue_active && state==MAIL_OK)
+            __atomic_store_n(&queue_tail,tail+1u,__ATOMIC_RELEASE);
+        if (background_active) ext_host_vga_complete();
+        queue_active=false;background_active=false;
     }
 }
 
@@ -288,6 +299,20 @@ static void wait_queue(uint8_t fn,bool drain) {
     }
 }
 
+void ext_host_wait_background(void) {
+    if (!ext_host_vga_pending()) return;
+    uint32_t start=time_us_32();
+    while (ext_host_vga_pending()) {
+        if (__atomic_load_n(&queue_failed,__ATOMIC_ACQUIRE))
+            ext_host_guest_fault(queue_fault_fn,EXT_HOST_FAULT_SESSION,mail_wire_error);
+        if ((uint32_t)(time_us_32()-start)>=10000000u)
+            ext_host_guest_fault(EXT_FN_VGA_MEM_WRITE,EXT_HOST_FAULT_TIMEOUT,0);
+        tight_loop_contents();
+    }
+    if (__atomic_load_n(&queue_failed,__ATOMIC_ACQUIRE))
+        ext_host_guest_fault(queue_fault_fn,EXT_HOST_FAULT_SESSION,mail_wire_error);
+}
+
 void ext_host_enqueue(uint8_t fn,const void *request,size_t len) {
     ext_host_check_context();
     if (len>EXT_RPC_PAYLOAD || (len && !request))
@@ -309,6 +334,7 @@ void ext_host_sync(uint8_t fn,const void *request,size_t len,
     if (len>EXT_RPC_PAYLOAD ||
         reply_len>EXT_RPC_PAYLOAD || (len && !request) || (reply_len && !reply))
         panic("EXT VGA: invalid RPC context");
+    ext_host_vga_flush();
     wait_queue(fn,true);
     if (__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)!=MAIL_IDLE)
         panic("EXT VGA: invalid RPC context");

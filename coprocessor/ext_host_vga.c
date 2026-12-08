@@ -5,30 +5,238 @@
 
 enum { APERTURE=0x20000u, WRITE_BYTES=EXT_RPC_PAYLOAD-3 };
 
-/* Core 0 owns one contiguous run. Preserve ordering, not just the final
- * contents: repeated or non-adjacent addresses start a new run. */
+/* Core 0 stages stores and publishes work, never runs a periodic
+ * sender. Only the open graphics run needs a short ownership lock;
+ * text stores and complete cursor positions use atomic dirty flags. */
+enum { TEXT_BYTES=4096, TEXT_PERIOD_US=16667, RUN_PERIOD_US=1000 };
+static uint32_t run_lock, run_work, run_busy, force_publish;
 static uint8_t pending[EXT_RPC_PAYLOAD];
 static unsigned pending_count;
 static uint32_t pending_addr;
+static uint32_t last_run_flush; /* Core 1 only */
 
-void ext_host_vga_flush(void) {
+static uint8_t text_data[TEXT_BYTES];
+static uint32_t text_dirty[TEXT_BYTES/32];
+static uint32_t text_base, text_work, text_busy, cursor_request;
+/* Core 1 only: bounded forward scan, at most one page per refresh. */
+static uint32_t last_text_flush, tx_cursor;
+static unsigned text_scan, cursor_step;
+static bool text_batch, active_run;
+
+static bool try_run_lock(void) {
+    uint32_t expected=0;
+    return __atomic_compare_exchange_n(&run_lock,&expected,1u,false,
+                                        __ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+static void lock_run(void) {
+    while (!try_run_lock()) { /* Core 1 copies at most one packet */ }
+}
+static void unlock_run(void) {
+    __atomic_store_n(&run_lock,0u,__ATOMIC_RELEASE);
+}
+
+/* Full or disjoint graphics runs still enter the ordered SPSC FIFO from
+ * its producer. No periodic work or clock reads on Core 0. */
+static void flush_run_locked(void) {
     if (!pending_count) return;
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,pending,3+pending_count);
     pending_count=0;
+    __atomic_store_n(&run_work,0u,__ATOMIC_RELEASE);
+}
+static void flush_run(void) {
+    if (!__atomic_load_n(&run_work,__ATOMIC_ACQUIRE)) return;
+    lock_run();flush_run_locked();unlock_run();
 }
 
-static void append_bytes(uint32_t addr,uint32_t value,unsigned width) {
+static bool plain_text(const VGAState *s) {
+    unsigned map=(s->gr[6]>>2)&3u;
+    return map>=2 && !(s->gr[6]&1u) && !(s->sr[4]&8u) &&
+           (s->gr[5]&0x10u) && !(s->gr[4]&2u) && (s->sr[2]&3u)==3u &&
+           !(s->vbe_regs[VBE_DISPI_INDEX_ENABLE]&VBE_DISPI_ENABLED);
+}
+
+static bool text_pending(void) {
+    return __atomic_load_n(&text_work,__ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&text_busy,__ATOMIC_ACQUIRE);
+}
+bool ext_host_vga_pending(void) {
+    /* Each busy flag is set before consuming the corresponding work flag
+     * and cleared only after the last relevant ACK. */
+    return __atomic_load_n(&run_work,__ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&run_busy,__ATOMIC_ACQUIRE) || text_pending();
+}
+
+void ext_host_vga_flush(void) {
+    if (!ext_host_vga_pending()) return;
     ext_host_check_context();
+    __atomic_store_n(&force_publish,1u,__ATOMIC_RELEASE);
+    ext_host_wait_background();
+    __atomic_store_n(&force_publish,0u,__ATOMIC_RELEASE);
+}
+
+/* An ordinary queued write must not overtake an earlier text/cursor
+ * batch. Graphics runs already have FIFO order and need no ACK here. */
+static void order_queued_write(void) {
+    if (text_pending()) ext_host_vga_flush();
+    else flush_run();
+}
+
+static bool dirty_byte(unsigned i) {
+    return (__atomic_load_n(&text_dirty[i>>5],__ATOMIC_ACQUIRE)&
+            (1u<<(i&31u)))!=0;
+}
+static unsigned next_dirty(unsigned i) {
+    while (i<TEXT_BYTES) {
+        uint32_t bits=__atomic_load_n(&text_dirty[i>>5],__ATOMIC_ACQUIRE);
+        bits&=UINT32_MAX<<(i&31u);
+        if (bits) return (i&~31u)+(unsigned)__builtin_ctz(bits);
+        i=(i&~31u)+32u;
+    }
+    return TEXT_BYTES;
+}
+
+/* Clear only the selected bits, before copying data. A concurrent new
+ * store either supplies the newer value to this packet or marks it for a
+ * subsequent refresh. Never erase dirty bits after copying their data. */
+static void take_text(uint8_t *dst,unsigned start,unsigned end) {
+    while (start<end) {
+        unsigned bit=start&31u, n=32u-bit;
+        if (n>end-start) n=end-start;
+        uint32_t mask=n==32u?UINT32_MAX:((1u<<n)-1u)<<bit;
+        __atomic_fetch_and(&text_dirty[start>>5],~mask,__ATOMIC_ACQ_REL);
+        for (unsigned i=0;i<n;++i)
+            *dst++=__atomic_load_n(&text_data[start+i],__ATOMIC_RELAXED);
+        start+=n;
+    }
+}
+
+/* Core 1, only when earlier FIFO slots/mailbox have completed. Claim at
+ * most one packet; no lock is held during RPC, including r22 recovery. */
+bool ext_host_vga_next(uint32_t now,uint8_t *fn,uint8_t *p,size_t *len) {
+    bool force=__atomic_load_n(&force_publish,__ATOMIC_ACQUIRE)!=0;
+    if (__atomic_load_n(&run_work,__ATOMIC_ACQUIRE) &&
+        (force || (uint32_t)(now-last_run_flush)>=RUN_PERIOD_US) && try_run_lock()) {
+        /* A full run may have entered the FIFO before we got the lock. */
+        if (pending_count && ext_host_background_ready()) {
+            *fn=EXT_FN_VGA_MEM_WRITE;*len=3+pending_count;
+            memcpy(p,pending,*len);pending_count=0;last_run_flush=now;
+            active_run=true;
+            __atomic_store_n(&run_busy,1u,__ATOMIC_RELEASE);
+            __atomic_store_n(&run_work,0u,__ATOMIC_RELEASE);
+            unlock_run();return true;
+        }
+        unlock_run();
+    }
+    if (!text_batch) {
+        if (!__atomic_load_n(&text_work,__ATOMIC_ACQUIRE) ||
+            (!force && (uint32_t)(now-last_text_flush)<TEXT_PERIOD_US)) return false;
+        /* Read FIFO head after acquiring the producer's work publication. */
+        if (!ext_host_background_ready()) return false;
+        __atomic_store_n(&text_busy,1u,__ATOMIC_RELEASE);
+        __atomic_exchange_n(&text_work,0u,__ATOMIC_ACQ_REL);
+        text_batch=true;text_scan=0;last_text_flush=now;
+    }
+    if (text_scan<TEXT_BYTES) {
+        unsigned start=next_dirty(text_scan);
+        text_scan=start;
+        if (start<TEXT_BYTES) {
+            unsigned end=start+1u;
+            while (end<TEXT_BYTES && end-start<WRITE_BYTES && dirty_byte(end)) ++end;
+            ext_put24(p,__atomic_load_n(&text_base,__ATOMIC_RELAXED)+start);
+            take_text(p+3,start,end);text_scan=end;
+            *fn=EXT_FN_VGA_MEM_WRITE;*len=3+end-start;
+            return true;
+        }
+    }
+    if (!cursor_step) {
+        tx_cursor=__atomic_exchange_n(&cursor_request,0u,__ATOMIC_ACQ_REL);
+        if (tx_cursor) cursor_step=1;
+    }
+    if (cursor_step) {
+        unsigned port=(tx_cursor&0x10000u)?0x3d4u:0x3b4u;
+        p[0]=(uint8_t)(port-EXT_VGA_PORT_BASE+((cursor_step-1u)&1u));
+        switch (cursor_step) {
+        case 1:p[1]=0x0e;break;
+        case 2:p[1]=(uint8_t)(tx_cursor>>8);break;
+        case 3:p[1]=0x0f;break;
+        default:p[1]=(uint8_t)tx_cursor;break;
+        }
+        *fn=EXT_FN_VGA_IO_WRITE8;*len=2;
+        ++cursor_step;
+        return true;
+    }
+    text_batch=false;
+    __atomic_store_n(&text_busy,0u,__ATOMIC_RELEASE);
+    return false;
+}
+
+void ext_host_vga_complete(void) {
+    if (active_run) {
+        active_run=false;
+        __atomic_store_n(&run_busy,0u,__ATOMIC_RELEASE);
+    } else if (cursor_step==5) {
+        /* Stop after one complete cursor per refresh, not each new position. */
+        cursor_step=0;text_batch=false;
+        __atomic_store_n(&text_busy,0u,__ATOMIC_RELEASE);
+    }
+    /* After a text packet the next call continues scanning the page.
+     * The final no-packet call clears text_busy. */
+}
+
+bool ext_host_vga_text_cursor(VGAState *s,uint16_t crtc,uint16_t pos) {
+    if (!plain_text(s) || crtc!=((s->msr&1u)?0x3d4u:0x3b4u)) return false;
+    ext_host_check_context();
+    flush_run();
+    vga_ioport_write(s,crtc,0x0e);
+    vga_ioport_write(s,crtc+1u,pos>>8);
+    vga_ioport_write(s,crtc,0x0f);
+    vga_ioport_write(s,crtc+1u,pos&255u);
+    uint32_t state=0x20000u|(crtc==0x3d4u?0x10000u:0u)|pos;
+    __atomic_store_n(&cursor_request,state,__ATOMIC_RELEASE);
+    __atomic_store_n(&text_work,1u,__ATOMIC_RELEASE);
+    return true;
+}
+
+static bool stage_text(VGAState *s,uint32_t addr,uint32_t value,unsigned width) {
+    if (!plain_text(s)) return false;
+    uint32_t aperture_base=(s->gr[6]&12u)==8u?0x10000u:0x18000u;
+    if (addr<aperture_base || addr-aperture_base>0x8000u-width) return false;
+    uint32_t base=addr&~(uint32_t)(TEXT_BYTES-1u);
+    unsigned off=(unsigned)(addr-base);
+    if (width>TEXT_BYTES-off) return false;
+    flush_run();
+    if (__atomic_load_n(&text_base,__ATOMIC_RELAXED)!=base) {
+        ext_host_vga_flush();
+        __atomic_store_n(&text_base,base,__ATOMIC_RELAXED);
+    }
+    /* No sender lock, timer read, bitmap walk or packet assembly here. */
+    for (unsigned i=0;i<width;++i)
+        __atomic_store_n(&text_data[off+i],(uint8_t)(value>>(8u*i)),__ATOMIC_RELAXED);
+    unsigned bit=off&31u, n=32u-bit;
+    if (n>width) n=width;
+    __atomic_fetch_or(&text_dirty[off>>5],((1u<<n)-1u)<<bit,__ATOMIC_RELEASE);
+    if (n<width) __atomic_fetch_or(&text_dirty[(off+n)>>5],(1u<<(width-n))-1u,__ATOMIC_RELEASE);
+    __atomic_store_n(&text_work,1u,__ATOMIC_RELEASE);
+    return true;
+}
+
+static void append_bytes(VGAState *s,uint32_t addr,uint32_t value,unsigned width) {
+    ext_host_check_context();
+    if (stage_text(s,addr,value,width)) return;
+    if (text_pending()) ext_host_vga_flush();
+    lock_run();
     if (pending_count && (addr!=pending_addr+pending_count ||
                          width>WRITE_BYTES-pending_count))
-        ext_host_vga_flush();
+        flush_run_locked();
     if (!pending_count) {
         pending_addr=addr;
         ext_put24(pending,addr);
     }
     for (unsigned i=0;i<width;++i)
         pending[3+pending_count++]=(uint8_t)(value>>(8u*i));
-    if (pending_count==WRITE_BYTES) ext_host_vga_flush();
+    if (pending_count==WRITE_BYTES) flush_run_locked();
+    __atomic_store_n(&run_work,pending_count!=0,__ATOMIC_RELEASE);
+    unlock_run();
 }
 
 /* Non-chain4 wide writes already decompose into ordered byte writes.
@@ -89,11 +297,13 @@ static bool deferred_io(const VGAState *s,uint32_t addr) {
 }
 
 void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
-    ext_host_vga_flush();
+    const bool deferred=deferred_io(s,addr);
+    if (deferred) order_queued_write();
+    else ext_host_vga_flush();
     sync_attr_phase(addr);
     if (addr>=EXT_VGA_PORT_BASE && addr<EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT) {
         uint8_t p[2]={(uint8_t)(addr-EXT_VGA_PORT_BASE),(uint8_t)value};
-        if (deferred_io(s,addr)) ext_host_enqueue(EXT_FN_VGA_IO_WRITE8,p,sizeof p);
+        if (deferred) ext_host_enqueue(EXT_FN_VGA_IO_WRITE8,p,sizeof p);
         else ext_host_sync(EXT_FN_VGA_IO_WRITE8,p,sizeof p,NULL,0);
     }
     vga_ioport_write(s,addr,value);
@@ -131,7 +341,7 @@ uint8_t ext_host_vga_mem_read(VGAState *s,uint32_t addr) {
 }
 void ext_host_vga_mem_write(VGAState *s,uint32_t addr,uint8_t value) {
     addr &= APERTURE-1u;
-    append_bytes(addr,value,1);
+    append_bytes(s,addr,value,1);
     vga_mem_write(s,addr,value);
 }
 void ext_host_vga_mem_write16(VGAState *s,uint32_t addr,uint16_t value) {
@@ -142,11 +352,11 @@ void ext_host_vga_mem_write16(VGAState *s,uint32_t addr,uint16_t value) {
         return;
     }
     if (can_append_wide(s,addr,2)) {
-        append_bytes(addr,value,2);
+        append_bytes(s,addr,value,2);
         vga_mem_write16(s,addr,value);
         return;
     }
-    ext_host_vga_flush();
+    order_queued_write();
     uint8_t p[5];ext_put24(p,addr);ext_put16(p+3,value);
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE16,p,sizeof p);
     vga_mem_write16(s,addr,value);
@@ -159,11 +369,11 @@ void ext_host_vga_mem_write32(VGAState *s,uint32_t addr,uint32_t value) {
         return;
     }
     if (can_append_wide(s,addr,4)) {
-        append_bytes(addr,value,4);
+        append_bytes(s,addr,value,4);
         vga_mem_write32(s,addr,value);
         return;
     }
-    ext_host_vga_flush();
+    order_queued_write();
     uint8_t p[7];ext_put24(p,addr);ext_put32(p+3,value);
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE32,p,sizeof p);
     vga_mem_write32(s,addr,value);
@@ -175,7 +385,7 @@ bool ext_host_vga_write_string(VGAState *s,uint32_t addr,uint8_t *buf,int len) {
         return false;
     uint8_t *mirror=vga_chain4_write_span(s,addr,(uint32_t)len);
     if (!mirror) return false;
-    ext_host_vga_flush();
+    order_queued_write();
     uint8_t p[EXT_RPC_PAYLOAD];
     while (len) {
         unsigned n=(unsigned)len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
@@ -205,7 +415,7 @@ bool ext_host_vga_read_bytes(VGAState *s,uint32_t addr,uint8_t *buf,size_t len) 
 
 bool ext_host_vga_write_bytes(VGAState *s,uint32_t addr,const uint8_t *buf,size_t len) {
     if (!buf || !valid_span(addr,len)) return false;
-    ext_host_vga_flush();
+    order_queued_write();
     uint8_t p[EXT_RPC_PAYLOAD];
     while (len) {
         unsigned n=len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;

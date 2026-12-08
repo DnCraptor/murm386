@@ -3,8 +3,10 @@
 #include <stddef.h>
 
 /* Stage 11.2: remote guest device with transitional local diagnostic mirror. */
-/* Core 0 service boundary: enqueue the pending run, without waiting for ACK. */
+/* Core 0 ordering boundary: request and wait for staged publication. */
 void ext_host_vga_flush(void);
+/* Native BIOS complete cursor update; false selects the normal port path. */
+bool ext_host_vga_text_cursor(VGAState *s,uint16_t crtc,uint16_t pos);
 uint32_t ext_host_vga_io_read(VGAState *s, uint32_t addr);
 void ext_host_vga_io_write(VGAState *s, uint32_t addr, uint32_t value);
 uint32_t ext_host_vbe_read(VGAState *s, uint32_t offset);

@@ -420,6 +420,10 @@ static void bios_10h_set_crtc_cursor(CPU* cpu,
         (uint16_t)row * cols +
         col;
 
+#ifdef MURM_EXT_HOST
+    if (ext_host_vga_text_cursor(((PC *)cpu->cb.io)->vga, crtc, pos)) return;
+#endif
+
     /*
      * VGA_CRTC_CURSOR_HI (0Eh)
      */

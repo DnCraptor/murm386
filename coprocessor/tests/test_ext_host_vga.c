@@ -5,6 +5,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef EXT_TEST_THREADS
+#include <pthread.h>
+#endif
 static uint8_t remote[0x20000], mirror[0x20000];
 static VGAState vga;
 static unsigned calls, last_fn, last_len, local_reads, dac_bytes;
@@ -50,6 +53,28 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
 void ext_host_enqueue(uint8_t fn,const void *req,size_t len) {
     ++queued_calls;ext_host_sync(fn,req,len,NULL,0);
 }
+/* Simulated Core 1. An explicit producer barrier lets the worker run;
+ * ordinary guest writes cannot call this packet assembly path. */
+static uint32_t worker_now;
+static bool worker_ready=true;
+bool ext_host_background_ready(void) { return worker_ready; }
+static bool pump_one(uint32_t now) {
+    uint8_t fn,p[EXT_RPC_PAYLOAD];size_t len;
+    if (!ext_host_vga_next(now,&fn,p,&len)) return false;
+    ++queued_calls;ext_host_sync(fn,p,len,NULL,0);
+    ext_host_vga_complete();return true;
+}
+static void pump(uint32_t now) {
+    worker_now=now;
+    while (pump_one(now)) {}
+}
+void ext_host_wait_background(void) {
+    unsigned guard=0;
+    while (ext_host_vga_pending()) {
+        assert(++guard<10000);
+        pump(worker_now);
+    }
+}
 void vga_ioport_write(VGAState *s,uint32_t a,uint32_t v){
     if(a==0x3c0)local_attr_data=!local_attr_data;
     if(a==0x3b4 || a==0x3d4)s->cr_index=(uint8_t)v;
@@ -67,6 +92,36 @@ void vga_mem_write16(VGAState *s,uint32_t a,uint16_t v){(void)s;ext_put16(mirror
 void vga_mem_write32(VGAState *s,uint32_t a,uint32_t v){(void)s;ext_put32(mirror+a,v);}
 uint8_t *vga_chain4_write_span(VGAState *s,uint32_t a,uint32_t n){(void)s;return fast && a<65536 && n<=65536-a?mirror+a:NULL;}
 void vga_load_default_palette(VGAState *s,VGADefaultPalette p){(void)p;for(unsigned i=0;i<768;++i)s->palette[i]=(uint8_t)(i%64);}
+#ifdef EXT_TEST_THREADS
+/* Optional native two-thread stress: build this test with -pthread and
+ * -DEXT_TEST_THREADS. The producer and the consumer use the real adapter. */
+static uint32_t worker_done;
+static void *worker_thread(void *unused) {
+    (void)unused;
+    uint32_t now=100000u;
+    while (!__atomic_load_n(&worker_done,__ATOMIC_ACQUIRE)) {
+        pump(now);
+        now+=1000u;
+    }
+    return NULL;
+}
+static void concurrent_text(void) {
+    pthread_t worker;
+    ext_host_vga_mem_write16(&vga,0x18000,0x1234);
+    assert(pthread_create(&worker,NULL,worker_thread,NULL)==0);
+    uint32_t state=0x12345678u;
+    for (unsigned i=0;i<100000;++i) {
+        state=state*1664525u+1013904223u;
+        unsigned off=(state>>12)&4095u;
+        ext_host_vga_mem_write(&vga,0x18000u+off,(uint8_t)state);
+    }
+    __atomic_store_n(&worker_done,1u,__ATOMIC_RELEASE);
+    assert(pthread_join(worker,NULL)==0);
+    ext_host_vga_flush();
+    assert(!ext_host_vga_pending() && !memcmp(remote+0x18000,mirror+0x18000,4096));
+    puts("EXT HOST VGA concurrent text: PASS (100000 stores)");
+}
+#endif
 int main(void) {
     vga.vga_ram_size=256*1024;
     assert(ext_host_vga_io_read(&vga,0x3da)==0x09 && local_reads==1 && calls==0);
@@ -195,5 +250,64 @@ int main(void) {
     ext_host_vga_mem_write16(&vga,0x18000,0x1234);
     ext_host_vga_flush();
     assert(queued_calls==q+6);
-    puts("EXT HOST VGA adapter: PASS (511 block sizes, local status and deferred attribute reset)");
+    /* Text writes and complete BIOS cursor updates coalesce across
+     * platform service boundaries. Other modes retain ordered runs. */
+    vga.sr[4]=0;vga.sr[2]=3;vga.gr[4]=0;vga.gr[5]=0x10;vga.gr[6]=12;
+    vga.msr=1;vga.vbe_regs[VBE_DISPI_INDEX_ENABLE]=0;
+    old=calls;
+    for (unsigned i=0;i<2000;++i) {
+        ext_host_vga_mem_write16(&vga,0x18000+2*i,(uint16_t)(0x0700u|(i&255u)));
+        assert(ext_host_vga_text_cursor(&vga,0x3d4,(uint16_t)i));
+        pump(i*4u);
+    }
+    assert(calls==old);
+    pump(16667u);
+    assert(calls-old==32+4 && !memcmp(remote+0x18000,mirror+0x18000,4000));
+    assert(vga.cr_index==0x0f);
+    /* Sparse and repeated writes never overwrite unmodified gaps. */
+    old=calls;remote[0x18001]=0x99;mirror[0x18001]=0x77;
+    ext_host_vga_mem_write(&vga,0x18000,0x11);
+    ext_host_vga_mem_write(&vga,0x18002,0x22);
+    ext_host_vga_mem_write(&vga,0x18000,0x33);
+    ext_host_vga_flush();
+    assert(calls-old==2 && remote[0x18000]==0x33 && remote[0x18001]==0x99 && remote[0x18002]==0x22);
+    /* A different text page and a critical register write force publication. */
+    old=calls;ext_host_vga_mem_write(&vga,0x18010,0x45);
+    ext_host_vga_mem_write(&vga,0x19010,0x56);
+    assert(calls==old+1 && remote[0x18010]==0x45);
+    ext_host_vga_io_write(&vga,0x3c4,4);
+    assert(calls==old+3 && remote[0x19010]==0x56);
+    /* Explicit reads publish pending changes first. */
+    old=calls;ext_host_vga_mem_write(&vga,0x18000,0x87);
+    assert(ext_host_vga_mem_read(&vga,0x18000)==0x87 && calls==old+2);
+    /* Plane/latch-dependent writes must not use the text coalescer. */
+    vga.gr[4]=2;old=calls;
+    ext_host_vga_mem_write(&vga,0x18000,0x12);
+    ext_host_vga_mem_write(&vga,0x18000,0x34);
+    assert(calls==old+1);
+    pump(20000u);
+    assert(calls==old+2);
+    assert(!ext_host_vga_text_cursor(&vga,0x3d4,123));
+    /* Background work must not overtake an earlier FIFO run, and an
+     * update racing an in-flight packet must survive to the next refresh. */
+    vga.gr[4]=0;old=calls;
+    ext_host_vga_mem_write16(&vga,0x18000,0x1234);
+    worker_ready=false;pump(50000u);assert(calls==old && ext_host_vga_pending());
+    worker_ready=true;
+    uint8_t fn,packet[EXT_RPC_PAYLOAD];size_t len;
+    assert(ext_host_vga_next(50000u,&fn,packet,&len));
+    assert(fn==EXT_FN_VGA_MEM_WRITE && len==5 && ext_get16(packet+3)==0x1234);
+    ext_host_vga_mem_write16(&vga,0x18000,0x5678);
+    assert(ext_get16(packet+3)==0x1234 && ext_host_vga_pending());
+    ext_host_sync(fn,packet,len,NULL,0);ext_host_vga_complete();
+    pump(70000u);pump(70000u);
+    assert(!ext_host_vga_pending() && ext_get16(remote+0x18000)==0x5678);
+    /* A wide text store crossing bitmap words marks both words. */
+    ext_host_vga_mem_write32(&vga,0x1801f,0x44332211);
+    ext_host_vga_flush();
+    assert(ext_get32(remote+0x1801f)==0x44332211 && !ext_host_vga_pending());
+#ifdef EXT_TEST_THREADS
+    concurrent_text();
+#endif
+    puts("EXT HOST VGA adapter: PASS (Core 1 text/graphics publication and in-flight update)");
 }

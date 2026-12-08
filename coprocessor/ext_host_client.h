@@ -26,6 +26,15 @@ void ext_host_enqueue(uint8_t fn, const void *request, size_t len);
 void ext_host_sync(uint8_t fn, const void *request, size_t len,
                    void *reply, size_t reply_len);
 
+/* Adapter/consumer interface. Core 1 takes a staged packet only after
+ * earlier FIFO slots, and retains it until r22 acknowledgement. */
+bool ext_host_vga_pending(void);
+bool ext_host_vga_next(uint32_t now,uint8_t *fn,uint8_t *data,size_t *len);
+void ext_host_vga_complete(void);
+void ext_host_vga_flush(void);
+bool ext_host_background_ready(void); /* Core 1, under adapter staging lock */
+void ext_host_wait_background(void); /* Core 0, explicit ordering only */
+
 /* Same Core 0/thread restriction for the buffered write producer. */
 void ext_host_check_context(void);
 enum { EXT_HOST_FAULT_TIMEOUT=1, EXT_HOST_FAULT_SESSION=2 };

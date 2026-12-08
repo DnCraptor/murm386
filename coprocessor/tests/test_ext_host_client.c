@@ -23,6 +23,17 @@ static jmp_buf fail_stop;
 static bool trap_expected, freeze_worker;
 static unsigned mock_core;
 static unsigned fault_reason, fault_wire, fault_fn;
+static bool bg_pending,bg_inflight;
+static uint8_t bg_value;
+bool ext_host_vga_pending(void) { return bg_pending || bg_inflight; }
+bool ext_host_vga_next(uint32_t t,uint8_t *fn,uint8_t *data,size_t *len) {
+    (void)t;
+    if (!bg_pending || !ext_host_background_ready()) return false;
+    *fn=EXT_FN_VGA_MEM_WRITE;*len=4;memset(data,0,3);data[3]=bg_value;
+    bg_inflight=true;bg_pending=false;return true;
+}
+void ext_host_vga_complete(void) { assert(bg_inflight);bg_inflight=false; }
+void ext_host_vga_flush(void) { ext_host_wait_background(); }
 void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
     assert(trap_expected);
     fault_fn=fn;fault_reason=reason;fault_wire=wire_error;
@@ -212,6 +223,17 @@ int main(int argc,char **argv) {
     ext_host_sync(EXT_FN_VGA_MEM_READ,request,4,reply,sizeof reply);
     assert(writes==before+600 && reads==3);
     for (unsigned i=0;i<600;++i) assert(write_values[before+i]==(uint8_t)i);
+    /* Earlier FIFO slots precede presentation, which keeps its snapshot
+     * across a lost ACK. A following critical call drains both sources. */
+    before=writes;
+    request[3]=0x81;ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,request,4);
+    bg_value=0x82;bg_pending=true;
+    poll_after(1000);assert(writes==before+1 && bg_pending);
+    fail_after=true;poll_after(1000);assert(bg_inflight);
+    bg_value=0xff; /* already claimed snapshot must not change */
+    request[3]=0x83;ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+    assert(writes==before+3 && !ext_host_vga_pending());
+    assert(write_values[before]==0x81 && write_values[before+1]==0x82 && write_values[before+2]==0x83);
     /* A real reset is not a transient line error. It is detected by
      * the consumer, but only reported on a critical producer access. */
     before=writes;

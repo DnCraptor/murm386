@@ -226,6 +226,47 @@ verify the real linker budget. The standalone benchmark explicitly opens
 untracked mode. Both firmware sides must be rebuilt for revision 22;
 physical framing, DMA/PIO and 60/48/32 MBd selection remain r21.
 
+## Stage 11.2h text-only presentation batching
+
+Stage 11.2g UAT: asynchronous FIFO alone did not noticeably improve speed.
+A HOST framebuffer refresh is intended only for text, not graphics. The
+512 KiB guest graphics VRAM remains on SLAVE; do not introduce a new
+HOST graphics framebuffer or a full graphics-frame copy protocol.
+
+Core 0 stages ordinary odd/even text stores in one 4096-byte page with
+512 bytes of dirty bits. Repeated writes to a byte retain the last value;
+untouched bytes are not copied from a potentially stale local mirror.
+Service publishes dirty runs at about 60 Hz; switching pages, critical
+register operations and reads publish first. Native BIOS cursor updates
+retain only the latest complete position. The existing r22 FIFO and
+reconciliation semantics are unchanged. Planar, chain4, and other
+non-text paths retain the previous operation stream. No SLAVE rebuild
+or new graphics backing storage is required.
+
+## Stage 11.2i Core 1 presentation worker
+
+Stage 11.2h UAT (CheckIt v1): 47337 video CPS, 1897 Dhrystones,
+38.0K Whetstones. Earlier r22 result: 4508 CPS, 2529 Dhrystones,
+40.7K Whetstones. Remove both Core 0 periodic VGA service/clock calls;
+repeat the CPU benchmark before attributing the entire DhS change to them.
+
+Core 0 text stores update data, atomically OR dirty bits and publish work.
+No sender lock, timer read, bitmap scan or text packet construction on
+that path. Core 1 takes dirty runs at 60 Hz, clears the selected bits
+before copying, and owns each immutable packet until r22 ACK. A new store
+racing a copy marks the byte for a later refresh. Cursor position uses one
+atomic latest-value mailbox; one complete indexed update per refresh.
+Critical register/read/page barriers request immediate publication and
+wait for it before draining the ordered FIFO. Partial graphics runs are
+published by Core 1 after 1 ms (or at a barrier); full or disjoint runs
+retain the existing Core 0 FIFO producer, which only stages guest data.
+Noncritical graphics writes still enqueue without waiting for ACK.
+No extra graphics framebuffer, no SLAVE changes or wire revision bump.
+
+Optional native concurrency regression: compile the existing HOST VGA
+adapter test with `-DEXT_TEST_THREADS -pthread` (100000 text stores racing
+a real second thread). Re-run CheckIt v1 to measure the hardware result.
+
 ## TODO: deferred performance work
 
 - [ ] Prioritize large VRAM arrays: raise RPC payload from 128 toward 248

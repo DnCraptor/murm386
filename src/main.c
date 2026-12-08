@@ -1233,10 +1233,6 @@ static void poll_keyboard(void) {
 
 static void platform_poll(void *opaque) {
     (void)opaque;
-#ifdef MURM_EXT_HOST
-    /* Commit a short write run even when the guest stops writing. */
-    ext_host_vga_flush();
-#endif
 
     /*
      * platform_poll() is called from pc_step(), including the nested pc_step()
@@ -2952,9 +2948,6 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
     static int last_vga_mode = -1;
     // Main emulation loop (Core 0)
     while (true) {
-#ifdef MURM_EXT_HOST
-        ext_host_vga_flush();
-#endif
         // Skip CPU execution when paused (disk UI or settings UI active)
         if (pc->paused) {
             // Still poll keyboard to handle UI input
