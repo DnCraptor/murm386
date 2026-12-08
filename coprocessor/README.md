@@ -369,6 +369,23 @@ and restore remote backing; no change to JIT or PSRAM arena sizes.
 - [ ] Verify each mode on hardware, including palette, cursor, clipping,
   mode restore and both local and remote output paths.
 
+## TODO: 2D acceleration and VBE/AF
+
+- [ ] Design a capability-based 2D acceleration RPC interface with
+  ordered execution, bounds checking and explicit completion semantics.
+- [ ] Implement SLAVE-side rectangle fill, overlap-safe rectangle copy,
+  line drawing and monochrome bitmap expansion; extend with clipping,
+  raster operations, color key and off-screen VRAM surfaces as needed.
+- [ ] Expose a transport-independent native DOS 2D API with local software
+  fallback. Reuse it for remote OSD and optional WINN GDI/DDI acceleration,
+  preserving the existing application ABI and standalone fast paths.
+- [ ] Investigate VBE/AF (VESA BIOS Extension/Accelerator Functions), its
+  driver ABI and compatible guest software. Implement a guest-accessible
+  VBE/AF driver over the SLAVE 2D engine where practical; retain standard
+  VGA/VBE compatibility and do not advertise unimplemented capabilities.
+- [ ] Evaluate S3/Cirrus-compatible register interfaces separately for
+  existing guest Windows display drivers. Benchmark before committing.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
