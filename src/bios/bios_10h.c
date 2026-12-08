@@ -7,6 +7,9 @@
 #include "bios.h"
 #include "pc.h"
 #include "vga.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_vga.h"
+#endif
 #include "board_config.h"
 #include "hardware/clocks.h"
 
@@ -839,7 +842,11 @@ static bool bios_10h_00h(CPU* cpu)
             palette = VGA_DEFAULT_PALETTE_CGA;
         else if (mode == 0x13)
             palette = VGA_DEFAULT_PALETTE_256;
+#ifdef MURM_EXT_HOST
+        ext_host_vga_default_palette(pc->vga, palette);
+#else
         vga_load_default_palette(pc->vga, palette);
+#endif
     }
 
     write86 (0x449, mode);

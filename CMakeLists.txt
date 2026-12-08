@@ -18,10 +18,9 @@ cmake_minimum_required(VERSION 3.13)
 #option(HOST "Build the M1P2 EXT host" OFF)
 #option(SLAVE "Build the M2P2 EXT video coprocessor" OFF)
 #option(EXT_LINK_TEST "Enable the standalone EXT transport test bench" OFF)
-set(HOST OFF)
-set(SLAVE ON)
-
-set(EXT_LINK_TEST ON)
+set(HOST ON)
+set(SLAVE OFF)
+set(EXT_LINK_TEST OFF)
 
 if(EXT_LINK_TEST AND NOT (HOST OR SLAVE))
     message(FATAL_ERROR "EXT_LINK_TEST requires HOST or SLAVE")
@@ -272,7 +271,10 @@ if(SLAVE)
     return()
 endif()
 if(HOST)
-    # The transport is added separately; do not change local VGA yet.
+    # The r21 EXT transport is qualified on M1P2 at 504 MHz only.
+    if(NOT PICO_PLATFORM STREQUAL "rp2350-arm-s" OR NOT CPU_SPEED STREQUAL "504")
+        message(FATAL_ERROR "EXT emulator HOST requires RP2350 Arm at 504 MHz")
+    endif()
     add_compile_definitions(MURM_EXT_HOST=1)
 endif()
 
@@ -568,6 +570,15 @@ add_executable(${BUILD_NAME}
     src/ps2kbd_wrapper.cpp
     ${EMU_CORE_SOURCES}
 )
+
+if(HOST)
+    # Core 1 owns the r21 link. Local scanout stays on PIO1 for stage 11.1b.
+    target_sources(${BUILD_NAME} PRIVATE coprocessor/ext_sio.c coprocessor/ext_wire.c
+        coprocessor/ext_host_client.c coprocessor/ext_host_vga.c)
+    target_include_directories(${BUILD_NAME} PRIVATE coprocessor)
+    target_compile_definitions(${BUILD_NAME} PRIVATE RPC_HOST_DMA_TX=0)
+    pico_generate_pio_header(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/coprocessor/ext_uart.pio)
+endif()
 
 if(MIDI_GM_DLS)
     target_sources(${BUILD_NAME} PRIVATE src/midi/gm_bank.c)

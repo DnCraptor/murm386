@@ -10,7 +10,7 @@ directories (BOARD is cached). Set CPU_SPEED=504 for the current EXT bench.
 | --- | --- | --- | --- | --- | --- | --- |
 | Standalone emulator | OFF | OFF | OFF | selected board | existing |
 | EXT benchmark HOST | ON | OFF | ON | M1 | tested |
-| Emulator EXT HOST | ON | OFF | OFF | M1 | role define only; not integrated |
+| Emulator EXT HOST | ON | OFF | OFF | M1 | r21 remote guest VGA + local diagnostic mirror (UAT pending) |
 | EXT RPC SLAVE | OFF | ON | ON | M2 | tested |
 | Autonomous SLAVE | OFF | ON | OFF | M2 | demo, no live EXT RPC |
 * `-DFORCE_HDMI=ON` or `-DFORCE_VGA=ON` override the output probe. VGA wins.
@@ -39,8 +39,10 @@ return 0xff per byte). The generic VRAM API splits crossing requests; direct
 DMA spans are granted only when a whole range has one real backing store.
 The VGA register, RPC service and physical EXT transport are implemented
 and tested by the dedicated benchmark. See EXT_RPC.md and EXT2_TEST.md.
-The emulator HOST still uses its local VGA device; the remote adapter is
-not yet wired into the x86 execution path.
+Stage 11.2 routes guest VGA callbacks through the r21 RPC client; the
+local VGA device is retained as a transitional diagnostic mirror and OSD
+backend. The remote adapter owns guest reads (except the transitional
+256 KiB capacity report).
 
 Native memory tests (run from repository root):
 
@@ -67,42 +69,50 @@ Target HOST: HOST=ON, SLAVE=OFF, EXT_LINK_TEST=OFF, BOARD=M1.
 Keep the existing tested SLAVE: HOST=OFF, SLAVE=ON, EXT_LINK_TEST=ON,
 BOARD=M2. Do not change the RPC ABI or the 501 KiB SRAM VRAM reservation.
 
-Integration checklist (not implemented at r21):
+Integration checklist (Stage 11.2; hardware UAT pending):
 
-- [ ] Link ext_sio/ext_wire into the ordinary HOST executable and generate
-  the PIO header. Extract a production client from the benchmark:
-  discovery, HELLO/READY, BUILD/GET_INFO, qualification, transaction IDs,
-  response validation and recovery. Do not execute benchmark drawing.
-- [ ] Reserve EXT PIO0 SM0/1 and instruction memory. M1 PS/2 currently
-  uses PIO0; M1 local VGA/HDMI uses PIO1. Check all PIO and DMA users,
-  including SPI PSRAM, SD and audio, before enabling the link.
-- [ ] Prevent peripheral initialization or runtime reconfiguration on EXT
-  pins: GP14/15/16/17 forward and GP22/26/27/28 return. M1 PS/2 mouse
-  (14/15), NES (14/15/16), I2S (26/27/28), PWM (26/27), beeper (28)
-  and hardware AY via I2S pins conflict. First UAT may use USB HID and
-  silent audio output; retain guest device semantics. Do not drive a
-  return pin while connected. Physical PS/2 keyboard uses GP0/1 but
-  needs a compatible PIO allocation or must be disabled for first UAT.
-- [ ] Route guest VGA port reads/writes (including status/attribute flip-flop,
+- [x] Add ext_sio/ext_wire and generated PIO header to the emulator HOST
+  target. CPU TX (T0) and r21 framing remain fixed.
+- [x] Extract a Core 1-owned client with discovery, HELLO/READY,
+  BUILD/GET_INFO, ECHO qualification, transaction validation and keepalive.
+  Reconnect without replaying failed operations. No benchmark drawing.
+- [x] Reserve EXT PIO0 SM0/1 and instruction memory. Transitional local
+  VGA and HDMI use PIO1, SD retains its existing configuration, QMI PSRAM
+  is unchanged. Physical PS/2 is disabled. Start the client only after the
+  final boot clock setup (or a fatal boot error that cannot change clocks).
+  Retain the local screen until remote VGA and OSD are implemented.
+- [x] In MURM_EXT_HOST, disable physical PS/2 (both devices), NES, I2S,
+  PWM, beeper and hardware AY using the board capability definitions.
+  USB HID remains available. Keep guest device semantics; remote audio
+  is a later stage. Never drive GP22/26/27/28 on HOST while connected.
+- [x] Route guest VGA port reads/writes (including status/attribute flip-flop,
   DAC and ordered word I/O), VBE 1CE/1CF and A0000-BFFFF memory accesses
   through a single remote device backend. The existing service supports
   aperture offsets, byte blocks, 16/32-bit writes. Keep planar latch and
   side-effect ordering. Serialize all transactions on one HOST owner;
   no blocking transport calls from IRQ handlers.
-- [ ] Audit bypasses: src/pc.c PCI linear VRAM BAR, iomem_write_string_ptr,
-  pc_guest_video_copy, direct guest-memory/JIT/HLE and native BIOS paths.
-  Do not advertise a remotely unsupported LFB. Do not return a local VRAM
-  pointer as a remote span. Preserve partial-transfer/failure semantics;
-  block transfers must split at the existing RPC limit and legal boundaries.
+- [x] Replace pc_guest_video_copy and vga_mem_write_string paths in the
+  HOST build. Use ordered RPC writes, split at the payload limit and legal
+  aperture boundaries. Preserve fallback and partial-transfer semantics:
+  never report a failed or uncertain write as safe to repeat.
+- [ ] Audit all JIT/HLE/native BIOS bypasses. PCI LFB is not advertised by
+  the current native VBE BIOS (PhysBasePtr=0). Disable the unsupported BAR
+  mapping in the initial remote backend; add raw physical VRAM RPC later
+  if needed. Do not use a shadow VRAM/MPU dirty tracker for first boot.
+- [ ] Add a bounded HOST-owned asynchronous write queue after synchronous
+  correctness. Copy bytes into owned buffers (no retained guest pointer).
+  Preserve order, latch-sensitive accesses, flush before VGA reads,
+  register/mapping changes, reset and UI transitions. One transport owner;
+  no RPC from IRQ. Never replay an uncertain transaction.
 - [ ] Resolve local VGA state ownership, reset and video profile reporting.
   SLAVE owns guest-visible VGA registers, VRAM, latch and retrace; local
   scanout must not be mistaken for the remote display. Keep gfx_buffer
   allocations until OSD, scratch, paging and stack users are audited.
-- [ ] Decide first-boot UI path explicitly. The current Disk Manager,
-  settings and OSD draw into local gfx_buffer and save/restore local
-  video state. Remote guest VGA RPC alone does not display those screens.
-  A local service monitor is an option only with a proven resource plan;
-  otherwise provide remote UI support or a documented headless boot path.
+- [ ] Replace the HOST OSD backend with RPC, including boot messages,
+  Disk Manager and settings. Pause the guest and flush writes, save the
+  physical VRAM region to HOST (raw VRAM RPC), save guest registers/latch,
+  reuse that region for OSD, then restore both before resuming. Do not
+  allocate a separate SLAVE framebuffer or reduce the 501 KiB reservation.
 - [ ] Handle idle/paused emulator, periodic keepalive and independent resets.
   A reconnected transport does not restore VGA state after SLAVE reset.
   Define a safe resynchronization/reset policy before resuming x86; never
@@ -111,6 +121,69 @@ Integration checklist (not implemented at r21):
   palette and planar operations, then REP/string/JIT and VBE banked access.
   Test OSD/boot path and independent HOST/SLAVE restarts. Only after
   correctness, benchmark actual guest video traffic.
+
+## Stage 11.1b link-only UAT
+
+Keep the tested r21 SLAVE (no new image required). Build M1 with HOST=ON,
+SLAVE=OFF, EXT_LINK_TEST=OFF, CPU_SPEED=504. The local screen still owns
+all guest video and OSD. The SLAVE image is not changed by qualification.
+Its existing link LED should stay on after negotiation; on loss it returns
+to discovery blinking. HOST sends a full-size ECHO every 20 ms, even when
+its guest is stopped or absent. A reconnected link does not synchronize
+VGA state; the real remote backend remains a separate stage.
+The legacy VGA256 build label remains until the remote video profile is
+integrated. No transport optimization or ABI change is included.
+
+Native client state-machine test (mock wire/PIO/clock):
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  -Icoprocessor/tests/mock_ext_host -Icoprocessor \
+  coprocessor/ext_host_client.c coprocessor/tests/test_ext_host_client.c \
+  -o /tmp/ext-host-client-test
+/tmp/ext-host-client-test
+```
+
+## Stage 11.2 synchronous guest video UAT
+
+Stage 11.1b link-only UAT passed (both LEDs steady with the existing r21
+SLAVE). Keep the same build settings and SLAVE firmware. Guest VGA ports,
+VBE, aperture reads/writes and accepted chain4 string/copy spans now go
+through a single Core 0 -> Core 1 mailbox. Every operation is acknowledged.
+The mailbox publishes stack-backed arguments with release/acquire and
+waits for completion; no asynchronous write queue yet. It is not an IRQ
+API. Initial connection wait is bounded to 10 seconds per call. Any failed
+or uncertain guest operation or subsequent loss of the used session is
+fail-stop, even if discovery later succeeds. Restart HOST; no implicit
+replay or resumption against an unknown VGA state.
+
+Local VGA remains a diagnostic mirror for this UAT, including its old
+256 KiB profile. The VBE memory-size report and bank mask retain that
+capacity; LFB enable is masked and the PCI framebuffer BAR is not installed.
+Native BIOS palette mode-set loads the same DAC bytes on both adapters
+and resets the DAC write index to zero. Native BIOS and other guest I/O
+otherwise use the ordinary callbacks. Wide reads explicitly execute in
+ascending address order; the fast chain4 string path only accepts spans
+before sending any bytes. A rejected fast path falls back to scalar VGA.
+At aperture wrap, wide writes split into ordered bytes. No SLAVE storage,
+wire format, PIO program or transport revision changes.
+
+With an SD card, BIOS/DOS guest text should now appear on SLAVE as well
+as the local monitor. Boot errors, splash and Disk Manager/OSD are still
+local only; a no-SD boot does not exercise guest VGA. Verify mode 13h,
+planar modes and native BIOS palette after first text boot. The full
+JIT/HLE bypass audit, remote OSD, final video profile and state recovery
+remain separate tasks. Expect reduced throughput in this correctness-only
+stage: scalar RPC is synchronous and local scanout still runs.
+
+Native VGA adapter test (mock local VGA and RPC, actual adapter code):
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc -Icoprocessor \
+  coprocessor/ext_host_vga.c coprocessor/tests/test_ext_host_vga.c \
+  -o /tmp/ext-host-vga-test
+/tmp/ext-host-vga-test
+```
 
 ## TODO: deferred performance work
 

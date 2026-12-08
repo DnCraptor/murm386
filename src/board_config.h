@@ -62,7 +62,9 @@
  * adding a future PS/2-less board does not mean revisiting every call
  * site again.
  */
-#ifndef BOARD_C2
+/* EXT owns PIO0; the combined physical PS/2 driver must stay off.
+ * USB HID still feeds the emulated PS/2 controller. */
+#if !defined(BOARD_C2) && !defined(MURM_EXT_HOST)
 #define BOARD_HAS_PS2 1
 #endif
 
@@ -217,6 +219,7 @@ static inline char get_rp2350_package_letter(void) {
 #define PS2_MOUSE_CLK  14
 #define PS2_MOUSE_DATA 15
 
+#ifndef MURM_EXT_HOST
 // NES/SNES Gamepad Pins (directly after HDMI pins)
 #define NESPAD_GPIO_CLK   14
 #define NESPAD_GPIO_DATA  16
@@ -230,6 +233,7 @@ static inline char get_rp2350_package_letter(void) {
 #define PWM_RIGHT_PIN 26
 #define PWM_LEFT_PIN 27
 #define BEEPER_PIN 28
+#endif // !MURM_EXT_HOST: EXT owns GP14..17 and GP22/26..28
 
 // VGA Pins (directly map to HDMI data pins for VGA resistor DAC mode)
 // VGA uses 8 consecutive GPIOs: BBGGRRHS (B=blue, G=green, R=red, H=hsync, S=vsync)

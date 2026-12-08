@@ -38,6 +38,9 @@
 #endif
 
 #include "board_config.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_client.h"
+#endif
 #include "psram_init.h"
 #if defined(MIDI_GM_DLS)
 #include "midi/gm_bank.h"
@@ -116,6 +119,20 @@ static PCConfig config;
 volatile bool initialized = false;
 static volatile bool audio_timer_ready = false;
 static volatile bool early_psram_missing = false;
+#ifdef MURM_EXT_HOST
+/* Published by core 0 only once no further boot-time clock changes occur. */
+static volatile bool ext_host_start_allowed;
+static void ext_host_allow_start(void) {
+    __dmb();
+    ext_host_start_allowed = true;
+}
+static void ext_host_service(void) {
+    if (ext_host_start_allowed) {
+        __dmb();
+        ext_host_poll();
+    }
+}
+#endif
 
 volatile uint16_t current_vreg_mv = 1100;
 
@@ -1904,6 +1921,9 @@ static bool init_hardware(void) {
 
 #if defined(NO_PAGING)
     if (psram_missing) {
+#ifdef MURM_EXT_HOST
+        ext_host_allow_start();
+#endif
         show_error_screen(" PSRAM Error ",
                           "QSPI PSRAM not detected (>= 4 MB is required).",
                           "Try another build, with swap-file support.", halt_func);
@@ -1912,6 +1932,9 @@ static bool init_hardware(void) {
 #endif
 
     if (res != FR_OK) { // show sd-card error
+#ifdef MURM_EXT_HOST
+        ext_host_allow_start();
+#endif
         char detail[32];
         if (res == FR_NOT_READY) {
             show_error_screen(" SD Card Error ",
@@ -1934,6 +1957,9 @@ static bool init_hardware(void) {
 
     // A fresh card is valid: create the per-CPU data directory on demand.
     if (!config_ensure_data_dir()) {
+#ifdef MURM_EXT_HOST
+        ext_host_allow_start();
+#endif
         show_error_screen(" Directory Error ",
                           "Failed to create directory '" SD_DATA_DIR_SLASH "'.",
                           "Check SD card write protection/filesystem.", halt_func);
@@ -1966,8 +1992,8 @@ static bool init_hardware(void) {
         }
 
         // Check if clock reconfiguration is needed
-#if defined(M2P2_HSTX_AUDIO)
-        // HSTX timing uses the fixed 504 MHz clk_sys (divided by 4 or 2).
+#if defined(M2P2_HSTX_AUDIO) || defined(MURM_EXT_HOST)
+        // HSTX and the qualified EXT host use the fixed 504 MHz clk_sys.
         int cfg_cpu = CPU_CLOCK_MHZ;
 #else
         int cfg_cpu = config_get_cpu_freq();
@@ -1998,6 +2024,9 @@ static bool init_hardware(void) {
 #endif
     }
 
+#ifdef MURM_EXT_HOST
+    ext_host_allow_start();
+#endif
 #ifdef USB_HID_ENABLED
     // HOST was started before config.ini for early keyboard input. Release the
     // controller now if the configured role is DEVICE; device init stays late.
@@ -2472,6 +2501,9 @@ static void __not_in_flash_func(core1_entry)(void) {
     vga_initialized = true;
 
     while(!initialized) {
+#ifdef MURM_EXT_HOST
+        ext_host_service();
+#endif
         sleep_ms(1);
         __dmb();
     }
@@ -2488,6 +2520,9 @@ static void __not_in_flash_func(core1_entry)(void) {
     audio_timer_ready = true;
     while(1) {
         repeat_me_often();
+#ifdef MURM_EXT_HOST
+        ext_host_service();
+#endif
 #ifdef DIAG_ENABLED
         diag_core1_poll();  /* reports if core0's heartbeat stopped */
 #endif

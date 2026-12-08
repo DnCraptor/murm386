@@ -22,6 +22,20 @@
 #include "psram_init.h"
 #include "config_save.h"
 #include "csm_psg.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_vga.h"
+/* Only guest callbacks are redirected. Local renderer/OSD keep their
+ * original VGA functions until the remote OSD backend is available. */
+#define vga_ioport_read ext_host_vga_io_read
+#define vga_ioport_write ext_host_vga_io_write
+#define vbe_read ext_host_vbe_read
+#define vbe_write ext_host_vbe_write
+#define vga_mem_read ext_host_vga_mem_read
+#define vga_mem_write ext_host_vga_mem_write
+#define vga_mem_write16 ext_host_vga_mem_write16
+#define vga_mem_write32 ext_host_vga_mem_write32
+#define vga_mem_write_string ext_host_vga_write_string
+#endif
 #if defined(M2P2_HSTX_AUDIO)
 #include "hstx_video.h"
 #endif
@@ -1471,8 +1485,8 @@ void __not_in_flash_func(iomem_write8)(void *iomem, uword addr, u8 val)
 
 u16 __not_in_flash_func(iomem_read16)(void *iomem, uword addr)
 {
-	return iomem_read8(iomem, addr) |
-		((u16) iomem_read8(iomem, addr + 1) << 8);
+	u16 lo = iomem_read8(iomem, addr);
+	return lo | ((u16) iomem_read8(iomem, addr + 1) << 8);
 }
 
 void __not_in_flash_func(iomem_write16)(void *iomem, uword addr, u16 val)
@@ -1491,8 +1505,8 @@ void __not_in_flash_func(iomem_write16)(void *iomem, uword addr, u16 val)
 
 u32 __not_in_flash_func(iomem_read32)(void *iomem, uword addr)
 {
-	return iomem_read16(iomem, addr) |
-		((u32) iomem_read16(iomem, addr + 2) << 16);
+	u32 lo = iomem_read16(iomem, addr);
+	return lo | ((u32) iomem_read16(iomem, addr + 2) << 16);
 }
 
 void __not_in_flash_func(iomem_write32)(void *iomem, uword addr, u32 val)
@@ -1565,12 +1579,17 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
     if (!len)
         return 0;
 
+#ifdef MURM_EXT_HOST
+    if (!ext_host_vga_write_string(pc->vga, dst - 0xa0000u, (uint8_t *)data, len))
+        return 0;
+#else
 #ifndef NO_PAGING
     if (xrip_guest_video_copy && ega128_paging_active())
         xrip_guest_video_copy(vram, data, len);
     else
 #endif
         dos_api_memcpy(vram, data, len);
+#endif
 #if CODE_PROFILE
     cp_vga_w += len / 4u;
 #endif

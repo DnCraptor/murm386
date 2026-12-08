@@ -34,7 +34,10 @@
 #endif
 #endif
 
-#ifndef VGA_PIO
+#if defined(MURM_EXT_HOST)
+/* Transitional local service monitor: PIO0 belongs to EXT. */
+#define VGA_PIO      pio1
+#elif !defined(VGA_PIO)
 #define VGA_PIO      pio0
 #endif
 

@@ -2349,11 +2349,17 @@ PCIDevice *vga_pci_init(VGAState *s, PCIBus *bus,
     PCIDevice *d;
     d = pci_register_device(bus, "VGA", -1, 0x1234, 0x1111, 0x00, 0x0300);
 
+#ifdef MURM_EXT_HOST
+    /* The native VBE BIOS advertises banked modes only. Until raw VRAM
+     * RPC is implemented, never install a local PCI framebuffer BAR. */
+    (void)s; (void)o; (void)set_bar;
+#else
     uint32_t bar_size;
     bar_size = 1;
     while (bar_size < s->vga_ram_size)
         bar_size <<= 1;
     pci_register_bar(d, 0, bar_size, PCI_ADDRESS_SPACE_MEM, o, set_bar);
+#endif
     return d;
 }
 #endif
