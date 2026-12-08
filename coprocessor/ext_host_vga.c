@@ -38,10 +38,32 @@ static bool can_append_wide(VGAState *s,uint32_t addr,unsigned width) {
     return !(s->sr[4]&8u) || vga_chain4_write_span(s,addr,width)!=NULL;
 }
 
-/* SLAVE is authoritative for guest reads. Local side effects are retained
- * for the temporary monitor. No local VRAM pointer crosses the RPC ABI. */
+/* Input Status 1 follows the HOST scanline timing. Its only VGA register
+ * side effect is resetting the attribute controller address/data phase.
+ * Defer that idempotent reset on SLAVE until the next access to 3C0h.
+ * Polling must neither wait for EXT nor split a contiguous VRAM run. */
+static bool attr_reset_pending;
+
+static void sync_attr_phase(uint32_t addr) {
+    if (addr==0x3c0 && attr_reset_pending) {
+        uint8_t p=0x3da-EXT_VGA_PORT_BASE, ignored;
+        ext_host_sync(EXT_FN_VGA_IO_READ8,&p,1,&ignored,1);
+        attr_reset_pending=false;
+    }
+}
+
+/* Other guest reads still use SLAVE until the register mirror has been
+ * audited. In AX,DX at 3BAh/3DAh also reads the adjacent unused port. */
 uint32_t ext_host_vga_io_read(VGAState *s,uint32_t addr) {
+    if (addr==0x3ba || addr==0x3da) {
+        ext_host_check_context();
+        attr_reset_pending=true;
+        return vga_ioport_read(s,addr);
+    }
+    if (addr==0x3bb || addr==0x3db)
+        return vga_ioport_read(s,addr);
     ext_host_vga_flush();
+    sync_attr_phase(addr);
     if (addr<EXT_VGA_PORT_BASE || addr>=EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT)
         return vga_ioport_read(s,addr);
     uint8_t p=(uint8_t)(addr-EXT_VGA_PORT_BASE),r;
@@ -51,6 +73,7 @@ uint32_t ext_host_vga_io_read(VGAState *s,uint32_t addr) {
 }
 void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
     ext_host_vga_flush();
+    sync_attr_phase(addr);
     if (addr>=EXT_VGA_PORT_BASE && addr<EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT) {
         uint8_t p[2]={(uint8_t)(addr-EXT_VGA_PORT_BASE),(uint8_t)value};
         ext_host_sync(EXT_FN_VGA_IO_WRITE8,p,sizeof p,NULL,0);

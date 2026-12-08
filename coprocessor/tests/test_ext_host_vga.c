@@ -8,7 +8,8 @@
 static uint8_t remote[0x20000], mirror[0x20000];
 static VGAState vga;
 static unsigned calls, last_fn, last_len, local_reads, dac_bytes;
-static bool fast;
+static bool fast, local_attr_data, remote_attr_data;
+static unsigned remote_status_reads;
 static uint32_t last_address, last_value;
 void ext_host_check_context(void) {}
 void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t reply_len) {
@@ -16,9 +17,14 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
     ++calls;last_fn=fn;last_len=(unsigned)len;
     switch(fn) {
     case EXT_FN_VGA_IO_READ8:
-        assert(len==1 && reply_len==1 && p[0]<EXT_VGA_PORT_COUNT);r[0]=0x5a;break;
+        assert(len==1 && reply_len==1 && p[0]<EXT_VGA_PORT_COUNT);
+        if(p[0]==0x3da-EXT_VGA_PORT_BASE || p[0]==0x3ba-EXT_VGA_PORT_BASE) {
+            ++remote_status_reads;remote_attr_data=false;
+        }
+        r[0]=0x5a;break;
     case EXT_FN_VGA_IO_WRITE8:
         assert(len==2 && !reply_len && p[0]<EXT_VGA_PORT_COUNT);
+        if(p[0]==0x3c0-EXT_VGA_PORT_BASE) remote_attr_data=!remote_attr_data;
         if(p[0]==0x3c9-EXT_VGA_PORT_BASE) assert(p[1]==vga.palette[dac_bytes++]);
         break;
     case EXT_FN_VBE_READ16:
@@ -41,8 +47,12 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
     default: assert(!"unknown RPC");
     }
 }
-void vga_ioport_write(VGAState *s,uint32_t a,uint32_t v){(void)s;(void)a;(void)v;}
-uint32_t vga_ioport_read(VGAState *s,uint32_t a){(void)s;(void)a;++local_reads;return 0;}
+void vga_ioport_write(VGAState *s,uint32_t a,uint32_t v){(void)s;(void)v;if(a==0x3c0)local_attr_data=!local_attr_data;}
+uint32_t vga_ioport_read(VGAState *s,uint32_t a){
+    (void)s;++local_reads;
+    if(a==0x3da || a==0x3ba){local_attr_data=false;return 0x09;}
+    return 0;
+}
 void vbe_write(VGAState *s,uint32_t o,uint32_t v){if(!o)s->vbe_index=(uint16_t)v;}
 uint32_t vbe_read(VGAState *s,uint32_t o){(void)o;return (unsigned)s->vga_ram_size>>16;}
 void vga_mem_write(VGAState *s,uint32_t a,uint8_t v){(void)s;mirror[a]=v;}
@@ -53,7 +63,7 @@ uint8_t *vga_chain4_write_span(VGAState *s,uint32_t a,uint32_t n){(void)s;return
 void vga_load_default_palette(VGAState *s,VGADefaultPalette p){(void)p;for(unsigned i=0;i<768;++i)s->palette[i]=(uint8_t)(i%64);}
 int main(void) {
     vga.vga_ram_size=256*1024;
-    assert(ext_host_vga_io_read(&vga,0x3da)==0x5a && local_reads==1);
+    assert(ext_host_vga_io_read(&vga,0x3da)==0x09 && local_reads==1 && calls==0);
     ext_host_vga_io_write(&vga,0x3c4,2);assert(last_fn==EXT_FN_VGA_IO_WRITE8);
     ext_host_vbe_write(&vga,0,VBE_DISPI_INDEX_VIDEO_MEMORY_64K);
     assert(ext_host_vbe_read(&vga,1)==4);
@@ -133,5 +143,34 @@ int main(void) {
     assert(!memcmp(remote,mirror,sizeof remote));
     ext_host_vga_default_palette(&vga,VGA_DEFAULT_PALETTE_EGA);assert(dac_bytes==192);
     dac_bytes=0;ext_host_vga_default_palette(&vga,VGA_DEFAULT_PALETTE_256);assert(dac_bytes==768);
-    puts("EXT HOST VGA adapter: PASS (511 block sizes)");
+    /* Status polling around every character must not split VRAM runs.
+     * IN AX,DX also reads the unused neighboring byte. */
+    vga.sr[4]=0;old=calls;
+    for(unsigned i=0;i<2000;++i) {
+        assert(ext_host_vga_io_read(&vga,0x3da)==9);
+        assert(ext_host_vga_io_read(&vga,0x3db)==0);
+        assert(ext_host_vga_io_read(&vga,0x3ba)==9);
+        assert(ext_host_vga_io_read(&vga,0x3bb)==0);
+        ext_host_vga_mem_write16(&vga,0x18000+2*i,(uint16_t)i);
+    }
+    ext_host_vga_flush();
+    assert(calls-old==(2000+61)/62 && remote_status_reads==0);
+    assert(!memcmp(remote,mirror,sizeof remote));
+    /* First attribute access forwards exactly one deferred reset. */
+    old=calls;remote_attr_data=true;
+    ext_host_vga_io_write(&vga,0x3c0,0x12);
+    assert(calls==old+2 && remote_status_reads==1);
+    assert(remote_attr_data && local_attr_data);
+    ext_host_vga_io_write(&vga,0x3c0,0x34);
+    assert(calls==old+3 && !remote_attr_data && !local_attr_data);
+    ext_host_vga_io_write(&vga,0x3c0,0x56);
+    assert(remote_attr_data && local_attr_data);
+    old=calls;
+    for(unsigned i=0;i<10000;++i) assert(ext_host_vga_io_read(&vga,0x3da)==9);
+    assert(calls==old && remote_attr_data && !local_attr_data);
+    assert(ext_host_vga_io_read(&vga,0x3c0)==0x5a);
+    assert(calls==old+2 && remote_status_reads==2 && !remote_attr_data);
+    ext_host_vga_io_write(&vga,0x3c0,0x78);
+    assert(calls==old+3 && local_attr_data && remote_attr_data);
+    puts("EXT HOST VGA adapter: PASS (511 block sizes, local status and deferred attribute reset)");
 }
