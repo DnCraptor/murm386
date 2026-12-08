@@ -1999,6 +1999,27 @@ uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
 #endif
 }
 
+/* Like vga_mem_read(), chain4 reads neither use the plane-write mask
+ * nor load the VGA latch. Restrict the fast path to an unwrapped,
+ * contiguous A000 bank backed by a single physical region. */
+const uint8_t *vga_chain4_read_span(VGAState *s, uint32_t addr, uint32_t len)
+{
+#if defined(MURM_EXT_SLAVE) && !CODE_PROFILE
+    if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
+        ((s->gr[VGA_GFX_MISC] >> 2) & 3) != 1 ||
+        !len || addr >= 0x10000u || len > 0x10000u - addr)
+        return NULL;
+    addr = vga_phys_offset(s, addr + s->bank_offset);
+    if (len > vga_phys_addr_mask(s) + 1u - addr)
+        return NULL;
+    return svga_vram_span(addr, len);
+#else
+    /* Retain per-byte profiling and other build configurations. */
+    (void)s; (void)addr; (void)len;
+    return NULL;
+#endif
+}
+
 bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
 {
     if (len <= 0 || !(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {

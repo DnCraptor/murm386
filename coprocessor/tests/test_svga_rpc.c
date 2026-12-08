@@ -14,7 +14,7 @@
 static VGAState device;
 static uint8_t aperture[0x20000], ports[0x30];
 static uint16_t vbe_index, vbe_regs[11] = {[10] = 8};
-static unsigned reads, writes, wide_writes;
+static unsigned reads, writes, wide_writes, read_spans;
 static bool direct, tail;
 static uint8_t req[EXT_RPC_FRAME], reply[EXT_RPC_FRAME];
 static size_t reply_len;
@@ -50,6 +50,11 @@ void vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val) {
 }
 uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len) {
     assert(s == &device && addr < sizeof aperture && len <= sizeof aperture - addr);
+    return direct ? aperture + addr : NULL;
+}
+const uint8_t *vga_chain4_read_span(VGAState *s, uint32_t addr, uint32_t len) {
+    assert(s == &device && addr < sizeof aperture && len <= sizeof aperture - addr);
+    ++read_spans;
     return direct ? aperture + addr : NULL;
 }
 static ext_rpc_status call(uint8_t fn, unsigned len, unsigned flags) {
@@ -120,10 +125,13 @@ int main(void) {
         for (unsigned i = 0; i < 125; ++i) p[3 + i] = i ^ 0xa5;
         assert(call(EXT_FN_VGA_MEM_WRITE, 128, fast ? EXT_RPC_EXPECT : 0) == EXT_RPC_OK);
         assert(writes - old == (fast ? 0 : 125));
+        unsigned before = reads, spans = read_spans;
         p[3] = 128;
         assert(call(EXT_FN_VGA_MEM_READ, 4, EXT_RPC_EXPECT) == EXT_RPC_OK);
+        assert(read_spans == spans + 1 && reads - before == (fast ? 0 : 128));
         assert(reply_len == EXT_RPC_FRAME);
         for (unsigned i = 0; i < 125; ++i) assert(r[i] == (i ^ 0xa5));
+        for (unsigned i = 0; i < 3; ++i) assert(r[125+i] == aperture[0x1234+125+i]);
     }
     ext_put24(p, 0x1fffe); p[3] = 3;
     old = reads;

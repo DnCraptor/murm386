@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r20` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+names include `-pio604832-r21` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
 the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
@@ -352,3 +352,11 @@ unaligned state use the existing pair path; odd tails, CRC and padding
 are unchanged. The IO descriptor grows by two pointers, no new buffers.
 Rebuild both peers with CPU TX (T0). The native frame test covers byte,
 pair and block callbacks for all payload lengths and link widths.
+
+## r21 chain4 read span
+
+RPC memory reads copy directly from a contiguous chain4 A000 bank,
+without changing latch or consulting the plane-write mask. The original
+address translation is retained. Aperture/physical wrap, split or absent
+backing, other VGA modes and CODE_PROFILE builds use the byte reader.
+No wire format, buffer size, GPIO, PIO or DMA changes.

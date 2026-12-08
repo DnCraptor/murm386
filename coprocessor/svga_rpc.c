@@ -49,8 +49,10 @@ static bool range_ok(uint32_t addr, size_t count) {
 HANDLER(mem_read) {
     UNUSED(len); uint32_t addr = ext_get24(in); unsigned count = in[3];
     if (count > EXT_RPC_PAYLOAD || !range_ok(addr, count)) return EXT_RPC_BAD_ARGUMENT;
-    for (unsigned i = 0; i < count; ++i)
-        out[i] = vga_mem_read(((Ctx *)opaque)->vga, addr + i);
+    VGAState *s = ((Ctx *)opaque)->vga;
+    const uint8_t *span = vga_chain4_read_span(s, addr, count);
+    if (span) murm_native_memcpy(out, span, count);
+    else for (unsigned i = 0; i < count; ++i) out[i] = vga_mem_read(s, addr + i);
     *n = count; return EXT_RPC_OK;
 }
 HANDLER(mem_write) {
