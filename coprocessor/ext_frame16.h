@@ -9,11 +9,20 @@ enum { EXT_FRAME16_VALID = 0x100u };
 static inline unsigned ext_frame_symbols(unsigned lanes) {
     return lanes==15 ? 4u : ext_symbols(lanes);
 }
+/* Each byte contains one four-lane sample. Normalize all four samples
+ * in parallel, then collapse adjacent nibbles and the two halfwords.
+ * Mask the unused pin bits before folding; the wire remains inverted. */
+static inline uint16_t ext_frame16_collapse(uint32_t nibbles) {
+    uint32_t x=(nibbles | (nibbles>>4)) & 0x00ff00ffu;
+    return (uint16_t)~(x | (x>>8));
+}
 static inline uint16_t ext_frame16_forward(uint32_t word) {
-    return (uint16_t)~(ext_lane_unpack4(word<<16) | (ext_lane_unpack4(word)<<8));
+    return ext_frame16_collapse((word & 0x03030303u) |
+                               ((word>>4) & 0x0c0c0c0cu));
 }
 static inline uint16_t ext_frame16_return(uint32_t word) {
-    return (uint16_t)~(ext_return_unpack4(word<<16) | (ext_return_unpack4(word)<<8));
+    return ext_frame16_collapse((word & 0x01010101u) |
+                               ((word>>3) & 0x0e0e0e0eu));
 }
 static inline bool ext_frame16_queue(uint16_t *pending,uint8_t value,uint16_t *pair) {
     if (!*pending) {

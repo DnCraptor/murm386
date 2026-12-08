@@ -35,6 +35,17 @@ static void test_pairs(void) {
         assert(pair==v && !pending);
         assert(ext_frame16_forward(forward_samples(pair))==v);
         assert(ext_frame16_return(return_samples(pair))==v);
+        /* Check every unused GPIO bit independently, with all active
+         * data combinations. Other pads may change during a frame. */
+        for(unsigned bit=0;bit<32;++bit) {
+            uint32_t flip=1u<<bit;
+            if(flip & 0x3c3c3c3cu)
+                assert(ext_frame16_forward(forward_samples(pair)^flip)==v);
+            if(flip & 0x8e8e8e8eu)
+                assert(ext_frame16_return(return_samples(pair)^flip)==v);
+        }
+        assert(ext_frame16_forward(forward_samples(pair)^0x3c3c3c3cu)==v);
+        assert(ext_frame16_return(return_samples(pair)^0x8e8e8e8eu)==v);
         assert(ext_frame16_split(&pending,pair)==(uint8_t)v);
         assert(ext_frame16_take(&pending,&b) && b==(uint8_t)(v>>8));
         assert(!pending && !ext_frame16_take(&pending,&b));

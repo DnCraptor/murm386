@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r16` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+names include `-pio604832-r18` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
 the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
@@ -287,3 +287,40 @@ Remove the r15 slew-rate writes entirely, restoring r14 pad handling.
 Keep the r13 RX timing and the r15 CRC XOR diagnostics. Add the missing
 X glyph to the HOST font. No changes to PIO, DMA or the wire protocol.
 Rebuild both images with CPU TX (T0).
+
+## r17 forward 32-bit physical frames
+
+Only the forward full mask F changes from 16 to 32 bits per physical
+frame (8 data symbols). Return F remains 16 bits; all smaller masks
+remain 8 bits. The discovery waveforms and rate selection are unchanged.
+SELECT already has four bytes; HELLO is padded to a forward frame and
+checked before READY. RPC envelopes are padded with 0..3 zero bytes
+forward, and the existing 0..1 byte padding on full return. Padding is
+outside CRC and RPC ABI. Rebuild both peers to revision 17.
+
+SLAVE uses the existing group RX program, with autopush at 32 bits.
+Two sample words plus a zero word from the explicit post-STOP PUSH
+form one complete frame. No bytes are consumed before all three DMA
+words are committed. Bad STOP, stalled RX, invalid marker or nonzero
+padding reject the frame/session. The largest forward request needs
+102 DMA words, within the existing 136-word capture. TX FIFO uses one
+word per four bytes. Both CPU and optional HOST DMA TX use this format.
+PIO instruction counts, SMs, DMA channels, GPIO pad configuration and
+VRAM allocations are unchanged. Forward staging adds one small state
+object per peer. Use T0 for first UAT.
+
+Native forward framing and wire-alignment model:
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
+  coprocessor/tests/test_ext_frame32.c coprocessor/ext_wire.c -o /tmp/ext-frame32 && /tmp/ext-frame32
+```
+
+## r18 restore 16-bit full-mask frames; parallel RX decode
+
+r17 UAT measured lower throughput in all four benchmarks and a CRC
+failure at 48 MBd. Restore the r16 physical framing in both directions;
+remove the experimental forward32 staging, DMA commit word and tests.
+The full-mask decoder now extracts all four GPIO nibbles in parallel
+using repeated byte masks, then folds them into one 16-bit value.
+No changes to GPIO pads, RX phase, discovery, RPC ABI or CRC diagnostics.
+Rebuild both peers with CPU TX (T0). The r17 section above is historical.
