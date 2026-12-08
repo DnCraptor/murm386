@@ -55,6 +55,15 @@ void osd_show(void);
 void osd_hide(void);
 bool osd_is_visible(void);
 
+#ifdef MURM_EXT_HOST
+/* Modal Core 0 caller only: arm before drawing; present after a complete
+ * frame; hide synchronously restores remote VRAM before returning. */
+void osd_remote_arm(void);
+void osd_present(void);
+/* Fatal path only, never resume the guest after this call. No RPC/SD I/O. */
+void osd_force_local_fault(void);
+#endif
+
 // Clear OSD buffer
 void osd_clear(void);
 

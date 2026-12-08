@@ -44,7 +44,8 @@ void ext_host_wait_background(void); /* Core 0, explicit ordering only */
 
 /* Same Core 0/thread restriction for the buffered write producer. */
 void ext_host_check_context(void);
-enum { EXT_HOST_FAULT_TIMEOUT=1, EXT_HOST_FAULT_SESSION=2 };
+enum { EXT_HOST_FAULT_TIMEOUT=1, EXT_HOST_FAULT_SESSION=2,
+       EXT_HOST_FAULT_OSD_RESTORE=3 };
 /* Optional platform override for normal-thread fail-stop diagnostics. */
 void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error)
     __attribute__((noreturn));

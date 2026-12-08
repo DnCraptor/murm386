@@ -18,6 +18,10 @@
 #include "video_profile.h"
 #include "board_config.h"
 #include "ff.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_client.h"
+#include "svga_rpc.h"
+#endif
 
 extern bool SELECT_VGA;
 
@@ -63,6 +67,31 @@ typedef enum {
     SETTING_VIDEO_OUTPUT,
     SETTING_COUNT
 } SettingItem;
+
+#ifdef MURM_EXT_HOST
+/* The low byte is the qualified SLAVE capability set, not the local
+ * diagnostic VGA/HDMI selection. In r23 the 800x600 bit distinguishes
+ * digital output from analog (which is limited to 640 pixels). A zero
+ * ready snapshot is deliberately not interpreted as analog. */
+static const char *host_fixed_value(int item, uint8_t ready_caps) {
+    const bool ready = (ready_caps & EXT_CAP_SVGA) != 0;
+    const bool digital = (ready_caps & EXT_CAP_800X600) != 0;
+    switch (item) {
+        case SETTING_VIDEO:         return "SVGA 512K (EXT)";
+        case SETTING_STRETCH_350:   return "1:1 (fixed)";
+        case SETTING_SVGA_REFRESH:  return !ready ? "SLAVE unavailable" :
+                                          digital ? "60 Hz (fixed)" : "N/A (VGA)";
+        case SETTING_VIDEO_OUTPUT:  return !ready ? "SLAVE unavailable" :
+                                          digital ? "DVI (SLAVE)" : "VGA (SLAVE)";
+        case SETTING_CPU_FREQ:      return "504 MHz (fixed)";
+        case SETTING_AUDIO_OUTPUT:  return "None (EXT)";
+        case SETTING_VOL:           return "No audio output";
+        case SETTING_NES_MOUSE:
+        case SETTING_NES_JOYSTICK:  return "No HOST pins";
+        default:                   return NULL;
+    }
+}
+#endif
 
 // Option values
 static const int vol_options[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
@@ -326,14 +355,21 @@ void settingsui_open(void) {
     osd_clear();
     osd_show();
     draw_settings_menu();
+#ifdef MURM_EXT_HOST
+    osd_present();
+#endif
 }
 
 void settingsui_close(void) {
     // Restore original values if not confirmed
     if ((settings_state == SETTINGS_MAIN || settings_state == SETTINGS_CPU_SPEED) && settingsui_has_changes()) {
+#ifndef MURM_EXT_HOST
         config_set_video_adapter(orig_video_adapter);
+#endif
         config_set_fpu(orig_fpu);
+#ifndef MURM_EXT_HOST
         config_set_cpu_freq(orig_cpu_freq);
+#endif
         config_set_mips_limit(orig_mips_limit);
         config_set_psram_freq(orig_psram_freq);
         config_set_flash_freq(orig_flash_freq);
@@ -341,9 +377,11 @@ void settingsui_close(void) {
         config_set_mouse_invert_y(orig_mouse_invert_y);
         config_set_mouse_sensitivity(orig_mouse_sensitivity);
         config_set_usb_modem(orig_usb_modem);
+#ifndef MURM_EXT_HOST
         config_set_stretch_350(orig_stretch_350);
         config_set_svga_refresh(orig_svga_refresh);
         audio_set_volume(orig_volume);
+#endif
 #if HAS_AUDIO_HWAY || defined(M2P2_HSTX_AUDIO)
         if (audio_output_setting != orig_audio_output)
             save_audio_output_setting(orig_audio_output);
@@ -374,6 +412,11 @@ static int find_option_index(const int *options, int count, int value) {
 }
 
 static void cycle_option(int direction) {
+#ifdef MURM_EXT_HOST
+    /* Read-only rows are not merely cosmetic. Never run their setters,
+     * including the local video marker-file writer. */
+    if (host_fixed_value(selected_item, 0)) return;
+#endif
     int idx, count;
     const int *options;
 
@@ -586,7 +629,13 @@ static void draw_settings_menu(void) {
     // Draw box with title on border
     osd_draw_box(MENU_X, MENU_Y, MENU_W, MENU_H, OSD_ATTR_BORDER);
     osd_fill(MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, ' ', OSD_ATTR_NORMAL);
-    osd_print_center(MENU_Y, " Settings ", OSD_ATTR(OSD_YELLOW, OSD_BLUE));
+    osd_print_center(MENU_Y,
+#ifdef MURM_EXT_HOST
+                     " Settings - EXT HOST ",
+#else
+                     " Settings ",
+#endif
+                     OSD_ATTR(OSD_YELLOW, OSD_BLUE));
 
     // Settings items
     const char *labels[] = {
@@ -602,7 +651,11 @@ static void draw_settings_menu(void) {
         "Tandy Sound:",
         "Covox:",
         "Disney Sound Source (LPT1):",
+#ifdef MURM_EXT_HOST
+        "USB Mouse:",
+#else
         "PS/2 or USB Mouse:",
+#endif
         "Mouse speed:",
         "NES Mouse:",
         "NumPad Mouse (NumLock off):",
@@ -613,14 +666,25 @@ static void draw_settings_menu(void) {
         "USB modem:",
         "Invert Mouse Y:",
         "CPU:",
+#ifdef MURM_EXT_HOST
+        "RP2350 Freq (HOST):",
+#else
         "RP2350 Freq:",
+#endif
         "CPU Voltage:",
         "PSRAM Freq:",
         "Flash Freq:",
         "Audio output:",
+#ifdef MURM_EXT_HOST
+        "VGA/HDMI (SLAVE):"
+#else
         "VGA/HDMI:"
+#endif
     };
     char value[24];
+#ifdef MURM_EXT_HOST
+    const uint8_t ready_caps = ext_host_ready_capabilities();
+#endif
 
     for (int i = 0; i < SETTING_COUNT && i < VISIBLE_ITEMS; i++) {
         int setting_idx = i + scroll_offset;
@@ -628,11 +692,21 @@ static void draw_settings_menu(void) {
 
         int y = MENU_Y + 2 + i;
         uint8_t attr = (setting_idx == selected_item) ? OSD_ATTR_SELECTED : OSD_ATTR_NORMAL;
+#ifdef MURM_EXT_HOST
+        const char *fixed = host_fixed_value(setting_idx, ready_caps);
+        if (fixed && setting_idx != selected_item)
+            attr = OSD_ATTR(OSD_LIGHTGRAY, OSD_BLUE);
+#endif
 
         osd_fill(MENU_X + 2, y, MENU_W - 4, 1, ' ', attr);
         osd_print(MENU_X + 3, y, labels[setting_idx], attr);
 
         // Format value
+#ifdef MURM_EXT_HOST
+        if (fixed)
+            snprintf(value, sizeof(value), "%s", fixed);
+        else
+#endif
         switch (setting_idx) {
             case SETTING_VIDEO: {
                 static const char *names[] = { "MCGA 64K", "EGA 128K", "EGA 256K", "VGA 128K", "VGA 256K" };

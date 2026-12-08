@@ -41,6 +41,7 @@
 #ifdef MURM_EXT_HOST
 #include "ext_host_client.h"
 #include "ext_host_vga.h"
+#include "ext_host_osd.h"
 #endif
 #include "psram_init.h"
 #if defined(MIDI_GM_DLS)
@@ -123,6 +124,7 @@ static volatile bool early_psram_missing = false;
 #ifdef MURM_EXT_HOST
 /* Published by core 0 only once no further boot-time clock changes occur. */
 static volatile bool ext_host_start_allowed;
+static void host_osd_arm(void);
 static void ext_host_allow_start(void) {
     __dmb();
     ext_host_start_allowed = true;
@@ -346,6 +348,9 @@ static void show_error_screen(const char *title, const char *message, const char
     }
 
     // Initialize OSD for error display
+#ifdef MURM_EXT_HOST
+    osd_force_local_fault();
+#endif
     osd_init();
     osd_clear();
 
@@ -397,6 +402,7 @@ void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
     char detail[56];
     snprintf(detail,sizeof detail,"RPC %02X, reason %u, wire %u",(unsigned)fn,reason,wire_error);
     show_error_screen(" EXT VGA Error ",
+                      reason==EXT_HOST_FAULT_OSD_RESTORE ? "Local OSD backup restore failed" :
                       reason==EXT_HOST_FAULT_TIMEOUT ? "RPC timeout" : "RPC/session failure",
                       detail,halt_func);
     halt_func();
@@ -702,6 +708,16 @@ static bool numpad_mouse_key(int is_down, int keycode)
     return true;
 }
 
+static void prepare_modal_osd(void) {
+    if (pc) {
+        pc->paused = 1;
+        audio_set_enabled(false);
+    }
+#ifdef MURM_EXT_HOST
+    host_osd_arm();
+#endif
+}
+
 static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) {
     /*
      * Track Ctrl/Alt before any modal OSD handling.  Ctrl+Alt+Del is a
@@ -750,13 +766,11 @@ static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) 
     if (hotkey_release && keycode == KEY_F12) {
         if (settingsui_is_open()) {
             settingsui_close();
+            prepare_modal_osd();
             diskui_open();
         } else if (!diskui_is_open()) {
+            prepare_modal_osd();
             diskui_open();
-            if (pc) {
-                pc->paused = 1;
-                audio_set_enabled(false);
-            }
         }
         return false;  // Don't pass to emulator
     }
@@ -765,13 +779,11 @@ static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) 
     if (hotkey_release && keycode == KEY_F11) {
         if (diskui_is_open()) {
             diskui_close();
+            prepare_modal_osd();
             settingsui_open();
         } else if (!settingsui_is_open()) {
+            prepare_modal_osd();
             settingsui_open();
-            if (pc) {
-                pc->paused = 1;
-                audio_set_enabled(false);
-            }
         }
         return false;  // Don't pass to emulator
     }
@@ -1231,6 +1243,17 @@ static void poll_keyboard(void) {
 // Platform Poll Callback
 //=============================================================================
 
+static void animate_modal_osd(void) {
+    if (diskui_is_open()) {
+        diskui_animate();
+    } else if (settingsui_is_open()) {
+        settingsui_animate();
+    }
+#ifdef MURM_EXT_HOST
+    osd_present();
+#endif
+}
+
 static void platform_poll(void *opaque) {
     (void)opaque;
 
@@ -1242,6 +1265,19 @@ static void platform_poll(void *opaque) {
      */
     cpu_feature_warning_tick();
     poll_keyboard();
+#ifdef MURM_EXT_HOST
+    /* Native ELF/EZ code can yield here without returning to main(). Do
+     * not return to the native caller while a modal menu owns VRAM. Also
+     * keep pc_service_impl's DMA/device work outside the remote lease. */
+    while (pc && pc->paused && !pc->reset_request &&
+           !settingsui_restart_requested() &&
+           (diskui_is_open() || settingsui_is_open()) &&
+           config_get_usb_mode() != USB_MODE_DEVICE) {
+        animate_modal_osd();
+        sleep_ms(16);
+        poll_keyboard();
+    }
+#endif
     // VGA update is handled by Core 1, don't call here to avoid contention
     if (pc && pc->reset_request) {
         pc->reset_request = 0;
@@ -2329,6 +2365,26 @@ static void __not_in_flash_func(default_tsr1)(void)
 static tsr_callback_t tsr0_callback = default_tsr0;
 static tsr_callback_t tsr1_callback = default_tsr1;
 
+#ifdef MURM_EXT_HOST
+static bool host_osd_callbacks_idle(void) {
+    return __atomic_load_n(&tsr0_callback, __ATOMIC_ACQUIRE) == default_tsr0 &&
+           __atomic_load_n(&tsr1_callback, __ATOMIC_ACQUIRE) == default_tsr1;
+}
+
+static void host_osd_arm(void) {
+    /* Do not borrow the mirror with native IRQ callbacks installed, or
+     * while USB MSC may own the SD card containing the local backup. */
+    if (config_get_usb_mode() == USB_MODE_DEVICE ||
+        !ext_host_osd_available() || !host_osd_callbacks_idle()) return;
+    /* A synchronous read is also a Core 1 thread-context barrier: any
+     * previously captured TSR1 callback must have returned by its ACK.
+     * Recheck the callback pointers before borrowing any local bytes. */
+    uint8_t unused;
+    if (ext_host_vram_read(0, &unused, 1) && host_osd_callbacks_idle())
+        osd_remote_arm();
+}
+#endif
+
 #if XLAT
 /* Once a native ISR has been installed, keep conservative validation for
  * the rest of the boot, even if that ISR unregisters itself. */
@@ -2563,6 +2619,9 @@ static void show_welcome_screen(void) {
     // Welcome screen dimensions
     int wx = 14, wy = 6, ww = 51, wh = 14;
 
+#ifdef MURM_EXT_HOST
+    host_osd_arm(); /* boot: no guest execution yet */
+#endif
     osd_clear();
 
     // Draw the window content once (static, won't flicker)
@@ -2608,10 +2667,17 @@ static void show_welcome_screen(void) {
 #endif
 
     osd_show();
+#ifdef MURM_EXT_HOST
+    osd_present();
+    absolute_time_t osd_deadline = make_timeout_time_ms(7000);
+#endif
 
     // Animate plasma background for 7 seconds (700 frames at ~10ms each)
     // Window area is skipped by osd_draw_plasma_background, so it won't flicker
     for (int frame = 0; frame < 700; frame++) {
+#ifdef MURM_EXT_HOST
+        if (time_reached(osd_deadline)) break;
+#endif
         int is_down = 0, keycode = 0;
 #ifdef BOARD_HAS_PS2
         ps2kbd_get_key(&is_down, &keycode);
@@ -2624,6 +2690,9 @@ static void show_welcome_screen(void) {
 #endif
         if (is_down) break;
         osd_draw_plasma_background(frame * 3, wx, wy, ww, wh);
+#ifdef MURM_EXT_HOST
+        osd_present();
+#endif
         sleep_ms(10);
     }
 
@@ -2962,12 +3031,8 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
             // Still poll keyboard to handle UI input
             poll_keyboard();
 
-            // Animate plasma background for active UI
-            if (diskui_is_open()) {
-                diskui_animate();
-            } else if (settingsui_is_open()) {
-                settingsui_animate();
-            }
+            // Animate and publish a completed OSD frame.
+            animate_modal_osd();
 
 #ifdef USB_HID_ENABLED
             if (config_get_usb_mode() == USB_MODE_DEVICE) {

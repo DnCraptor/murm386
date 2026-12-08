@@ -405,6 +405,27 @@ Rebuild HOST only; SLAVE must already include 11.4a. No protocol or JIT
 arena change. The backend is ordinary cold code, outside the fixed EXT
 transport code placement list.
 
+## Stage 11.4c modal HOST OSD integration (r23)
+
+In normal USB HOST mode, Disk Manager, Settings and the welcome screen
+can use the remote OSD. Pause before drawing; reserve the first 44768
+bytes of the existing local 96 KiB mirror through the SD scratch backup
+(4000 bytes of cells + 40768 bytes of remote VRAM backup). No new permanent
+framebuffer, no extra PSRAM/XMS allocation, no JIT arena change. The local
+mirror and palette/window state must be backed up before it is borrowed.
+If extended scratch acquisition fails, use the existing local OSD only.
+Restore the remote lease first, then the local scratch; a failed local
+restore after extended acquisition is fatal. Fault diagnostics never
+perform remote RPCs or SD operations. Unarmed warnings remain local.
+Modal platform_poll stays in the UI until close even from nested native
+applications; no guest or device service can run underneath the lease.
+Custom TSR callbacks currently select the local path; a read-only RPC
+barrier drains any previous Core 1 callback before acquiring the mirror.
+USB DEVICE remains local until SD ownership/page switches are audited.
+A new session after a hard reboot abandons the old lease as in 11.4a.
+Full OSD frames are published at the UI cadence; dirty runs follow in
+11.4d. Rebuild HOST only; hardware UAT pending.
+
 ## TODO: WINN display drivers
 
 - [x] Adapt the built-in VBE8 driver (100h, 640x400x8) and VGA320.DRV
@@ -547,6 +568,5 @@ transport code placement list.
 
 ## TODO: OSD
 
-- [ ] Disk Manager in USB DEVICE mode shows only the Esc/auto-exit hint;
-  the navigation and Enter/Eject hints were dropped while navigation still
-  works. Restore them on a second line.
+- [x] Restore Disk Manager navigation and Select/Eject hints in USB DEVICE
+  mode on a separate line above the Esc/auto-exit hint (11.4c).

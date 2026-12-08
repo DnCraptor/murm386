@@ -369,6 +369,9 @@ void diskui_open(void) {
     osd_clear();
     osd_show();
     draw_main_menu();
+#ifdef MURM_EXT_HOST
+    osd_present();
+#endif
 }
 
 void diskui_close(void) {
@@ -425,6 +428,9 @@ static void draw_modem_flash_screen(const char *status, int percent)
         snprintf(line, sizeof(line), "Writing: %3d%%", percent);
         osd_print_center(MODEM_Y + 8, line, OSD_ATTR_HIGHLIGHT);
     }
+#ifdef MURM_EXT_HOST
+    osd_present();
+#endif
 }
 
 static void modem_flash_progress(uint32_t done, uint32_t total, void *user)
@@ -556,6 +562,9 @@ static void draw_main_menu(void) {
 
     int help_y = MENU_Y + MENU_H - 2;
     if (config_get_usb_mode() == USB_MODE_DEVICE) {
+        osd_print_center(help_y - 1,
+                         "\x18/\x19: Navigate   Enter: Select/Eject",
+                         OSD_ATTR_HIGHLIGHT);
         osd_print_center(help_y,
                          "Esc: USB HOST + Reboot; no USB host: auto-exit in 30s",
                          OSD_ATTR_HIGHLIGHT);

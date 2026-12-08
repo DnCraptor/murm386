@@ -396,6 +396,9 @@ add_library(video_driver
     drivers/vga/font8x16.c
 )
 target_include_directories(video_driver PUBLIC drivers/vga drivers/hdmi src)
+if(HOST)
+    target_include_directories(video_driver PRIVATE coprocessor)
+endif()
 target_compile_definitions(video_driver PRIVATE
     BOARD_${BOARD}
     RP2350_BUILD=1

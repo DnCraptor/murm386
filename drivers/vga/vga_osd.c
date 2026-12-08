@@ -16,6 +16,10 @@
 #include <pico/stdlib.h>  // For __time_critical_func
 #include "gfx_scratch.h"
 #include "vga_hw.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_osd.h"
+#include "ext_host_client.h"
+#endif
 
 extern uint8_t gfx_buffer[];
 #define osd_buffer gfx_buffer
@@ -47,6 +51,26 @@ static const gfx_scratch_seg_t osd_state_segs[] = {
 
 static bool osd_buffer_acquired = false;
 static bool osd_buffer_backup_valid = false;
+#ifdef MURM_EXT_HOST
+/* The local text/font mirror is already reserved. Park its contents on
+ * the SD card using the existing scratch transaction; do not borrow
+ * unknown guest/XMS memory or grow either JIT arena. */
+_Static_assert(OSD_BUFFER_SIZE + EXT_OSD_LEASE_BYTES <= HOST_LOCAL_VIDEO_BYTES,
+               "HOST OSD scratch exceeds local backing");
+static bool remote_armed, remote_scratch, local_fault;
+
+void osd_remote_arm(void) {
+    if (!osd_buffer_acquired && !local_fault)
+        remote_armed = ext_host_osd_available();
+}
+
+void osd_force_local_fault(void) {
+    local_fault = true;
+    remote_armed = false;
+    /* Keep any outstanding remote backup and local scratch intact. The
+     * fatal diagnostic must not recursively enter an outstanding RPC. */
+}
+#endif
 
 static bool osd_acquire_buffer(void) {
     if (osd_buffer_acquired) return true;
@@ -56,6 +80,23 @@ static bool osd_acquire_buffer(void) {
     vga_hw_freeze(true);
 
     uint8_t *scratch = NULL;
+#ifdef MURM_EXT_HOST
+    if (local_fault) {
+        osd_buffer_acquired = true;
+        return true; /* fatal only: no SD dependency */
+    }
+    if (remote_armed) {
+        remote_scratch = gfx_scratch_acquire_ex(
+            0, OSD_BUFFER_SIZE + EXT_OSD_LEASE_BYTES, OSD_GFX_BACKUP_PATH,
+            osd_state_segs, OSD_STATE_SEGS, &scratch);
+        if (remote_scratch) {
+            osd_buffer_backup_valid = osd_buffer_acquired = true;
+            return true;
+        }
+        remote_armed = false;
+        printf("OSD: extended scratch unavailable, local display only\n");
+    }
+#endif
     osd_buffer_backup_valid = gfx_scratch_acquire_ex(
         0, OSD_BUFFER_SIZE, OSD_GFX_BACKUP_PATH,
         osd_state_segs, OSD_STATE_SEGS, &scratch);
@@ -69,10 +110,24 @@ static bool osd_acquire_buffer(void) {
 static void osd_release_buffer(void) {
     if (!osd_buffer_acquired) return;
 
+    size_t bytes = OSD_BUFFER_SIZE;
+#ifdef MURM_EXT_HOST
+    if (local_fault) return; /* no guest resume or RPC after a fatal error */
+    if (remote_scratch) {
+        /* The backend borrows the second part of gfx_buffer. Restore the
+         * remote lease BEFORE overwriting that backup with local bytes. */
+        ext_host_osd_end();
+        bytes += EXT_OSD_LEASE_BYTES;
+    }
+#endif
     bool restored = osd_buffer_backup_valid &&
-        gfx_scratch_release_ex(0, OSD_BUFFER_SIZE, OSD_GFX_BACKUP_PATH,
+        gfx_scratch_release_ex(0, bytes, OSD_GFX_BACKUP_PATH,
                                osd_state_segs, OSD_STATE_SEGS);
     if (!restored) {
+#ifdef MURM_EXT_HOST
+        if (remote_scratch)
+            ext_host_guest_fault(EXT_FN_OSD_SCANOUT, EXT_HOST_FAULT_OSD_RESTORE, 0);
+#endif
         if (osd_buffer_backup_valid)
             printf("OSD: failed to restore gfx_buffer\n");
         // No saved state to put back: rebuild it from the VGA state
@@ -80,6 +135,9 @@ static void osd_release_buffer(void) {
     }
     osd_buffer_backup_valid = false;
     osd_buffer_acquired = false;
+#ifdef MURM_EXT_HOST
+    remote_scratch = remote_armed = false;
+#endif
     vga_hw_freeze(false);
 }
 
@@ -123,6 +181,11 @@ static uint8_t __time_critical_func(color_to_output)(uint8_t color_idx) {
 }
 
 void osd_init(void) {
+#ifdef MURM_EXT_HOST
+    /* Do not discard ownership if a fault screen replaces a live menu. */
+    if (osd_buffer_acquired) return;
+    remote_armed = remote_scratch = false;
+#endif
     osd_visible = false;
     osd_buffer_acquired = false;
     osd_buffer_backup_valid = false;
@@ -147,7 +210,26 @@ void osd_show(void) {
 void osd_hide(void) {
     osd_release_buffer();
     osd_visible = false;
+#ifdef MURM_EXT_HOST
+    remote_armed = false;
+#endif
 }
+
+#ifdef MURM_EXT_HOST
+void osd_present(void) {
+    if (!osd_visible || local_fault || !remote_scratch) return;
+    if (!ext_host_osd_active()) {
+        /* Read-only readiness check is advisory; begin owns all ordering.
+         * Do not enter the backend on the fatal/local-only path. */
+        if (ext_host_osd_available())
+            (void)ext_host_osd_begin(gfx_buffer + OSD_BUFFER_SIZE,
+                EXT_OSD_LEASE_BYTES, font_8x16, osd_buffer);
+        return;
+    }
+    /* Full 80x25 frame for initial UAT; dirty-cell runs follow in 11.4d. */
+    (void)ext_host_osd_update(0, OSD_COLS * OSD_ROWS, osd_buffer);
+}
+#endif
 
 bool __time_critical_func(osd_is_visible)(void) {
     return osd_visible;
