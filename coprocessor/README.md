@@ -570,3 +570,26 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
 
 - [x] Restore Disk Manager navigation and Select/Eject hints in USB DEVICE
   mode on a separate line above the Esc/auto-exit hint (11.4c).
+
+## TODO: native GEOSCAPE (apps/geoscape)
+
+A native replacement for UFO: Enemy Unknown's `UFOEXE\GEOSCAPE.EXE` that
+reads and writes the original game's files. GO.COM's loop is kept:
+`geoscape "0"`, then `tactical "1"` / `geoscape "1"` until the geoscape
+exits with errorlevel 2. Stage 1 (globe, day and night, rotation, zoom,
+centring, the clock and its speeds, the state's time from `MISSDAT`) is in.
+
+- [ ] Confirm the errorlevels from the original GEOSCAPE.EXE (2 = quit to
+  DOS is read from GO.COM's compiled batch; the value for "to TACTICAL").
+- [ ] The start menu for `"0"` (new game, load, difficulty: strings 780-788).
+- [ ] Saved games: all `GAME_N/*.DAT` read and written back byte for byte
+  (test data: redtoad/xcom-editor `testdata/GAME_1..6`).
+- [ ] Bases, research, manufacture, purchase, transfers, soldiers.
+- [ ] The clock's events: alien missions, detection, interception, funding,
+  the monthly report.
+- [ ] Handing a battle to the original TACTICAL.EXE through `MISSDAT`, and
+  the debriefing after it.
+- [ ] Sound: `SOUND/*.CAT` effects (SB16) and the `ADLIB.CAT` music (OPL ports).
+- [ ] The original's mouse pointer instead of the drawn arrow.
+- [ ] Memory: an XIP build (paging firmware) needs the frame and the data
+  outside the SRAM application heap; the current build is a PSRAM EZ image.
