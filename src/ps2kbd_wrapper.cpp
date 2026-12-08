@@ -6,6 +6,9 @@
 #include "ps2kbd_wrapper.h"
 #include "ps2kbd_mrmltr.h"
 #include "hardware/sync.h"
+#ifdef MURM_EXT_HOST
+#include "hardware/watchdog.h"
+#endif
 
 struct KeyEvent {
     int is_down;
@@ -162,6 +165,23 @@ static int hid_to_linux_keycode(uint8_t hid_code) {
 
 // Key handler called by PS/2 driver when HID report changes
 static void key_handler(hid_keyboard_report_t *curr, hid_keyboard_report_t *prev) {
+#ifdef MURM_EXT_HOST
+    /* The PS/2 timer runs even while Core 0 is waiting for an RPC. Detect
+     * emergency reset before queueing events, not in the guest poll. */
+    const uint8_t ctrl=KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_RIGHTCTRL;
+    const uint8_t alt=KEYBOARD_MODIFIER_LEFTALT | KEYBOARD_MODIFIER_RIGHTALT;
+    if ((curr->modifier & ctrl) && (curr->modifier & alt)) {
+        bool old_delete=false, new_delete=false;
+        for (unsigned i=0;i<6;++i) {
+            old_delete |= prev->keycode[i]==HID_KEY_DELETE;
+            new_delete |= curr->keycode[i]==HID_KEY_DELETE;
+        }
+        if (new_delete && !old_delete) {
+            watchdog_reboot(0,0,0);
+            return;
+        }
+    }
+#endif
     // Check modifier changes
     uint8_t changed_mods = curr->modifier ^ prev->modifier;
 

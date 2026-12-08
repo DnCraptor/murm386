@@ -1,6 +1,7 @@
 #include "ext_host_client.h"
 #include "ext_discovery.h"
 #include "svga_rpc.h"
+#include "ext_session.h"
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
 #include <string.h>
@@ -28,18 +29,25 @@ static struct {
     void *reply;
     size_t len, reply_len;
 } mail;
-static bool guest_used, guest_session_lost;
+static bool session_started, needs_reconcile, pending_sent, guest_session_lost;
+static uint8_t last_tag, last_fn;
+static unsigned guest_wire_error; /* First used-session failure; Core 1 owns it. */
+static unsigned mail_wire_error;  /* Published with MAIL_FAILED. */
 
 
 enum { KEEPALIVE_US = 20000, QUALIFY_ROUNDS = 64 };
 
 /* ext_wire validates CRC, function, tag and the reply envelope. This
  * also validates the application status and the exact payload length. */
-static bool exchange(uint8_t fn, size_t len, size_t reply_len) {
+static bool exchange_tag(uint8_t fn, size_t len, size_t reply_len,uint8_t seq) {
     size_t n;
-    ext_rpc_header(buffers.request, fn, (uint8_t)len, ++tag, EXT_RPC_EXPECT, 0);
+    ext_rpc_header(buffers.request, fn, (uint8_t)len, seq, EXT_RPC_EXPECT, 0);
     return ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER+len, &n) &&
         n == EXT_RPC_HEADER+reply_len && buffers.reply[3] == EXT_RPC_RESPONSE;
+}
+
+static bool exchange(uint8_t fn,size_t len,size_t reply_len) {
+    return exchange_tag(fn,len,reply_len,++tag);
 }
 
 static uint8_t training_byte(unsigned pattern, unsigned i) {
@@ -77,7 +85,10 @@ static bool qualify(void) {
 }
 
 static void lost(void) {
-    if (guest_used) guest_session_lost=true;
+    if (session_started && !guest_session_lost) {
+        if (!needs_reconcile) guest_wire_error=ext_wire_host_error();
+        needs_reconcile=true;
+    }
     connected=false;
     unsigned selected=ext_discovery_best(info.link.masks);
     if (selected<EXT_RATE_COUNT) {
@@ -96,22 +107,6 @@ static void lost(void) {
 bool ext_host_get_info(ext_host_info *out) {
     if (!connected || !out) return false;
     *out=info;
-    return true;
-}
-
-bool ext_host_call(uint8_t fn, const void *request, size_t len,
-                   void *reply, size_t reply_len) {
-    if (!connected || len>EXT_RPC_PAYLOAD || reply_len>EXT_RPC_PAYLOAD ||
-        (len && !request) || (reply_len && !reply)) return false;
-    if (len) memcpy(buffers.request+EXT_RPC_HEADER,request,len);
-    if (!exchange(fn,len,reply_len)) {
-        /* The peer may have executed the operation before losing the ACK.
-         * Requalify only; never retry the failed operation here. */
-        lost();
-        return false;
-    }
-    if (reply_len) memcpy(reply,buffers.reply+EXT_RPC_HEADER,reply_len);
-    next_poll=time_us_32()+KEEPALIVE_US;
     return true;
 }
 
@@ -158,25 +153,83 @@ static void poll_link(void) {
     ext_sio_led(1);
 }
 
-void ext_host_poll(void) {
-    poll_link();
-    if (__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)!=MAIL_PENDING) return;
-    if (!guest_session_lost && !init_failed && !connected) return;
-    bool ok=false;
-    if (!guest_session_lost && connected) {
-        guest_used=true;
-        ok=ext_host_call(mail.fn,mail.request,mail.len,mail.reply,mail.reply_len);
-    }
-    __atomic_store_n(&mail.state,ok?MAIL_OK:MAIL_FAILED,__ATOMIC_RELEASE);
+/* Completion is published only after the exact operation is confirmed.
+ * The original caller owns its request/reply until then. */
+static void complete_mail(void) {
+    last_tag=(uint8_t)(last_tag+1u);last_fn=mail.fn;
+    pending_sent=false;needs_reconcile=false;guest_wire_error=0;
+    __atomic_store_n(&mail.state,MAIL_OK,__ATOMIC_RELEASE);
+}
+static void fail_mail(void) {
+    guest_session_lost=true;
+    mail_wire_error=guest_wire_error;
+    if (__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_PENDING)
+        __atomic_store_n(&mail.state,MAIL_FAILED,__ATOMIC_RELEASE);
 }
 
-void ext_host_sync(uint8_t fn,const void *request,size_t len,
-                   void *reply,size_t reply_len) {
+void ext_host_poll(void) {
+    poll_link();
+    bool pending=__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_PENDING;
+    if (guest_session_lost || init_failed) { if (pending) fail_mail(); return; }
+    if (!connected) return;
+    if (!session_started) {
+        buffers.request[EXT_RPC_HEADER]=1;
+        if (!exchange(EXT_WIRE_SESSION_BEGIN,1,0)) { lost(); return; }
+        session_started=true;
+        next_poll=time_us_32()+KEEPALIVE_US;
+    }
+    if (needs_reconcile) {
+        if (!exchange(EXT_WIRE_SESSION_QUERY,0,EXT_SESSION_INFO_BYTES)) { lost(); return; }
+        const uint8_t *r=buffers.reply+EXT_RPC_HEADER;
+        if (!r[0]) { fail_mail(); return; } /* SLAVE rebooted */
+        if (pending_sent && pending && r[1]==(uint8_t)(last_tag+1u) && r[2]==mail.fn) {
+            if (r[3]!=mail.reply_len || r[4]) { fail_mail(); return; }
+            if (mail.reply_len) {
+                /* Fetch the saved reply, not a second VGA read. */
+                buffers.request[EXT_RPC_HEADER]=r[1];
+                buffers.request[EXT_RPC_HEADER+1]=r[2];
+                if (!exchange(EXT_WIRE_SESSION_RESULT,2,mail.reply_len)) { lost(); return; }
+                memcpy(mail.reply,buffers.reply+EXT_RPC_HEADER,mail.reply_len);
+            }
+            next_poll=time_us_32()+KEEPALIVE_US;
+            complete_mail();return;
+        }
+        if (r[1]!=last_tag || r[2]!=last_fn || r[4]) { fail_mail(); return; }
+        /* Last acknowledged operation is still last on SLAVE: pending
+         * operation was not dispatched. Only now may it be transmitted again. */
+        needs_reconcile=false;pending_sent=false;
+        next_poll=time_us_32()+KEEPALIVE_US;
+    }
+    if (!pending) return;
+    if (mail.len) memcpy(buffers.request+EXT_RPC_HEADER,mail.request,mail.len);
+    pending_sent=true;
+    if (!exchange_tag(mail.fn,mail.len,mail.reply_len,(uint8_t)(last_tag+1u))) {
+        /* A valid RPC error is terminal, unlike an uncertain wire result. */
+        if (!ext_wire_host_error()) { fail_mail(); return; }
+        lost();return;
+    }
+    if (mail.reply_len) memcpy(mail.reply,buffers.reply+EXT_RPC_HEADER,mail.reply_len);
+    next_poll=time_us_32()+KEEPALIVE_US;
+    complete_mail();
+}
+
+void ext_host_check_context(void) {
     unsigned exception=0;
 #if defined(__arm__) || defined(__thumb__)
     __asm volatile ("mrs %0, ipsr" : "=r"(exception));
 #endif
-    if (get_core_num()!=0 || exception || len>EXT_RPC_PAYLOAD ||
+    if (get_core_num()!=0 || exception)
+        panic("EXT VGA: invalid RPC context");
+}
+
+__attribute__((weak,noreturn)) void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
+    panic("EXT VGA: fn=%02x reason=%u wire=%u; reset HOST",fn,reason,wire_error);
+}
+
+void ext_host_sync(uint8_t fn,const void *request,size_t len,
+                   void *reply,size_t reply_len) {
+    ext_host_check_context();
+    if (len>EXT_RPC_PAYLOAD ||
         reply_len>EXT_RPC_PAYLOAD || (len && !request) || (reply_len && !reply) ||
         __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)!=MAIL_IDLE)
         panic("EXT VGA: invalid RPC context");
@@ -189,9 +242,9 @@ void ext_host_sync(uint8_t fn,const void *request,size_t len,
         /* Keep the caller's buffers alive. An uncertain operation must
          * never return to x86, which could otherwise retry or continue. */
         if ((uint32_t)(time_us_32()-start)>=10000000u)
-            panic("EXT VGA: RPC timeout; reset HOST");
+            ext_host_guest_fault(fn,EXT_HOST_FAULT_TIMEOUT,0);
         tight_loop_contents();
     }
-    if (state!=MAIL_OK) panic("EXT VGA: session lost; reset HOST");
+    if (state!=MAIL_OK) ext_host_guest_fault(fn,EXT_HOST_FAULT_SESSION,mail_wire_error);
     __atomic_store_n(&mail.state,MAIL_IDLE,__ATOMIC_RELEASE);
 }

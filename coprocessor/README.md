@@ -185,6 +185,47 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc -Icoprocessor \
 /tmp/ext-host-vga-test
 ```
 
+## Stage 11.2c consecutive write batching and failure diagnostics
+
+Stage 11.2b UAT: PS/2 restored, VC screen restore fast; scalar text remains
+slow. CheckIt v1 hangs at video test #5; Ctrl+Alt+Del did not recover it.
+The hang cause is not yet confirmed. A used-session failure now displays
+local EXT VGA Error with request function, reason (1 timeout, 2 failed
+RPC/session), and first recorded wire error (0 means no wire-stage error
+was recorded). No uncertain command is replayed. A physical PS/2 reset
+chord is detected in the input producer before queueing, independent of
+x86 polling while keyboard interrupt service is still running.
+
+Core 0 accumulates consecutive byte writes up to 125 bytes, preserving
+order. Wide stores join only where byte semantics are equivalent. Reads,
+VGA/VBE port operations, explicit transfers and platform service flush the
+run synchronously; no asynchronous queue or protocol change. Do not infer
+success from a local mirror update before the pending run is acknowledged.
+
+## Stage 11.2d recoverable guest RPC (r22)
+
+Stage 11.2c UAT: scalar text output remains slow; CheckIt stopped with
+RPC 11, reason 2, wire 6. Both LEDs were lit after rediscovery. Do not
+limit the link to a lower speed or change the write-combining policy.
+
+A single outstanding guest request retains its original tag and caller
+buffers through reconnect. The separate service tag used by BUILD/ECHO/
+GET_INFO does not advance the guest sequence. BEGIN opens a new guest
+session only at HOST startup; QUERY returns the last completed tag,
+function, reply length and status. If the last operation is the pending
+one, acknowledge it locally (RESULT fetches cached read data without
+repeating the read). If the last operation is the previously acknowledged
+one, retransmit the pending request. Any other result, inactive session
+(real SLAVE reboot), RPC application error or 10 s timeout is fail-stop.
+The modulo-256 sequence is sufficient with one outstanding request and
+no old frames surviving rediscovery. No persistent history or flash writes.
+
+SLAVE records completion after dispatch and scanout publication, before
+sending the response. The 133-byte session record lives in SCRATCH_Y;
+verify the real linker budget. The standalone benchmark explicitly opens
+untracked mode. Both firmware sides must be rebuilt for revision 22;
+physical framing, DMA/PIO and 60/48/32 MBd selection remain r21.
+
 ## TODO: deferred performance work
 
 - [ ] Prioritize large VRAM arrays: raise RPC payload from 128 toward 248

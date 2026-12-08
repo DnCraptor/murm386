@@ -13,6 +13,7 @@
 #if EXT_LINK_TEST
 #include "ext_sio.h"
 #include "ext_wire.h"
+#include "ext_session.h"
 #endif
 #include "vga.h"
 #include "video_profile.h"
@@ -686,9 +687,10 @@ static bool setup_demo(unsigned demo) {
 }
 
 #if EXT_LINK_TEST
-/* Put transport storage in the free SCRATCH_Y space, not VIDEO_WORK.
- * Core 1 is the only reader/writer, and RPC owns no additional buffers. */
+/* Put transport and recovery storage in SCRATCH_Y, not VIDEO_WORK.
+ * Core 1 is the only reader/writer. Keep the last reply across discovery. */
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
+static ext_session guest_session __scratch_y("ext_guest_session");
 /* First failure since the last BUILD report. A failed follow-up probe
  * must not overwrite the operational failure that triggered discovery. */
 static uint8_t link_fault[4]; /* wire, RX, mask, nominal MBd */
@@ -739,6 +741,13 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
         *reply_len = EXT_RPC_HEADER;
         return EXT_RPC_OK;
     }
+    if (request_len && ext_session_control_fn(request[0]))
+        return ext_session_control(&guest_session,request,request_len,reply,reply_capacity,reply_len);
+    const bool guest = request_len && request[0] != EXT_FN_GET_INFO;
+    if (guest && !ext_session_accept(&guest_session,request,request_len)) {
+        *reply_len=0;
+        return EXT_RPC_BAD_FRAME;
+    }
     svga_rpc_context *ctx = opaque;
     ext_rpc_status result = svga_rpc_dispatch(ctx, request, request_len, reply, reply_capacity, reply_len);
     if (ctx->display_dirty) {
@@ -747,9 +756,12 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
         // arrive immediately after the response, with no slow handshake.
         (void)prepare_register_scanout();
     }
+    /* Commit after the handler and publication, BEFORE sending its ACK. */
+    if (guest) ext_session_commit(&guest_session,reply,*reply_len);
     return result;
 }
 static void rpc_link_loop(void) {
+    guest_session=(ext_session){0};
     if (!ext_sio_init()) fail(8);
     if (!setup_text() || !prepare_register_scanout()) fail(5);
     svga_rpc_context ctx = {vga_state, false};

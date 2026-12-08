@@ -392,7 +392,8 @@ int main(void) {
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
-        bool ready=true;
+        p[0]=0; /* Disable guest sequencing for the standalone benchmark. */
+        bool ready=call(EXT_WIRE_SESSION_BEGIN,1,true,0);
         for(unsigned i=0;i<3 && ready;++i) ready=echo(i);
         if(!ready) {
             remember_failure(2,false);

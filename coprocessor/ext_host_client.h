@@ -5,7 +5,7 @@
 #include "ext_sio.h"
 
 /* Single owner: Core 1, ordinary thread context only. No calls from IRQ
- * or Core 0. A false transaction result is NOT permission to retry. */
+ * or Core 0. */
 typedef struct {
     ext_link_config link;
     uint16_t vram_kib, sram_kib;
@@ -14,11 +14,16 @@ typedef struct {
 
 void ext_host_poll(void);
 bool ext_host_get_info(ext_host_info *out);
-bool ext_host_call(uint8_t fn, const void *request, size_t len,
-                   void *reply, size_t reply_len);
 
 /* Synchronous Core 0 guest call. Waits for the first qualified session.
- * Stops on transport failure or a subsequent session loss; never replays
- * or reports an uncertain write as retryable. Caller buffers stay live. */
+ * Recovers after link loss by querying the last completed guest tag.
+ * Stops on a lost SLAVE session or inconsistent result. Caller buffers stay live. */
 void ext_host_sync(uint8_t fn, const void *request, size_t len,
                    void *reply, size_t reply_len);
+
+/* Same Core 0/thread restriction for the buffered write producer. */
+void ext_host_check_context(void);
+enum { EXT_HOST_FAULT_TIMEOUT=1, EXT_HOST_FAULT_SESSION=2 };
+/* Optional platform override for normal-thread fail-stop diagnostics. */
+void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error)
+    __attribute__((noreturn));

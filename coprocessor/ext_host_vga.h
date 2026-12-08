@@ -3,6 +3,8 @@
 #include <stddef.h>
 
 /* Stage 11.2: remote guest device with transitional local diagnostic mirror. */
+/* Core 0 service boundary: publish the pending consecutive write run. */
+void ext_host_vga_flush(void);
 uint32_t ext_host_vga_io_read(VGAState *s, uint32_t addr);
 void ext_host_vga_io_write(VGAState *s, uint32_t addr, uint32_t value);
 uint32_t ext_host_vbe_read(VGAState *s, uint32_t offset);

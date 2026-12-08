@@ -40,6 +40,7 @@
 #include "board_config.h"
 #ifdef MURM_EXT_HOST
 #include "ext_host_client.h"
+#include "ext_host_vga.h"
 #endif
 #include "psram_init.h"
 #if defined(MIDI_GM_DLS)
@@ -388,6 +389,20 @@ static void show_error_screen(const char *title, const char *message, const char
 
     (*phalt_func)();
 }
+
+#ifdef MURM_EXT_HOST
+/* A failed guest RPC is not retryable. Keep the local monitor available
+ * to distinguish this fail-stop from an x86 software hang. */
+void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
+    char detail[56];
+    snprintf(detail,sizeof detail,"RPC %02X, reason %u, wire %u",(unsigned)fn,reason,wire_error);
+    show_error_screen(" EXT VGA Error ",
+                      reason==EXT_HOST_FAULT_TIMEOUT ? "RPC timeout" : "RPC/session failure",
+                      detail,halt_func);
+    halt_func();
+    __unreachable();
+}
+#endif
 
 /**
  * Display a warning screen (yellow box) but continue execution.
@@ -1218,6 +1233,10 @@ static void poll_keyboard(void) {
 
 static void platform_poll(void *opaque) {
     (void)opaque;
+#ifdef MURM_EXT_HOST
+    /* Commit a short write run even when the guest stops writing. */
+    ext_host_vga_flush();
+#endif
 
     /*
      * platform_poll() is called from pc_step(), including the nested pc_step()
@@ -2933,6 +2952,9 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
     static int last_vga_mode = -1;
     // Main emulation loop (Core 0)
     while (true) {
+#ifdef MURM_EXT_HOST
+        ext_host_vga_flush();
+#endif
         // Skip CPU execution when paused (disk UI or settings UI active)
         if (pc->paused) {
             // Still poll keyboard to handle UI input

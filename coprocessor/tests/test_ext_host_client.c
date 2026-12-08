@@ -4,6 +4,7 @@
 #include "ext_host_client.h"
 #include "ext_discovery.h"
 #include "svga_rpc.h"
+#include "ext_session.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,12 +13,26 @@
 static uint32_t now=0xfffff000u, clock_hz=378000000u;
 static unsigned init_count, trials, last_offered, last_return, last_probe;
 static unsigned led, echoes, writes, idles;
-static bool peer, fail_echo, fail_write, wrong_info, wrong_revision;
+static bool peer, fail_echo, wrong_info, wrong_revision;
+static bool fail_before, fail_after, fail_result, fail_query, reset_on_loss;
+static unsigned wire_error, reads, queries, results, begins;
+static ext_session slave;
 static uint32_t baud;
 static jmp_buf fail_stop;
-static bool trap_expected;
-unsigned get_core_num(void) { return 0; }
-void tight_loop_contents(void) { ++now; ext_host_poll(); }
+static bool trap_expected, freeze_worker;
+static unsigned mock_core;
+static unsigned fault_reason, fault_wire, fault_fn;
+void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
+    assert(trap_expected);
+    fault_fn=fn;fault_reason=reason;fault_wire=wire_error;
+    longjmp(fail_stop,1);
+}
+unsigned ext_wire_host_error(void) { return wire_error; }
+unsigned get_core_num(void) { return mock_core; }
+void tight_loop_contents(void) {
+    if (freeze_worker) now+=1000000u;
+    else { now+=100; ext_host_poll(); }
+}
 _Noreturn void panic(const char *fmt, ...) {
     assert(trap_expected && fmt);
     longjmp(fail_stop,1);
@@ -53,13 +68,21 @@ bool ext_wire_host(const ext_wire_io *io,void *bus,ext_wire_buffers *b,size_t n,
     uint8_t *r=b->reply+EXT_RPC_HEADER;
     const uint8_t fn=b->request[0];
     unsigned len=0;
+    wire_error=0;
+    if (ext_session_control_fn(fn)) {
+        if (fn==EXT_WIRE_SESSION_QUERY) { ++queries; if(fail_query) {fail_query=false;wire_error=6;return false;} }
+        if (fn==EXT_WIRE_SESSION_RESULT) { ++results; if(fail_result) {fail_result=false;wire_error=6;return false;} }
+        if (fn==EXT_WIRE_SESSION_BEGIN) ++begins;
+        assert(ext_session_control(&slave,b->request,n,b->reply,sizeof b->reply,reply_len)==EXT_RPC_OK);
+        return true;
+    }
     if (fn==EXT_WIRE_TEST_BUILD) {
         len=EXT_LINK_BUILD_BYTES;
         memset(r,0,len);
         ext_put16(r,wrong_revision ? EXT_LINK_REVISION+1u : EXT_LINK_REVISION);
     } else if (fn==EXT_WIRE_TEST_ECHO) {
         ++echoes;
-        if (fail_echo || !peer) return false;
+        if (fail_echo || !peer) { wire_error=6;return false; }
         len=EXT_RPC_PAYLOAD;
         assert(n==EXT_RPC_FRAME);
         memcpy(r,b->request+EXT_RPC_HEADER,len);
@@ -69,17 +92,49 @@ bool ext_wire_host(const ext_wire_io *io,void *bus,ext_wire_buffers *b,size_t n,
         len=7; r[0]=EXT_RPC_VERSION; r[1]=EXT_RPC_PAYLOAD;
         ext_put16(r+2,wrong_info?256:512);ext_put16(r+4,501);r[6]=EXT_CAP_SVGA;
     } else {
-        assert(fn==EXT_FN_VGA_MEM_WRITE);
-        assert(n==EXT_RPC_HEADER+4);
-        ++writes;
-        if (fail_write) return false; /* execution happened, ACK lost */
+        assert(ext_session_accept(&slave,b->request,n));
+        if (fail_before) { fail_before=false;wire_error=6;return false; }
+        if (fn==EXT_FN_VGA_MEM_WRITE) {
+            assert(n==EXT_RPC_HEADER+4);++writes;
+        } else {
+            assert(fn==EXT_FN_VGA_MEM_READ);++reads;len=EXT_RPC_PAYLOAD;
+            for (unsigned i=0;i<len;++i) r[i]=(uint8_t)(reads+i);
+        }
+        ext_rpc_header(b->reply,fn,(uint8_t)len,b->request[2],EXT_RPC_RESPONSE,0);
+        *reply_len=EXT_RPC_HEADER+len;
+        ext_session_commit(&slave,b->reply,*reply_len);
+        if (fail_after) {
+            fail_after=false;wire_error=6;
+            if (reset_on_loss) slave=(ext_session){0};
+            return false;
+        }
+        return true;
     }
     ext_rpc_header(b->reply,fn,(uint8_t)len,b->request[2],EXT_RPC_RESPONSE,0);
     *reply_len=EXT_RPC_HEADER+len;
     return true;
 }
 static void poll_after(uint32_t us) { now+=us;ext_host_poll(); }
-int main(void) {
+int main(int argc,char **argv) {
+    (void)argv;
+    if (argc>1) {
+        uint8_t p[]={0,0,0,42};
+        trap_expected=freeze_worker=true;
+        if (!setjmp(fail_stop)) {
+            ext_host_sync(EXT_FN_VGA_MEM_WRITE,p,4,NULL,0);
+            assert(!"expected timeout");
+        }
+        assert(fault_reason==EXT_HOST_FAULT_TIMEOUT && fault_wire==0 &&
+               fault_fn==EXT_FN_VGA_MEM_WRITE && !writes);
+        puts("EXT host client timeout: PASS");
+        return 0;
+    }
+    trap_expected=true;mock_core=1;
+    if (!setjmp(fail_stop)) {
+        ext_host_check_context();
+        assert(!"expected invalid core rejection");
+    }
+    mock_core=0;trap_expected=false;
     ext_host_info info;
     ext_host_poll();assert(!init_count && led==4);
     clock_hz=504000000u;
@@ -95,47 +150,41 @@ int main(void) {
     poll_after(19999);assert(echoes==old_echo);
     poll_after(1);assert(echoes==old_echo+1);
     uint8_t request[]={0,0,0,42};
-    assert(!ext_host_call(EXT_FN_VGA_MEM_WRITE,NULL,4,NULL,0));assert(writes==0);
-    assert(ext_host_call(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0));assert(writes==1);
-    fail_write=true;
-    assert(!ext_host_call(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0));assert(writes==2);
-    assert(!ext_host_get_info(&info));
-    assert(!ext_host_call(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0));assert(writes==2);
-    fail_write=false;
-    poll_after(8000);assert(last_offered==2 && last_return==15 && last_probe==15);
-    assert(ext_host_get_info(&info) && writes==2);
-    fail_echo=true;
-    poll_after(20000);assert(!ext_host_get_info(&info));
-    fail_echo=false;peer=false;
-    poll_after(8000);assert(last_offered==2);
-    poll_after(200000);assert(last_offered==7 && last_return==15 && writes==2);
-    peer=true;wrong_revision=true;
-    poll_after(8000);assert(!ext_host_get_info(&info));
-    wrong_revision=false;
-    poll_after(8000);assert(!ext_host_get_info(&info));
-    wrong_info=true;
-    poll_after(8000);assert(!ext_host_get_info(&info));
-    wrong_info=false;
-    poll_after(8000);assert(ext_host_get_info(&info) && info.link.baud==48000000u);
-    assert(init_count==1 && writes==2 && idles>0);
-    /* Core 0 synchronous mailbox. A lost ACK is terminal for the guest,
-     * even if the link subsequently reconnects. */
+    assert(begins==1 && slave.active && !slave.last_fn);
+    uint8_t frame[EXT_RPC_HEADER+4];
+    ext_rpc_header(frame,EXT_FN_VGA_MEM_WRITE,4,2,EXT_RPC_EXPECT,0);
+    assert(!ext_session_accept(&slave,frame,sizeof frame));
+    frame[2]=1;assert(ext_session_accept(&slave,frame,sizeof frame));
     ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
-    assert(writes==3);
-    fail_write=true;
-    trap_expected=true;
+    assert(writes==1 && slave.last_tag==1);
+    assert(!ext_session_accept(&slave,frame,sizeof frame));
+    fail_after=true;
+    ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+    assert(writes==2 && slave.last_tag==2 && queries==1 && begins==1);
+    fail_before=true;fail_query=true;
+    ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+    assert(writes==3 && slave.last_tag==3 && queries==3);
+    fail_echo=true;poll_after(20000);fail_echo=false;
+    assert(!ext_host_get_info(&info));
+    ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+    assert(writes==4 && slave.last_tag==4 && queries==4 && begins==1);
+    uint8_t reply[EXT_RPC_PAYLOAD];
+    fail_after=true;fail_result=true;
+    ext_host_sync(EXT_FN_VGA_MEM_READ,request,4,reply,sizeof reply);
+    assert(reads==1 && results==2 && slave.last_tag==5);
+    for (unsigned i=0;i<sizeof reply;++i) assert(reply[i]==(uint8_t)(1+i));
+    for (unsigned i=0;i<600;++i) {
+        if (i%7==0) fail_after=true;
+        if (i%11==0) fail_before=true;
+        ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+        assert(writes==5+i && slave.last_tag==(uint8_t)(6+i));
+    }
+    /* A true SLAVE reboot cannot be resumed from a lost VGA state. */
+    fail_after=reset_on_loss=trap_expected=true;
     if (!setjmp(fail_stop)) {
         ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
-        assert(!"expected fail-stop");
+        assert(!"expected lost session");
     }
-    assert(writes==4);
-    fail_write=false;
-    poll_after(8000);
-    assert(ext_host_get_info(&info) && writes==4);
-    if (!setjmp(fail_stop)) {
-        ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
-        assert(!"expected fail-stop after recovery");
-    }
-    assert(writes==4);
-    puts("EXT host client: PASS");
+    assert(writes==605 && fault_reason==EXT_HOST_FAULT_SESSION && fault_wire==6 && begins==1);
+    puts("EXT host client: PASS (600 wrap/recovery writes, cached read, reset rejection)");
 }

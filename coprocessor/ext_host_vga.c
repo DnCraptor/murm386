@@ -3,9 +3,45 @@
 #include "svga_rpc.h"
 #include <string.h>
 
+enum { APERTURE=0x20000u, WRITE_BYTES=EXT_RPC_PAYLOAD-3 };
+
+/* Core 0 owns one contiguous run. Preserve ordering, not just the final
+ * contents: repeated or non-adjacent addresses start a new run. */
+static uint8_t pending[EXT_RPC_PAYLOAD];
+static unsigned pending_count;
+static uint32_t pending_addr;
+
+void ext_host_vga_flush(void) {
+    if (!pending_count) return;
+    ext_host_sync(EXT_FN_VGA_MEM_WRITE,pending,3+pending_count,NULL,0);
+    pending_count=0;
+}
+
+static void append_bytes(uint32_t addr,uint32_t value,unsigned width) {
+    ext_host_check_context();
+    if (pending_count && (addr!=pending_addr+pending_count ||
+                         width>WRITE_BYTES-pending_count))
+        ext_host_vga_flush();
+    if (!pending_count) {
+        pending_addr=addr;
+        ext_put24(pending,addr);
+    }
+    for (unsigned i=0;i<width;++i)
+        pending[3+pending_count++]=(uint8_t)(value>>(8u*i));
+    if (pending_count==WRITE_BYTES) ext_host_vga_flush();
+}
+
+/* Non-chain4 wide writes already decompose into ordered byte writes.
+ * In chain4 the existing wide helpers test only the first plane, so
+ * use byte semantics only for an all-planes contiguous bank-zero span. */
+static bool can_append_wide(VGAState *s,uint32_t addr,unsigned width) {
+    return !(s->sr[4]&8u) || vga_chain4_write_span(s,addr,width)!=NULL;
+}
+
 /* SLAVE is authoritative for guest reads. Local side effects are retained
  * for the temporary monitor. No local VRAM pointer crosses the RPC ABI. */
 uint32_t ext_host_vga_io_read(VGAState *s,uint32_t addr) {
+    ext_host_vga_flush();
     if (addr<EXT_VGA_PORT_BASE || addr>=EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT)
         return vga_ioport_read(s,addr);
     uint8_t p=(uint8_t)(addr-EXT_VGA_PORT_BASE),r;
@@ -14,6 +50,7 @@ uint32_t ext_host_vga_io_read(VGAState *s,uint32_t addr) {
     return r;
 }
 void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
+    ext_host_vga_flush();
     if (addr>=EXT_VGA_PORT_BASE && addr<EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT) {
         uint8_t p[2]={(uint8_t)(addr-EXT_VGA_PORT_BASE),(uint8_t)value};
         ext_host_sync(EXT_FN_VGA_IO_WRITE8,p,sizeof p,NULL,0);
@@ -21,6 +58,7 @@ void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
     vga_ioport_write(s,addr,value);
 }
 uint32_t ext_host_vbe_read(VGAState *s,uint32_t offset) {
+    ext_host_vga_flush();
     uint8_t p=(uint8_t)offset,r[2];
     ext_host_sync(EXT_FN_VBE_READ16,&p,1,r,sizeof r);
     /* Until the HOST profile is separated from its local 256 KiB mirror,
@@ -30,6 +68,7 @@ uint32_t ext_host_vbe_read(VGAState *s,uint32_t offset) {
     return ext_get16(r);
 }
 void ext_host_vbe_write(VGAState *s,uint32_t offset,uint32_t value) {
+    ext_host_vga_flush();
     if (offset==1 && s->vbe_index==VBE_DISPI_INDEX_BANK)
         value &= ((unsigned)s->vga_ram_size>>16)-1u;
     if (offset==1 && s->vbe_index==VBE_DISPI_INDEX_ENABLE)
@@ -40,8 +79,8 @@ void ext_host_vbe_write(VGAState *s,uint32_t offset,uint32_t value) {
     vbe_write(s,offset,value);
 }
 
-enum { APERTURE=0x20000u, WRITE_BYTES=EXT_RPC_PAYLOAD-3 };
 uint8_t ext_host_vga_mem_read(VGAState *s,uint32_t addr) {
+    ext_host_vga_flush();
     uint8_t p[4],r;
     addr &= APERTURE-1u;
     ext_put24(p,addr); p[3]=1;
@@ -50,10 +89,8 @@ uint8_t ext_host_vga_mem_read(VGAState *s,uint32_t addr) {
     return r;
 }
 void ext_host_vga_mem_write(VGAState *s,uint32_t addr,uint8_t value) {
-    uint8_t p[4];
     addr &= APERTURE-1u;
-    ext_put24(p,addr);p[3]=value;
-    ext_host_sync(EXT_FN_VGA_MEM_WRITE,p,sizeof p,NULL,0);
+    append_bytes(addr,value,1);
     vga_mem_write(s,addr,value);
 }
 void ext_host_vga_mem_write16(VGAState *s,uint32_t addr,uint16_t value) {
@@ -63,6 +100,12 @@ void ext_host_vga_mem_write16(VGAState *s,uint32_t addr,uint16_t value) {
         ext_host_vga_mem_write(s,addr+1u,(uint8_t)(value>>8));
         return;
     }
+    if (can_append_wide(s,addr,2)) {
+        append_bytes(addr,value,2);
+        vga_mem_write16(s,addr,value);
+        return;
+    }
+    ext_host_vga_flush();
     uint8_t p[5];ext_put24(p,addr);ext_put16(p+3,value);
     ext_host_sync(EXT_FN_VGA_MEM_WRITE16,p,sizeof p,NULL,0);
     vga_mem_write16(s,addr,value);
@@ -74,6 +117,12 @@ void ext_host_vga_mem_write32(VGAState *s,uint32_t addr,uint32_t value) {
             ext_host_vga_mem_write(s,addr+i,(uint8_t)(value>>(8u*i)));
         return;
     }
+    if (can_append_wide(s,addr,4)) {
+        append_bytes(addr,value,4);
+        vga_mem_write32(s,addr,value);
+        return;
+    }
+    ext_host_vga_flush();
     uint8_t p[7];ext_put24(p,addr);ext_put32(p+3,value);
     ext_host_sync(EXT_FN_VGA_MEM_WRITE32,p,sizeof p,NULL,0);
     vga_mem_write32(s,addr,value);
@@ -85,6 +134,7 @@ bool ext_host_vga_write_string(VGAState *s,uint32_t addr,uint8_t *buf,int len) {
         return false;
     uint8_t *mirror=vga_chain4_write_span(s,addr,(uint32_t)len);
     if (!mirror) return false;
+    ext_host_vga_flush();
     uint8_t p[EXT_RPC_PAYLOAD];
     while (len) {
         unsigned n=(unsigned)len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
@@ -101,6 +151,7 @@ static bool valid_span(uint32_t addr,size_t len) {
 
 bool ext_host_vga_read_bytes(VGAState *s,uint32_t addr,uint8_t *buf,size_t len) {
     if (!buf || !valid_span(addr,len)) return false;
+    ext_host_vga_flush();
     while (len) {
         unsigned n=len>EXT_RPC_PAYLOAD?EXT_RPC_PAYLOAD:(unsigned)len;
         uint8_t p[4];ext_put24(p,addr);p[3]=(uint8_t)n;
@@ -113,6 +164,7 @@ bool ext_host_vga_read_bytes(VGAState *s,uint32_t addr,uint8_t *buf,size_t len) 
 
 bool ext_host_vga_write_bytes(VGAState *s,uint32_t addr,const uint8_t *buf,size_t len) {
     if (!buf || !valid_span(addr,len)) return false;
+    ext_host_vga_flush();
     uint8_t p[EXT_RPC_PAYLOAD];
     while (len) {
         unsigned n=len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
@@ -157,6 +209,7 @@ bool ext_host_vga_text_copy(VGAState *s,uint32_t dst,uint32_t src,size_t len) {
 }
 
 void ext_host_vga_default_palette(VGAState *s,VGADefaultPalette palette) {
+    ext_host_vga_flush();
     /* Native INT 10h normally bypasses port I/O for this operation. Program
      * the same DAC values remotely, retaining the local mirror. Finish at
      * a known DAC write index on both adapters after a BIOS mode set. */
