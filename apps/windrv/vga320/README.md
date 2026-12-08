@@ -1,7 +1,7 @@
 # VGA320.DRV — 320x240x256 for native WINN
 
-Separate native Windows display driver. No change to WINN.EXE, the BIOS, or
-murm386 firmware is required. The GDI screen really is 320x240, 8-bit indexed
+Separate native Windows display driver. EXT HOST requires RAW VRAM support
+(API v25, RPC r23); local direct-pointer operation is unchanged. The GDI screen really is 320x240, 8-bit indexed
 (256 palette entries); applications receive a 320x240 windowing coordinate
 system, not a 640x400 framebuffer disguised by window scaling.
 
@@ -13,7 +13,9 @@ aspect ratio on the physical 640x480 HDMI output. The unused 53/54-pixel side
 borders remain black. This is not a new BIOS/VBE mode.
 
 An alternative true VGA mode 13h, **320x200x256**, is also supported; in that
-mode GDI draws directly into the physical framebuffer with no conversion.
+mode GDI draws directly into the physical framebuffer with no conversion
+on standalone builds. On EXT HOST it uses a 64,000-byte GDI surface and
+sends dirty rectangles through RAW VRAM RPC.
 This is the actual DOS Doom graphics mode. It is useful as an A/B comparison
 of audio glitches versus the 320x240 virtual display.
 
@@ -61,7 +63,9 @@ cc -std=c11 -Wall -Wextra -Werror -DVGA320_HOST_TEST \
 - For 320x240, `flush()` copies only modified GDI rectangles. The physical
   mode stays VBE 100h, so its firmware render path is VBE8, not EGA16.
 - The shadow screen occupies 76,800 bytes, and the physical VBE100 framebuffer
-  256,000 bytes (already allocated by the emulator).
+  256,000 bytes (already allocated by the emulator or on SLAVE). EXT HOST
+  reuses the existing 320x240 surface and a temporary 533-byte scanline
+  for scaling; no duplicate physical framebuffer is allocated.
 - The existing PIO HDMI limitation on palette indices 252–255 in VBE 100h
   also applies here (no firmware modification is made).
 - Applications with hard-coded minimum window sizes may not fit 320x240.

@@ -1,17 +1,16 @@
 /*
- * disp_vbe8.c - display driver: VBE 8 bpp packed mode, framebuffer taken
- * directly from the emulator's video memory.
+ * disp_vbe8.c - packed 8 bpp VGA/VBE display driver.
  *
- * The VBE facade of the native BIOS keeps 8 bpp modes linear in gfx_buffer
- * (pitch = width), so the core draws straight into what the renderer scans
- * out and flush() has nothing to do. The mode is chosen from a table by the
- * caller's hint; everything that fits the 256 KB video memory works.
- * Built in after disp_vga.c (the default): when that cannot start or the
- * [display] hints ask for 640x400.
+ * Standalone: draw directly in local VRAM. EXT HOST: allocate the single
+ * addressable GDI surface and send dirty rectangles via RAW VRAM (API v25).
+ * The BIOS must accept the mode and the physical backing must fit it.
+ * Keep 100h as the default; 101h is available on the SVGA512 profile.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include "dos.h"
 #include "conio.h"
 #include "dos_video.h"
@@ -19,11 +18,13 @@
 
 static const struct { uint16_t mode; int w, h; } vbe8_modes[] = {
     { 0x100, 640, 400 },     /* default: largest 8 bpp mode that fits 256 KB */
+    { 0x101, 640, 480 },     /* SVGA512; BIOS rejects on legacy profiles */
     { 0x013, 320, 200 },     /* plain VGA, always present */
 };
 
 static win_surface surf;
-static uint8_t saved_mode;
+static uint16_t saved_mode;
+static const dos_video_raw_api *remote;
 
 static int bios_set_mode(uint16_t mode)
 {
@@ -39,27 +40,49 @@ static int bios_set_mode(uint16_t mode)
     return r.w.ax == 0x004F ? 0 : -1;
 }
 
-static int vbe8_enable(int want_w, int want_h, int want_bpp)
+static uint16_t bios_get_mode(void)
 {
-    (void)want_bpp;
     union REGS r = { 0 };
+    r.w.ax = 0x4F03;
+    int386(0x10, &r, &r);
+    if (r.w.ax == 0x004F && (r.w.bx & 0x3FFFu) >= 0x100u)
+        return r.w.bx & 0x3FFFu;
+    memset(&r, 0, sizeof(r));
     r.h.ah = 0x0F;
     int386(0x10, &r, &r);
-    saved_mode = r.h.al & 0x7F;
+    return r.h.al & 0x7F;
+}
 
+static int vbe8_enable(int want_w, int want_h, int want_bpp)
+{
+    if (surf.bits || (want_bpp && want_bpp != 8))
+        return -1;
     uint32_t size = 0;
     uint8_t *fb = dos_video_get_buffer(&size);
-    if (!fb)
-        return -1;
+    const dos_video_raw_api *api = NULL;
+    if (!fb) {
+        api = dos_video_raw();
+        if (!api || !api->size || !api->write)
+            return -1;
+        size = api->size();
+    }
     for (unsigned i = 0; i < sizeof(vbe8_modes) / sizeof(vbe8_modes[0]); i++) {
         int w = vbe8_modes[i].w, h = vbe8_modes[i].h;
-        if ((want_w && w != want_w) || (want_h && h != want_h))
+        size_t bytes = (size_t)w * h;
+        if ((want_w && w != want_w) || (want_h && h != want_h) || bytes > size)
             continue;
-        if ((uint32_t)(w * h) > size)
+        uint8_t *bits = fb ? fb : (uint8_t *)calloc(bytes, 1);
+        if (!bits)
             continue;
-        if (bios_set_mode(vbe8_modes[i].mode))
+        saved_mode = bios_get_mode();
+        if (bios_set_mode(vbe8_modes[i].mode)) {
+            if (api) free(bits);
             continue;
-        surf.bits = fb;
+        }
+        /* A normal BIOS mode set clears VRAM. The remote GDI surface was
+         * zeroed above; no redundant full-frame transfer is necessary. */
+        remote = api;
+        surf.bits = bits;
         surf.width = w;
         surf.height = h;
         surf.pitch = w;
@@ -71,22 +94,51 @@ static int vbe8_enable(int want_w, int want_h, int want_bpp)
 
 static void vbe8_disable(void)
 {
+    if (!surf.bits)
+        return;
     bios_set_mode(saved_mode ? saved_mode : 3);
+    if (remote) free(surf.bits);
+    remote = NULL;
+    memset(&surf, 0, sizeof(surf));
 }
 
-static const win_surface *vbe8_surface(void) { return &surf; }
+static const win_surface *vbe8_surface(void) { return surf.bits ? &surf : NULL; }
 
 static void vbe8_set_palette(int first, int count, const uint8_t *rgb)
 {
+    if (!surf.bits || !rgb || first < 0 || first >= 256 || count <= 0)
+        return;
+    if (count > 256 - first) count = 256 - first;
     outp(0x3C8, (uint8_t)first);
     for (int i = 0; i < 3 * count; i++)
         outp(0x3C9, (uint8_t)(rgb[i] >> 2));       /* 6-bit DAC */
 }
 
-static void vbe8_flush(int l, int t, int r, int b) { (void)l; (void)t; (void)r; (void)b; }
+static void vbe8_flush(int l, int t, int r, int b)
+{
+    if (!remote || !surf.bits)
+        return;
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (r > surf.width) r = surf.width;
+    if (b > surf.height) b = surf.height;
+    if (r <= l || b <= t)
+        return;
+    /* Full-width dirty bands are contiguous, avoiding per-row packet tails. */
+    if (l == 0 && r == surf.pitch) {
+        uint32_t off = (uint32_t)t * surf.pitch;
+        remote->write(off, surf.bits + off, (size_t)(b - t) * surf.pitch);
+        return;
+    }
+    for (int y = t; y < b; ++y) {
+        uint32_t off = (uint32_t)y * surf.pitch + l;
+        if (!remote->write(off, surf.bits + off, (size_t)(r - l)))
+            break;
+    }
+}
 
 const win_display_driver win_disp_vbe8 = {
     WINDDI_VERSION, "VBE8", vbe8_enable, vbe8_disable, vbe8_surface,
     vbe8_set_palette, vbe8_flush,
-    "VBE 640x400 256 colours (built in)", 256,
+    "VBE 256 colours (built in)", 256,
 };

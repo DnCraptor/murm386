@@ -9,6 +9,8 @@ static uint8_t memory[640 * 400 + 8];
 static uint32_t memory_size = 640 * 400;
 static int hw_mode = 3;
 static int fail_mode;
+static int remote, fail_write;
+static unsigned writes;
 static int palette_first, palette_count, palette_calls;
 static uint8_t palette_data[256 * 3];
 
@@ -21,8 +23,17 @@ int vga320_test_set_mode(unsigned mode)
 }
 uint8_t *vga320_test_video_buffer(uint32_t *size)
 {
-    *size = memory_size;
-    return memory;
+    *size = remote ? 0 : memory_size;
+    return remote ? NULL : memory;
+}
+uint32_t vga320_test_remote_size(void) { return remote ? memory_size : 0; }
+int vga320_test_remote_write(uint32_t off, const void *src, size_t len)
+{
+    assert(remote && src && len && off < memory_size && len <= memory_size - off);
+    writes++;
+    if (fail_write) return 0;
+    memcpy(memory + off, src, len);
+    return 1;
 }
 void vga320_test_palette(int first, int count, const uint8_t *rgb)
 {
@@ -38,8 +49,12 @@ static const win_display_driver *const d = &win_disp_vga320;
 static int src_x(int dx) { return dx * 320 / 533; }
 static int src_y(int dy) { return dy * 240 / 400; }
 
-int main(void)
+static void test_driver(int use_remote)
 {
+    remote = use_remote;
+    palette_calls = 0;
+    writes = 0;
+    memset(memory, 0, sizeof(memory));
     /* Invalid requests and insufficient physical VRAM never switch mode. */
     assert(d->enable(640, 240, 8) != 0);
     assert(d->enable(320, 241, 8) != 0);
@@ -50,9 +65,17 @@ int main(void)
     fail_mode = 1;
     assert(d->enable(320, 240, 8) != 0);
     fail_mode = 0;
+    if (remote) {
+        fail_write = 1;
+        assert(d->enable(320, 240, 8) != 0);
+        assert(hw_mode == 3 && !d->surface());
+        fail_write = 0;
+    }
+    memset(memory, 0xA5, memory_size);
 
     assert(d->enable(320, 240, 8) == 0);
     assert(hw_mode == 0x100);
+    for (unsigned i = 0; i < memory_size; ++i) assert(memory[i] == 0);
     const win_surface *s = d->surface();
     assert(s && s->width == 320 && s->height == 240 &&
            s->pitch == 320 && s->bpp == 8 && s->bits != memory);
@@ -103,10 +126,12 @@ int main(void)
                 assert(memory[y * 640 + x] == expected);
             }
     }
+    unsigned old_writes = writes;
     d->flush(-100, -100, -1, -1);
     d->flush(320, 240, 400, 500);
     d->flush(80, 40, 80, 41);
     d->flush(80, 40, 81, 40);
+    assert(writes == old_writes);
     assert(memory[640 * 400] == 0); /* physical framebuffer untouched */
 
     uint8_t rgb[6] = { 255, 120, 0, 0, 100, 255 };
@@ -120,13 +145,32 @@ int main(void)
     memory_size = 320 * 200;
     assert(d->enable(320, 200, 8) == 0);
     s = d->surface();
-    assert(hw_mode == 0x13 && s->bits == memory && s->height == 200);
-    memory[1234] = 0x5E;
+    assert(hw_mode == 0x13 && s->height == 200);
+    assert((s->bits != memory) == remote);
+    s->bits[1234] = 0x5E;
     d->flush(0, 0, 320, 200);
     assert(memory[1234] == 0x5E);
+    if (remote) {
+        memset(memory, 0xA5, memory_size);
+        s->bits[199 * 320 + 319] = 0x2B;
+        old_writes = writes;
+        d->flush(319, 199, 350, 240);
+        assert(writes == old_writes + 1);
+        for (unsigned i = 0; i < memory_size - 1; ++i) assert(memory[i] == 0xA5);
+        assert(memory[memory_size - 1] == 0x2B);
+        d->flush(0, 200, 320, 240);
+        assert(writes == old_writes + 1);
+    }
     d->disable();
     assert(hw_mode == 3);
 
-    puts("VGA320 host: PASS (320x240 scaling, rects, palette, 320x200)");
+    if (!remote) assert(writes == 0);
+}
+
+int main(void)
+{
+    test_driver(0);
+    test_driver(1);
+    puts("VGA320 host: PASS (local/remote, scaling, rects, palette, mode13)");
     return 0;
 }

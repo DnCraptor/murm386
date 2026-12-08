@@ -32,14 +32,19 @@
 #define VGA320_VGA_MODE    0x013u
 
 #ifdef VGA320_HOST_TEST
-/* Host test substitutes the same four hardware operations. */
+/* Host test substitutes the hardware operations. */
 extern int vga320_test_get_mode(void);
 extern int vga320_test_set_mode(unsigned mode);
 extern uint8_t *vga320_test_video_buffer(uint32_t *size);
+extern uint32_t vga320_test_remote_size(void);
+extern int vga320_test_remote_write(uint32_t off, const void *src, size_t len);
 extern void vga320_test_palette(int first, int count, const uint8_t *rgb);
 static int hw_get_mode(void) { return vga320_test_get_mode(); }
 static int hw_set_mode(unsigned mode) { return vga320_test_set_mode(mode); }
 static uint8_t *hw_buffer(uint32_t *size) { return vga320_test_video_buffer(size); }
+static uint32_t hw_remote_size(void) { return vga320_test_remote_size(); }
+static int hw_remote_write(uint32_t off, const void *src, size_t len)
+{ return vga320_test_remote_write(off, src, len); }
 static void hw_palette(int first, int count, const uint8_t *rgb)
 { vga320_test_palette(first, count, rgb); }
 #else
@@ -68,6 +73,18 @@ static int hw_set_mode(unsigned mode)
 static uint8_t *hw_buffer(uint32_t *size)
 {
     return dos_video_get_buffer(size);
+}
+
+static uint32_t hw_remote_size(void)
+{
+    const dos_video_raw_api *api = dos_video_raw();
+    return api ? api->size() : 0;
+}
+
+static int hw_remote_write(uint32_t off, const void *src, size_t len)
+{
+    const dos_video_raw_api *api = dos_video_raw();
+    return api && api->write(off, src, len);
 }
 
 static void hw_palette(int first, int count, const uint8_t *rgb)
@@ -117,11 +134,13 @@ static int vga320_enable(int want_w, int want_h, int want_bpp)
         (want_bpp && want_bpp != 8))
         return -1;
     fb = hw_buffer(&available);
-    if (!fb || available < required)
+    if (!fb)
+        available = hw_remote_size();
+    if (available < required)
         return -1;
 
-    if (!native_200) {
-        shadow = (uint8_t *)malloc(VGA320_W * VGA320_H);
+    if (!native_200 || !fb) {
+        shadow = (uint8_t *)malloc((size_t)VGA320_W * h);
         if (!shadow)
             return -1;
     }
@@ -133,13 +152,26 @@ static int vga320_enable(int want_w, int want_h, int want_bpp)
     }
 
     phys = fb;
-    if (native_200) {
-        screen.bits = phys;
-    } else {
-        screen.bits = shadow;
-        memset(shadow, 0, VGA320_W * VGA320_H);
-        memset(phys, 0, VGA320_PHYS_W * VGA320_PHYS_H);
+    screen.bits = shadow ? shadow : phys;
+    if (shadow)
+        memset(shadow, 0, (size_t)VGA320_W * h);
+    if (!native_200)
         init_x_source();
+    /* Preserve the existing black borders/initial surface without a
+     * physical framebuffer on HOST.  BIOS mode set also clears VRAM. */
+    if (!phys) {
+        const uint8_t blank[VGA320_PHYS_W] = {0};
+        for (uint32_t off = 0; off < required; off += sizeof(blank)) {
+            if (!hw_remote_write(off, blank, sizeof(blank))) {
+                hw_set_mode((unsigned)(saved_mode ? saved_mode : 3));
+                free(shadow);
+                shadow = NULL;
+                memset(&screen, 0, sizeof(screen));
+                return -1;
+            }
+        }
+    } else if (!native_200) {
+        memset(phys, 0, required);
     }
     screen.width = VGA320_W;
     screen.height = h;
@@ -177,24 +209,43 @@ static void vga320_set_palette(int first, int count, const uint8_t *rgb)
 
 static void vga320_flush(int left, int top, int right, int bottom)
 {
-    if (!enabled || !shadow) /* mode 13h is directly mapped to the hardware */
+    if (!enabled || !shadow) /* local mode 13h needs no flush */
         return;
     if (left < 0) left = 0;
     if (top < 0) top = 0;
     if (right > VGA320_W) right = VGA320_W;
-    if (bottom > VGA320_H) bottom = VGA320_H;
+    if (bottom > screen.height) bottom = screen.height;
     if (right <= left || bottom <= top)
         return;
+
+    if (screen.height == VGA320_DOOM_H) {
+        /* Remote mode 13h: the GDI surface is the only drawing buffer. */
+        if (left == 0 && right == VGA320_W) {
+            uint32_t off = (uint32_t)top * VGA320_W;
+            hw_remote_write(off, shadow + off, (size_t)(bottom - top) * VGA320_W);
+        } else {
+            for (int y = top; y < bottom; ++y) {
+                uint32_t off = (uint32_t)y * VGA320_W + left;
+                if (!hw_remote_write(off, shadow + off, (size_t)(right - left)))
+                    break;
+            }
+        }
+        return;
+    }
 
     /* Inverse pixel mapping: exactly the physical pixels whose source is
      * inside [left,right) x [top,bottom). Borders remain black. */
     const int x0 = dest_x(left), x1 = dest_x(right);
     const int y0 = dest_y(top), y1 = dest_y(bottom);
+    uint8_t row[VGA320_VIEW_W];
     for (int y = y0; y < y1; ++y) {
-        uint8_t *dst = phys + y * VGA320_PHYS_W + VGA320_VIEW_X;
+        const uint32_t off = (uint32_t)y * VGA320_PHYS_W + VGA320_VIEW_X + x0;
+        uint8_t *dst = phys ? phys + off : row;
         const uint8_t *src = shadow + (y * VGA320_H / VGA320_PHYS_H) * VGA320_W;
         for (int x = x0; x < x1; ++x)
-            dst[x] = src[x_source[x]];
+            *dst++ = src[x_source[x]];
+        if (!phys && !hw_remote_write(off, row, (size_t)(x1 - x0)))
+            break;
     }
 }
 

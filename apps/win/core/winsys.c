@@ -128,7 +128,19 @@ int win_boot(const char *exe_path, const win_display_driver *const *disp,
 {
     win_set_home(exe_path);
     win_trace_init();
-    const char *dname = boot_module("display.drv", 1);
+    /* A bare built-in name is an explicit choice, not a module filename.
+     * In particular VGA and VBE8 can both offer 640x480. */
+    char builtin[64];
+    GetPrivateProfileString("boot", "display.drv", "", builtin, sizeof(builtin), "SYSTEM.INI");
+    const char *dname = NULL;
+    for (int i = 0; disp && disp[i]; ++i)
+        if (!lstrcmpi(builtin, disp[i]->name)) {
+            dname = disp[i]->name;
+            break;
+        }
+    int explicit_builtin = dname != NULL;
+    if (!dname)
+        dname = boot_module("display.drv", 1);
     const char *iname = boot_module("input.drv", 0);
     for (int i = 0; disp && disp[i]; i++)
         win_register_display_driver(disp[i]);
@@ -137,6 +149,8 @@ int win_boot(const char *exe_path, const win_display_driver *const *disp,
     int w = (int)GetPrivateProfileInt("display", "width", 0, "SYSTEM.INI");
     int h = (int)GetPrivateProfileInt("display", "height", 0, "SYSTEM.INI");
     int rc = dname ? win_init(dname, iname, w, h, 8) : -1;
+    if (rc && explicit_builtin)
+        return rc; /* do not silently change requested colour depth */
     for (int pass = 0; rc && pass < 2; pass++)          /* the built-in ones */
         for (int i = 0; rc && disp && disp[i]; i++)
             rc = win_init(disp[i]->name, iname, pass ? 0 : w, pass ? 0 : h, 8);
