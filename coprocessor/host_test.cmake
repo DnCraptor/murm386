@@ -15,7 +15,7 @@ else()
     set(_ext_tx_suffix cputx)
 endif()
 message(STATUS "EXT RPC HOST TX: ${_ext_tx_suffix}")
-set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r12-${_ext_tx_suffix}")
+set(BUILD_NAME "m1p2-EXT2-HOST-TEST-${CPU_SPEED}MHz-${FIRMWARE_VERSION}-pio604832-r16-${_ext_tx_suffix}")
 add_executable(${BUILD_NAME}
     coprocessor/ext_host_test.c
     coprocessor/ext_sio.c

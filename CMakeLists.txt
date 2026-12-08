@@ -18,8 +18,8 @@ cmake_minimum_required(VERSION 3.13)
 #option(HOST "Build the M1P2 EXT host" OFF)
 #option(SLAVE "Build the M2P2 EXT video coprocessor" OFF)
 #option(EXT_LINK_TEST "Enable the standalone EXT transport test bench" OFF)
-set(HOST ON)
-set(SLAVE OFF)
+set(HOST OFF)
+set(SLAVE ON)
 
 set(EXT_LINK_TEST ON)
 

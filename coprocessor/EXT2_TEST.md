@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r12` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+names include `-pio604832-r16` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
 the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
@@ -234,3 +234,56 @@ Native frame and padding test:
 cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   coprocessor/tests/test_ext_frame16.c coprocessor/ext_wire.c -o /tmp/ext-frame16 && /tmp/ext-frame16
 ```
+
+## r13 forward RX phase trial
+
+r12 UAT qualified 4+4 at 48 MBd after two failed 60 MBd trials;
+SLAVE reported wire stage 6 (CRC mismatch). r13 advances the SLAVE
+operational full-mask 60 MBd RX sampling point by one PIO tick (MOV
+X,Y delay 10 -> 9). The stop check moves with it. This trades early-edge
+margin for late-edge margin; it is a timing trial, not a proven fix.
+The original delay is restored for all other rates/masks. HOST RX/TX,
+SLAVE TX, discovery listeners, wire framing, DMA and memory allocations
+are unchanged. No PIO instructions are added. Update both images to
+match revision 13 and retain T0 for the first UAT.
+
+Digital timing model (not a hardware or signal-integrity test):
+```
+python3 coprocessor/tests/test_ext_rx_phase.py
+```
+
+## r14 CRC error diagnosis
+
+Keep r13 timing unchanged. On a complete request with a bad CRC, the
+SLAVE returns BAD_CRC with the actual received request as its body,
+protected by the ordinary reply CRC. It never dispatches the request.
+No extra SLAVE buffer is needed and the maximum reply size is unchanged.
+The HOST retains the first CRC-validated report at 60 MBd, forward mask F,
+across fallback and reconnect. The bottom line Dxx Axx Bxx Cnnn shows
+first differing byte index (including the four RPC header bytes),
+expected and actual byte (hex), and number of differing bytes (decimal).
+DFF A00 B00 C000 means the request bytes matched; the CRC still did not.
+DFE shows a length mismatch (A/B are expected/observed length in hex).
+D00 A00 B00 C000 means no validated report. HOST reset clears the latch.
+The normal success path and physical framing are unchanged. Rebuild both
+images. The wire error envelope has changed, not the successful RPC ABI.
+
+## r15 forward pad slew trial
+
+At 60 MBd with forward mask F and 16-bit frames, set the four HOST
+forward GPIOs to FAST slew. All other modes (including discovery)
+explicitly restore SLOW. Drive strength, r13 RX timing, PIO programs,
+DMA and RPC framing are unchanged. This is a signal-integrity trial,
+not proof of the cause of the observed errors. Rebuild both images.
+The bottom diagnostic line appends Xxx: OR of the bitwise XOR of
+all differing bytes in the first validated full-forward 60 MBd report.
+Fold its two nibbles to identify implicated logical lanes (EXT2,4,6,8).
+X00 is also used when lengths differ or no validated report exists.
+
+## r16 restore pad configuration
+
+r15 UAT reported no connection after simultaneous or independent reset.
+Remove the r15 slew-rate writes entirely, restoring r14 pad handling.
+Keep the r13 RX timing and the r15 CRC XOR diagnostics. Add the missing
+X glyph to the HOST font. No changes to PIO, DMA or the wire protocol.
+Rebuild both images with CPU TX (T0).

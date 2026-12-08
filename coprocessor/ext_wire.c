@@ -49,10 +49,32 @@ static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
 }
 /* Host-only diagnostic state is garbage-collected from the SLAVE image. */
 static uint8_t host_error;
+static uint32_t host_crc_fault;
+static uint8_t host_crc_xor;
 unsigned ext_wire_host_error(void) { return host_error; }
+uint32_t ext_wire_host_crc_fault(void) { return host_crc_fault; }
+uint8_t ext_wire_host_crc_xor(void) { return host_crc_xor; }
+
+/* Only called after the returned error envelope has passed its own CRC. */
+static uint32_t compare_bad_request(const ext_wire_buffers *b, size_t n, unsigned len) {
+    if (n != len) return 0xfe000000u | ((uint32_t)n << 16) | ((uint32_t)len << 8);
+    uint32_t first = 0xff000000u;
+    unsigned count = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const uint8_t diff = b->request[i] ^ b->reply[i];
+        if (!diff) continue;
+        host_crc_xor |= diff;
+        if (!count) first = ((uint32_t)i << 24) | ((uint32_t)b->request[i] << 16) |
+                            ((uint32_t)b->reply[i] << 8);
+        ++count;
+    }
+    return first | count;
+}
 bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
                       size_t n, size_t *reply_len, ext_wire_request_tx tx) {
     *reply_len = 0;
+    host_crc_fault = 0;
+    host_crc_xor = 0;
     host_error = 1; // invalid request or send failure
     if (n < EXT_RPC_HEADER || n > EXT_RPC_FRAME || b->request[1] != n - EXT_RPC_HEADER ||
         (b->request[3] & ~EXT_RPC_EXPECT)) return false;
@@ -86,6 +108,7 @@ bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     host_error = 5;
     if (got != crc) return false;
     host_error = 6;
+    if (status == EXT_WIRE_BAD_CRC) host_crc_fault = compare_bad_request(b, n, len);
     if (status != EXT_WIRE_OK) return false;
     host_error = 7;
     if (b->request[3] & EXT_RPC_EXPECT) {
@@ -123,19 +146,25 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     if (!receive_crc(io, bus, &got) || !finish_rx(io, bus)) return false;
     for (size_t i = 0; i < n; ++i) crc = ext_wire_crc_byte(crc, b->request[i]);
     size_t reply_len = 0;
+    const uint8_t *reply = b->reply;
     uint8_t status = EXT_WIRE_BAD_CRC;
     if (got == crc) {
         ext_rpc_status result = dispatch(ctx, b->request, n, b->reply, sizeof b->reply, &reply_len);
         status = (reply_len || result == EXT_RPC_OK) ? EXT_WIRE_OK : EXT_WIRE_REJECT;
         if (reply_len > EXT_RPC_FRAME) { status = EXT_WIRE_REJECT; reply_len = 0; }
+    } else {
+        /* Diagnostic error envelope: echo the actual received request,
+         * never dispatch it. Reuse the existing request buffer. */
+        reply = b->request;
+        reply_len = n;
     }
     slave_error = EXT_SLAVE_SEND;
     if (!send_sync(io, bus) || !send(io, bus, status) || !send(io, bus, (uint8_t)reply_len))
         return false;
     crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), (uint8_t)reply_len);
     for (size_t i = 0; i < reply_len; ++i) {
-        crc = ext_wire_crc_byte(crc, b->reply[i]);
-        if (!send(io, bus, b->reply[i])) return false;
+        crc = ext_wire_crc_byte(crc, reply[i]);
+        if (!send(io, bus, reply[i])) return false;
     }
     if (!send_crc(io, bus, crc) || !finish_tx(io, bus)) return false;
     slave_error = status == EXT_WIRE_OK ? 0 :

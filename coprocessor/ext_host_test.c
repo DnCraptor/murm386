@@ -26,6 +26,8 @@ static uint16_t slave_cpu_mhz, slave_psram_mhz;
 static uint8_t slave_options, failed_stage, failed_wire, failed_rx;
 static uint8_t runtime_stage, runtime_wire, runtime_rx, work_stage;
 static uint8_t slave_fault[4];
+static uint32_t crc_fault60; /* first full-forward 60 MBd CRC report */
+static uint8_t crc_xor60;
 static bool awaiting_runtime_report;
 static uint8_t *const p = buffers.request + EXT_RPC_HEADER;
 static const uint8_t *const r = buffers.reply + EXT_RPC_HEADER;
@@ -40,6 +42,10 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     bool ok = ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n) &&
 #endif
         (expect ? n == EXT_RPC_HEADER + result_len && buffers.reply[3] == EXT_RPC_RESPONSE : n == 0);
+    if (!ok && !crc_fault60 && link.baud == 60000000u && link.mask == 15u) {
+        crc_fault60 = ext_wire_host_crc_fault();
+        crc_xor60 = ext_wire_host_crc_xor();
+    }
     if (ok) payload_bytes += len + result_len;
     return ok;
 }
@@ -204,7 +210,7 @@ static bool measure_vram(uint32_t *write_bps,uint32_t *read_bps) {
 /* Host-generated 5x7 text in the indexed framebuffer; no extra slave
  * font or buffer. All pixels go through the ordinary VGA_MEM_WRITE RPC. */
 static uint8_t glyph(char c, unsigned col) {
-    static const char chars[] = "0123456789HS>BDRPC/EOWAFTMU";
+    static const char chars[] = "0123456789HS>BDRPC/EOWAFTMUX";
     static const uint8_t font[][5] = {
         {0x3e,0x51,0x49,0x45,0x3e}, {0,0x42,0x7f,0x40,0},
         {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4b,0x31},
@@ -217,7 +223,8 @@ static uint8_t glyph(char c, unsigned col) {
         {0x7f,9,9,9,6}, {0x3e,0x41,0x41,0x41,0x22},
         {0x20,0x10,8,4,2}, {0x7f,0x49,0x49,0x49,0x41},
         {0x3e,0x41,0x41,0x41,0x3e}, {0x3f,0x40,0x38,0x40,0x3f},
-        {0x7e,9,9,9,0x7e}, {0x7f,9,9,9,1}, {1,1,0x7f,1,1}, {0x7f,2,0x0c,2,0x7f}, {0x3f,0x40,0x40,0x40,0x3f}
+        {0x7e,9,9,9,0x7e}, {0x7f,9,9,9,1}, {1,1,0x7f,1,1}, {0x7f,2,0x0c,2,0x7f}, {0x3f,0x40,0x40,0x40,0x3f},
+        {0x63,0x14,0x08,0x14,0x63}
     };
     if (col >= 5 || c == ' ') return 0;
     for (unsigned i = 0; chars[i]; ++i) if (chars[i] == c) return font[i][col];
@@ -269,7 +276,12 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps
     if(!draw_label(172,label)) return false;
     snprintf(label,sizeof label,"S%u%u M%X %u",(unsigned)slave_fault[0],
              (unsigned)slave_fault[1],(unsigned)slave_fault[2],(unsigned)slave_fault[3]);
-    return draw_label(184,label);
+    if(!draw_label(184,label)) return false;
+    snprintf(label,sizeof label,"D%02X A%02X B%02X C%03u X%02X",
+             (unsigned)(crc_fault60 >> 24), (unsigned)((crc_fault60 >> 16) & 255u),
+             (unsigned)((crc_fault60 >> 8) & 255u), (unsigned)(crc_fault60 & 255u),
+             (unsigned)crc_xor60);
+    return draw_label(193,label);
 }
 /* Same QMI timing as the tested 504 MHz SLAVE. Execute from SRAM
  * while changing the flash timing; the default 150 MHz test needs no OC. */

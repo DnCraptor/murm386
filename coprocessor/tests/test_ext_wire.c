@@ -104,7 +104,30 @@ static void roundtrip(uint8_t fn, unsigned len, bool expect, unsigned status, un
         assert(ext_wire_accept(&io,&slave));
         assert(!ext_wire_slave(&io,&slave,&s,dispatch,NULL));
         assert(calls==before);
-        assert(slave.tx[4]==EXT_WIRE_BAD_CRC);
+        assert(slave.tx[4]==EXT_WIRE_BAD_CRC && slave.tx[5]==n);
+        host=(bus){0};
+        memcpy(host.rx,slave.tx,slave.sent); host.len=slave.sent;
+        assert(ext_wire_hello(&io,&host));
+        assert(!ext_wire_host(&io,&host,&h,n,&rlen) && !rlen);
+        assert(ext_wire_host_error()==6 && ext_wire_host_crc_fault()==0xff000000u);
+        // Restore CRC, corrupt a request byte without changing its length.
+        slave.rx[phase-1]^=1;
+        slave.rx[4]^=1;
+        slave.pos=slave.sent=0;
+        assert(ext_wire_accept(&io,&slave));
+        assert(!ext_wire_slave(&io,&slave,&s,dispatch,NULL));
+        assert(calls==before);
+        host=(bus){0};
+        memcpy(host.rx,slave.tx,slave.sent); host.len=slave.sent;
+        assert(ext_wire_hello(&io,&host));
+        assert(!ext_wire_host(&io,&host,&h,n,&rlen) && !rlen);
+        assert(ext_wire_host_error()==6);
+        assert(ext_wire_host_crc_fault()==(((uint32_t)fn<<16) | ((uint32_t)(fn^1u)<<8) | 1u));
+        // A corrupt return diagnostic must not be trusted.
+        host.pos=host.sent=0; host.rx[host.len-1]^=1;
+        assert(ext_wire_hello(&io,&host));
+        assert(!ext_wire_host(&io,&host,&h,n,&rlen) && !rlen);
+        assert(ext_wire_host_error()==5 && !ext_wire_host_crc_fault());
     }
 }
 static void test_slave_stages(void) {

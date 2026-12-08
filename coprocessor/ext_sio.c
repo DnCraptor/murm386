@@ -225,6 +225,13 @@ static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref)
     sm_config_set_fifo_join(&c,PIO_FIFO_JOIN_RX);
     if(pio_sm_init(pio0,RX_SM,group_offset,&c)) return false;
     pio0->instr_mem[group_offset]=pio_encode_wait_pin(true,ref-base);
+#if defined(BOARD_M2)
+    /* WAIT sees START on the next RX clock edge. Advance the full-width
+     * 60 MBd forward sample by one PIO tick to test late-edge sensitivity.
+     * Restore the original phase on every other negotiated mode. */
+    pio0->instr_mem[group_offset+1]=pio_encode_mov(pio_x,pio_y)|
+        pio_encode_delay(baud==60000000u && lanes==15u ? 9u : 10u);
+#endif
     pio0->instr_mem[group_offset+8]=pio_encode_wait_pin(false,ref-base);
     pio_sm_exec_wait_blocking(pio0,RX_SM,pio_encode_set(pio_y,ext_frame_symbols(lanes)-1));
     pio_interrupt_clear(pio0,RX_ERROR_IRQ);
