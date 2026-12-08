@@ -351,6 +351,24 @@ Raw writes are ordered with the normal guest FIFO and do not update the
 local diagnostic text mirror. A future remote OSD must explicitly save
 and restore remote backing; no change to JIT or PSRAM arena sizes.
 
+## TODO: WINN display drivers
+
+- [ ] Adapt the built-in VBE8 driver (100h, 640x400x8) and VGA320.DRV
+  to remote RAW VRAM, retaining the local direct-pointer fast path.
+- [ ] Add WINN support for VBE 101h (640x480x8, 256 colors), using
+  the same packed-pixel driver backend as 100h where possible.
+- [ ] Investigate VBE 103h (800x600x8, 256 colors): the SLAVE indexed
+  scanout supports this geometry, but the HOST BIOS does not advertise
+  it yet. Validate mode setup, digital timing and output capabilities
+  before adding the BIOS mode and the corresponding WINN driver.
+- [ ] Audit other SLAVE scanout modes and add WINN drivers for supported
+  modes that are useful to GDI. Do not advertise unsupported modes.
+- [ ] Reuse dirty-rectangle transfers and existing application surfaces;
+  avoid a redundant full-size graphics framebuffer in HOST SRAM. Keep
+  the standalone driver path and existing WINDDI application ABI.
+- [ ] Verify each mode on hardware, including palette, cursor, clipping,
+  mode restore and both local and remote output paths.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
