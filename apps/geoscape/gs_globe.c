@@ -254,3 +254,106 @@ bool gs_globe_point(const gs_globe *g, int sx, int sy, int *lon, int *lat)
     *lon = gs_wrap(g->cen_lon + gs_atan2(x << 10, z * cc - y * sc));
     return true;
 }
+
+/* The point's place on the screen; false on the far side of the globe. */
+bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy)
+{
+    const int clat = gs_wrap(g->cen_lat), plat = gs_wrap(lat), d = gs_wrap(lon - g->cen_lon);
+    const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    const int32_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
+    const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl;
+    if (z < 0)
+        return false;
+    const int64_t x = (int64_t)g->radius * cl * sd;
+    const int64_t y = (int64_t)g->radius *
+                      ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
+    /* rounded, as the original places its markers */
+    *sx = g->cen_x + (int)((x + (1 << 19)) >> 20);
+    *sy = g->cen_y + (int)((y + (1 << 19)) >> 20);
+    return true;
+}
+
+/*
+ * LOC.DAT: 50 records of 20 bytes: the type, the record's index into its own
+ * file (CRAFT.DAT for crafts and UFOs), longitude, latitude (int16), ...;
+ * at 0x10 bit 0 set: not detected. CRAFT.DAT: 50 records of 104 bytes, at
+ * 0x04 the flight (0: in its base).
+ * The markers are 3x3, in a colour and the next one by turns (the blink):
+ * an X-COM base a ring of 9, a craft a diamond of 11, a UFO a cross of 13,
+ * a landed UFO an X of 7, a crash site an X of 5, a waypoint an X of 3,
+ * a terror site a cross of 1, an alien base a ring of 1.
+ */
+enum { M_RING, M_DIAMOND, M_CROSS, M_X };
+
+static void draw_marker(uint8_t *fb, int x, int y, int shape, uint8_t color)
+{
+    /* bit j*3+i: row j, column i */
+    static const uint16_t shapes[4] = {
+        0x1ef, /* ring:    111 101 111 */
+        0x0aa, /* diamond: 010 101 010 */
+        0x0ba, /* cross:   010 111 010 */
+        0x155, /* X:       101 010 101 */
+    };
+    const uint16_t m = shapes[shape];
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            const int px = x - 1 + i, py = y - 1 + j;
+            if ((m >> (j * 3 + i)) & 1 && (unsigned)px < GS_GLOBE_W && (unsigned)py < GS_H)
+                fb[py * GS_W + px] = color;
+        }
+}
+
+void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
+{
+    if (!gs_state_loaded())
+        return;
+    const uint8_t *loc = gs_state[GS_F_LOC].data, *craft = gs_state[GS_F_CRAFT].data;
+    for (int i = 0; i < 50; ++i) {
+        const uint8_t *e = loc + i * 20;
+        const bool detected = !(e[0x10] & 1);
+        int shape, color;
+        switch (e[0]) {
+        case 1: /* UFO */
+            if (!detected)
+                continue;
+            shape = M_CROSS, color = 13;
+            break;
+        case 2: /* X-COM craft, out of its base */
+            if (e[1] >= 50 || !craft[e[1] * 104 + 0x04])
+                continue;
+            shape = M_DIAMOND, color = 11;
+            break;
+        case 3:
+            shape = M_RING, color = 9;
+            break;
+        case 4: /* alien base */
+            if (!detected)
+                continue;
+            shape = M_RING, color = 1;
+            break;
+        case 5:
+            shape = M_X, color = 5;
+            break;
+        case 6:
+            shape = M_X, color = 7;
+            break;
+        case 7:
+            shape = M_X, color = 3;
+            break;
+        case 8:
+        case 0x51:
+        case 0x52:
+        case 0x53:
+        case 0x54:
+            if (!detected)
+                continue;
+            shape = M_CROSS, color = 1;
+            break;
+        default:
+            continue;
+        }
+        int x, y;
+        if (gs_globe_project(g, gs_le16(e + 2), gs_le16(e + 4), &x, &y))
+            draw_marker(fb, x, y, shape, (uint8_t)(color + ((blink + (unsigned)i) & 1)));
+    }
+}

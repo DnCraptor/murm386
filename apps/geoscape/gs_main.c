@@ -3,7 +3,8 @@
  *
  * geoscape "0": the start of the game (gs_menu.c), then the geoscape;
  * geoscape "1" (back from TACTICAL): straight to the geoscape with MISSDAT.
- * Esc leaves with errorlevel 2 (GO.COM's END).
+ * Esc leaves for DOS (errorlevel 0). A saved game made in a battle goes to
+ * TACTICAL as the original sends it (gs_state_to_tactical, errorlevel 2).
  *
  * The sidebar as the original draws it over GEOBORD.SCR: the hours in the
  * big font in two 10-pixel cells ending at x 279, the colons at 279 and 303, the minutes at 283,
@@ -24,6 +25,7 @@
 
 #define TEXT_COLOR 244 /* the sidebar's light blue */
 #define CLOCK_MS 80    /* a step of the clock */
+#define BLINK_MS 200   /* the markers' blink */
 #define ROTATE_LON 46  /* 0.10 rad a step, in 1/8 degree */
 #define ROTATE_LAT 28  /* 0.06 rad */
 
@@ -136,8 +138,19 @@ int gs_main(int argc, char **argv)
         }
     }
     (void)difficulty; /* kept for the new game's state */
-    if (!new_game && !gs_load_time(dir, &now))
-        now = (gs_time){1999, 0, 1, 5, 12, 0, 0};
+    if (!new_game) {
+        if (gs_state_load(dir))
+            gs_state_time(&now);
+        else
+            puts("GEOSCAPE: the saved game cannot be read.");
+        if (!from_tactical && gs_state_loaded() && gs_state_in_battle()) {
+            const bool sent = gs_state_to_tactical(dir);
+            plat_shutdown();
+            if (!sent)
+                puts("GEOSCAPE: MISSDAT cannot be written.");
+            return sent ? GS_EXIT_TACTICAL : GS_EXIT_QUIT;
+        }
+    }
 
     gs_ui_palette(0);
     memcpy(gs_fb, geobord, GS_W * GS_H);
@@ -152,6 +165,7 @@ int gs_main(int argc, char **argv)
     int speed = 0;
     uint32_t clock_at = plat_ms();
     bool globe_dirty = true;
+    unsigned blink = 0;
 
     while (plat_running()) {
         plat_poll(&in);
@@ -175,6 +189,10 @@ int gs_main(int argc, char **argv)
         }
         if ((int32_t)(ms - clock_at) > 1000) /* too far behind: drop it */
             clock_at = ms;
+        if (ms / BLINK_MS != blink) {
+            blink = ms / BLINK_MS;
+            globe_dirty = true;
+        }
 
         /* the sidebar's buttons */
         if (clicked & GS_MOUSE_LEFT) {
@@ -229,6 +247,7 @@ int gs_main(int argc, char **argv)
             for (int y = 0; y < GS_H; ++y)
                 memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
             gs_globe_draw(&globe, &now, gs_fb);
+            gs_globe_markers(&globe, gs_fb, blink);
             if (new_game)
                 draw_new_base_banner();
             globe_dirty = false;

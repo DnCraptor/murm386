@@ -575,28 +575,30 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
 
 A native replacement for UFO: Enemy Unknown's `UFOEXE\GEOSCAPE.EXE` that
 reads and writes the original game's files. GO.COM's loop is kept:
-`geoscape "0"`, then `tactical "1"` / `geoscape "1"` until the geoscape
-exits with errorlevel 2. In: the globe (day and night, rotation, zoom,
-centring), the clock and its speeds, the sidebar, the main menu, the
-difficulty and the saved games list (the time of the chosen save), the
-original's pointer and fonts. Reference: the original GEOSCAPE.EXE run in
-DOSBox, its screens compared pixel by pixel.
+`geoscape "0"`, then `tactical "1"` / `geoscape "1"` while the geoscape
+exits with errorlevel 2 (0: quit to DOS; both checked on the original).
+In: the globe (day and night, rotation, zoom, centring), the clock and its
+speeds, the sidebar, the main menu, the difficulty, the saved games list;
+a saved game's 27 files held as they are and written back byte for byte
+(`gs_test.c` on redtoad/xcom-editor `testdata/GAME_1..6` and MISSDAT);
+the markers of bases, crafts in flight, detected UFOs, crash and landing
+sites, waypoints, terror sites, detected alien bases, blinking; a saved
+game made in a battle handed to TACTICAL as the original does (MISSDAT
+the same as the original's, byte for byte). Reference: the original
+GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
-- [ ] Confirm the errorlevels from the original GEOSCAPE.EXE (2 = quit to
-  DOS is read from GO.COM's compiled batch; the value for "to TACTICAL").
 - [ ] Placing the first base after a new game (the banner is shown, the
   clock stands still); the difficulty is chosen but not used yet.
-- [ ] Saved games: all `GAME_N/*.DAT` read and written back byte for byte
-  (test data: redtoad/xcom-editor `testdata/GAME_1..6`); a loaded game
-  centred on its first base, with the bases' and crafts' markers.
+- [ ] The crafts' and UFOs' flight, their markers moving.
+- [ ] Saving (Options), and the state written to MISSDAT before a battle.
 - [ ] The saved games list: the time, day and year columns are placed
   from one screen of the original; check other values against it.
+- [ ] The markers' blink: 200 ms by turns here; the original's timing.
 - [ ] The globe's shading towards its rim differs from the original's.
 - [ ] Bases, research, manufacture, purchase, transfers, soldiers.
 - [ ] The clock's events: alien missions, detection, interception, funding,
   the monthly report.
-- [ ] Handing a battle to the original TACTICAL.EXE through `MISSDAT`, and
-  the debriefing after it.
+- [ ] Back from TACTICAL (`geoscape "1"`): MISSDAT's results, the debriefing.
 - [ ] Sound: `SOUND/*.CAT` effects (SB16) and the `ADLIB.CAT` music (OPL ports).
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.

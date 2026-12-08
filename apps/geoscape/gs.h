@@ -3,7 +3,7 @@
  *
  * A replacement for UFO: Enemy Unknown's UFOEXE\GEOSCAPE.EXE that reads and
  * writes the original game's files. GO.COM's loop is kept: geoscape "0",
- * then tactical "1" / geoscape "1" until the geoscape exits with 2.
+ * then tactical "1" / geoscape "1" while the geoscape exits with 2.
  */
 #ifndef GS_INCLUDED_H
 #define GS_INCLUDED_H
@@ -16,9 +16,10 @@
 #define GS_H 200
 #define GS_GLOBE_W 256
 
-/* exit codes for GO.COM ("if errorlevel 2 goto END" after each geoscape) */
-#define GS_EXIT_TACTICAL 0
-#define GS_EXIT_QUIT 2
+/* exit codes, as the original's (checked in DOSBox): 0 quit to DOS, 2 the
+ * battle (GO.COM runs TACTICAL on errorlevel 2) */
+#define GS_EXIT_QUIT 0
+#define GS_EXIT_TACTICAL 2
 
 /* Linux input key codes (the murm386 keyboard queue reports these) */
 enum {
@@ -122,7 +123,49 @@ typedef struct {
 } gs_time;
 
 void gs_time_step(gs_time *t, int seconds);
-bool gs_load_time(const char *dir, gs_time *t);
+
+/*
+ * The saved game: the original's files, kept as they are in memory (the
+ * game's state is these records, as in the original). gs_state_save writes
+ * them back byte for byte, with the clock put into IGLOB, SAVEINFO, UIGLOB.
+ */
+enum {
+    GS_F_ACTS, GS_F_AKNOW, GS_F_ALIEN, GS_F_ASTORE, GS_F_BASE, GS_F_BPROD,
+    GS_F_CRAFT, GS_F_DIPLOM, GS_F_FACIL, GS_F_IGLOB, GS_F_INTER, GS_F_LEASE,
+    GS_F_LIGLOB, GS_F_LOC, GS_F_MISSIONS, GS_F_PRODUCT, GS_F_PROJECT,
+    GS_F_PURCHASE, GS_F_RESEARCH, GS_F_SAVEINFO, GS_F_SOLDIER, GS_F_TRANSFER,
+    GS_F_UIGLOB, GS_F_UP, GS_F_XBASES, GS_F_XCOM, GS_F_ZONAL,
+    GS_F_COUNT
+};
+
+typedef struct {
+    uint8_t *data;
+    uint32_t size;
+} gs_file;
+
+extern gs_file gs_state[GS_F_COUNT];
+extern const char *const gs_state_names[GS_F_COUNT];
+
+bool gs_state_load(const char *dir);
+bool gs_state_save(const char *dir);
+void gs_state_time(gs_time *t);
+void gs_state_set_time(const gs_time *t);
+bool gs_state_loaded(void);
+bool gs_state_in_battle(void);
+bool gs_state_to_tactical(const char *dir);
+
+static inline int gs_le16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+static inline unsigned gs_le16u(const uint8_t *p) { return (unsigned)(p[0] | p[1] << 8); }
+static inline int32_t gs_le32(const uint8_t *p)
+{
+    return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+                     (uint32_t)p[3] << 24);
+}
+static inline void gs_put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static inline void gs_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
 
 /* globe: gs_globe.c */
 typedef struct {
@@ -134,6 +177,8 @@ typedef struct {
 bool gs_globe_load(void);
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb);
 bool gs_globe_point(const gs_globe *g, int sx, int sy, int *lon, int *lat);
+bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy);
+void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink);
 int gs_globe_radius(int zoom);
 
 /* the geoscape: gs_main.c */
