@@ -10,7 +10,7 @@ uint32_t video_vram_mask =
 
 void video_profile_set(VideoAdapterProfile profile)
 {
-#if defined(NO_PAGING)
+#if defined(NO_PAGING) || defined(MURM_EXT_HOST)
     (void)profile;
     video_adapter_profile = VIDEO_ADAPTER_VGA256;
 #else

@@ -10,7 +10,12 @@
 static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
     ext_sio_finish_tx, ext_sio_finish_rx, ext_sio_send16, ext_sio_receive16,
     ext_sio_send_block_crc, ext_sio_receive_block};
-static ext_wire_buffers buffers;
+#ifdef MURM_EXT_HOST
+#define EXT_DATA(name) __attribute__((section(".bss.ext_host_sram." #name)))
+#else
+#define EXT_DATA(name)
+#endif
+static ext_wire_buffers buffers EXT_DATA(buffers);
 static ext_host_info info;
 static uint8_t tag;
 static bool started, init_failed, connected, resuming;
@@ -28,7 +33,7 @@ static struct {
     const void *request;
     void *reply;
     size_t len, reply_len;
-} mail;
+} mail EXT_DATA(mail);
 /* Single producer (Core 0), single consumer (Core 1). A slot is owned by
  * the consumer until the exact r22 transaction is acknowledged. The queue
  * stores bytes, never caller pointers. No change to the wire payload. */
@@ -36,10 +41,10 @@ enum { QUEUE_SIZE = 32 };
 static struct {
     uint8_t fn, len;
     uint8_t data[EXT_RPC_PAYLOAD];
-} queue[QUEUE_SIZE];
+} queue[QUEUE_SIZE] EXT_DATA(queue);
 static uint32_t queue_head, queue_tail, queue_failed;
 static bool queue_active, background_active; /* Core 1 only */
-static uint8_t background_data[EXT_RPC_PAYLOAD];
+static uint8_t background_data[EXT_RPC_PAYLOAD] EXT_DATA(background_data);
 static uint8_t queue_fault_fn;
 
 static bool session_started, needs_reconcile, pending_sent, guest_session_lost;

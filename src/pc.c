@@ -1582,9 +1582,14 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
     PC *pc = g_pc;
     if (dst >= pc->pci_vga_ram_addr || len > pc->pci_vga_ram_addr - dst)
         return 0;
+#ifdef MURM_EXT_HOST
+    if (!vga_host_chain4_span(pc->vga, dst - 0xa0000u, len))
+        return 0;
+#else
     uint8_t *vram = vga_chain4_write_span(pc->vga, dst - 0xa0000u, len);
     if (!vram)
         return 0;
+#endif
 
     uint32_t span;
     const uint8_t *data = guest_span_ptr_read(src, &span);
@@ -1826,10 +1831,15 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 
 	/* The paging firmware owns one 256 KiB GFX arena.  The selected
 	 * adapter determines how much of its prefix is visible as VRAM. */
+#ifdef MURM_EXT_HOST
+    pc->vga_mem_size = HOST_LOCAL_VIDEO_BYTES;
+#else
 	pc->vga_mem_size = (int)video_profile_vram_size();
+#endif
 	pc->vga_mem = gfx_buffer;
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
-	pc->vga = vga_init(pc->vga_mem, pc->vga_mem_size,
+	/* The remote adapter retains its original logical capacity. */
+	pc->vga = vga_init(pc->vga_mem, (int)video_profile_vram_size(),
 			   fb, conf->width, conf->height);
 	vga_set_force_8dm(pc->vga, conf->vga_force_8dm);
 	pc->pci_vga = vga_pci_init(pc->vga, pc->pcibus, pc, set_pci_vga_bar);

@@ -1,4 +1,5 @@
 #include "gfx_scratch.h"
+#include "vga.h"
 
 #include "ff.h"
 
@@ -33,6 +34,10 @@ bool gfx_scratch_acquire_ex(size_t offset, size_t bytes, const char *backup_path
 {
     if (!backup_path || !scratch || !bytes)
         return false;
+#ifdef MURM_EXT_HOST
+    if (offset > HOST_LOCAL_VIDEO_BYTES || bytes > HOST_LOCAL_VIDEO_BYTES - offset)
+        return false;
+#endif
 
     FIL *backup = open_backup(backup_path, FA_CREATE_ALWAYS | FA_WRITE);
     if (!backup)
@@ -57,6 +62,10 @@ bool gfx_scratch_release_ex(size_t offset, size_t bytes, const char *backup_path
 {
     if (!backup_path || !bytes)
         return false;
+#ifdef MURM_EXT_HOST
+    if (offset > HOST_LOCAL_VIDEO_BYTES || bytes > HOST_LOCAL_VIDEO_BYTES - offset)
+        return false;
+#endif
 
     FIL *backup = open_backup(backup_path, FA_READ);
     if (!backup)

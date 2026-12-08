@@ -178,7 +178,11 @@ static uint vga_sm = 0;
 
 static volatile int update_requested = 0;  // Set by update call
 
+#ifdef MURM_EXT_HOST
+#define GFX_BUFFER_SIZE HOST_LOCAL_VIDEO_BYTES
+#else
 #define GFX_BUFFER_SIZE (256u * 1024u)
+#endif
 uint8_t gfx_buffer[GFX_BUFFER_SIZE] __attribute__((section(".bss.gfx_buffer"), aligned(4)));
 
 // VGA renderer hot palettes.  Keep these in SRAM9 so Core 1 palette
@@ -815,11 +819,20 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
 
     if (char_row < text_rows) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
+#ifdef MURM_EXT_HOST
+        const uint16_t *cells = (const uint16_t *)gfx_buffer;
+        const uint32_t first = frame_vram_offset + char_row * (uint32_t)text_stride_cells;
+#else
         const uint32_t *base = (const uint32_t *)(gfx_buffer + ((uint32_t)frame_vram_offset << 2));
         const uint32_t *text_row = base + (char_row * (uint32_t)text_stride_cells);
+#endif
 
         for (int col = 0; col < cols; col++) {
+#ifdef MURM_EXT_HOST
+            uint16_t cell = cells[(first + (unsigned)col) & (HOST_TEXT_BYTES/2u-1u)];
+#else
             uint16_t cell = text_row[col];
+#endif
             uint8_t ch   = (uint8_t)(cell & 0xFF);
             uint8_t attr = (uint8_t)(cell >> 8);
             /* Use font from VGA plane 2 (supports loaded fonts via SR3).
@@ -831,7 +844,7 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
             } else {
                 const uint8_t *fp = vga_get_font_ptr(vga_state, ch, (attr >> 3) & 1);
                 if (fp) {
-                    glyph = __rbit(fp[glyph_line * 4]) >> 24;
+                    glyph = __rbit(fp[glyph_line * VGA_FONT_ROW_STRIDE]) >> 24;
                 } else {
                     glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
                 }
@@ -914,6 +927,10 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
         return;
     }
     if (current_mode == 2) {
+#ifdef MURM_EXT_HOST
+        nf_memset((uint8_t *)output_buffer + SHIFT_PICTURE, TMPL_LINE, 640);
+        return;
+#endif
         // Graphics mode - choose renderer based on submode
         if (gfx_submode == 1) {
             // CGA 4-color
@@ -1004,6 +1021,9 @@ static void vga_hw_new_frame_deferred(void) {
 
     // Update palette and graphics submode for graphics modes
     if (vga_mode == 2) {
+#ifdef MURM_EXT_HOST
+        return; /* Graphics belongs to SLAVE; no local palette or mode work. */
+#endif
         const int previous_submode = gfx_submode;
         const bool palette_dirty = vga_is_palette_dirty(vga_state);
         int gfx_w, gfx_h;

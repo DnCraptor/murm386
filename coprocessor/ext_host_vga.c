@@ -3,6 +3,12 @@
 #include "svga_rpc.h"
 #include <string.h>
 
+#ifdef MURM_EXT_HOST
+#define EXT_DATA(name) __attribute__((section(".bss.ext_host_sram." #name)))
+#else
+#define EXT_DATA(name)
+#endif
+
 enum { APERTURE=0x20000u, WRITE_BYTES=EXT_RPC_PAYLOAD-3 };
 
 /* Core 0 stages stores and publishes work, never runs a periodic
@@ -10,13 +16,13 @@ enum { APERTURE=0x20000u, WRITE_BYTES=EXT_RPC_PAYLOAD-3 };
  * text stores and complete cursor positions use atomic dirty flags. */
 enum { TEXT_BYTES=4096, TEXT_PERIOD_US=16667, RUN_PERIOD_US=1000 };
 static uint32_t run_lock, run_work, run_busy, force_publish;
-static uint8_t pending[EXT_RPC_PAYLOAD];
+static uint8_t pending[EXT_RPC_PAYLOAD] EXT_DATA(pending);
 static unsigned pending_count;
 static uint32_t pending_addr;
 static uint32_t last_run_flush; /* Core 1 only */
 
-static uint8_t text_data[TEXT_BYTES];
-static uint32_t text_dirty[TEXT_BYTES/32];
+static uint8_t text_data[TEXT_BYTES] EXT_DATA(text_data);
+static uint32_t text_dirty[TEXT_BYTES/32] EXT_DATA(text_dirty);
 static uint32_t text_base, text_work, text_busy, cursor_request;
 /* Core 1 only: bounded forward scan, at most one page per refresh. */
 static uint32_t last_text_flush, tx_cursor;
@@ -243,7 +249,11 @@ static void append_bytes(VGAState *s,uint32_t addr,uint32_t value,unsigned width
  * In chain4 the existing wide helpers test only the first plane, so
  * use byte semantics only for an all-planes contiguous bank-zero span. */
 static bool can_append_wide(VGAState *s,uint32_t addr,unsigned width) {
+#ifdef MURM_EXT_HOST
+    return !(s->sr[4]&8u) || vga_host_chain4_span(s,addr,width);
+#else
     return !(s->sr[4]&8u) || vga_chain4_write_span(s,addr,width)!=NULL;
+#endif
 }
 
 /* Input Status 1 follows the HOST scanline timing. Its only VGA register
@@ -383,22 +393,34 @@ bool ext_host_vga_write_string(VGAState *s,uint32_t addr,uint8_t *buf,int len) {
      * chain4 predicate, otherwise let the caller use scalar VGA semantics. */
     if (len<=0 || !buf || addr>=APERTURE || (unsigned)len>APERTURE-addr)
         return false;
+#ifdef MURM_EXT_HOST
+    if (!vga_host_chain4_span(s,addr,(uint32_t)len)) return false;
+#else
     uint8_t *mirror=vga_chain4_write_span(s,addr,(uint32_t)len);
     if (!mirror) return false;
+#endif
     order_queued_write();
     uint8_t p[EXT_RPC_PAYLOAD];
     while (len) {
         unsigned n=(unsigned)len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
         ext_put24(p,addr);memcpy(p+3,buf,n);
         ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,p,3+n);
-        memcpy(mirror,p+3,n);
-        addr+=n;buf+=n;mirror+=n;len-=(int)n;
+#ifndef MURM_EXT_HOST
+        memcpy(mirror,p+3,n);mirror+=n;
+#endif
+        addr+=n;buf+=n;len-=(int)n;
     }
     return true;
 }
 static bool valid_span(uint32_t addr,size_t len) {
     return len && addr<APERTURE && len<=APERTURE-addr;
 }
+#ifdef MURM_EXT_HOST
+static inline bool local_text_access(const VGAState *s) {
+    return !(s->gr[6]&1u) && !(s->sr[4]&8u) &&
+           !(s->vbe_regs[VBE_DISPI_INDEX_ENABLE]&VBE_DISPI_ENABLED);
+}
+#endif
 
 bool ext_host_vga_read_bytes(VGAState *s,uint32_t addr,uint8_t *buf,size_t len) {
     if (!buf || !valid_span(addr,len)) return false;
@@ -407,6 +429,9 @@ bool ext_host_vga_read_bytes(VGAState *s,uint32_t addr,uint8_t *buf,size_t len) 
         unsigned n=len>EXT_RPC_PAYLOAD?EXT_RPC_PAYLOAD:(unsigned)len;
         uint8_t p[4];ext_put24(p,addr);p[3]=(uint8_t)n;
         ext_host_sync(EXT_FN_VGA_MEM_READ,p,sizeof p,buf,n);
+#ifdef MURM_EXT_HOST
+        if (local_text_access(s))
+#endif
         for (unsigned i=0;i<n;++i) (void)vga_mem_read(s,addr+i);
         addr+=n;buf+=n;len-=n;
     }
@@ -421,6 +446,9 @@ bool ext_host_vga_write_bytes(VGAState *s,uint32_t addr,const uint8_t *buf,size_
         unsigned n=len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
         ext_put24(p,addr);memcpy(p+3,buf,n);
         ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,p,n+3);
+#ifdef MURM_EXT_HOST
+        if (local_text_access(s))
+#endif
         for (unsigned i=0;i<n;++i) vga_mem_write(s,addr+i,p[3+i]);
         addr+=n;buf+=n;len-=n;
     }

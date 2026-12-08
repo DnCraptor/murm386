@@ -131,6 +131,10 @@ if(NO_PAGING)
 endif()
 
 set_property(CACHE VIDEO_MODE PROPERTY STRINGS RUNTIME MCGA EGA128 VGA128 VGA256)
+if(HOST)
+    # Logical VGA profile, not the size of the compact local text buffer.
+    set(VIDEO_MODE "VGA256")
+endif()
 string(TOUPPER "${VIDEO_MODE}" VIDEO_MODE)
 
 if(VIDEO_MODE STREQUAL "RUNTIME")
@@ -607,7 +611,24 @@ if(BOARD STREQUAL "M1")
     target_sources(${BUILD_NAME} PRIVATE drivers/psram_spi/psram_spi.c)
 endif()
 
-set(GFX_BUFFER_EXPECTED_SIZE 262144)
+if(HOST)
+    set(GFX_BUFFER_EXPECTED_SIZE 98304)
+    set(EXT_HOST_RAM_ORIGIN 0x20058000)
+    set(EXT_HOST_RAM_LENGTH 163840)
+    # Collect code and its literal/constant data before the normal FLASH/RAM
+    # wildcards. The upper SRAM group now has a dedicated transport region.
+    set(EXT_HOST_CODE_SECTIONS "")
+    foreach(ext_file ext_host_client ext_host_vga ext_sio ext_wire)
+        string(APPEND EXT_HOST_CODE_SECTIONS
+            "\n        *${ext_file}.c.obj(.text* .rodata* .srodata* .time_critical*)"
+            "\n        *${ext_file}.c.o(.text* .rodata* .srodata* .time_critical*)")
+    endforeach()
+else()
+    set(GFX_BUFFER_EXPECTED_SIZE 262144)
+    set(EXT_HOST_RAM_ORIGIN 0x20080000)
+    set(EXT_HOST_RAM_LENGTH 0)
+    set(EXT_HOST_CODE_SECTIONS "")
+endif()
 configure_file(memmap.ld.in memmap.ld @ONLY)
 pico_set_linker_script(${BUILD_NAME} ${CMAKE_CURRENT_BINARY_DIR}/memmap.ld)
 

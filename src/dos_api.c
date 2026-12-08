@@ -210,9 +210,15 @@ static void __not_in_flash_func(dos_phys_write32)(uint32_t addr, uint32_t val) {
  * shortest possible video-memory write path.
  */
 static uint8_t *__not_in_flash_func(dos_video_get_buffer)(uint32_t *size) {
+#ifdef MURM_EXT_HOST
+    /* There is no local raw graphics framebuffer in EXT HOST. */
+    if (size) *size = 0;
+    return NULL;
+#else
     if (size)
         *size = pc ? (uint32_t)pc->vga_mem_size : 0u;
     return pc ? pc->vga_mem : NULL;
+#endif
 }
 
 

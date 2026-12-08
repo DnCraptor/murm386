@@ -34,7 +34,8 @@ MEMORY
     CORE0_STACK(rwx) : ORIGIN = 0x2003f000, LENGTH = 4k  /* core0 stack; reclaimed as FatFs cache after direct-QSPI SP relocation */
 
     /* SRAM4..7 blocks */
-    GFX_BUFFER(rwx) : ORIGIN = 0x20040000, LENGTH = 256k  /* complete SRAM4..7 striped group */
+    GFX_BUFFER(rwx) : ORIGIN = 0x20040000, LENGTH = @GFX_BUFFER_EXPECTED_SIZE@
+    EXT_HOST_RAM(rwx) : ORIGIN = @EXT_HOST_RAM_ORIGIN@, LENGTH = @EXT_HOST_RAM_LENGTH@
 
     /* SRAM8 block for core1 stack and several "hot" variables */
     SCRATCH_X(rwx) : ORIGIN = 0x20080000, LENGTH = 4k
@@ -103,6 +104,17 @@ SECTIONS
        in .core0_stack_ext behave like normal .data instead of powering up with
        garbage. */
     __stack_ext_area_source__ = LOADADDR(.stack_ext_area);
+
+    /* HOST EXT hot code and constants, copied by main before either core
+     * enters the transport. Keep this before the .lca/.rodata wildcards. */
+    .ext_host_code : {
+        . = ALIGN(4);
+        __ext_host_code_start__ = .;
+        @EXT_HOST_CODE_SECTIONS@
+        . = ALIGN(4);
+        __ext_host_code_end__ = .;
+    } > EXT_HOST_RAM AT > FLASH
+    __ext_host_code_source__ = LOADADDR(.ext_host_code);
 
     .text : {
         KEEP (*(.reset))
@@ -255,6 +267,16 @@ SECTIONS
         KEEP(*(.bss.gfx_buffer.*))
         __gfx_buffer_end__ = .;
     } > GFX_BUFFER
+
+    /* HOST-only EXT storage. Explicitly zeroed before Core 1 starts.
+     * No overlap with compact local text/font memory or ordinary BSS. */
+    .ext_host_bss (NOLOAD) : {
+        . = ALIGN(4);
+        __ext_host_bss_start__ = .;
+        *(.bss.ext_host_sram.*)
+        . = ALIGN(4);
+        __ext_host_bss_end__ = .;
+    } > EXT_HOST_RAM
 
     __ram_4_ext_region_start__ = ORIGIN(RAM_4_EXT);
     __ram_4_ext_region_end__ = ORIGIN(RAM_4_EXT) + LENGTH(RAM_4_EXT);

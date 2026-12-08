@@ -267,6 +267,26 @@ Optional native concurrency regression: compile the existing HOST VGA
 adapter test with `-DEXT_TEST_THREADS -pthread` (100000 text stores racing
 a real second thread). Re-run CheckIt v1 to measure the hardware result.
 
+## Stage 11.2j HOST text-only local display
+
+The local VGA backing is now 96 KiB (32 KiB interleaved character/attribute
+bytes, 64 KiB packed plane-2 font data for all eight font slots). The remote
+VGA remains authoritative; no local graphics copy or graphics scanout is
+required. Local sync/status and service OSD stay active. The logical guest
+profile remains VGA256 until the independent 512 KiB VBE profile is enabled.
+Native raw-pointer graphics API returns unavailable on HOST; it needs a
+remote API, not another framebuffer. Nonstandard no-clear transitions from
+graphics can leave the local diagnostic text/font copy stale; SLAVE remains
+authoritative. Normal text initialization and font loads populate the cache.
+
+SRAM4..7: local display 0x20040000..0x20057fff; EXT region
+0x20058000..0x2007ffff. The latter holds the four EXT modules' code/constants
+and the mailbox, FIFO, DMA and text staging buffers. Startup copies the
+code and zeros the buffers before launching Core 1. The rest stays reserved
+until linker/UAT verification. SRAM0..3, stack, JIT and paging allocations
+are unchanged except for freeing the relocated EXT objects. No change to
+r22 or the SLAVE memory budget. Compare CheckIt and the new ELF map.
+
 ## TODO: deferred performance work
 
 - [ ] Prioritize large VRAM arrays: raise RPC payload from 128 toward 248

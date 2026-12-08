@@ -2674,6 +2674,15 @@ int main(void) {
     core0_stack_floor_runtime = (uintptr_t)&__Core0StackExtRegionStart;
     core0_stack_top_runtime = (uintptr_t)&__StackTop;
     core0_stack_uses_gfx_buffer = false;
+#ifdef MURM_EXT_HOST
+    extern uint8_t __ext_host_code_start__[], __ext_host_code_end__[];
+    extern uint8_t __ext_host_code_source__[];
+    memcpy(__ext_host_code_start__, __ext_host_code_source__,
+           (size_t)(__ext_host_code_end__ - __ext_host_code_start__));
+    extern uint8_t __ext_host_bss_start__[], __ext_host_bss_end__[];
+    memset(__ext_host_bss_start__, 0,
+           (size_t)(__ext_host_bss_end__ - __ext_host_bss_start__));
+#endif
 
     /* Initialize .core0_stack_ext (CORE0_STACK_EXT) from its FLASH image before
        anything uses it. Nothing in the SDK crt0 copies this region (unlike
@@ -2792,7 +2801,7 @@ int main(void) {
     }
 #endif
 
-#if defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA)
+#if !defined(MURM_EXT_HOST) && (defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA))
     /* With direct QSPI guest RAM the ram_pages tail of GFX_BUFFER is unused.
        Reuse that SRAM as a large core0 stack without adding checks to the
        guest-memory hot paths. Once SP has moved, the old CORE0_STACK becomes

@@ -483,10 +483,34 @@ static inline uint32_t __attribute__((always_inline)) vga_plane_word_offset(cons
     return addr & (vga_phys_addr_mask(s) >> 2);
 }
 
+#ifdef MURM_EXT_HOST
+/* Only the standard 32 KiB text aperture (16K cells) and the full
+ * plane 2 font store are local. All other physical bytes live on SLAVE.
+ * Do not alias graphics bytes into the service display. */
+static inline uint32_t host_text_offset(uint32_t addr)
+{
+    const unsigned plane = addr & 3u;
+    const uint32_t word = addr >> 2;
+    if (plane < 2 && word < HOST_TEXT_BYTES / 2u)
+        return word * 2u + plane;
+    if (plane == 2 && word < HOST_FONT_BYTES)
+        return HOST_TEXT_BYTES + word;
+    return UINT32_MAX;
+}
+static inline bool host_text_access(const VGAState *s)
+{
+    return !(s->gr[6] & 1u) && !(s->sr[4] & 8u) &&
+           !(s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED);
+}
+#endif
+
 static inline uint8_t vga_backing_read8(VGAState *s, uint32_t addr)
 {
 #ifdef MURM_EXT_SLAVE
     return svga_vram_read8(addr);
+#elif defined(MURM_EXT_HOST)
+    uint32_t off = host_text_offset(addr);
+    return off < HOST_LOCAL_VIDEO_BYTES ? s->vga_ram[off] : 0xff;
 #else
     return s->vga_ram[addr];
 #endif
@@ -496,6 +520,9 @@ static inline void vga_backing_write8(VGAState *s, uint32_t addr, uint8_t val)
 {
 #ifdef MURM_EXT_SLAVE
     svga_vram_write8(addr, val);
+#elif defined(MURM_EXT_HOST)
+    uint32_t off = host_text_offset(addr);
+    if (off < HOST_LOCAL_VIDEO_BYTES) s->vga_ram[off] = val;
 #else
     s->vga_ram[addr] = val;
 #endif
@@ -505,6 +532,11 @@ static inline uint32_t vga_backing_read_word(VGAState *s, uint32_t word)
 {
 #ifdef MURM_EXT_SLAVE
     return svga_vram_read32(word * 4u);
+#elif defined(MURM_EXT_HOST)
+    uint32_t v = 0;
+    for (unsigned i=0;i<4;++i)
+        v |= (uint32_t)vga_backing_read8(s,word*4u+i) << (8u*i);
+    return v;
 #else
     return ((uint32_t *)s->vga_ram)[word];
 #endif
@@ -514,6 +546,9 @@ static inline void vga_backing_write_word(VGAState *s, uint32_t word, uint32_t v
 {
 #ifdef MURM_EXT_SLAVE
     svga_vram_write32(word * 4u, val);
+#elif defined(MURM_EXT_HOST)
+    for (unsigned i=0;i<4;++i)
+        vga_backing_write8(s,word*4u+i,(uint8_t)(val>>(8u*i)));
 #else
     ((uint32_t *)s->vga_ram)[word] = val;
 #endif
@@ -527,6 +562,9 @@ vga_phys_write16(VGAState *s, uint32_t addr, uint16_t val)
     if (addr != phys_mask) {
 #ifdef MURM_EXT_SLAVE
         svga_vram_write16(addr, val);
+#elif defined(MURM_EXT_HOST)
+        vga_backing_write8(s,addr,(uint8_t)val);
+        vga_backing_write8(s,addr+1u,(uint8_t)(val>>8));
 #else
         *(uint16_t *)(s->vga_ram + addr) = val;
 #endif
@@ -544,6 +582,9 @@ vga_phys_write32(VGAState *s, uint32_t addr, uint32_t val)
     if (addr <= phys_mask - 3u) {
 #ifdef MURM_EXT_SLAVE
         svga_vram_write32(addr, val);
+#elif defined(MURM_EXT_HOST)
+        for (unsigned i=0;i<4;++i)
+            vga_backing_write8(s,addr+i,(uint8_t)(val>>(8u*i)));
 #else
         *(uint32_t *)(s->vga_ram + addr) = val;
 #endif
@@ -565,6 +606,9 @@ static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
             chunk = len;
 #ifdef MURM_EXT_SLAVE
         svga_vram_write(addr, src, chunk);
+#elif defined(MURM_EXT_HOST)
+        /* No local linear graphics backing store. */
+        (void)src;
 #else
         dos_api_memcpy(s->vga_ram + addr, src, chunk);
 #endif
@@ -1754,6 +1798,9 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
 #ifdef MURM_EXT_SLAVE
                 if (val & VBE_DISPI_ENABLED)
                     svga_vram_fill(0, 0, bytes < vram_size ? (size_t)bytes : vram_size);
+#elif defined(MURM_EXT_HOST)
+                /* The remote VBE write already cleared its own VRAM. */
+                (void)bytes; (void)vram_size;
 #else
                 nf_memset(s->vga_ram, 0, bytes < vram_size ? (size_t)bytes : vram_size);
 #endif
@@ -1887,6 +1934,9 @@ static const uint32_t mask16[16] __not_in_flash("mask16") = {
 //#define TARGET_FMT_plx "%x"
 void IRAM_ATTR vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val16)
 {
+#ifdef MURM_EXT_HOST
+    if (!host_text_access(s)) return;
+#endif
 	cp_vga_write();
     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
         vga_mem_write(s, addr, val16);
@@ -1934,6 +1984,9 @@ void IRAM_ATTR vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val16)
 
 void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
 {
+#ifdef MURM_EXT_HOST
+    if (!host_text_access(s)) return;
+#endif
 	cp_vga_write();
     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
         vga_mem_write(s, addr, val);
@@ -1980,8 +2033,23 @@ void IRAM_ATTR vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val)
     }
 }
 
+#ifdef MURM_EXT_HOST
+bool vga_host_chain4_span(const VGAState *s, uint32_t addr, uint32_t len)
+{
+    return (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&
+           (s->sr[VGA_SEQ_PLANE_WRITE] & 0x0f) == 0x0f &&
+           ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1 &&
+           !s->bank_offset && len && addr < 0x10000u &&
+           len <= 0x10000u - addr;
+}
+#endif
+
 uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
 {
+#ifdef MURM_EXT_HOST
+    (void)s; (void)addr; (void)len;
+    return NULL;
+#endif
     /* Plain writes in the 64 KiB A000 aperture with every plane enabled. */
     if (!(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) ||
         (s->sr[VGA_SEQ_PLANE_WRITE] & 0x0f) != 0x0f ||
@@ -2022,6 +2090,10 @@ const uint8_t *vga_chain4_read_span(VGAState *s, uint32_t addr, uint32_t len)
 
 bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len)
 {
+#ifdef MURM_EXT_HOST
+    (void)s; (void)addr; (void)buf; (void)len;
+    return false; /* RPC backend implements the actual transfer. */
+#endif
     if (len <= 0 || !(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M)) {
         return false;
     }
@@ -2084,6 +2156,9 @@ static inline bool reduced_linear_mono_access(const VGAState *s)
 
 void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, uint8_t val8)
 {
+#ifdef MURM_EXT_HOST
+    if (!host_text_access(s)) return;
+#endif
 	cp_vga_write();
     uint32_t val = val8;
 
@@ -2229,6 +2304,9 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
 
 uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
 {
+#ifdef MURM_EXT_HOST
+    if (!host_text_access(s)) return 0xff;
+#endif
 	cp_vga_read();
     int memory_map_mode, plane;
     uint32_t ret;
@@ -2738,6 +2816,16 @@ static void vga_initmode(VGAState *s)
     s->msr = 0x67;
 
     // clear screen
+#ifdef MURM_EXT_HOST
+    for (unsigned i=0;i<HOST_TEXT_BYTES;i+=2) {
+        s->vga_ram[i]=0x20;
+        s->vga_ram[i+1]=0x07;
+    }
+    nf_memset(s->vga_ram+HOST_TEXT_BYTES,0,HOST_FONT_BYTES);
+    for (unsigned i=0;i<256;++i)
+        for (unsigned j=0;j<16;++j)
+            s->vga_ram[HOST_TEXT_BYTES+i*32+j]=vgafont16[i*16+j];
+#else
 #ifdef MURM_EXT_SLAVE
     // Legacy text/planes occupy only the first 256 KiB of physical SRAM.
     const int text_bytes = 256 * 1024;
@@ -2756,6 +2844,7 @@ static void vga_initmode(VGAState *s)
         }
     }
 
+#endif /* MURM_EXT_HOST */
     s->ar_index = 0x20;
 }
 
@@ -3036,5 +3125,9 @@ const uint8_t * __time_critical_func(vga_get_font_ptr)(VGAState *s, uint8_t ch, 
     else
         slot = (((v >> 5) & 1) | ((v >> 1) & 6));   /* font B */
     /* Each slot is 8192 uint32_t words = 8192*4 bytes. Plane 2 byte = offset+2. */
+#ifdef MURM_EXT_HOST
+    return s->vga_ram + HOST_TEXT_BYTES + slot * 8192u + (uint32_t)ch * 32u;
+#else
     return s->vga_ram + slot * 8192 * 4 + 2 + (uint32_t)ch * 32 * 4;
+#endif
 }

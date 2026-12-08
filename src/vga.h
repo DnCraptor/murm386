@@ -4,6 +4,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef MURM_EXT_HOST
+/* Local service display only; guest VGA capacity is independent. */
+#define HOST_TEXT_BYTES (32u * 1024u)
+#define HOST_FONT_BYTES (64u * 1024u)
+#define HOST_LOCAL_VIDEO_BYTES (HOST_TEXT_BYTES + HOST_FONT_BYTES)
+#define VGA_FONT_ROW_STRIDE 1u
+#else
+#define VGA_FONT_ROW_STRIDE 4u
+#endif
+
 typedef struct FBDevice FBDevice;
 
 typedef void SimpleFBDrawFunc(void *opaque,
@@ -30,6 +40,9 @@ void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val);
 void vga_mem_write32(VGAState *s, uint32_t addr, uint32_t val);
 bool vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len);
 uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len);
+#ifdef MURM_EXT_HOST
+bool vga_host_chain4_span(const VGAState *s, uint32_t addr, uint32_t len);
+#endif
 const uint8_t *vga_chain4_read_span(VGAState *s, uint32_t addr, uint32_t len);
 
 typedef struct PCIDevice PCIDevice;

@@ -33,7 +33,12 @@ static uint8_t mask, return_mask;
 static bool active;
 static uint16_t tx_pending, rx_pending; /* 0 or VALID | byte */
 #if defined(BOARD_M1)
-static uint32_t tx_words[256]; /* HOST only. */
+#ifdef MURM_EXT_HOST
+#define EXT_DATA(name) __attribute__((section(".bss.ext_host_sram." #name)))
+#else
+#define EXT_DATA(name)
+#endif
+static uint32_t tx_words[256] EXT_DATA(tx_words); /* HOST only. */
 #if RPC_HOST_DMA_TX
 #include "ext_tx_frame.h"
 static uint32_t tx_frame[EXT_TX_REQUEST_WORDS];
@@ -53,7 +58,7 @@ static uint32_t rx_consumed;
 static volatile uint32_t rx_frame[EXT_RX_FRAME_WORDS] __scratch_x("ext_rx_frame") __attribute__((aligned(4)));
 _Static_assert(sizeof(rx_frame) == 544u, "maximum DMA request size");
 #else
-static volatile uint32_t rx_frame[EXT_RX_FRAME_WORDS];
+static volatile uint32_t rx_frame[EXT_RX_FRAME_WORDS] EXT_DATA(rx_frame);
 _Static_assert(sizeof(rx_frame) == 552u, "maximum DMA reply size");
 #endif
 
