@@ -1,9 +1,15 @@
 /*
  * Native GEOSCAPE: the geoscape screen.
  *
- * Stage 1: the globe (day and night, rotation, zoom, centring on a right
- * click), the clock and its speeds, the sidebar of GEOBORD.SCR. The game's
- * state is read from MISSDAT. Esc leaves with errorlevel 2 (GO.COM's END).
+ * geoscape "0": the start of the game (gs_menu.c), then the geoscape;
+ * geoscape "1" (back from TACTICAL): straight to the geoscape with MISSDAT.
+ * Esc leaves with errorlevel 2 (GO.COM's END).
+ *
+ * The sidebar as the original draws it over GEOBORD.SCR: the hours in the
+ * big font in two 10-pixel cells ending at x 279, the colons at 279 and 303, the minutes at 283,
+ * the seconds in the small font at 307; the weekday centred, the day with
+ * its suffix, the month at 295, the year; the chosen speed's button with
+ * its colours 246..251 turned over.
  */
 #include "gs.h"
 
@@ -14,11 +20,12 @@
 /* GEODATA/ENGLISH.DAT */
 #define STR_SUNDAY 185
 #define STR_JANUARY 626
+#define STR_NEW_BASE 283
 
-#define TEXT_COLOR 244   /* the sidebar's light blue */
-#define CLOCK_MS 80      /* a step of the clock */
-#define ROTATE_LON 46    /* 0.10 rad a step, in 1/8 degree */
-#define ROTATE_LAT 28    /* 0.06 rad */
+#define TEXT_COLOR 244 /* the sidebar's light blue */
+#define CLOCK_MS 80    /* a step of the clock */
+#define ROTATE_LON 46  /* 0.10 rad a step, in 1/8 degree */
+#define ROTATE_LAT 28  /* 0.06 rad */
 
 typedef struct {
     int16_t x, y, w, h;
@@ -35,81 +42,58 @@ static const rect btn_left = {259, 176, 12, 10}, btn_right = {283, 176, 12, 10};
 static const rect btn_up = {271, 162, 13, 12}, btn_down = {271, 187, 13, 12};
 static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13, 17};
 
-static uint8_t *background;
-static gs_font big, small;
-static gs_strings strings;
+static uint8_t *geobord;
 
 static bool inside(const rect *r, int x, int y)
 {
     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
-static void frame_rect(const rect *r, uint8_t color)
+static void press_button(const rect *r)
 {
-    for (int x = r->x; x < r->x + r->w; ++x) {
-        gs_fb[r->y * GS_W + x] = color;
-        gs_fb[(r->y + r->h - 1) * GS_W + x] = color;
-    }
-    for (int y = r->y; y < r->y + r->h; ++y) {
-        gs_fb[y * GS_W + r->x] = color;
-        gs_fb[y * GS_W + r->x + r->w - 1] = color;
-    }
-}
-
-static void text_right(const gs_font *f, int right, int y, const char *s)
-{
-    gs_draw_text(f, right - gs_text_width(f, s), y, TEXT_COLOR, s);
-}
-
-static void text_center(const gs_font *f, int x, int w, int y, const char *s)
-{
-    int left = x + (w - gs_text_width(f, s)) / 2;
-    if (left < GS_GLOBE_W) /* a long Russian weekday: keep it off the globe */
-        left = GS_GLOBE_W;
-    gs_draw_text(f, left, y, TEXT_COLOR, s);
+    for (int y = r->y; y < r->y + r->h; ++y)
+        for (int x = r->x; x < r->x + r->w; ++x) {
+            uint8_t *p = gs_fb + y * GS_W + x;
+            if (*p >= 246 && *p <= 251)
+                *p = (uint8_t)(497 - *p);
+        }
 }
 
 static void draw_sidebar(const gs_time *t, int speed)
 {
     char s[16];
     for (int y = 0; y < GS_H; ++y)
-        memcpy(gs_fb + y * GS_W + GS_GLOBE_W, background + y * GS_W + GS_GLOBE_W,
+        memcpy(gs_fb + y * GS_W + GS_GLOBE_W, geobord + y * GS_W + GS_GLOBE_W,
                GS_W - GS_GLOBE_W);
 
-    snprintf(s, sizeof(s), "%02d", t->hour);
-    text_right(&big, 279, 74, s);
-    gs_draw_text(&big, 280, 74, TEXT_COLOR, ":");
+    /* the hours right-aligned as if every digit were 10 wide */
+    snprintf(s, sizeof(s), "%d", t->hour);
+    gs_draw_text(&gs_big, t->hour < 10 ? 269 : 259, 74, TEXT_COLOR, s);
+    gs_draw_text(&gs_big, 279, 74, TEXT_COLOR, ":");
     snprintf(s, sizeof(s), "%02d", t->minute);
-    text_right(&big, 303, 74, s);
+    gs_draw_text(&gs_big, 283, 74, TEXT_COLOR, s);
+    gs_draw_text(&gs_big, 303, 74, TEXT_COLOR, ":");
     snprintf(s, sizeof(s), "%02d", t->second);
-    gs_draw_text(&small, 307, 80, TEXT_COLOR, s);
+    gs_draw_text(&gs_small, 307, 80, TEXT_COLOR, s);
 
-    text_center(&small, 259, 59, 87, gs_str(&strings, STR_SUNDAY + t->weekday));
+    const char *weekday = gs_str(&gs_text, STR_SUNDAY + t->weekday);
+    gs_draw_text(&gs_small, 289 - gs_text_width(&gs_small, weekday) / 2, 87, TEXT_COLOR, weekday);
     snprintf(s, sizeof(s), "%d", t->day);
-    text_center(&small, 259, 29, 94, s);
-    text_center(&small, 288, 29, 94, gs_str(&strings, STR_JANUARY + t->month));
+    gs_draw_text(&gs_small, 267, 94, TEXT_COLOR, s);
+    gs_draw_text(&gs_small, 269 + gs_text_width(&gs_small, s), 94, TEXT_COLOR,
+                 gs_ui_day_suffix(t->day));
+    gs_draw_text(&gs_small, 295, 94, TEXT_COLOR, gs_str(&gs_text, STR_JANUARY + t->month));
     snprintf(s, sizeof(s), "%d", t->year);
-    text_center(&small, 259, 59, 101, s);
+    gs_draw_text(&gs_small, 288 - gs_text_width(&gs_small, s) / 2, 101, TEXT_COLOR, s);
 
-    frame_rect(&speed_buttons[speed], TEXT_COLOR);
+    press_button(&speed_buttons[speed]);
 }
 
-static void draw_cursor(int mx, int my)
+/* "Select the site for a new base" over the globe */
+static void draw_new_base_banner(void)
 {
-    /* a plain arrow, until the original's pointer is read */
-    static const char *const arrow[] = {
-        "X.........", "XX........", "XWX.......", "XWWX......", "XWWWX.....",
-        "XWWWWX....", "XWWWWWX...", "XWWWWWWX..", "XWWWXXXX..", "XWXWX.....",
-        "XX.XWX....", "X...XWX...", "....XX....",
-    };
-    for (int y = 0; y < 13; ++y)
-        for (int x = 0; x < 10; ++x) {
-            const char c = arrow[y][x];
-            const int px = mx + x, py = my + y;
-            if (c == '.' || px >= GS_W || py >= GS_H)
-                continue;
-            gs_fb[py * GS_W + px] = c == 'X' ? 0 : TEXT_COLOR;
-        }
+    gs_ui_window(0, 0, GS_GLOBE_W, 28, 242);
+    gs_draw_text(&gs_small, 7, 10, 239, gs_str(&gs_text, STR_NEW_BASE));
 }
 
 static bool key_pressed(const gs_input *in, int key)
@@ -122,37 +106,51 @@ static bool key_pressed(const gs_input *in, int key)
 
 int gs_main(int argc, char **argv)
 {
-    uint8_t pal[768];
-    gs_time now = {1999, 0, 1, 5, 0, 0, 0}; /* 1 January 1999, a Friday */
-    const char *dir = "MISSDAT";
-    (void)argc;
-    (void)argv;
+    gs_time now = {1999, 0, 1, 5, 12, 0, 0}; /* 1 January 1999, a Friday, noon */
+    char dir[16] = "MISSDAT";
+    bool new_game = false;
+    int difficulty = 0;
 
-    background = malloc(GS_W * GS_H);
-    if (!background || !gs_load_trig() || !gs_load_palette(0, pal) ||
-        !gs_load_font(&big, "GEODATA/BIGLETS.DAT", 16, 16, 8) ||
-        !gs_load_font(&small, "GEODATA/SMALLSET.DAT", 8, 9, 4) ||
-        !gs_load_strings(&strings, "GEODATA/ENGLISH.DAT") ||
-        !gs_load_scr("GEOGRAPH/GEOBORD.SCR", background) || !gs_globe_load()) {
+    geobord = malloc(GS_W * GS_H);
+    if (!geobord || !gs_load_trig() || !gs_ui_load() ||
+        !gs_load_scr("GEOGRAPH/GEOBORD.SCR", geobord) || !gs_globe_load()) {
         puts("GEOSCAPE: cannot read the game's files (run it from the game's directory).");
         return GS_EXIT_QUIT;
     }
-    if (!gs_load_time(dir, &now))
-        puts("GEOSCAPE: no saved state in MISSDAT, starting on 1 January 1999.");
     if (!plat_init()) {
         puts("GEOSCAPE: no video.");
         return GS_EXIT_QUIT;
     }
-    plat_set_palette(pal, 0, 256);
-    memcpy(gs_fb, background, GS_W * GS_H);
 
-    gs_globe globe = {.cen_x = GS_GLOBE_W / 2, .cen_y = GS_H / 2, .cen_lat = -320};
+    const bool from_tactical = argc > 1 && argv[1][0] == '1';
+    if (!from_tactical) {
+        switch (gs_menu_start(&difficulty, dir, sizeof(dir))) {
+        case GS_MENU_NEW:
+            new_game = true;
+            break;
+        case GS_MENU_QUIT:
+            plat_shutdown();
+            return GS_EXIT_QUIT;
+        default:
+            break;
+        }
+    }
+    (void)difficulty; /* kept for the new game's state */
+    if (!new_game && !gs_load_time(dir, &now))
+        now = (gs_time){1999, 0, 1, 5, 12, 0, 0};
+
+    gs_ui_palette(0);
+    memcpy(gs_fb, geobord, GS_W * GS_H);
+
+    gs_globe globe = {.cen_x = GS_GLOBE_W / 2, .cen_y = GS_H / 2};
     globe.radius = gs_globe_radius(globe.zoom);
-    gs_input in = {0};
-    unsigned prev_buttons = 0;
+    gs_input in;
+    memset(&in, 0, sizeof(in));
+    in.mouse_x = GS_W / 2;
+    in.mouse_y = GS_H / 2;
+    unsigned prev_buttons = ~0u;
     int speed = 0;
     uint32_t clock_at = plat_ms();
-    int exit_code = GS_EXIT_QUIT;
     bool globe_dirty = true;
 
     while (plat_running()) {
@@ -163,10 +161,12 @@ int gs_main(int argc, char **argv)
         if (key_pressed(&in, GS_KEY_ESC))
             break;
 
-        /* the clock */
+        /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
         while ((int32_t)(ms - clock_at) >= CLOCK_MS) {
             clock_at += CLOCK_MS;
+            if (new_game)
+                continue;
             const int before = now.minute;
             for (int i = 0; i < speed_steps[speed]; ++i)
                 gs_time_step(&now, 5);
@@ -226,26 +226,17 @@ int gs_main(int argc, char **argv)
         }
 
         if (globe_dirty) {
+            for (int y = 0; y < GS_H; ++y)
+                memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
             gs_globe_draw(&globe, &now, gs_fb);
+            if (new_game)
+                draw_new_base_banner();
             globe_dirty = false;
         }
         draw_sidebar(&now, speed);
-
-        /* the cursor over a copy, so the globe needs no redraw under it */
-        static uint8_t under[13 * 10];
-        const int cx = in.mouse_x, cy = in.mouse_y;
-        for (int y = 0; y < 13; ++y)
-            for (int x = 0; x < 10; ++x)
-                if (cx + x < GS_W && cy + y < GS_H)
-                    under[y * 10 + x] = gs_fb[(cy + y) * GS_W + cx + x];
-        draw_cursor(cx, cy);
-        plat_present(gs_fb);
-        for (int y = 0; y < 13; ++y)
-            for (int x = 0; x < 10; ++x)
-                if (cx + x < GS_W && cy + y < GS_H)
-                    gs_fb[(cy + y) * GS_W + cx + x] = under[y * 10 + x];
+        gs_ui_present(&in);
     }
 
     plat_shutdown();
-    return exit_code;
+    return GS_EXIT_QUIT;
 }

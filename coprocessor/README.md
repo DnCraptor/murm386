@@ -576,20 +576,27 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
 A native replacement for UFO: Enemy Unknown's `UFOEXE\GEOSCAPE.EXE` that
 reads and writes the original game's files. GO.COM's loop is kept:
 `geoscape "0"`, then `tactical "1"` / `geoscape "1"` until the geoscape
-exits with errorlevel 2. Stage 1 (globe, day and night, rotation, zoom,
-centring, the clock and its speeds, the state's time from `MISSDAT`) is in.
+exits with errorlevel 2. In: the globe (day and night, rotation, zoom,
+centring), the clock and its speeds, the sidebar, the main menu, the
+difficulty and the saved games list (the time of the chosen save), the
+original's pointer and fonts. Reference: the original GEOSCAPE.EXE run in
+DOSBox, its screens compared pixel by pixel.
 
 - [ ] Confirm the errorlevels from the original GEOSCAPE.EXE (2 = quit to
   DOS is read from GO.COM's compiled batch; the value for "to TACTICAL").
-- [ ] The start menu for `"0"` (new game, load, difficulty: strings 780-788).
+- [ ] Placing the first base after a new game (the banner is shown, the
+  clock stands still); the difficulty is chosen but not used yet.
 - [ ] Saved games: all `GAME_N/*.DAT` read and written back byte for byte
-  (test data: redtoad/xcom-editor `testdata/GAME_1..6`).
+  (test data: redtoad/xcom-editor `testdata/GAME_1..6`); a loaded game
+  centred on its first base, with the bases' and crafts' markers.
+- [ ] The saved games list: the time, day and year columns are placed
+  from one screen of the original; check other values against it.
+- [ ] The globe's shading towards its rim differs from the original's.
 - [ ] Bases, research, manufacture, purchase, transfers, soldiers.
 - [ ] The clock's events: alien missions, detection, interception, funding,
   the monthly report.
 - [ ] Handing a battle to the original TACTICAL.EXE through `MISSDAT`, and
   the debriefing after it.
 - [ ] Sound: `SOUND/*.CAT` effects (SB16) and the `ADLIB.CAT` music (OPL ports).
-- [ ] The original's mouse pointer instead of the drawn arrow.
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.

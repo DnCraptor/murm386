@@ -51,6 +51,13 @@ bool gs_load_palette(int index, uint8_t *rgb6)
     return gs_read_file("GEODATA/PALETTES.DAT", (long)index * 774, rgb6, 768);
 }
 
+/* GEODATA/BACKPALS.DAT: 8 sets of 16 colours for 224..239, the windows'
+ * picture in one tint or another. */
+bool gs_load_backpal(int index, uint8_t *rgb6)
+{
+    return gs_read_file("GEODATA/BACKPALS.DAT", (long)index * 48, rgb6 + 224 * 3, 48);
+}
+
 /* *.SCR: a raw 320x200 picture. */
 bool gs_load_scr(const char *path, uint8_t *dst)
 {
@@ -66,17 +73,20 @@ bool gs_load_trig(void)
 
 /*
  * BIGLETS.DAT (16x16) and SMALLSET.DAT (8x9): glyphs from '!' on, a byte a
- * pixel, 0 transparent, else a shade added to the text colour. The Russian
+ * pixel, 0 transparent, else added to the text's colour (1 the face, 4 and 5
+ * the outline). The small font's outlines overlap: its glyphs advance by
+ * their width - 1, a space by 5; the big font's by their width. The Russian
  * release keeps its Cyrillic letters on the Latin codes of the same keys
  * (JCUKEN on QWERTY), so text is drawn byte for byte.
  */
-bool gs_load_font(gs_font *font, const char *path, int w, int h, int space)
+bool gs_load_font(gs_font *font, const char *path, int w, int h, int space, int adv)
 {
     size_t size = 0;
     font->data = gs_load_file(path, &size);
     font->w = w;
     font->h = h;
     font->space = space;
+    font->adv = adv;
     font->count = font->data ? (int)(size / (size_t)(w * h)) : 0;
     return font->data != NULL;
 }
@@ -94,12 +104,13 @@ static int glyph_width(const gs_font *font, int index)
     return width;
 }
 
+/* the sum of the advances, as the original centres text by it */
 int gs_text_width(const gs_font *font, const char *s)
 {
     int w = 0;
     for (; *s; ++s) {
         const int idx = (uint8_t)*s - 33;
-        w += (idx < 0 || idx >= font->count) ? font->space : glyph_width(font, idx) + 1;
+        w += (idx < 0 || idx >= font->count) ? font->space : glyph_width(font, idx) + font->adv;
     }
     return w;
 }
@@ -122,10 +133,10 @@ void gs_draw_text(const gs_font *font, int x, int y, uint8_t color, const char *
                 const uint8_t v = g[gy * font->w + gx];
                 const int px = x + gx;
                 if (v && (unsigned)px < GS_W)
-                    gs_fb[py * GS_W + px] = (uint8_t)(color + v - 1);
+                    gs_fb[py * GS_W + px] = (uint8_t)(color + v);
             }
         }
-        x += gw + 1;
+        x += gw + font->adv;
     }
 }
 

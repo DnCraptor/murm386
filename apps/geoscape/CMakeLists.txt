@@ -17,6 +17,8 @@ endif()
 
 add_executable(geoscape
     gs_main.c
+    gs_menu.c
+    gs_ui.c
     gs_res.c
     gs_save.c
     gs_globe.c

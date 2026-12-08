@@ -203,15 +203,13 @@ static void shade(const gs_globe *g, const gs_time *t, uint8_t *fb)
     }
 }
 
+/* Over whatever fb has there already (the geoscape's starfield). */
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
 {
     const int clat = gs_wrap(g->cen_lat);
     const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
     const int zoom_tex = (2 - g->zoom / 2) * TEXTURES_PER_ZOOM;
 
-    for (int y = 0; y < GS_H; ++y)
-        for (int x = 0; x < GS_GLOBE_W; ++x)
-            fb[y * GS_W + x] = 0;
     fill_circle(fb, g->cen_x, g->cen_y, g->radius, OCEAN_COLOR);
 
     for (int i = 0; i < poly_count; ++i) {

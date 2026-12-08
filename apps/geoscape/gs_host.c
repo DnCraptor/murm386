@@ -2,10 +2,11 @@
  * Native GEOSCAPE: a host harness. Plays a short script of input and writes
  * chosen frames as raw dumps (768 bytes of palette, then 320x200 pixels).
  *
- *   cc -O2 -o gs_host gs_main.c gs_res.c gs_save.c gs_globe.c gs_host.c
- *   cd <the game's directory> && GS_DUMP=1,29 path/to/gs_host
+ *   cc -O2 -o gs_host gs_main.c gs_menu.c gs_ui.c gs_res.c gs_save.c gs_globe.c gs_host.c
+ *   cd <the game's directory> && GS_DUMP=1,29 path/to/gs_host 1
  *
- * writes frame001.raw and frame029.raw there.
+ * writes frame001.raw and frame029.raw there. GS_SCRIPT replaces the script:
+ * "frame,x,y,buttons,key;..." (a step holds until the next one).
  */
 #include "gs.h"
 
@@ -69,12 +70,33 @@ void plat_present(const uint8_t *fb)
     ++frame;
 }
 
+static step custom[64];
+static int custom_count = -1;
+
+static void parse_script(void)
+{
+    const char *s = getenv("GS_SCRIPT");
+    custom_count = 0;
+    while (s && *s && custom_count < 64) {
+        step *c = &custom[custom_count];
+        if (sscanf(s, "%d,%d,%d,%u,%d", &c->frame, &c->x, &c->y, &c->buttons, &c->key) == 5)
+            ++custom_count;
+        s = strchr(s, ';');
+        if (s)
+            ++s;
+    }
+}
+
 void plat_poll(gs_input *in)
 {
     static step cur;
-    for (size_t i = 0; i < sizeof(script) / sizeof(script[0]); ++i)
-        if (script[i].frame == frame)
-            cur = script[i];
+    if (custom_count < 0)
+        parse_script();
+    const step *list = custom_count ? custom : script;
+    const size_t n = custom_count ? (size_t)custom_count : sizeof(script) / sizeof(script[0]);
+    for (size_t i = 0; i < n; ++i)
+        if (list[i].frame == frame)
+            cur = list[i];
     in->pressed_count = 0;
     if (cur.key && !in->keys[cur.key])
         in->pressed[in->pressed_count++] = (uint8_t)cur.key;

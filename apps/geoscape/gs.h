@@ -56,9 +56,11 @@ uint32_t plat_ms(void);
 bool plat_running(void);
 
 /* resources: gs_res.c */
+/* BIGLETS.DAT / SMALLSET.DAT: a glyph's advance is its width plus adv
+ * (0 for the big font; -1 for the small one, whose outlines overlap) */
 typedef struct {
     uint8_t *data;
-    int w, h, count, space;
+    int w, h, count, space, adv;
 } gs_font;
 
 typedef struct {
@@ -73,13 +75,35 @@ extern int16_t gs_sin[2881], gs_cos[2881];
 void *gs_load_file(const char *path, size_t *size);
 bool gs_read_file(const char *path, long offset, void *dst, size_t size);
 bool gs_load_palette(int index, uint8_t *rgb6);
+bool gs_load_backpal(int index, uint8_t *rgb6); /* BACKPALS.DAT into 224..239 */
 bool gs_load_scr(const char *path, uint8_t *dst);
 bool gs_load_trig(void);
-bool gs_load_font(gs_font *font, const char *path, int w, int h, int space);
+bool gs_load_font(gs_font *font, const char *path, int w, int h, int space, int adv);
 int gs_text_width(const gs_font *font, const char *s);
 void gs_draw_text(const gs_font *font, int x, int y, uint8_t color, const char *s);
 bool gs_load_strings(gs_strings *t, const char *path);
 const char *gs_str(const gs_strings *t, int index);
+
+/* the original's interface: gs_ui.c */
+extern gs_font gs_big, gs_small;
+extern gs_strings gs_text;      /* GEODATA/ENGLISH.DAT */
+extern uint8_t *gs_back;        /* GEOGRAPH/BACK01.SCR, the windows' picture */
+extern uint8_t gs_palette[768];
+
+bool gs_ui_load(void);
+void gs_ui_palette(int backpal);
+void gs_ui_window(int x, int y, int w, int h, int border);
+void gs_ui_button(int x, int y, int w, int h, const char *label);
+void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
+void gs_ui_cursor_draw(int x, int y);
+void gs_ui_cursor_hide(void);
+void gs_ui_present(const gs_input *in);
+bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in);
+const char *gs_ui_day_suffix(int day);
+
+/* the start of the game: gs_menu.c */
+enum { GS_MENU_NEW, GS_MENU_LOADED, GS_MENU_QUIT };
+int gs_menu_start(int *difficulty, char *dir, size_t dir_size);
 
 /* angles in X-COM units (1/8 degree, 2880 a turn); sines and cosines Q10 */
 static inline int gs_wrap(int a)
