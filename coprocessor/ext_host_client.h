@@ -15,7 +15,12 @@ typedef struct {
 void ext_host_poll(void);
 bool ext_host_get_info(ext_host_info *out);
 
-/* Synchronous Core 0 guest call. Waits for the first qualified session.
+/* Copy a write into the ordered Core 0 -> Core 1 FIFO. The caller may
+ * reuse its buffer immediately. Blocks only on backpressure. */
+void ext_host_enqueue(uint8_t fn, const void *request, size_t len);
+
+/* Synchronous Core 0 guest call. Drains all queued writes first.
+ * Waits for the first qualified session.
  * Recovers after link loss by querying the last completed guest tag.
  * Stops on a lost SLAVE session or inconsistent result. Caller buffers stay live. */
 void ext_host_sync(uint8_t fn, const void *request, size_t len,

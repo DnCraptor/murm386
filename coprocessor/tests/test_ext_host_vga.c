@@ -9,7 +9,7 @@ static uint8_t remote[0x20000], mirror[0x20000];
 static VGAState vga;
 static unsigned calls, last_fn, last_len, local_reads, dac_bytes;
 static bool fast, local_attr_data, remote_attr_data;
-static unsigned remote_status_reads;
+static unsigned remote_status_reads, queued_calls;
 static uint32_t last_address, last_value;
 void ext_host_check_context(void) {}
 void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t reply_len) {
@@ -47,7 +47,13 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
     default: assert(!"unknown RPC");
     }
 }
-void vga_ioport_write(VGAState *s,uint32_t a,uint32_t v){(void)s;(void)v;if(a==0x3c0)local_attr_data=!local_attr_data;}
+void ext_host_enqueue(uint8_t fn,const void *req,size_t len) {
+    ++queued_calls;ext_host_sync(fn,req,len,NULL,0);
+}
+void vga_ioport_write(VGAState *s,uint32_t a,uint32_t v){
+    if(a==0x3c0)local_attr_data=!local_attr_data;
+    if(a==0x3b4 || a==0x3d4)s->cr_index=(uint8_t)v;
+}
 uint32_t vga_ioport_read(VGAState *s,uint32_t a){
     (void)s;++local_reads;
     if(a==0x3da || a==0x3ba){local_attr_data=false;return 0x09;}
@@ -172,5 +178,22 @@ int main(void) {
     assert(calls==old+2 && remote_status_reads==2 && !remote_attr_data);
     ext_host_vga_io_write(&vga,0x3c0,0x78);
     assert(calls==old+3 && local_attr_data && remote_attr_data);
+    /* Cursor/DAC writes are deferred; critical CRTC page/memory mode
+     * writes retain synchronous barriers. The mock counts both paths. */
+    unsigned q=queued_calls;
+    ext_host_vga_io_write(&vga,0x3d4,0x0e);
+    ext_host_vga_io_write(&vga,0x3d5,0x12);
+    ext_host_vga_io_write(&vga,0x3d4,0x0f);
+    ext_host_vga_io_write(&vga,0x3d5,0x34);
+    assert(queued_calls==q+4);
+    ext_host_vga_io_write(&vga,0x3d4,0x0c);
+    ext_host_vga_io_write(&vga,0x3d5,0x20);
+    assert(queued_calls==q+5);
+    ext_host_vga_io_write(&vga,0x3c4,4);
+    ext_host_vga_io_write(&vga,0x3c5,8);
+    assert(queued_calls==q+5);
+    ext_host_vga_mem_write16(&vga,0x18000,0x1234);
+    ext_host_vga_flush();
+    assert(queued_calls==q+6);
     puts("EXT HOST VGA adapter: PASS (511 block sizes, local status and deferred attribute reset)");
 }

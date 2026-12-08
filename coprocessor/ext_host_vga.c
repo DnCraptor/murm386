@@ -13,7 +13,7 @@ static uint32_t pending_addr;
 
 void ext_host_vga_flush(void) {
     if (!pending_count) return;
-    ext_host_sync(EXT_FN_VGA_MEM_WRITE,pending,3+pending_count,NULL,0);
+    ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,pending,3+pending_count);
     pending_count=0;
 }
 
@@ -71,12 +71,30 @@ uint32_t ext_host_vga_io_read(VGAState *s,uint32_t addr) {
     (void)vga_ioport_read(s,addr);
     return r;
 }
+/* Cursor and DAC writes only affect presentation. They may be delayed,
+ * but must retain FIFO order (DAC and CRTC use indexed state). CRTC
+ * index writes can also queue; a following critical data write drains
+ * them. Page flips, addressing/memory modes and all reads are barriers. */
+static bool deferred_io(const VGAState *s,uint32_t addr) {
+    switch (addr) {
+    case 0x3b4: case 0x3d4:
+    case 0x3c6: case 0x3c7: case 0x3c8: case 0x3c9:
+        return true;
+    case 0x3b5: case 0x3d5:
+        return s->cr_index==0x0a || s->cr_index==0x0b ||
+               s->cr_index==0x0e || s->cr_index==0x0f;
+    default:
+        return false;
+    }
+}
+
 void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
     ext_host_vga_flush();
     sync_attr_phase(addr);
     if (addr>=EXT_VGA_PORT_BASE && addr<EXT_VGA_PORT_BASE+EXT_VGA_PORT_COUNT) {
         uint8_t p[2]={(uint8_t)(addr-EXT_VGA_PORT_BASE),(uint8_t)value};
-        ext_host_sync(EXT_FN_VGA_IO_WRITE8,p,sizeof p,NULL,0);
+        if (deferred_io(s,addr)) ext_host_enqueue(EXT_FN_VGA_IO_WRITE8,p,sizeof p);
+        else ext_host_sync(EXT_FN_VGA_IO_WRITE8,p,sizeof p,NULL,0);
     }
     vga_ioport_write(s,addr,value);
 }
@@ -130,7 +148,7 @@ void ext_host_vga_mem_write16(VGAState *s,uint32_t addr,uint16_t value) {
     }
     ext_host_vga_flush();
     uint8_t p[5];ext_put24(p,addr);ext_put16(p+3,value);
-    ext_host_sync(EXT_FN_VGA_MEM_WRITE16,p,sizeof p,NULL,0);
+    ext_host_enqueue(EXT_FN_VGA_MEM_WRITE16,p,sizeof p);
     vga_mem_write16(s,addr,value);
 }
 void ext_host_vga_mem_write32(VGAState *s,uint32_t addr,uint32_t value) {
@@ -147,7 +165,7 @@ void ext_host_vga_mem_write32(VGAState *s,uint32_t addr,uint32_t value) {
     }
     ext_host_vga_flush();
     uint8_t p[7];ext_put24(p,addr);ext_put32(p+3,value);
-    ext_host_sync(EXT_FN_VGA_MEM_WRITE32,p,sizeof p,NULL,0);
+    ext_host_enqueue(EXT_FN_VGA_MEM_WRITE32,p,sizeof p);
     vga_mem_write32(s,addr,value);
 }
 bool ext_host_vga_write_string(VGAState *s,uint32_t addr,uint8_t *buf,int len) {
@@ -162,7 +180,7 @@ bool ext_host_vga_write_string(VGAState *s,uint32_t addr,uint8_t *buf,int len) {
     while (len) {
         unsigned n=(unsigned)len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
         ext_put24(p,addr);memcpy(p+3,buf,n);
-        ext_host_sync(EXT_FN_VGA_MEM_WRITE,p,3+n,NULL,0);
+        ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,p,3+n);
         memcpy(mirror,p+3,n);
         addr+=n;buf+=n;mirror+=n;len-=(int)n;
     }
@@ -192,7 +210,7 @@ bool ext_host_vga_write_bytes(VGAState *s,uint32_t addr,const uint8_t *buf,size_
     while (len) {
         unsigned n=len>WRITE_BYTES?WRITE_BYTES:(unsigned)len;
         ext_put24(p,addr);memcpy(p+3,buf,n);
-        ext_host_sync(EXT_FN_VGA_MEM_WRITE,p,n+3,NULL,0);
+        ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,p,n+3);
         for (unsigned i=0;i<n;++i) vga_mem_write(s,addr+i,p[3+i]);
         addr+=n;buf+=n;len-=n;
     }

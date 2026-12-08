@@ -29,6 +29,18 @@ static struct {
     void *reply;
     size_t len, reply_len;
 } mail;
+/* Single producer (Core 0), single consumer (Core 1). A slot is owned by
+ * the consumer until the exact r22 transaction is acknowledged. The queue
+ * stores bytes, never caller pointers. No change to the wire payload. */
+enum { QUEUE_SIZE = 32 };
+static struct {
+    uint8_t fn, len;
+    uint8_t data[EXT_RPC_PAYLOAD];
+} queue[QUEUE_SIZE];
+static uint32_t queue_head, queue_tail, queue_failed;
+static bool queue_active; /* Core 1 only */
+static uint8_t queue_fault_fn;
+
 static bool session_started, needs_reconcile, pending_sent, guest_session_lost;
 static uint8_t last_tag, last_fn;
 static unsigned guest_wire_error; /* First used-session failure; Core 1 owns it. */
@@ -167,7 +179,7 @@ static void fail_mail(void) {
         __atomic_store_n(&mail.state,MAIL_FAILED,__ATOMIC_RELEASE);
 }
 
-void ext_host_poll(void) {
+static void process_mail(void) {
     poll_link();
     bool pending=__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_PENDING;
     if (guest_session_lost || init_failed) { if (pending) fail_mail(); return; }
@@ -213,6 +225,38 @@ void ext_host_poll(void) {
     complete_mail();
 }
 
+void ext_host_poll(void) {
+    /* A synchronous mailbox can only be posted after the FIFO is empty.
+     * Publish IDLE before releasing the consumed slot, so Core 0 cannot
+     * race the consumer when posting a subsequent synchronous call. */
+    const uint32_t tail=__atomic_load_n(&queue_tail,__ATOMIC_RELAXED);
+    if (!queue_active && !__atomic_load_n(&queue_failed,__ATOMIC_RELAXED) &&
+        __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_IDLE &&
+        tail!=__atomic_load_n(&queue_head,__ATOMIC_ACQUIRE)) {
+        const unsigned i=tail & (QUEUE_SIZE-1u);
+        mail.fn=queue[i].fn; mail.len=queue[i].len;
+        mail.request=queue[i].data; mail.reply=NULL; mail.reply_len=0;
+        queue_active=true;
+        __atomic_store_n(&mail.state,MAIL_PENDING,__ATOMIC_RELEASE);
+    }
+    process_mail();
+    if (!queue_active) return;
+    const uint32_t state=__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE);
+    if (state==MAIL_OK) {
+        queue_active=false;
+        __atomic_store_n(&mail.state,MAIL_IDLE,__ATOMIC_RELEASE);
+        __atomic_store_n(&queue_tail,tail+1u,__ATOMIC_RELEASE);
+    } else if (state==MAIL_FAILED) {
+        /* Do not interrupt x86 asynchronously. An irrecoverable session
+         * error is reported at the next barrier/backpressure, not from
+         * Core 1. Never silently discard dependent VRAM writes. */
+        queue_fault_fn=mail.fn;
+        queue_active=false;
+        __atomic_store_n(&mail.state,MAIL_IDLE,__ATOMIC_RELEASE);
+        __atomic_store_n(&queue_failed,1u,__ATOMIC_RELEASE);
+    }
+}
+
 void ext_host_check_context(void) {
     unsigned exception=0;
 #if defined(__arm__) || defined(__thumb__)
@@ -226,12 +270,47 @@ __attribute__((weak,noreturn)) void ext_host_guest_fault(uint8_t fn,unsigned rea
     panic("EXT VGA: fn=%02x reason=%u wire=%u; reset HOST",fn,reason,wire_error);
 }
 
+/* Core 0 only. Wait for space (not an ACK for this operation), or drain
+ * all preceding writes before a critical access. r22 retries transient
+ * failures on Core 1 without notifying the producer. */
+static void wait_queue(uint8_t fn,bool drain) {
+    const uint32_t head=__atomic_load_n(&queue_head,__ATOMIC_RELAXED);
+    uint32_t start=time_us_32(), previous=__atomic_load_n(&queue_tail,__ATOMIC_ACQUIRE);
+    for (;;) {
+        if (__atomic_load_n(&queue_failed,__ATOMIC_ACQUIRE))
+            ext_host_guest_fault(queue_fault_fn,EXT_HOST_FAULT_SESSION,mail_wire_error);
+        const uint32_t tail=__atomic_load_n(&queue_tail,__ATOMIC_ACQUIRE);
+        if (drain ? head==tail : (uint32_t)(head-tail)<QUEUE_SIZE) return;
+        if (tail!=previous) { previous=tail; start=time_us_32(); }
+        if ((uint32_t)(time_us_32()-start)>=10000000u)
+            ext_host_guest_fault(fn,EXT_HOST_FAULT_TIMEOUT,0);
+        tight_loop_contents();
+    }
+}
+
+void ext_host_enqueue(uint8_t fn,const void *request,size_t len) {
+    ext_host_check_context();
+    if (len>EXT_RPC_PAYLOAD || (len && !request))
+        panic("EXT VGA: invalid queued RPC");
+    /* A terminal failure is deferred until a real barrier or a full FIFO.
+     * Transient failures are reconciled by the consumer before advancing. */
+    const uint32_t head=__atomic_load_n(&queue_head,__ATOMIC_RELAXED);
+    if ((uint32_t)(head-__atomic_load_n(&queue_tail,__ATOMIC_ACQUIRE))>=QUEUE_SIZE)
+        wait_queue(fn,false);
+    const unsigned i=head & (QUEUE_SIZE-1u);
+    queue[i].fn=fn; queue[i].len=(uint8_t)len;
+    if (len) memcpy(queue[i].data,request,len);
+    __atomic_store_n(&queue_head,head+1u,__ATOMIC_RELEASE);
+}
+
 void ext_host_sync(uint8_t fn,const void *request,size_t len,
                    void *reply,size_t reply_len) {
     ext_host_check_context();
     if (len>EXT_RPC_PAYLOAD ||
-        reply_len>EXT_RPC_PAYLOAD || (len && !request) || (reply_len && !reply) ||
-        __atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)!=MAIL_IDLE)
+        reply_len>EXT_RPC_PAYLOAD || (len && !request) || (reply_len && !reply))
+        panic("EXT VGA: invalid RPC context");
+    wait_queue(fn,true);
+    if (__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)!=MAIL_IDLE)
         panic("EXT VGA: invalid RPC context");
     mail.fn=fn; mail.request=request; mail.len=len;
     mail.reply=reply; mail.reply_len=reply_len;
