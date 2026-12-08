@@ -55,6 +55,9 @@ void plat_present(const uint8_t *fb);
 void plat_poll(gs_input *in);
 uint32_t plat_ms(void);
 bool plat_running(void);
+/* the OPL2 (AdLib) when the machine has one: a register and its value */
+bool plat_opl(void);
+void plat_opl_write(uint8_t reg, uint8_t val);
 
 /* resources: gs_res.c */
 /* BIGLETS.DAT / SMALLSET.DAT: a glyph's advance is its width plus adv
@@ -150,6 +153,8 @@ void gs_state_set_time(const gs_time *t);
 bool gs_state_loaded(void);
 bool gs_state_in_battle(void);
 bool gs_state_to_tactical(const char *dir);
+/* MISSDAT/CODE.DAT 0, as the original leaves it when it quits to DOS */
+void gs_state_quit(void);
 void gs_state_set_name(const char *name);
 
 /* the menus: gs_menu.c */
@@ -186,6 +191,14 @@ bool gs_globe_point(const gs_globe *g, int sx, int sy, int *lon, int *lat);
 bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy);
 void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink);
 int gs_globe_radius(int zoom);
+
+/* music: gs_music.c, SOUND/ADLIB.CAT */
+#define GS_MUSIC_HZ 70
+#define GS_MUSIC_MENU 12   /* the start of the game (the original's 8Ch) */
+#define GS_MUSIC_GEOSCAPE 0 /* the geoscape (80h) */
+bool gs_music_play(int track);
+void gs_music_stop(void);
+void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */
 
 /* the geoscape: gs_main.c */
 int gs_main(int argc, char **argv);

@@ -58,6 +58,14 @@ This project incorporates code from the following projects:
    RP2350 SDK and libraries
    License: BSD 3-Clause
 
+7. OpenXcom (https://github.com/OpenXcom/OpenXcom), through frank-xcom
+   (https://github.com/rh1tech/frank-xcom)
+   Copyright (c) 2010-2016 OpenXcom Developers; X-COM Adlib Player by Volutar
+   Studied for apps/geoscape (the native X-COM GEOSCAPE): its ADLIB.CAT music
+   player (apps/geoscape/gs_music.c is a new C implementation of it) and its
+   game logic as a reference
+   License: GNU GPL v3 or later
+
 ---
 
 BSD 3-Clause License (for Tiny386):

@@ -589,7 +589,15 @@ loading, saving (the name typed in its row), abandoning the game. Reference: the
 GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
 - [ ] Placing the first base after a new game (the banner is shown, the
-  clock stands still); the difficulty is chosen but not used yet.
+  clock stands still); the difficulty is chosen but not used yet. The
+  original: a click on the globe, "Имя базы?" (big font, `*` cursor), Enter;
+  the game's starting files then come partly from tables inside the
+  original GEOSCAPE.EXE (FACIL, PRODUCT, PURCHASE, RESEARCH, UP, ...) and
+  partly generated (soldiers, funding, the base, the crafts). The tables
+  are to be read from the original kept as `UFOEXE\GEOSCAPE.ORG`, not put
+  into this repository.
+- [ ] The exit to DOS hangs (reported): GEOSCAPE.LOG logs the steps of
+  leaving; remove the log once the cause is found.
 - [ ] The crafts' and UFOs' flight, their markers moving.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
@@ -603,6 +611,8 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] The clock's events: alien missions, detection, interception, funding,
   the monthly report.
 - [ ] Back from TACTICAL (`geoscape "1"`): MISSDAT's results, the debriefing.
-- [ ] Sound: `SOUND/*.CAT` effects (SB16) and the `ADLIB.CAT` music (OPL ports).
+- [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the
+  OPL2 (gs_music.c) is unchecked on the device, the Roland (`ROLAND.CAT`)
+  choice of `SOUND.CFG` is not done.
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.

@@ -164,6 +164,7 @@ static int options(gs_time *now, bool new_game)
 /* The geoscape until it is left: GS_EXIT_*, or GS_RUN_ABANDON. */
 static int run_geoscape(gs_time *now, bool new_game)
 {
+    gs_music_play(GS_MUSIC_GEOSCAPE);
     gs_ui_palette(0);
     memcpy(gs_fb, geobord, GS_W * GS_H);
 
@@ -289,6 +290,16 @@ static int run_geoscape(gs_time *now, bool new_game)
     return GS_EXIT_QUIT;
 }
 
+/* Leaving for DOS or TACTICAL: the music stopped, the machine as it was. */
+static int leave(int code)
+{
+    gs_music_stop();
+    if (code == GS_EXIT_QUIT)
+        gs_state_quit();
+    plat_shutdown();
+    return code;
+}
+
 int gs_main(int argc, char **argv)
 {
     geobord = malloc(GS_W * GS_H);
@@ -315,8 +326,7 @@ int gs_main(int argc, char **argv)
                 new_game = true;
                 break;
             case GS_MENU_QUIT:
-                plat_shutdown();
-                return GS_EXIT_QUIT;
+                return leave(GS_EXIT_QUIT);
             default:
                 break;
             }
@@ -329,15 +339,11 @@ int gs_main(int argc, char **argv)
             else
                 puts("GEOSCAPE: the saved game cannot be read.");
             if (strcmp(dir, "MISSDAT") && gs_state_loaded() && gs_state_in_battle()) {
-                const int code = to_tactical(dir);
-                plat_shutdown();
-                return code;
+                return leave(to_tactical(dir));
             }
         }
         const int r = run_geoscape(&now, new_game);
-        if (r != GS_RUN_ABANDON) {
-            plat_shutdown();
-            return r;
-        }
+        if (r != GS_RUN_ABANDON)
+            return leave(r);
     }
 }

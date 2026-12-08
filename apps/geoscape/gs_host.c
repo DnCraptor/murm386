@@ -110,6 +110,9 @@ void plat_poll(gs_input *in)
 
 uint32_t plat_ms(void) { return (uint32_t)frame * 40u; }
 
+bool plat_opl(void) { return false; }
+void plat_opl_write(uint8_t reg, uint8_t val) { (void)reg; (void)val; }
+
 bool plat_running(void)
 {
     if (getenv("GS_FRAMES"))

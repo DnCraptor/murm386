@@ -327,6 +327,7 @@ int gs_menu_start(int *difficulty, char *dir, size_t dir_size)
     memset(&in, 0, sizeof(in));
     in.mouse_x = GS_W / 2;
     in.mouse_y = GS_H / 2;
+    gs_music_play(GS_MUSIC_MENU);
 
     for (;;) {
         switch (main_menu(&in, &prev)) {

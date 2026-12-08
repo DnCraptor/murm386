@@ -181,6 +181,16 @@ bool gs_state_to_tactical(const char *dir)
     return ok;
 }
 
+void gs_state_quit(void)
+{
+    static const uint8_t code[2] = {0, 0};
+    FILE *f = fopen("MISSDAT/CODE.DAT", "wb");
+    if (!f)
+        return;
+    fwrite(code, 1, sizeof(code), f);
+    fclose(f);
+}
+
 /* A saved game's name and its battle flag cleared, as the original saves. */
 void gs_state_set_name(const char *name)
 {
