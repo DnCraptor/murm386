@@ -35,16 +35,36 @@ typedef struct {
 static volatile scan_config requested;
 static scan_config scan;
 
+/* Copy into a temporary snapshot first: a torn request must not destroy
+ * the active configuration. The producer marks its revision busy before
+ * touching requested and publishes the final revision with a barrier. */
+#define SCAN_FIELDS(F) \
+    F(sram); F(tail); F(start); F(stride); \
+    F(width); F(height); F(top); F(scale); \
+    F(cols); F(char_height); F(font_a); F(font_b); \
+    F(cursor_start); F(cursor_end); F(cursor_x); F(cursor_y); \
+    F(text); F(blink); F(cursor); F(legacy); \
+    F(format); F(compare); F(panning); F(plane_mask)
+
+bool SCAN_WORK(svga_scanout_latch_if)(const volatile uint32_t *revision,
+                                      uint32_t expected) {
+    scan_config snapshot;
+#define READ_FIELD(f) snapshot.f = requested.f
+    SCAN_FIELDS(READ_FIELD);
+#undef READ_FIELD
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (revision && *revision != expected) return false;
+    /* Explicit stores: do not call libc from the video IRQ. */
+    volatile scan_config *dst = &scan;
+#define WRITE_FIELD(f) dst->f = snapshot.f
+    SCAN_FIELDS(WRITE_FIELD);
+#undef WRITE_FIELD
+    return true;
+}
+#undef SCAN_FIELDS
+
 void SCAN_WORK(svga_scanout_latch)(void) {
-    // Explicit field loads avoid a library memcpy in the video IRQ.
-#define LATCH(f) scan.f = requested.f
-    LATCH(sram); LATCH(tail); LATCH(start); LATCH(stride);
-    LATCH(width); LATCH(height); LATCH(top); LATCH(scale);
-    LATCH(cols); LATCH(char_height); LATCH(font_a); LATCH(font_b);
-    LATCH(cursor_start); LATCH(cursor_end); LATCH(cursor_x); LATCH(cursor_y);
-    LATCH(text); LATCH(blink); LATCH(cursor); LATCH(legacy);
-    LATCH(format); LATCH(compare); LATCH(panning); LATCH(plane_mask);
-#undef LATCH
+    (void)svga_scanout_latch_if(NULL, 0);
 }
 
 bool svga_scanout_indexed(const uint8_t *sram, const uint8_t *tail,

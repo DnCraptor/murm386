@@ -32,6 +32,8 @@ void svga_scanout_color(unsigned index, uint8_t r, uint8_t g, uint8_t b,
 /* Video core only. The caller checks the publication revision before using
  * the copy. Never call render with an uninitialised or rejected snapshot. */
 void svga_scanout_latch(void);
+/* Keep the old active snapshot when a concurrent publication changes. */
+bool svga_scanout_latch_if(const volatile uint32_t *revision, uint32_t expected);
 void svga_scanout_render(unsigned line, hstx_video_packet_t *packet,
                          bool analog, bool blink_phase);
 

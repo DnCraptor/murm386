@@ -325,7 +325,12 @@ static void independent_snapshot(void) {
     assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 640));
     reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
     assert(P.pixels[0] == 31); // Old active geometry, new requested geometry.
-    svga_scanout_latch();
+    volatile uint32_t revision = 0x280;
+    assert(!svga_scanout_latch_if(&revision, 0x100));
+    reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
+    assert(P.pixels[0] == 31); // Rejected snapshot must preserve active geometry.
+    revision = 0x300;
+    assert(svga_scanout_latch_if(&revision, 0x300));
     reset_packet(); svga_scanout_render(0, &buf.packet, false, true);
     assert(P.pixels[0] == (31 << 5));
     check_packet();

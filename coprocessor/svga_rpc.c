@@ -27,8 +27,33 @@ HANDLER(io_write) {
     UNUSED(len); UNUSED(out); UNUSED(n); Ctx *ctx = opaque;
     unsigned port = in[0];
     if (port >= EXT_VGA_PORT_COUNT) return EXT_RPC_BAD_ARGUMENT;
-    vga_ioport_write(ctx->vga, EXT_VGA_PORT_BASE + port, in[1]);
-    ctx->display_dirty = true; return EXT_RPC_OK;
+    VGAState *s = ctx->vga;
+    unsigned addr = EXT_VGA_PORT_BASE + port;
+    const unsigned old_mask = s->sr[2], old_shift = s->gr[5] & 0x60u;
+    vga_ioport_write(s, addr, in[1]);
+    /* Index selection and memory-access registers do not change scanout.
+     * Preserve the SR2==1 monochrome detection outside Mode X. */
+    bool dirty = true;
+    switch (addr) {
+    case 0x3b4: case 0x3d4: case 0x3c4: case 0x3ce:
+    case 0x3c7: case 0x3c8: case 0x3ba: case 0x3da:
+        dirty = false; break;
+    case 0x3c5:
+        if (s->sr_index == 0) dirty = false;
+        else if (s->sr_index == 2) {
+            const bool modex = (s->sr[4] & 12u) == 4u && (s->ar[0x10] & 0x40u);
+            dirty = !modex && ((old_mask == 1u) != (s->sr[2] == 1u));
+        }
+        break;
+    case 0x3cf:
+        if (s->gr_index <= 4 || s->gr_index >= 7) dirty = false;
+        else if (s->gr_index == 5) dirty = old_shift != (s->gr[5] & 0x60u);
+        break;
+    case 0x3c9:
+        dirty = s->dac_sub_index == 0; break;
+    }
+    ctx->display_dirty |= dirty;
+    return EXT_RPC_OK;
 }
 HANDLER(dispi_read) {
     UNUSED(len); unsigned port = in[0];
@@ -41,7 +66,9 @@ HANDLER(dispi_write) {
     unsigned port = in[0];
     if (port > 1) return EXT_RPC_BAD_ARGUMENT;
     vbe_write(ctx->vga, port, ext_get16(in + 1));
-    ctx->display_dirty = true; return EXT_RPC_OK;
+    if (port == 1 && ctx->vga->vbe_index != VBE_DISPI_INDEX_BANK)
+        ctx->display_dirty = true;
+    return EXT_RPC_OK;
 }
 static bool range_ok(uint32_t addr, size_t count) {
     return count && addr < APERTURE && count <= APERTURE - addr;
@@ -112,7 +139,7 @@ bool svga_rpc_selftest(VGAState *vga) {
         r[0] != EXT_RPC_VERSION || ext_get16(r + 2) != SVGA_VRAM_BYTES / 1024u) return false;
     ext_rpc_header(req, EXT_FN_VBE_WRITE16, 3, tag, 0, 0);
     p[0] = 0; ext_put16(p + 1, VBE_DISPI_INDEX_VIDEO_MEMORY_64K);
-    if (svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 3, NULL, 0, &n) != EXT_RPC_OK || n || !ctx.display_dirty)
+    if (svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 3, NULL, 0, &n) != EXT_RPC_OK || n || ctx.display_dirty)
         return false;
     ext_rpc_header(req, EXT_FN_VBE_READ16, 1, tag, EXT_RPC_EXPECT, 0);
     p[0] = 1;

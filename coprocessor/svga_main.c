@@ -189,9 +189,10 @@ static void init_vga_lut(void) {
 static bool analog_output __scratch_x("svga_analog");
 /* One writer (RPC core), one independent video consumer. The low byte is
  * the requested mode; high 24 bits change on each publication. No mailbox,
- * lock, acknowledgement or wait for the consumer. A changed revision during
- * a snapshot simply selects black until a later vblank. */
-enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY };
+ * lock, acknowledgement or wait for the consumer. A changed or busy
+ * revision keeps the previous stable snapshot until a later vblank. */
+enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY,
+       SCAN_UPDATING = 0x80 };
 static volatile uint32_t scan_request;
 static uint32_t active_request;
 static uint8_t scan_mode; // Core 0 only
@@ -239,6 +240,7 @@ static void request_scan_mode(unsigned mode) {
 }
 static void __time_critical_func(publish_scan_mode)(void) {
     uint32_t request = scan_request;
+    if (request & SCAN_UPDATING) return;
     unsigned mode = request & 0xffu;
     if (mode == SCAN_BLANK) {
         overlay_requested = SVGA_OVL_NONE;
@@ -247,15 +249,15 @@ static void __time_critical_func(publish_scan_mode)(void) {
     }
     if (request != active_request || scan_mode == SCAN_BLANK) {
         __dmb();
-        if (mode != SCAN_RGB565) svga_scanout_latch();
-        __dmb();
-        if (request != scan_request) {
-            overlay_requested = SVGA_OVL_NONE;
-            scan_mode = SCAN_BLANK;
-            return;
+        const unsigned phys = video_phys_target;
+        if (mode != SCAN_RGB565) {
+            if (!svga_scanout_latch_if(&scan_request, request)) return;
+        } else {
+            __dmb();
+            if (request != scan_request) return;
         }
         overlay_requested = mode == SCAN_RGB565 ? SVGA_OVL_RGB565 : svga_scanout_overlay_kind();
-        if (overlay_requested != overlay_loaded || video_phys_cur != video_phys_target) {
+        if (overlay_requested != overlay_loaded || video_phys_cur != phys) {
             scan_mode = SCAN_BLANK;
             return;
         }
@@ -353,6 +355,13 @@ static void dac_write(unsigned index, unsigned r, unsigned g, unsigned b) {
 }
 
 static void setup_palette(bool text) {
+    static uint8_t previous_style, previous_dac8;
+    const uint8_t style = text ? 1u : 2u;
+    const bool dirty = vga_is_palette_dirty(vga_state);
+    if (!dirty && previous_style == style && previous_dac8 == vga_state->dac_8bit)
+        return;
+    previous_style = style;
+    previous_dac8 = vga_state->dac_8bit;
     const uint8_t *dac = vga_get_palette(vga_state);
     for (unsigned i = 0; i < (text ? 16u : 256u); ++i) {
         unsigned idx = i;
@@ -598,7 +607,8 @@ static bool setup_planar800(void) {
 /* RPC-core register-to-scanout path. Publication does not wait for video.
  * Unsupported geometry remains blank. No guest VRAM writes or VGA resets. */
 static bool prepare_register_scanout(void) {
-    request_scan_mode(SCAN_BLANK);
+    scan_request |= SCAN_UPDATING;
+    __dmb();
     const uint16_t *r = vga_state->vbe_regs;
     unsigned phys = 0, next = SCAN_BLANK;
     bool ok = true;
@@ -609,7 +619,7 @@ static bool prepare_register_scanout(void) {
         unsigned bpp = r[VBE_DISPI_INDEX_BPP], stride = vga_state->vbe_line_offset;
         const uint8_t *tail = svga_vram_span(SVGA_VRAM_SRAM_BYTES, SVGA_VRAM_TAIL_BYTES);
         if (w == 800 && h == 600) {
-            if (analog_output) return false;
+            if (analog_output) goto unsupported;
             phys = 2;
         }
         if (bpp == 16 && w == WIDTH && h == HEIGHT && stride == WIDTH * 2u &&
@@ -627,7 +637,7 @@ static bool prepare_register_scanout(void) {
                     vga_state->vbe_start_addr, r[VBE_DISPI_INDEX_X_OFFSET] & 7u);
             next = SCAN_LEGACY;
             if (ok) setup_palette(true);
-        } else return false;
+        } else goto unsupported;
     } else if (vga_get_mode(vga_state) == 1) {
         ok = prepare_text_scanout(); next = SCAN_TEXT;
         if (ok) setup_palette(true);
@@ -642,7 +652,7 @@ static bool prepare_register_scanout(void) {
         case 5: format = SVGA_LEGACY_MODEX; break;
         case 4: format = SVGA_LEGACY_CGA2; break;
         case 8: format = SVGA_LEGACY_MONO; break;
-        default: return false;
+        default: goto unsupported;
         }
         ok = w > 0 && h > 0 && svga_scanout_legacy(__svga_vram_start, format,
             (unsigned)w, (unsigned)h, vga_get_line_offset(vga_state) * 2u,
@@ -651,10 +661,13 @@ static bool prepare_register_scanout(void) {
         next = SCAN_LEGACY;
         if (ok) setup_palette(format != SVGA_LEGACY_MODEX);
     }
-    if (!ok) return false;
+    if (!ok) goto unsupported;
     video_phys_target = phys;
     request_scan_mode(next);
     return true;
+unsupported:
+    request_scan_mode(SCAN_BLANK);
+    return false;
 }
 
 static bool setup_demo(unsigned demo) {

@@ -4243,6 +4243,19 @@ void vga_bios_baner(CPU* cpu)
     CPU_AH = 0x01; CPU_CH = 0x20; CPU_CL = 0x00;
     bios_10h(cpu);
 
+#ifdef MURM_EXT_HOST
+    /* The cursor is hidden and mode 03h/page zero was just selected.
+     * Draw the complete banner row in two block RPCs, not four CRTC
+     * writes plus a VRAM transaction per character. */
+    uint8_t cells[160];
+    for (unsigned i = 0; i < cols; ++i) {
+        cells[2u*i] = i >= col && i < (unsigned)col + len ? banner[i-col] : ' ';
+        cells[2u*i+1] = attr;
+    }
+    PC *pc = cpu->cb.io;
+    ext_host_vga_write_bytes(pc->vga, 0x18000u + (unsigned)row * cols * 2u,
+                             cells, sizeof cells);
+#else
     // Fill full row 0 with spaces using banner attribute
     CPU_AH = 0x02; CPU_BH = 0x00; CPU_DH = row; CPU_DL = 0x00;
     bios_10h(cpu);
@@ -4263,6 +4276,7 @@ void vga_bios_baner(CPU* cpu)
         bios_10h(cpu);
     }
 
+#endif
     // Move cursor to row 1, col 0
     CPU_AH = 0x02; CPU_BH = 0x00; CPU_DH = 0x01; CPU_DL = 0x00;
     bios_10h(cpu);
