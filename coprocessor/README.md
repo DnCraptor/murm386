@@ -305,8 +305,22 @@ PSRAM arena sizes, PM32 slot policy, or r22. RM16 and PM32 continue to
 share the same SRAM arena under the existing ownership rules. Verify the
 actual ELF map and measure RM16/PM32 separately before further tuning.
 
+Stage 11.2k UAT: CheckIt v1.10 reports 9103 Dhrystones, 47337 video CPS
+and 83.0K Whetstones; CheckIt v3 reports 5100 Dhrystones and 72.5K
+Whetstones. The competitor target of 10000 Dhrystones refers specifically
+to CheckIt v3. Current progress is 51%; the v1.10 result is not comparable
+to that target. These benchmark results do not isolate PM32 performance.
+
 ## TODO: deferred performance work
 
+- [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
+  variable-size region placement, using the RM16 L1 implementation as a
+  reference. Store native code and its source snapshot together; retain
+  the existing RM16/PM32 arena ownership and invalidation rules. Reuse or
+  evict regions only at safe outer dispatch boundaries, with correct link
+  invalidation and instruction synchronization. Measure SRAM occupancy,
+  hit rate, evictions and promotion cost with protected-mode workloads.
+  Keep the existing PSRAM arena sizes unchanged; no local graphics mirror.
 - [ ] Prioritize large VRAM arrays: raise RPC payload from 128 toward 248
   bytes (245 bytes of write data), after checking the real linker map.
   Current u8 wire reply length limits universal payload to 251 bytes.
