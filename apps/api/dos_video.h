@@ -2,6 +2,7 @@
 #define __NATIVE_DOS_VIDEO_H__
 
 #include <stdint.h>
+#include "dos_video_raw.h"
 
 #ifndef DOS_OS_API_SYS_TABLE_BASE
 #define DOS_OS_API_SYS_TABLE_BASE ((void *)(0x10100000ul))
@@ -28,6 +29,12 @@ inline static uint8_t *dos_video_get_buffer(uint32_t *size)
 {
     typedef uint8_t *(*fn_ptr_t)(uint32_t *);
     return ((fn_ptr_t)_dos_video_sys_table_ptrs[116])(size);
+}
+
+static inline const dos_video_raw_api *dos_video_raw(void)
+{
+    /* Entry 123 was the terminating zero in API v24. */
+    return (const dos_video_raw_api *)(uintptr_t)_dos_video_sys_table_ptrs[123];
 }
 
 #ifdef __cplusplus

@@ -9,6 +9,16 @@
 #include "dos_video.h"
 
 static uint8_t *hw_vram(uint32_t *size) { return dos_video_get_buffer(size); }
+static uint32_t hw_remote_vram_size(void)
+{
+    const dos_video_raw_api *api = dos_video_raw();
+    return api ? api->size() : 0;
+}
+static int hw_remote_vram_write(uint32_t offset, const void *src, size_t len)
+{
+    const dos_video_raw_api *api = dos_video_raw();
+    return api && api->write(offset, src, len);
+}
 
 static int hw_get_mode(void)
 {

@@ -2,6 +2,7 @@
 #include "ext_host_vga.h"
 #include "ext_host_client.h"
 #include "svga_rpc.h"
+#include "svga_vram.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include <pthread.h>
 #endif
 static uint8_t remote[0x20000], mirror[0x20000];
+static uint8_t physical[SVGA_VRAM_BYTES];
 static VGAState vga;
 static unsigned calls, last_fn, last_len, local_reads, dac_bytes;
 static bool fast, local_attr_data, remote_attr_data;
@@ -34,6 +36,16 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
         assert(len==1 && reply_len==2 && p[0]<=1);ext_put16(r,8);break;
     case EXT_FN_VBE_WRITE16:
         assert(len==3 && !reply_len && p[0]<=1);last_value=ext_get16(p+1);break;
+    case EXT_FN_VRAM_RAW_READ:
+        assert(len==4 && reply_len==p[3] && reply_len && reply_len<=EXT_RPC_PAYLOAD);
+        last_address=ext_get24(p);
+        assert(last_address<sizeof physical && reply_len<=sizeof physical-last_address);
+        memcpy(r,physical+last_address,reply_len);break;
+    case EXT_FN_VRAM_RAW_WRITE:
+        assert(!reply_len && len>=4 && len<=EXT_RPC_PAYLOAD);
+        last_address=ext_get24(p);
+        assert(last_address<sizeof physical && len-3<=sizeof physical-last_address);
+        memcpy(physical+last_address,p+3,len-3);break;
     case EXT_FN_VGA_MEM_READ:
         assert(len==4 && reply_len==p[3] && reply_len && reply_len<=EXT_RPC_PAYLOAD);
         last_address=ext_get24(p);
@@ -122,6 +134,27 @@ static void concurrent_text(void) {
     puts("EXT HOST VGA concurrent text: PASS (100000 stores)");
 }
 #endif
+static void raw_transfers(void) {
+    uint8_t a[513], b[513];
+    for (unsigned i=0;i<sizeof a;++i) a[i]=(uint8_t)(i*37u);
+    for (unsigned n=1;n<=sizeof a;++n) {
+        unsigned off=SVGA_VRAM_BYTES-n;
+        unsigned before=queued_calls;
+        assert(ext_host_vram_write(off,a,n));
+        const unsigned limit=((off|n)&3u)?125u:124u;
+        assert(queued_calls-before==(n+limit-1u)/limit);
+        assert(ext_host_vram_read(off,b,n));
+        assert(!memcmp(a,b,n));
+    }
+    unsigned before=calls;
+    assert(!ext_host_vram_write(SVGA_VRAM_BYTES-1,a,2));
+    assert(!ext_host_vram_read(SVGA_VRAM_BYTES,b,1));
+    assert(!ext_host_vram_write(0,NULL,1));
+    assert(!ext_host_vram_read(0,b,0));
+    assert(!ext_host_vram_write(1,a,SIZE_MAX));
+    assert(calls==before);
+    puts("EXT HOST raw VRAM: PASS (513 lengths)");
+}
 int main(void) {
     vga.vga_ram_size=256*1024;
     assert(ext_host_vga_io_read(&vga,0x3da)==0x09 && local_reads==1 && calls==0);
@@ -315,5 +348,6 @@ int main(void) {
 #ifdef EXT_TEST_THREADS
     concurrent_text();
 #endif
+    raw_transfers();
     puts("EXT HOST VGA adapter: PASS (Core 1 text/graphics publication and in-flight update)");
 }

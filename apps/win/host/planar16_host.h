@@ -11,6 +11,9 @@ static uint8_t fake_dac[256][3], fake_attr[16];
 static int fake_mode = 3;
 
 static uint8_t *hw_vram(uint32_t *size) { *size = sizeof(fake_vram); return (uint8_t *)fake_vram; }
+static uint32_t hw_remote_vram_size(void) { return 0; }
+static int hw_remote_vram_write(uint32_t off, const void *src, size_t len)
+{ (void)off; (void)src; (void)len; return 0; }
 static int hw_get_mode(void) { return fake_mode; }
 static int hw_set_mode(int mode) { fake_mode = mode; return 0; }
 static void hw_set_attr(int reg, int value) { fake_attr[reg & 15] = (uint8_t)value; }

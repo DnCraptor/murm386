@@ -331,6 +331,26 @@ The native raw-pointer framebuffer API and PCI LFB remain unavailable;
 WINN requires an explicit remote physical VRAM API. No new graphics
 buffer or protocol revision. Rebuild HOST only.
 
+## Stage 11.3b native physical VRAM (r23)
+
+RPC 18h reads physical VRAM (24-bit offset, count 1..128); 19h writes
+(24-bit offset, 1..125 data bytes). Both reject requests crossing the
+512 KiB logical end before any side effect, bypass VGA aperture mapping
+and preserve registers/latches. Missing PSRAM tail reads FF and discards
+writes. Existing r22 reconciliation retains the last result. No new
+permanent SLAVE buffers. Both firmware sides must use r23.
+
+Native DOS API v25, entry 123, exposes raw VRAM size/read/write.
+The ordinary direct buffer API remains unchanged, returning NULL on EXT
+HOST. The Windows planar driver uses the raw interface only when no
+direct pointer exists: convert each dirty rectangle a row at a time
+(maximum 400 bytes of temporary storage), not a new graphics framebuffer.
+The existing application 8-bit drawing surface is unchanged. Rebuild
+WINN and the separate VGA800.DRV to exercise the new API.
+Raw writes are ordered with the normal guest FIFO and do not update the
+local diagnostic text mirror. A future remote OSD must explicitly save
+and restore remote backing; no change to JIT or PSRAM arena sizes.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic

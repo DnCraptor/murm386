@@ -19,7 +19,9 @@
  *     PLANAR_DRIVER             the win_display_driver's name in C
  *     PLANAR_NAME, PLANAR_DESC  its name and description
  * and the hardware it works through:
- *     uint8_t *hw_vram(uint32_t *size);    the emulator's video memory
+ *     uint8_t *hw_vram(uint32_t *size);    direct memory, or NULL
+ *     uint32_t hw_remote_vram_size(void);
+ *     int hw_remote_vram_write(uint32_t off, const void *src, size_t len);
  *     int  hw_get_mode(void), hw_set_mode(int mode);
  *     void hw_set_attr(int reg, int value);       attribute palette -> DAC
  *     void hw_set_dac(int i, int red, int green, int blue);   8 bits each
@@ -67,7 +69,7 @@ static int nearest16(int r, int g, int b)
     return best;
 }
 
-static void convert(int l, int t, int r, int b)
+static int convert(int l, int t, int r, int b)
 {
     l &= ~7;
     r = (r + 7) & ~7;
@@ -75,10 +77,12 @@ static void convert(int l, int t, int r, int b)
     if (t < 0) t = 0;
     if (r > PLANAR_W) r = PLANAR_W;
     if (b > PLANAR_H) b = PLANAR_H;
-    uint32_t *planes = (uint32_t *)vram;
+    if (l >= r || t >= b) return 1;
+    uint32_t row[WORDS]; /* at most 400 bytes, not a second framebuffer */
     for (int y = t; y < b; y++) {
         const uint8_t *src = surf.bits + y * PLANAR_W + l;
-        uint32_t *dst = planes + y * WORDS + l / 8;
+        unsigned word = (unsigned)y * WORDS + (unsigned)l / 8;
+        uint32_t *dst = vram ? (uint32_t *)vram + word : row;
         for (int x = l; x < r; x += 8, src += 8) {
             uint32_t v = (spread[src[0]] << 7) | (spread[src[1]] << 6) |
                          (spread[src[2]] << 5) | (spread[src[3]] << 4) |
@@ -86,7 +90,10 @@ static void convert(int l, int t, int r, int b)
                          (spread[src[6]] << 1) | spread[src[7]];
             *dst++ = v;
         }
+        if (!vram && !hw_remote_vram_write(word * 4u, row, (size_t)(r-l)/2u))
+            return 0;
     }
+    return 1;
 }
 
 static int planar_enable(int want_w, int want_h, int want_bpp)
@@ -96,7 +103,8 @@ static int planar_enable(int want_w, int want_h, int want_bpp)
         return -1;
     uint32_t size = 0;
     vram = hw_vram(&size);
-    if (!vram || size < (uint32_t)WORDS * PLANAR_H * 4)
+    if (!vram) size = hw_remote_vram_size();
+    if (size < (uint32_t)WORDS * PLANAR_H * 4)
         return -1;
     if (!surf.bits) {
         surf.bits = (uint8_t *)malloc((size_t)PLANAR_W * PLANAR_H);
@@ -117,7 +125,10 @@ static int planar_enable(int want_w, int want_h, int want_bpp)
     }
     for (int i = 0; i < 256; i++)
         spread[i] = 0;
-    convert(0, 0, PLANAR_W, PLANAR_H);
+    if (!convert(0, 0, PLANAR_W, PLANAR_H)) {
+        hw_set_mode(saved_mode ? saved_mode : 3);
+        return -1;
+    }
     return 0;
 }
 

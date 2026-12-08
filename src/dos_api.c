@@ -10,6 +10,10 @@
 #include "guest_video.h"
 #include "native_mem.h"
 #include "../apps/api/dos_guest_ptr.h"
+#include "../apps/api/dos_video_raw.h"
+#ifdef MURM_EXT_HOST
+#include "ext_host_vga.h"
+#endif
 #include <math.h>
 
 #define __in_systable(group) __attribute__((section(".dos_api" group)))
@@ -221,6 +225,38 @@ static uint8_t *__not_in_flash_func(dos_video_get_buffer)(uint32_t *size) {
 #endif
 }
 
+
+static uint32_t native_raw_vram_size(void) {
+    if (!pc || !pc->vga) return 0;
+#ifdef MURM_EXT_HOST
+    return HOST_REMOTE_VRAM_BYTES;
+#else
+    return (uint32_t)pc->vga_mem_size;
+#endif
+}
+static int native_raw_vram_read(uint32_t off, void *dst, size_t len) {
+    uint32_t size=native_raw_vram_size();
+    if (!dst || !len || off>=size || len>size-off) return 0;
+#ifdef MURM_EXT_HOST
+    return ext_host_vram_read(off,dst,len);
+#else
+    murm_native_memcpy(dst,pc->vga_mem+off,len);
+    return 1;
+#endif
+}
+static int native_raw_vram_write(uint32_t off, const void *src, size_t len) {
+    uint32_t size=native_raw_vram_size();
+    if (!src || !len || off>=size || len>size-off) return 0;
+#ifdef MURM_EXT_HOST
+    return ext_host_vram_write(off,src,len);
+#else
+    murm_native_memcpy(pc->vga_mem+off,src,len);
+    return 1;
+#endif
+}
+static const dos_video_raw_api native_raw_vram = {
+    native_raw_vram_size, native_raw_vram_read, native_raw_vram_write
+};
 
 static uint32_t __not_in_flash_func(psram_size)(void) {
     return (uint32_t)psram_usable_size();
@@ -506,5 +542,6 @@ unsigned long __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
     (unsigned long)dos_jit_note_write, /* 120: raw guest-memory write notification */
     (unsigned long)&guest_memory_api, /* 121: stable aliases and guest block copies */
     (unsigned long)fdos_set_guest_video_copy, /* 122: scoped guest video copy */
+    (unsigned long)&native_raw_vram, /* 123: physical VRAM access */
     0
 };

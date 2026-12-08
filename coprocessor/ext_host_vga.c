@@ -1,6 +1,7 @@
 #include "ext_host_vga.h"
 #include "ext_host_client.h"
 #include "svga_rpc.h"
+#include "svga_vram.h"
 #include <string.h>
 
 #ifdef MURM_EXT_HOST
@@ -481,6 +482,37 @@ bool ext_host_vga_text_copy(VGAState *s,uint32_t dst,uint32_t src,size_t len) {
         ext_host_vga_read_bytes(s,src,buf,n);
         ext_host_vga_write_bytes(s,dst,buf,n);
         src+=(uint32_t)n;dst+=(uint32_t)n;len-=n;
+    }
+    return true;
+}
+
+static bool raw_span(uint32_t addr,size_t len) {
+    return len && addr<SVGA_VRAM_BYTES && len<=SVGA_VRAM_BYTES-addr;
+}
+bool ext_host_vram_read(uint32_t addr,void *buf,size_t len) {
+    if (!buf || !raw_span(addr,len)) return false;
+    ext_host_vga_flush();
+    uint8_t *dst=buf;
+    while (len) {
+        unsigned n=len>EXT_RPC_PAYLOAD?EXT_RPC_PAYLOAD:(unsigned)len;
+        uint8_t p[4]; ext_put24(p,addr); p[3]=(uint8_t)n;
+        ext_host_sync(EXT_FN_VRAM_RAW_READ,p,sizeof p,dst,n);
+        addr+=n;dst+=n;len-=n;
+    }
+    return true;
+}
+bool ext_host_vram_write(uint32_t addr,const void *buf,size_t len) {
+    if (!buf || !raw_span(addr,len)) return false;
+    order_queued_write();
+    const uint8_t *src=buf;
+    uint8_t p[EXT_RPC_PAYLOAD];
+    /* For planar callers keep complete 4-byte plane words in each packet. */
+    const unsigned limit=((addr|len)&3u)?WRITE_BYTES:(WRITE_BYTES&~3u);
+    while (len) {
+        unsigned n=len>limit?limit:(unsigned)len;
+        ext_put24(p,addr);memcpy(p+3,src,n);
+        ext_host_enqueue(EXT_FN_VRAM_RAW_WRITE,p,n+3);
+        addr+=n;src+=n;len-=n;
     }
     return true;
 }

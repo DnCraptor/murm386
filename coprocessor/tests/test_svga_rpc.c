@@ -1,7 +1,7 @@
 /* Protocol/service unit test with a mock VGA backend. Real VGAState is
  * exercised separately by svga_rpc_selftest() on the device.
  * cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc -Icoprocessor \
- *   coprocessor/ext_rpc.c coprocessor/svga_rpc.c \
+ *   coprocessor/ext_rpc.c coprocessor/svga_rpc.c coprocessor/svga_vram.c \
  *   coprocessor/tests/test_svga_rpc.c -o test_svga_rpc
  */
 #include "../svga_rpc.h"
@@ -13,14 +13,14 @@
 
 static VGAState device;
 static uint8_t aperture[0x20000], ports[0x30];
+static uint8_t main_vram[SVGA_VRAM_SRAM_BYTES], tail_vram[SVGA_VRAM_TAIL_BYTES];
 static uint16_t vbe_index, vbe_regs[11] = {[10] = 8};
 static unsigned reads, writes, wide_writes, read_spans;
-static bool direct, tail;
+static bool direct;
 static uint8_t req[EXT_RPC_FRAME], reply[EXT_RPC_FRAME];
 static size_t reply_len;
 static svga_rpc_context ctx = {&device, false};
 
-bool svga_vram_has_tail(void) { return tail; }
 void vga_ioport_write(VGAState *s, uint32_t port, uint32_t val) {
     assert(s == &device); ++writes; ports[port - 0x3b0] = val;
 }
@@ -74,13 +74,14 @@ static ext_rpc_status call(uint8_t fn, unsigned len, unsigned flags) {
 int main(void) {
     uint8_t *p = req + EXT_RPC_HEADER, *r = reply + EXT_RPC_HEADER;
     assert(sizeof req == 132);
+    svga_vram_init(main_vram, NULL);
     assert(svga_rpc_selftest(&device));
     assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
     assert(r[0] == EXT_RPC_VERSION && r[1] == EXT_RPC_PAYLOAD);
     assert(ext_get16(r + 2) == SVGA_VRAM_BYTES / 1024u);
     assert(ext_get16(r + 4) == SVGA_VRAM_SRAM_BYTES / 1024u);
     assert(r[6] == EXT_CAP_SVGA);
-    tail = true;
+    svga_vram_init(main_vram, tail_vram);
     assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
     assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL));
     assert(call(0xff, 0, EXT_RPC_EXPECT) == EXT_RPC_NO_FUNCTION);
@@ -155,5 +156,31 @@ int main(void) {
     p[3] = 2;
     assert(call(EXT_FN_VGA_MEM_READ, 4, EXT_RPC_EXPECT) == EXT_RPC_OK);
     assert(reply_len == EXT_RPC_HEADER + 2 && ext_get16(r) == 0x1122);
+    /* Cross the physical SRAM/tail boundary with and without PSRAM. */
+    unsigned reads_before=reads, writes_before=writes;
+    ctx.display_dirty=false;
+    for (unsigned present=0;present<2;++present) {
+        svga_vram_init(main_vram, present?tail_vram:NULL);
+        ext_put24(p, SVGA_VRAM_SRAM_BYTES-3u);
+        for (unsigned i=0;i<125;++i) p[3+i]=(uint8_t)(i+1u);
+        assert(call(EXT_FN_VRAM_RAW_WRITE,128,EXT_RPC_EXPECT)==EXT_RPC_OK);
+        p[3]=125;
+        assert(call(EXT_FN_VRAM_RAW_READ,4,EXT_RPC_EXPECT)==EXT_RPC_OK);
+        for (unsigned i=0;i<125;++i)
+            assert(r[i]==(present||i<3 ? i+1u : 255u));
+    }
+    tail_vram[SVGA_VRAM_TAIL_BYTES-1]=0x5a;
+    ext_put24(p, SVGA_VRAM_BYTES-1u); p[3]=2; p[4]=0;
+    assert(call(EXT_FN_VRAM_RAW_WRITE,5,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    assert(tail_vram[SVGA_VRAM_TAIL_BYTES-1]==0x5a);
+    assert(call(EXT_FN_VRAM_RAW_READ,4,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    p[3]=0;
+    assert(call(EXT_FN_VRAM_RAW_READ,4,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    p[3]=129;
+    assert(call(EXT_FN_VRAM_RAW_READ,4,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    ext_put24(p,0xffffffu); p[3]=1;
+    assert(call(EXT_FN_VRAM_RAW_WRITE,4,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    assert(call(EXT_FN_VRAM_RAW_READ,4,EXT_RPC_EXPECT)==EXT_RPC_BAD_ARGUMENT);
+    assert(reads==reads_before && writes==writes_before && !ctx.display_dirty);
     puts("EXT RPC v2 tests PASS"); return 0;
 }

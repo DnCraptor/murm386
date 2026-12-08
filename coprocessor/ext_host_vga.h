@@ -23,3 +23,7 @@ bool ext_host_vga_write_bytes(VGAState *s, uint32_t addr, const uint8_t *buf, si
 bool ext_host_vga_fill(VGAState *s, uint32_t addr, size_t len, uint8_t lo, uint8_t hi);
 bool ext_host_vga_text_copy(VGAState *s, uint32_t dst, uint32_t src, size_t len);
 void ext_host_vga_default_palette(VGAState *s, VGADefaultPalette palette);
+/* Physical VRAM access, not aperture semantics. Core 0/thread only.
+ * Writes copy into the ordered FIFO. Reads drain it. No local mirror update. */
+bool ext_host_vram_read(uint32_t offset, void *buf, size_t len);
+bool ext_host_vram_write(uint32_t offset, const void *buf, size_t len);

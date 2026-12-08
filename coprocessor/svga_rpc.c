@@ -103,6 +103,27 @@ HANDLER(mem_write32) {
     if (!range_ok(addr, 4)) return EXT_RPC_BAD_ARGUMENT;
     vga_mem_write32(((Ctx *)opaque)->vga, addr, ext_get32(in + 3)); return EXT_RPC_OK;
 }
+/* Native physical offsets, independent of VGA registers and latch. The
+ * entire logical range is checked before touching memory. The existing
+ * backing layer handles the optional PSRAM tail (FF reads, ignored writes). */
+static bool raw_range_ok(uint32_t addr, size_t count) {
+    return count && addr < SVGA_VRAM_BYTES && count <= SVGA_VRAM_BYTES - addr;
+}
+HANDLER(raw_read) {
+    UNUSED(opaque); UNUSED(len);
+    uint32_t addr = ext_get24(in); unsigned count = in[3];
+    if (count > EXT_RPC_PAYLOAD || !raw_range_ok(addr, count))
+        return EXT_RPC_BAD_ARGUMENT;
+    svga_vram_read(addr, out, count);
+    *n = count; return EXT_RPC_OK;
+}
+HANDLER(raw_write) {
+    UNUSED(opaque); UNUSED(out); UNUSED(n);
+    uint32_t addr = ext_get24(in); size_t count = len - 3;
+    if (!raw_range_ok(addr, count)) return EXT_RPC_BAD_ARGUMENT;
+    svga_vram_write(addr, in + 3, count);
+    return EXT_RPC_OK;
+}
 /* Const function table lives in FLASH. No per-command allocation. */
 static const ext_rpc_entry functions[] = {
     {EXT_FN_GET_INFO,       0, 0, 7, info},
@@ -113,7 +134,9 @@ static const ext_rpc_entry functions[] = {
     {EXT_FN_VGA_MEM_READ,   4, 4, EXT_RPC_PAYLOAD, mem_read},
     {EXT_FN_VGA_MEM_WRITE,  4, EXT_RPC_PAYLOAD, 0, mem_write},
     {EXT_FN_VGA_MEM_WRITE16,5, 5, 0, mem_write16},
-    {EXT_FN_VGA_MEM_WRITE32,7, 7, 0, mem_write32}
+    {EXT_FN_VGA_MEM_WRITE32,7, 7, 0, mem_write32},
+    {EXT_FN_VRAM_RAW_READ,  4, 4, EXT_RPC_PAYLOAD, raw_read},
+    {EXT_FN_VRAM_RAW_WRITE, 4, EXT_RPC_PAYLOAD, 0, raw_write}
 };
 ext_rpc_status svga_rpc_dispatch(Ctx *ctx, const uint8_t *request, size_t request_len,
     uint8_t *reply, size_t reply_capacity, size_t *reply_len) {
@@ -159,6 +182,15 @@ bool svga_rpc_selftest(VGAState *vga) {
     if (svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 5, NULL, 0, &n) != EXT_RPC_OK || n) return false;
     ext_rpc_header(req, EXT_FN_VGA_MEM_READ, 4, tag, EXT_RPC_EXPECT, 0);
     p[3] = 2;
+    if (svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 4, reply, sizeof reply, &n) != EXT_RPC_OK ||
+        n != EXT_RPC_HEADER + 2 || r[0] != 'R' || r[1] != 0x1f) return false;
+    /* A physical address beyond legacy VGA: no bank or plane setup. */
+    ext_rpc_header(req, EXT_FN_VRAM_RAW_WRITE, 7, tag, EXT_RPC_EXPECT, 0);
+    ext_put24(p, 0x40000u); ext_put32(p + 3, 0x1234abcd);
+    if (svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 7, reply, sizeof reply, &n) != EXT_RPC_OK ||
+        n != EXT_RPC_HEADER) return false;
+    ext_rpc_header(req, EXT_FN_VRAM_RAW_READ, 4, tag, EXT_RPC_EXPECT, 0);
+    p[3] = 4;
     return svga_rpc_dispatch(&ctx, req, EXT_RPC_HEADER + 4, reply, sizeof reply, &n) == EXT_RPC_OK &&
-           n == EXT_RPC_HEADER + 2 && r[0] == 'R' && r[1] == 0x1f;
+           n == EXT_RPC_HEADER + 4 && ext_get32(r) == 0x1234abcd;
 }
