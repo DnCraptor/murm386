@@ -287,6 +287,24 @@ until linker/UAT verification. SRAM0..3, stack, JIT and paging allocations
 are unchanged except for freeing the relocated EXT objects. No change to
 r22 or the SLAVE memory budget. Compare CheckIt and the new ELF map.
 
+## Stage 11.2k upper SRAM JIT arena
+
+EXT emulator HOST with XLAT and NO_PAGING moves the shared RM16/PM32
+SRAM code arena out of RAM_4_EXT. The separate CMake cache setting
+XLAT_HOST_SRAM_ARENA_KB defaults to 112 KiB (0 disables it); the standalone
+XLAT_SRAM_ARENA_KB default and placement stay unchanged.
+
+Default SRAM4..7 layout (half-open ranges):
+- 0x20040000..0x20058000: local text/font backing (96 KiB).
+- 0x20058000..0x20064000: EXT code, constants and buffers (48 KiB budget).
+- 0x20064000..0x20080000: executable JIT L1 (112 KiB, NOLOAD).
+
+Linker region limits protect EXT objects from the JIT arena. The old
+RAM_4_EXT stack reserve is freed by the arena relocation. No changes to
+PSRAM arena sizes, PM32 slot policy, or r22. RM16 and PM32 continue to
+share the same SRAM arena under the existing ownership rules. Verify the
+actual ELF map and measure RM16/PM32 separately before further tuning.
+
 ## TODO: deferred performance work
 
 - [ ] Prioritize large VRAM arrays: raise RPC payload from 128 toward 248

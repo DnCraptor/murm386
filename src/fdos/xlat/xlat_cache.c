@@ -326,7 +326,11 @@ static inline __attribute__((always_inline)) uint32_t *region_last(void)
 static uint8_t *sram_arena;  /* executable mapping supplied by host test */
 #else
 static uint8_t sram_arena[XLAT_SRAM_ARENA_SIZE]
+#ifdef MURM_EXT_HOST
+    __attribute__((section(".bss.ext_host_jit"), aligned(8)));
+#else
     __attribute__((section(".bss.ram_4_ext.xlat_arena"), aligned(8)));
+#endif
 #endif
 #endif
 /* Non-NULL only while xlat_run owns this runtime state. */

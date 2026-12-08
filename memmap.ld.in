@@ -36,6 +36,7 @@ MEMORY
     /* SRAM4..7 blocks */
     GFX_BUFFER(rwx) : ORIGIN = 0x20040000, LENGTH = @GFX_BUFFER_EXPECTED_SIZE@
     EXT_HOST_RAM(rwx) : ORIGIN = @EXT_HOST_RAM_ORIGIN@, LENGTH = @EXT_HOST_RAM_LENGTH@
+    EXT_HOST_JIT(rwx) : ORIGIN = @EXT_HOST_JIT_ORIGIN@, LENGTH = @EXT_HOST_JIT_LENGTH@
 
     /* SRAM8 block for core1 stack and several "hot" variables */
     SCRATCH_X(rwx) : ORIGIN = 0x20080000, LENGTH = 4k
@@ -278,6 +279,15 @@ SECTIONS
         __ext_host_bss_end__ = .;
     } > EXT_HOST_RAM
 
+    /* The L1 code cache is populated by XLAT before publication. NOLOAD
+     * avoids including empty executable space in the firmware image. */
+    .ext_host_jit (NOLOAD) : {
+        . = ALIGN(8);
+        __ext_host_jit_start__ = .;
+        KEEP(*(.bss.ext_host_jit))
+        __ext_host_jit_end__ = .;
+    } > EXT_HOST_JIT
+
     __ram_4_ext_region_start__ = ORIGIN(RAM_4_EXT);
     __ram_4_ext_region_end__ = ORIGIN(RAM_4_EXT) + LENGTH(RAM_4_EXT);
 
@@ -400,6 +410,12 @@ SECTIONS
     ASSERT(SIZEOF(.stack1_dummy) <= LENGTH(SCRATCH_X), "core1 stack exceeds SCRATCH_X")
     ASSERT(SIZEOF(.gfx_buffer) == @GFX_BUFFER_EXPECTED_SIZE@,
            "gfx_buffer has unexpected size")
+    ASSERT(SIZEOF(.ext_host_jit) == LENGTH(EXT_HOST_JIT),
+           "EXT HOST SRAM JIT arena has unexpected size")
+    ASSERT(ORIGIN(EXT_HOST_RAM) + LENGTH(EXT_HOST_RAM) == ORIGIN(EXT_HOST_JIT),
+           "EXT HOST transport and JIT regions must be contiguous")
+    ASSERT(ORIGIN(EXT_HOST_JIT) + LENGTH(EXT_HOST_JIT) == ORIGIN(SCRATCH_X),
+           "EXT HOST JIT must end at SRAM8")
 
     /* picolibc and LLVM */
     PROVIDE (__heap_start = __end__);
