@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r18` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+names include `-pio604832-r19` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
 the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
@@ -324,3 +324,20 @@ The full-mask decoder now extracts all four GPIO nibbles in parallel
 using repeated byte masks, then folds them into one 16-bit value.
 No changes to GPIO pads, RX phase, discovery, RPC ABI or CRC diagnostics.
 Rebuild both peers with CPU TX (T0). The r17 section above is historical.
+
+## r19 pair-wise wire transport
+
+The physical framing is identical to r18. Optional little-endian pair
+callbacks transfer aligned full-mask frames directly to/from the FIFO/DMA
+without per-byte staging. Narrow masks and unaligned CRC tails use the
+existing byte transport. CRC order, padding, discovery and fault reporting
+are unchanged. HOST DMA TX remains optional (default OFF).
+
+The wire IO descriptor grows by two pointers; there are no new RAM
+buffers or DMA channels. Rebuild both peers. Run the native pair test:
+
+```
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
+  coprocessor/tests/test_ext_frame16.c coprocessor/ext_wire.c \
+  -o /tmp/ext-frame16 && /tmp/ext-frame16
+```

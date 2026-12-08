@@ -61,6 +61,7 @@ typedef struct {
     size_t len,pos,sent;
     uint16_t tx_pending,rx_pending;
     bool wide_tx,wide_rx;
+    unsigned sent_pairs, received_pairs;
 } bus;
 static bool send(void *ctx,uint8_t v) {
     bus *b=ctx;
@@ -86,7 +87,31 @@ static bool finish_rx(void *ctx) {
     bus *b=ctx;
     return ext_frame16_finish(&b->rx_pending);
 }
-static const ext_wire_io io={send,receive,finish_tx,finish_rx};
+static bool send16(void *ctx,uint16_t v) {
+    bus *b=ctx;
+    if(b->wide_tx && !b->tx_pending) {
+        if(b->sent==sizeof b->tx/sizeof b->tx[0]) return false;
+        b->tx[b->sent++]=v;
+        ++b->sent_pairs;
+        return true;
+    }
+    return send(ctx,(uint8_t)v) && send(ctx,(uint8_t)(v>>8));
+}
+static bool receive16(void *ctx,uint16_t *v) {
+    bus *b=ctx;
+    if(b->wide_rx && !b->rx_pending) {
+        if(b->pos==b->len) return false;
+        *v=b->rx[b->pos++];
+        ++b->received_pairs;
+        return true;
+    }
+    uint8_t lo,hi;
+    if(!receive(ctx,&lo) || !receive(ctx,&hi)) return false;
+    *v=(uint16_t)lo | ((uint16_t)hi<<8);
+    return true;
+}
+static const ext_wire_io byte_io={send,receive,finish_tx,finish_rx,NULL,NULL};
+static const ext_wire_io pair_io={send,receive,finish_tx,finish_rx,send16,receive16};
 static bool bulk(void *ctx,const uint8_t *req,size_t n,uint16_t crc) {
     bus *b=ctx;
     uint32_t words[EXT_TX_REQUEST_WORDS];
@@ -113,7 +138,8 @@ static ext_rpc_status dispatch(void *ctx,const uint8_t *req,size_t n,
     }
     return EXT_RPC_OK;
 }
-static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect) {
+static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect,bool paired) {
+    const ext_wire_io *io=paired?&pair_io:&byte_io;
     ext_wire_buffers h={0},s={0};
     bus req={.wide_tx=wide_f},slave={.wide_rx=wide_f,.wide_tx=wide_r};
     bus host={.wide_tx=wide_f,.wide_rx=wide_r};
@@ -130,37 +156,67 @@ static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect) {
     assert(send(&req,(uint8_t)crc)&&send(&req,(uint8_t)(crc>>8))&&finish_tx(&req));
     slave.len=req.sent;
     memcpy(slave.rx,req.tx,req.sent*sizeof req.tx[0]);
-    assert(ext_wire_accept(&io,&slave));
+    assert(ext_wire_accept(io,&slave));
     unsigned before=dispatched;
-    assert(ext_wire_slave(&io,&slave,&s,dispatch,NULL));
+    assert(ext_wire_slave(io,&slave,&s,dispatch,NULL));
     assert(dispatched==before+1 && slave.pos==slave.len && !slave.rx_pending && !slave.tx_pending);
     host.len=slave.sent;
     memcpy(host.rx,slave.tx,slave.sent*sizeof slave.tx[0]);
-    assert(ext_wire_hello(&io,&host));
-    assert(ext_wire_host(&io,&host,&h,n,&result));
+    assert(ext_wire_hello(io,&host));
+    assert(ext_wire_host(io,&host,&h,n,&result));
     assert(result==(expect?n:0));
     if(expect) assert(!memcmp(h.reply+EXT_RPC_HEADER,h.request+EXT_RPC_HEADER,payload));
     assert(host.sent==req.sent && host.pos==host.len && !host.rx_pending && !host.tx_pending);
     assert(!memcmp(host.tx,req.tx,req.sent*sizeof req.tx[0]));
+    if(paired && !(n&1u)) {
+        if(wide_f) assert(host.sent_pairs==req.sent && slave.received_pairs==req.sent);
+        if(wide_r) assert(host.received_pairs==slave.sent && slave.sent_pairs==slave.sent);
+    }
+    /* A CRC-bad request must not dispatch and the CRC-valid report must
+     * preserve the first mismatch and OR of all damaged logical bits. */
+    bus bad={.wide_rx=wide_f,.wide_tx=wide_r};
+    bad.len=req.sent;
+    memcpy(bad.rx,req.tx,req.sent*sizeof req.tx[0]);
+    const size_t first=4, last=4+n-1; /* HELLO + SYNC, then RPC */
+    bad.rx[wide_f?first/2:first]^=0x04u;
+    bad.rx[wide_f?last/2:last]^=0x40u << (wide_f && (last&1u)?8u:0u);
+    before=dispatched;
+    assert(ext_wire_accept(io,&bad));
+    assert(!ext_wire_slave(io,&bad,&s,dispatch,NULL));
+    assert(dispatched==before && ext_wire_slave_error()==EXT_SLAVE_CRC_BAD);
+    bus report={.wide_tx=wide_f,.wide_rx=wide_r};
+    report.len=bad.sent;
+    memcpy(report.rx,bad.tx,bad.sent*sizeof bad.tx[0]);
+    assert(ext_wire_hello(io,&report));
+    assert(!ext_wire_host(io,&report,&h,n,&result));
+    assert(!result && ext_wire_host_error()==6);
+    assert(ext_wire_host_crc_fault()==0x00202402u && ext_wire_host_crc_xor()==0x44u);
+    /* Corrupt the report's CRC, not its zero pad. It is now untrusted. */
+    const size_t crc_last=2+4+n+1;
+    report.rx[wide_r?crc_last/2:crc_last]^=1u << (wide_r && (crc_last&1u)?8u:0u);
+    report.pos=report.sent=0;
+    assert(ext_wire_hello(io,&report));
+    assert(!ext_wire_host(io,&report,&h,n,&result));
+    assert(!result && ext_wire_host_error()==5 && !ext_wire_host_crc_fault() && !ext_wire_host_crc_xor());
     if(wide_f) {
         host.pos=host.sent=0;
-        assert(ext_wire_hello(&io,&host));
-        assert(ext_wire_host_tx(&io,&host,&h,n,&result,bulk));
+        assert(ext_wire_hello(io,&host));
+        assert(ext_wire_host_tx(io,&host,&h,n,&result,bulk));
         assert(host.sent==req.sent && !memcmp(host.tx,req.tx,req.sent*sizeof req.tx[0]));
         if(n&1u) {
             slave.pos=slave.sent=0;
             slave.rx[slave.len-1]^=0x100u;
             before=dispatched;
-            assert(ext_wire_accept(&io,&slave));
-            assert(!ext_wire_slave(&io,&slave,&s,dispatch,NULL));
+            assert(ext_wire_accept(io,&slave));
+            assert(!ext_wire_slave(io,&slave,&s,dispatch,NULL));
             assert(dispatched==before && ext_wire_slave_error()==EXT_SLAVE_CRC_READ);
         }
     }
     if(wide_r && expect && (n&1u)) {
         host.pos=host.sent=0;
         host.rx[host.len-1]^=0x100u;
-        assert(ext_wire_hello(&io,&host));
-        assert(!ext_wire_host(&io,&host,&h,n,&result));
+        assert(ext_wire_hello(io,&host));
+        assert(!ext_wire_host(io,&host,&h,n,&result));
         assert(!result && ext_wire_host_error()==4);
     }
 }
@@ -169,6 +225,7 @@ int main(void) {
     for(unsigned n=0;n<=EXT_RPC_PAYLOAD;++n)
         for(unsigned mode=0;mode<4;++mode)
             for(unsigned expect=0;expect<2;++expect)
-                roundtrip(n,mode&1u,mode&2u,expect);
-    puts("65536 physical pairs, 1032 RPC roundtrips, DMA parity and corrupt pad: PASS");
+                for(unsigned paired=0;paired<2;++paired)
+                    roundtrip(n,mode&1u,mode&2u,expect,paired);
+    puts("65536 physical pairs, 2064 RPC roundtrips, pair/byte parity, DMA, corrupt pad and CRC report: PASS");
 }

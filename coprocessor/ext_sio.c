@@ -505,6 +505,23 @@ bool ext_sio_send(void *unused,uint8_t value) {
     return fifo_put((uint32_t)(packed>>32)) && fifo_put((uint32_t)packed);
 #endif
 }
+/* Aligned full-width pairs avoid per-byte staging and the second
+ * RX DMA rearm check. Other cases use the original byte path. */
+bool ext_sio_send16(void *unused,uint16_t value) {
+#if defined(BOARD_M1)
+    if(mask==15 && !tx_pending) {
+        return active && rx_dma_before_send() && fifo_put((uint16_t)~value);
+    }
+#else
+    if(return_mask==15 && !tx_pending) {
+        return active && rx_dma_before_send() &&
+               fifo_put(ext_return_pack4((uint8_t)~(value>>8))) &&
+               fifo_put(ext_return_pack4((uint8_t)~value));
+    }
+#endif
+    return ext_sio_send(unused,(uint8_t)value) &&
+           ext_sio_send(unused,(uint8_t)(value>>8));
+}
 #if defined(BOARD_M1) && RPC_HOST_DMA_TX
 bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc) {
     (void)unused;
@@ -551,43 +568,72 @@ bool ext_sio_finish_rx(void *unused) {
     return true;
 }
 unsigned ext_sio_rx_error(void){return rx_error;}
-bool ext_sio_receive(void *unused,uint8_t *value) {
-    (void)unused; rx_error=0;
-    if(!active) {rx_error=1;return false;}
+static inline bool rx_status_ok(void) {
+    if(pio_interrupt_get(pio0,RX_ERROR_IRQ)) {rx_error=2;return false;}
+    if(pio0->fdebug&(1u<<(PIO_FDEBUG_RXSTALL_LSB+RX_SM))) {rx_error=3;return false;}
+    return true;
+}
+static inline bool rx_wait_word(uint32_t *word) {
     uint32_t start=0;
     bool waiting=false;
     for(;;) {
-        if(pio_interrupt_get(pio0,RX_ERROR_IRQ)) {rx_error=2;return false;}
-        if(pio0->fdebug&(1u<<(PIO_FDEBUG_RXSTALL_LSB+RX_SM))) {rx_error=3;return false;}
-        if (ext_frame16_take(&rx_pending,value)) return true;
-        uint32_t word;
-        int got = rx_dma_get(&word);
-        if (got < 0) return false;
-        if (got > 0) {
-#if defined(BOARD_M2)
-            if(mask==15) {
-                *value=ext_frame16_split(&rx_pending,ext_frame16_forward(word));
-                return true;
-            }
-            if(mask&(mask-1u)) {
-                unsigned v=ext_lane_unpack(mask,word);
-#else
-            if(return_mask==15) {
-                *value=ext_frame16_split(&rx_pending,ext_frame16_return(word));
-                return true;
-            }
-            if(return_mask&(return_mask-1u)) {
-                unsigned v=ext_return_unpack(return_mask,word);
-#endif
-                if(v>255u) {rx_error=4;return false;}
-                *value=(uint8_t)~v;return true;
-            }
-            if(word>>31) {rx_error=2;return false;}
-            *value=(uint8_t)~(word>>23);return true;
-        }
+        if(!rx_status_ok()) return false;
+        int got=rx_dma_get(word);
+        if(got<0) return false;
+        if(got>0) return true;
         if(!waiting) {waiting=true;start=time_us_32();}
         else if((uint32_t)(time_us_32()-start)>=RX_TIMEOUT_US) {rx_error=1;return false;}
     }
+}
+bool ext_sio_receive(void *unused,uint8_t *value) {
+    (void)unused; rx_error=0;
+    if(!active) {rx_error=1;return false;}
+    if(rx_pending) return rx_status_ok() && ext_frame16_take(&rx_pending,value);
+    uint32_t word;
+    if(!rx_wait_word(&word)) return false;
+#if defined(BOARD_M2)
+    if(mask==15) {
+        *value=ext_frame16_split(&rx_pending,ext_frame16_forward(word));
+        return true;
+    }
+    if(mask&(mask-1u)) {
+        unsigned v=ext_lane_unpack(mask,word);
+#else
+    if(return_mask==15) {
+        *value=ext_frame16_split(&rx_pending,ext_frame16_return(word));
+        return true;
+    }
+    if(return_mask&(return_mask-1u)) {
+        unsigned v=ext_return_unpack(return_mask,word);
+#endif
+        if(v>255u) {rx_error=4;return false;}
+        *value=(uint8_t)~v;return true;
+    }
+    if(word>>31) {rx_error=2;return false;}
+    *value=(uint8_t)~(word>>23);return true;
+}
+bool ext_sio_receive16(void *unused,uint16_t *value) {
+    rx_error=0;
+    if(!active) {rx_error=1;return false;}
+#if defined(BOARD_M2)
+    if(mask==15 && !rx_pending) {
+        uint32_t word;
+        if(!rx_wait_word(&word)) return false;
+        *value=ext_frame16_forward(word);
+        return true;
+    }
+#else
+    if(return_mask==15 && !rx_pending) {
+        uint32_t word;
+        if(!rx_wait_word(&word)) return false;
+        *value=ext_frame16_return(word);
+        return true;
+    }
+#endif
+    uint8_t lo,hi;
+    if(!ext_sio_receive(unused,&lo) || !ext_sio_receive(unused,&hi)) return false;
+    *value=(uint16_t)lo | ((uint16_t)hi<<8);
+    return true;
 }
 void ext_sio_led(unsigned code) {
     uint32_t phase=(time_us_32()/1000u)%2000u;

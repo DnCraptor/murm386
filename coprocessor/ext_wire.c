@@ -18,34 +18,75 @@ static bool finish_tx(const ext_wire_io *io, void *bus) {
 static bool finish_rx(const ext_wire_io *io, void *bus) {
     return !io->finish_rx || io->finish_rx(bus);
 }
+static bool send16(const ext_wire_io *io, void *bus, uint16_t v) {
+    if (io->send16) return io->send16(bus,v);
+    return send(io,bus,(uint8_t)v) && send(io,bus,(uint8_t)(v>>8));
+}
+static bool receive16(const ext_wire_io *io, void *bus, uint16_t *v) {
+    if (io->receive16) return io->receive16(bus,v);
+    uint8_t lo,hi;
+    if (!receive(io,bus,&lo) || !receive(io,bus,&hi)) return false;
+    *v=(uint16_t)lo | ((uint16_t)hi<<8);
+    return true;
+}
 static bool receive_pair(const ext_wire_io *io, void *bus, uint8_t first, uint8_t second) {
+    if (io->receive16) {
+        uint16_t v;
+        return io->receive16(bus,&v) && v==((uint16_t)first | ((uint16_t)second<<8));
+    }
     uint8_t a, b;
     return receive(io, bus, &a) && a == first && receive(io, bus, &b) && b == second;
 }
+/* CRC still overlaps FIFO transmission. Only the optional pair path
+ * changes granularity; the final odd byte remains a byte operation. */
+static bool send_bytes_crc(const ext_wire_io *io, void *bus,
+                           const uint8_t *p, size_t n, uint16_t *crc) {
+    if (io->send16) {
+        while (n>=2) {
+            uint16_t v=ext_get16(p);
+            *crc=ext_wire_crc_byte(ext_wire_crc_byte(*crc,(uint8_t)v),(uint8_t)(v>>8));
+            if (!io->send16(bus,v)) return false;
+            p+=2; n-=2;
+        }
+    }
+    while (n--) {
+        uint8_t v=*p++;
+        *crc=ext_wire_crc_byte(*crc,v);
+        if (!send(io,bus,v)) return false;
+    }
+    return true;
+}
+static bool receive_bytes(const ext_wire_io *io, void *bus,uint8_t *p,size_t n) {
+    if (io->receive16) {
+        while (n>=2) {
+            uint16_t v;
+            if (!io->receive16(bus,&v)) return false;
+            ext_put16(p,v);
+            p+=2; n-=2;
+        }
+    }
+    while (n--) if (!receive(io,bus,p++)) return false;
+    return true;
+}
 bool ext_wire_hello(const ext_wire_io *io, void *bus) {
-    return send(io, bus, EXT_WIRE_HELLO0) && send(io, bus, EXT_WIRE_HELLO1) &&
+    return send16(io,bus,EXT_WIRE_HELLO0 | (EXT_WIRE_HELLO1<<8)) &&
            receive_pair(io, bus, EXT_WIRE_READY0, EXT_WIRE_READY1);
 }
 bool ext_wire_accept(const ext_wire_io *io, void *bus) {
     return receive_pair(io, bus, EXT_WIRE_HELLO0, EXT_WIRE_HELLO1) &&
-           send(io, bus, EXT_WIRE_READY0) && send(io, bus, EXT_WIRE_READY1);
+           send16(io,bus,EXT_WIRE_READY0 | (EXT_WIRE_READY1<<8));
 }
 static bool send_sync(const ext_wire_io *io, void *bus) {
-    return send(io, bus, EXT_WIRE_SYNC0) && send(io, bus, EXT_WIRE_SYNC1);
+    return send16(io,bus,EXT_WIRE_SYNC0 | (EXT_WIRE_SYNC1<<8));
 }
 static bool receive_sync(const ext_wire_io *io, void *bus) {
-    uint8_t a, b;
-    return receive(io, bus, &a) && a == EXT_WIRE_SYNC0 &&
-           receive(io, bus, &b) && b == EXT_WIRE_SYNC1;
+    return receive_pair(io,bus,EXT_WIRE_SYNC0,EXT_WIRE_SYNC1);
 }
 static bool send_crc(const ext_wire_io *io, void *bus, uint16_t crc) {
-    return send(io, bus, (uint8_t)crc) && send(io, bus, (uint8_t)(crc >> 8));
+    return send16(io,bus,crc);
 }
 static bool receive_crc(const ext_wire_io *io, void *bus, uint16_t *crc) {
-    uint8_t lo, hi;
-    if (!receive(io, bus, &lo) || !receive(io, bus, &hi)) return false;
-    *crc = (uint16_t)lo | (uint16_t)hi << 8;
-    return true;
+    return receive16(io,bus,crc);
 }
 /* Host-only diagnostic state is garbage-collected from the SLAVE image. */
 static uint8_t host_error;
@@ -84,22 +125,19 @@ bool ext_wire_host_tx(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         if (!tx(bus, b->request, n, crc)) return false;
     } else {
         if (!send_sync(io, bus)) return false;
-        for (size_t i = 0; i < n; ++i) {
-            crc = ext_wire_crc_byte(crc, b->request[i]);
-            if (!send(io, bus, b->request[i])) return false;
-        }
+        if (!send_bytes_crc(io,bus,b->request,n,&crc)) return false;
         if (!send_crc(io, bus, crc)) return false;
     }
     if (!finish_tx(io, bus)) return false;
     host_error = 2; // reply sync: missing or wrong bytes
     if (!receive_sync(io, bus)) return false;
     host_error = 3; // reply status/length
-    uint8_t status, len;
-    if (!receive(io, bus, &status) || !receive(io, bus, &len) || len > EXT_RPC_FRAME)
-        return false;
+    uint16_t header;
+    if (!receive16(io,bus,&header)) return false;
+    uint8_t status=(uint8_t)header, len=(uint8_t)(header>>8);
+    if (len > EXT_RPC_FRAME) return false;
     host_error = 4; // reply body or CRC reception
-    for (unsigned i = 0; i < len; ++i)
-        if (!receive(io, bus, &b->reply[i])) return false;
+    if (!receive_bytes(io,bus,b->reply,len)) return false;
     uint16_t got;
     if (!receive_crc(io, bus, &got) || !finish_rx(io, bus)) return false;
     // Drain the FIFO first; CRC calculation must not compete with RX.
@@ -133,14 +171,12 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
     if (!receive_sync(io, bus)) return false;
     uint16_t crc = 0xffffu;
     slave_error = EXT_SLAVE_HEADER;
-    for (unsigned i = 0; i < EXT_RPC_HEADER; ++i)
-        if (!receive(io, bus, &b->request[i])) return false;
+    if (!receive_bytes(io,bus,b->request,EXT_RPC_HEADER)) return false;
     slave_error = EXT_SLAVE_LENGTH;
     if (b->request[1] > EXT_RPC_PAYLOAD) return false;
     size_t n = EXT_RPC_HEADER + b->request[1];
     slave_error = EXT_SLAVE_BODY;
-    for (size_t i = EXT_RPC_HEADER; i < n; ++i)
-        if (!receive(io, bus, &b->request[i])) return false;
+    if (!receive_bytes(io,bus,b->request+EXT_RPC_HEADER,n-EXT_RPC_HEADER)) return false;
     uint16_t got;
     slave_error = EXT_SLAVE_CRC_READ;
     if (!receive_crc(io, bus, &got) || !finish_rx(io, bus)) return false;
@@ -159,13 +195,10 @@ bool ext_wire_slave(const ext_wire_io *io, void *bus, ext_wire_buffers *b,
         reply_len = n;
     }
     slave_error = EXT_SLAVE_SEND;
-    if (!send_sync(io, bus) || !send(io, bus, status) || !send(io, bus, (uint8_t)reply_len))
+    if (!send_sync(io, bus) || !send16(io,bus,(uint16_t)status | ((uint16_t)reply_len<<8)))
         return false;
     crc = ext_wire_crc_byte(ext_wire_crc_byte(0xffffu, status), (uint8_t)reply_len);
-    for (size_t i = 0; i < reply_len; ++i) {
-        crc = ext_wire_crc_byte(crc, reply[i]);
-        if (!send(io, bus, reply[i])) return false;
-    }
+    if (!send_bytes_crc(io,bus,reply,reply_len,&crc)) return false;
     if (!send_crc(io, bus, crc) || !finish_tx(io, bus)) return false;
     slave_error = status == EXT_WIRE_OK ? 0 :
                   status == EXT_WIRE_BAD_CRC ? EXT_SLAVE_CRC_BAD : EXT_SLAVE_REJECT;
