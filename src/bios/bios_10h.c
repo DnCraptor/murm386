@@ -51,12 +51,17 @@
 #define BIOS10_VBE_OEM_OFF             0x9050
 #define BIOS10_VBE_WINFUNC_OFF         0x9060
 #define BIOS10_VBE_MODE_640x400x8      0x0100
+#define BIOS10_VBE_MODE_640x480x8      0x0101
 #define BIOS10_VBE_MODE_800x600x4      0x0102
 #define BIOS10_VBE_MODE_320x200x15     0x010D
 #define BIOS10_VBE_MODE_320x200x16     0x010E
 #define BIOS10_VBE_MODE_320x200x24     0x010F
 #define BIOS10_VBE_WINDOW_KB           64
+#ifdef MURM_EXT_HOST
+#define BIOS10_VBE_TOTAL_64K_BLOCKS    (HOST_REMOTE_VRAM_BYTES >> 16)
+#else
 #define BIOS10_VBE_TOTAL_64K_BLOCKS    4
+#endif
 
 /*
  * Supported video modes bitmap for INT 10h/AX=1B00h static table.
@@ -949,8 +954,9 @@ static bool bios_10h_00h(CPU* cpu)
 /* -------------------------------------------------------------------------
  * Minimal VBE 1.2 services.
  *
- * Standard banked modes which fit in the 256 KiB VGA aperture and map directly
- * to the existing Bochs-style DISPI backend are exposed here.
+ * Standard banked modes supported by the selected scanout backend.
+ * Legacy standalone modes retain their 256 KiB VRAM capacity; the
+ * EXT HOST uses the remote 512 KiB DISPI address space.
  * ---------------------------------------------------------------------- */
 
 typedef struct {
@@ -971,15 +977,25 @@ typedef struct {
 static const Bios10VbeMode bios10_vbe_modes[] = {
     { BIOS10_VBE_MODE_640x400x8,  640, 400, 640, 8,  1, 4, 4,
       0, 0, 0, 0, 0, 0, 0, 0 },
+#ifdef MURM_EXT_HOST
+    { BIOS10_VBE_MODE_640x480x8,  640, 480, 640, 8,  1, 5, 4,
+      0, 0, 0, 0, 0, 0, 0, 0 },
+#endif
     { BIOS10_VBE_MODE_800x600x4,  800, 600, 100, 4,  4, 1, 3,
       0, 0, 0, 0, 0, 0, 0, 0 },
+#ifndef MURM_EXT_HOST
+    /* Current SLAVE has no scanout for these packed true-color modes. */
     { BIOS10_VBE_MODE_320x200x15, 320, 200, 640, 15, 1, 2, 6,
       5, 10, 5, 5, 5, 0, 1, 15 },
     { BIOS10_VBE_MODE_320x200x16, 320, 200, 640, 16, 1, 2, 6,
       5, 11, 6, 5, 5, 0, 0, 0 },
     { BIOS10_VBE_MODE_320x200x24, 320, 200, 960, 24, 1, 3, 6,
       8, 16, 8, 8, 8, 0, 0, 0 },
+#endif
 };
+_Static_assert((sizeof(bios10_vbe_modes) / sizeof(bios10_vbe_modes[0]) + 1u) * 2u
+               <= BIOS10_VBE_OEM_OFF - BIOS10_VBE_MODELIST_OFF,
+               "VBE mode list overlaps OEM string");
 
 static bool bios10_vbe_mode_available(uint16_t mode)
 {
@@ -1106,7 +1122,14 @@ static bool bios_10h_4F01h(CPU *cpu)
     write86 (dst + 0x1C, 64);     /* bank size, KiB */
 
     uint32_t image_bytes = (uint32_t)m->bytes_per_scanline * m->yres * m->planes;
-    uint8_t pages = (uint8_t)((256u * 1024u) / image_bytes);
+    uint32_t image_capacity = BIOS10_VBE_TOTAL_64K_BLOCKS * 65536u;
+#ifdef MURM_EXT_HOST
+    /* 501 KiB is guaranteed SRAM; the final 11 KiB is optional PSRAM.
+     * Do not advertise image pages that need the optional tail.
+     * The planar window is still one 64 KiB aperture per plane. */
+    image_capacity = m->planes == 4 ? 256u * 1024u : 501u * 1024u;
+#endif
+    uint8_t pages = (uint8_t)(image_capacity / image_bytes);
     write86(dst + 0x1D, pages ? (uint8_t)(pages - 1) : 0);
     write86(dst + 0x1E, 0);
 
@@ -1216,7 +1239,13 @@ static bool bios_10h_4F05h(CPU *cpu)
         for (uint8_t i = 0; i < sizeof(bios10_vbe_modes) / sizeof(bios10_vbe_modes[0]); ++i) {
             const Bios10VbeMode *m = &bios10_vbe_modes[i];
             if (m->xres == x && m->yres == y && m->bpp == bpp) {
+#ifdef MURM_EXT_HOST
+                /* Packed modes may access off-screen VRAM through all
+                 * eight banks. Planar addressing keeps its single window. */
+                banks = m->planes == 1 ? BIOS10_VBE_TOTAL_64K_BLOCKS : m->banks;
+#else
                 banks = m->banks;
+#endif
                 break;
             }
         }

@@ -311,6 +311,26 @@ Whetstones. The competitor target of 10000 Dhrystones refers specifically
 to CheckIt v3. Current progress is 51%; the v1.10 result is not comparable
 to that target. These benchmark results do not isolate PM32 performance.
 
+## Stage 11.3a banked remote VBE
+
+EXT HOST keeps the 256 KiB legacy VGA addressing/profile but gives its
+VGAState the remote 512 KiB DISPI address space, not the compact 96 KiB
+local text backing size. VBE 4F00h and DISPI VIDEO_MEMORY_64K report eight
+64 KiB banks. Banks 0..7 are available for packed modes; planar 102h
+retains its one per-plane window. The final 11 KiB is optional PSRAM on
+SLAVE; no additional image pages depend on this tail. Mode 101h
+(640x480x8) uses the existing SLAVE indexed scanout, and nonzero bank
+chain4 writes can use the same RPC block path as bank zero.
+
+The HOST BIOS no longer advertises the three 320x200 packed true-color
+modes that current SLAVE scanout cannot display. 102h remains digital
+output only on SLAVE; output-specific capability negotiation is pending.
+Standalone BIOS mode tables and VRAM size are unchanged. The firmware
+name is SVGA512-HOST (legacy VIDEO_MODE still VGA256 internally).
+The native raw-pointer framebuffer API and PCI LFB remain unavailable;
+WINN requires an explicit remote physical VRAM API. No new graphics
+buffer or protocol revision. Rebuild HOST only.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic

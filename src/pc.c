@@ -1838,9 +1838,13 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 #endif
 	pc->vga_mem = gfx_buffer;
 	memset(pc->vga_mem, 0, pc->vga_mem_size);
-	/* The remote adapter retains its original logical capacity. */
+#ifdef MURM_EXT_HOST
+    pc->vga = vga_init(pc->vga_mem, HOST_REMOTE_VRAM_BYTES,
+                      fb, conf->width, conf->height);
+#else
 	pc->vga = vga_init(pc->vga_mem, (int)video_profile_vram_size(),
 			   fb, conf->width, conf->height);
+#endif
 	vga_set_force_8dm(pc->vga, conf->vga_force_8dm);
 	pc->pci_vga = vga_pci_init(pc->vga, pc->pcibus, pc, set_pci_vga_bar);
 	pc->pci_vga_ram_addr = -1;
@@ -2124,7 +2128,9 @@ static void bios_post_components(PC *pc, size_t psram_size)
     bios_post_table_rule(pc, 0xDA, 0xC2, 0xBF);
     bios_post_table_row(pc, left, right);
 
-#if defined(M2P2_HSTX_AUDIO)
+#if defined(MURM_EXT_HOST)
+    const char *video_output = "EXT";
+#elif defined(M2P2_HSTX_AUDIO)
     const char *video_output = "HSTX";
 #else
     const char *video_output = SELECT_VGA ? "VGA" : "HDMI";

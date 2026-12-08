@@ -2045,8 +2045,11 @@ bool vga_host_chain4_span(const VGAState *s, uint32_t addr, uint32_t len)
     return (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&
            (s->sr[VGA_SEQ_PLANE_WRITE] & 0x0f) == 0x0f &&
            ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1 &&
-           !s->bank_offset && len && addr < 0x10000u &&
-           len <= 0x10000u - addr;
+           (s->bank_offset == 0 ||
+            ((s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED) &&
+             s->bank_offset < HOST_REMOTE_VRAM_BYTES &&
+             !(s->bank_offset & 0xffffu))) &&
+           len && addr < 0x10000u && len <= 0x10000u - addr;
 }
 #endif
 

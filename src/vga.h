@@ -9,6 +9,8 @@
 #define HOST_TEXT_BYTES (32u * 1024u)
 #define HOST_FONT_BYTES (64u * 1024u)
 #define HOST_LOCAL_VIDEO_BYTES (HOST_TEXT_BYTES + HOST_FONT_BYTES)
+/* Logical DISPI address space; the local text backing is not its size. */
+#define HOST_REMOTE_VRAM_BYTES (512u * 1024u)
 #define VGA_FONT_ROW_STRIDE 1u
 #else
 #define VGA_FONT_ROW_STRIDE 4u

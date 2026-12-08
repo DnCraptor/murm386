@@ -127,8 +127,14 @@ int main(void) {
     assert(ext_host_vga_io_read(&vga,0x3da)==0x09 && local_reads==1 && calls==0);
     ext_host_vga_io_write(&vga,0x3c4,2);assert(last_fn==EXT_FN_VGA_IO_WRITE8);
     ext_host_vbe_write(&vga,0,VBE_DISPI_INDEX_VIDEO_MEMORY_64K);
-    assert(ext_host_vbe_read(&vga,1)==4);
-    ext_host_vbe_write(&vga,0,VBE_DISPI_INDEX_BANK);ext_host_vbe_write(&vga,1,7);assert(last_value==3);
+    assert(ext_host_vbe_read(&vga,1)==8); /* Remote capacity, not local mirror. */
+    vga.vga_ram_size=512*1024;
+    ext_host_vbe_write(&vga,0,VBE_DISPI_INDEX_BANK);
+    for (unsigned bank=0;bank<8;++bank) {
+        ext_host_vbe_write(&vga,1,bank);assert(last_value==bank);
+    }
+    ext_host_vbe_write(&vga,1,8);assert(last_value==0);
+    ext_host_vbe_write(&vga,1,15);assert(last_value==7);
     ext_host_vbe_write(&vga,0,VBE_DISPI_INDEX_ENABLE);ext_host_vbe_write(&vga,1,0x41);assert(last_value==1);
     remote[0x18000]=0x42;assert(ext_host_vga_mem_read(&vga,0x18000)==0x42 && local_reads==2);
     vga.sr[4]=8; /* Wide chain4 outside the accepted span must stay wide. */

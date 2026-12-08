@@ -322,10 +322,8 @@ uint32_t ext_host_vbe_read(VGAState *s,uint32_t offset) {
     ext_host_vga_flush();
     uint8_t p=(uint8_t)offset,r[2];
     ext_host_sync(EXT_FN_VBE_READ16,&p,1,r,sizeof r);
-    /* Until the HOST profile is separated from its local 256 KiB mirror,
-     * advertise only that capacity. The native BIOS is still banked. */
-    if (offset==1 && s->vbe_index==VBE_DISPI_INDEX_VIDEO_MEMORY_64K)
-        return vbe_read(s,offset);
+    /* The remote DISPI adapter owns the guest-visible VRAM capacity. */
+    (void)s;
     return ext_get16(r);
 }
 void ext_host_vbe_write(VGAState *s,uint32_t offset,uint32_t value) {

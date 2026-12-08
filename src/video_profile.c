@@ -51,6 +51,9 @@ uint32_t video_profile_page_cache_count(void)
 
 const char *video_profile_name(void)
 {
+#ifdef MURM_EXT_HOST
+    return "SVGA VBE 1.2 512 KB";
+#endif
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:   return "MCGA 64 KB";
     case VIDEO_ADAPTER_EGA128: return "EGA 128 KB";
