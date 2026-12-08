@@ -17,6 +17,7 @@ static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
 #endif
 static ext_wire_buffers buffers EXT_DATA(buffers);
 static ext_host_info info;
+static uint32_t video_capabilities EXT_DATA(video_capabilities);
 static uint8_t tag;
 static bool started, init_failed, connected, resuming;
 static unsigned offered=7, probe_mask=15, return_limit=15;
@@ -128,6 +129,10 @@ bool ext_host_get_info(ext_host_info *out) {
     return true;
 }
 
+uint8_t ext_host_video_capabilities(void) {
+    return (uint8_t)__atomic_load_n(&video_capabilities,__ATOMIC_ACQUIRE);
+}
+
 static void poll_link(void) {
     if (!started) {
         /* Stage 11.1a builds are pinned to 504 MHz. Wait for main to finish
@@ -153,6 +158,7 @@ static void poll_link(void) {
     info=(ext_host_info){0};
     if (ext_sio_discover_host(offered,probe_mask,return_limit,&info.link)) {
         if (qualify()) {
+            __atomic_store_n(&video_capabilities,info.capabilities,__ATOMIC_RELEASE);
             connected=true; resuming=false; keepalive_pattern=0;
             next_poll=time_us_32()+KEEPALIVE_US;
             ext_sio_led(0);

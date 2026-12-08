@@ -67,7 +67,9 @@ individual byte writes. An invalid range is rejected before any access.
 | 16h | VGA_MEM_WRITE16 | aperture offset u24, value u16 | none |
 | 17h | VGA_MEM_WRITE32 | aperture offset u24, value u32 | none |
 
-GET_INFO capability bits: bit 0 SVGA service, bit 1 backed PSRAM tail.
+GET_INFO capability bits: bit 0 SVGA service, bit 1 backed PSRAM tail,
+bit 2 actual output supports 800x600 (digital SLAVE). A missing bit 2,
+including older r23 firmware, must not enable BIOS modes 102h/103h.
 The logical VRAM size is 512 KiB even when bit 1 is clear. VGA I/O ports
 are encoded as offsets 0..2Fh relative to 3B0h (absolute ports
 3B0h..3DFh). VBE selectors map to 1CEh/1CFh. Function IDs 10h..1Fh

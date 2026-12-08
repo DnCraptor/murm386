@@ -19,7 +19,7 @@ static unsigned reads, writes, wide_writes, read_spans;
 static bool direct;
 static uint8_t req[EXT_RPC_FRAME], reply[EXT_RPC_FRAME];
 static size_t reply_len;
-static svga_rpc_context ctx = {&device, false};
+static svga_rpc_context ctx = {.vga = &device};
 
 void vga_ioport_write(VGAState *s, uint32_t port, uint32_t val) {
     assert(s == &device); ++writes; ports[port - 0x3b0] = val;
@@ -84,6 +84,10 @@ int main(void) {
     svga_vram_init(main_vram, tail_vram);
     assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
     assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL));
+    ctx.output_800x600 = true;
+    assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
+    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL | EXT_CAP_800X600));
+    ctx.output_800x600 = false;
     assert(call(0xff, 0, EXT_RPC_EXPECT) == EXT_RPC_NO_FUNCTION);
     assert(call(0xff, 0, 0) == EXT_RPC_NO_FUNCTION);
     assert(call(EXT_FN_GET_INFO, 1, EXT_RPC_EXPECT) == EXT_RPC_BAD_LENGTH);

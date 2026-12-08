@@ -351,16 +351,28 @@ Raw writes are ordered with the normal guest FIFO and do not update the
 local diagnostic text mirror. A future remote OSD must explicitly save
 and restore remote backing; no change to JIT or PSRAM arena sizes.
 
+## Stage 11.3e VBE 103h and remote output capabilities (r23)
+
+GET_INFO bit 2 advertises the SLAVE's actual digital 800x600 capability.
+HOST publishes the qualified capability atomically and retains it across
+transport recovery. The native BIOS advertises and accepts 102h/103h only
+with this bit; older SLAVE firmware and analog output omit both modes.
+Standalone BIOS mode tables remain unchanged. Rebuild both firmware sides.
+103h uses 480000 bytes of the guaranteed SRAM VRAM, eight 64 KiB banks,
+800-byte pitch and no extra image pages. Existing digital scanout is reused.
+WINN VBE8 also accepts 800x600; its sole GDI surface is allocated as before.
+No extra static graphics backing, no changes to JIT, DOS API or RPC sizes.
+
 ## TODO: WINN display drivers
 
-- [ ] Adapt the built-in VBE8 driver (100h, 640x400x8) and VGA320.DRV
+- [x] Adapt the built-in VBE8 driver (100h, 640x400x8) and VGA320.DRV
   to remote RAW VRAM, retaining the local direct-pointer fast path.
-- [ ] Add WINN support for VBE 101h (640x480x8, 256 colors), using
+- [x] Add WINN support for VBE 101h (640x480x8, 256 colors), using
   the same packed-pixel driver backend as 100h where possible.
-- [ ] Investigate VBE 103h (800x600x8, 256 colors): the SLAVE indexed
-  scanout supports this geometry, but the HOST BIOS does not advertise
-  it yet. Validate mode setup, digital timing and output capabilities
-  before adding the BIOS mode and the corresponding WINN driver.
+- [x] Implement VBE 103h (800x600x8, 256 colors) in the HOST BIOS and
+  the WINN packed driver, gated by the SLAVE output capability.
+- [ ] UAT 103h mode setup, banks, digital timing, and 102h/103h rejection
+  on analog SLAVE output.
 - [ ] Audit other SLAVE scanout modes and add WINN drivers for supported
   modes that are useful to GDI. Do not advertise unsupported modes.
 - [ ] Reuse dirty-rectangle transfers and existing application surfaces;

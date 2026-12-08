@@ -102,7 +102,7 @@ bool ext_wire_host(const ext_wire_io *io,void *bus,ext_wire_buffers *b,size_t n,
         if (baud==60000000u) r[7]^=4;
     } else if (fn==EXT_FN_GET_INFO) {
         len=7; r[0]=EXT_RPC_VERSION; r[1]=EXT_RPC_PAYLOAD;
-        ext_put16(r+2,wrong_info?256:512);ext_put16(r+4,501);r[6]=EXT_CAP_SVGA;
+        ext_put16(r+2,wrong_info?256:512);ext_put16(r+4,501);r[6]=EXT_CAP_SVGA|EXT_CAP_800X600;
     } else {
         assert(ext_session_accept(&slave,b->request,n));
         if (fail_before) { fail_before=false;wire_error=6;return false; }
@@ -152,6 +152,7 @@ int main(int argc,char **argv) {
     }
     mock_core=0;trap_expected=false;
     ext_host_info info;
+    assert(ext_host_video_capabilities()==0);
     ext_host_poll();assert(!init_count && led==4);
     clock_hz=504000000u;
     ext_host_poll();assert(init_count==1 && trials==1 && last_offered==7 && last_return==15);
@@ -161,6 +162,7 @@ int main(int argc,char **argv) {
     poll_after(8000);assert(trials==3 && last_offered==7 && last_return==1 && !ext_host_get_info(&info));
     poll_after(8000);assert(trials==4 && last_offered==6 && last_return==15);
     assert(ext_host_get_info(&info) && info.link.baud==48000000u && info.vram_kib==512 && info.sram_kib==501);
+    assert(ext_host_video_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     assert(led==0 && echoes==69 && writes==0);
     unsigned old_echo=echoes;
     poll_after(19999);assert(echoes==old_echo);
@@ -182,6 +184,7 @@ int main(int argc,char **argv) {
     assert(writes==3 && slave.last_tag==3 && queries==3);
     fail_echo=true;poll_after(20000);fail_echo=false;
     assert(!ext_host_get_info(&info));
+    assert(ext_host_video_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
     assert(writes==4 && slave.last_tag==4 && queries==4 && begins==1);
     uint8_t reply[EXT_RPC_PAYLOAD];

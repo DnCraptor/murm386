@@ -24,6 +24,7 @@
 #include <string.h>
 #include "windows.h"
 #include "mmsystem.h"
+#include "display_probe.h"
 
 #define INI         "CONTROL.INI"
 
@@ -822,24 +823,49 @@ static const DLGITEM_N date_items[] = {
 #define IDC_SYS_TT      603
 #define IDC_SYS_TTONLY  604
 
-/* Only display modes supported by WINN's built-in drivers or its supplied
- * VGA800.DRV are listed. Custom SYSTEM.INI values are left untouched unless
- * a different entry is explicitly selected. All changes require restart. */
-static const struct {
-    const char *label, *driver, *width, *height;
-} display_modes[] = {
-    { "Automatic (built-in VGA/VBE)", "", "", "" },
-    { "VGA 640x480 (16 colours)", "", "640", "480" },
-    { "VBE 640x400 (256 colours)", "", "640", "400" },
-    { "VGA800.DRV 800x600 (16 colours)", "VGA800.DRV", "800", "600" },
-    { "Custom / keep current", NULL, NULL, NULL },
-};
+/* Only known native modules beside WINN.EXE are offered. This is the
+ * same directory used by win_boot(), independent of the task's DOS cwd. */
+static int display_module_present(const char *name)
+{
+    char path[160];
+    UINT n = GetWindowsDirectory(path, sizeof(path));
+    if (!n || n >= sizeof(path) || n + 1u + strlen(name) >= sizeof(path))
+        return 0;
+    if (path[n - 1] != '\\' && path[n - 1] != '/') path[n++] = '\\';
+    lstrcpy(path + n, name);
+    DWORD attr = GetFileAttributes(path);
+    return attr != 0xFFFFFFFFUL && !(attr & 0x10u);
+}
+
+/* Combo indices are not catalogue indices: unavailable entries are omitted. */
+static int display_initial, display_items[DISPLAY_COUNT];
+static int midi_initial;
+
+static void display_init(HWND combo, const char *driver, int width, int height)
+{
+    uint32_t size;
+    unsigned caps = display_probe_hardware(&size);
+    if (display_module_present("VGA320.DRV")) caps |= DISPLAY_VGA320;
+    if (display_module_present("VGA800.DRV")) caps |= DISPLAY_VGA800;
+    unsigned current = display_find(driver, width, height, size, caps);
+    int selected = -1, custom = -1;
+    for (unsigned i = 0; i < DISPLAY_COUNT; ++i) display_items[i] = -1;
+    for (unsigned i = 0; i < DISPLAY_COUNT; ++i) {
+        if (!display_available(i, size, caps)) continue;
+        int row = (int)SendMessage(combo, CB_ADDSTRING, 0, (LPARAM)(intptr_t)display_modes[i].label);
+        if (row < 0 || (unsigned)row >= DISPLAY_COUNT) continue;
+        display_items[row] = (int)i;
+        if (i == current) selected = row;
+        if (i == DISPLAY_CUSTOM) custom = row;
+    }
+    display_initial = selected >= 0 ? selected : custom;
+    if (display_initial >= 0)
+        SendMessage(combo, CB_SETCURSEL, (WPARAM)display_initial, 0);
+}
 
 static const char *const midi_modes[] = {
     "MPU-401 (General MIDI)", "AdLib OPL2 (FM)", "Custom / keep current"
 };
-
-static int display_initial, midi_initial;
 
 static BOOL CALLBACK SystemProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -849,21 +875,10 @@ static BOOL CALLBACK SystemProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
         char driver[64], midi[64], midi1[64];
         int width, height;
         HWND combo = GetDlgItem(dlg, IDC_SYS_DISPLAY);
-        for (unsigned i = 0; i < sizeof(display_modes) / sizeof(display_modes[0]); i++)
-            SendMessage(combo, CB_ADDSTRING, 0, (LPARAM)(intptr_t)display_modes[i].label);
         GetPrivateProfileString("boot", "display.drv", "", driver, sizeof(driver), "SYSTEM.INI");
         width = (int)GetPrivateProfileInt("display", "width", 0, "SYSTEM.INI");
         height = (int)GetPrivateProfileInt("display", "height", 0, "SYSTEM.INI");
-        display_initial = 4;
-        if (!driver[0]) {
-            if (width == 0 && height == 0) display_initial = 0;
-            else if (width == 640 && height == 480) display_initial = 1;
-            else if (width == 640 && height == 400) display_initial = 2;
-        } else if (!lstrcmpi(driver, "VGA800.DRV") &&
-                   (width == 0 || width == 800) && (height == 0 || height == 600)) {
-            display_initial = 3;
-        }
-        SendMessage(combo, CB_SETCURSEL, (WPARAM)display_initial, 0);
+        display_init(combo, driver, width, height);
 
         combo = GetDlgItem(dlg, IDC_SYS_MIDI);
         for (unsigned i = 0; i < sizeof(midi_modes) / sizeof(midi_modes[0]); i++)
@@ -890,13 +905,16 @@ static BOOL CALLBACK SystemProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             int tt = IsDlgButtonChecked(dlg, IDC_SYS_TT) != 0;
             int only = IsDlgButtonChecked(dlg, IDC_SYS_TTONLY) != 0;
             BOOL ok = TRUE;
-            if (display >= 0 && display < 4 && display != display_initial) {
-                ok = WritePrivateProfileString("boot", "display.drv",
-                                               display_modes[display].driver, "SYSTEM.INI") && ok;
-                ok = WritePrivateProfileString("display", "width",
-                                               display_modes[display].width, "SYSTEM.INI") && ok;
-                ok = WritePrivateProfileString("display", "height",
-                                               display_modes[display].height, "SYSTEM.INI") && ok;
+            if (display >= 0 && (unsigned)display < DISPLAY_COUNT &&
+                display != display_initial && display_items[display] >= 0 &&
+                (unsigned)display_items[display] < DISPLAY_CUSTOM) {
+                const control_display_mode *m = &display_modes[display_items[display]];
+                char width[12] = "", height[12] = "";
+                if (m->width) wsprintf(width, "%d", m->width);
+                if (m->height) wsprintf(height, "%d", m->height);
+                ok = WritePrivateProfileString("boot", "display.drv", m->driver, "SYSTEM.INI") && ok;
+                ok = WritePrivateProfileString("display", "width", width, "SYSTEM.INI") && ok;
+                ok = WritePrivateProfileString("display", "height", height, "SYSTEM.INI") && ok;
             }
             if (midi >= 0 && midi < 2 && midi != midi_initial) {
                 ok = WritePrivateProfileString("drivers", "midi",

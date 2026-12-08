@@ -4,7 +4,7 @@
  * Standalone: draw directly in local VRAM. EXT HOST: allocate the single
  * addressable GDI surface and send dirty rectangles via RAW VRAM (API v25).
  * The BIOS must accept the mode and the physical backing must fit it.
- * Keep 100h as the default; 101h is available on the SVGA512 profile.
+ * Keep 100h as the default; 101h/103h require BIOS support.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
@@ -19,6 +19,7 @@
 static const struct { uint16_t mode; int w, h; } vbe8_modes[] = {
     { 0x100, 640, 400 },     /* default: largest 8 bpp mode that fits 256 KB */
     { 0x101, 640, 480 },     /* SVGA512; BIOS rejects on legacy profiles */
+    { 0x103, 800, 600 },     /* SVGA512 digital output only */
     { 0x013, 320, 200 },     /* plain VGA, always present */
 };
 

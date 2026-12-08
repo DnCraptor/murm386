@@ -9,6 +9,8 @@
 #include "vga.h"
 #ifdef MURM_EXT_HOST
 #include "ext_host_vga.h"
+#include "ext_host_client.h"
+#include "svga_rpc.h"
 #endif
 #include "board_config.h"
 #include "hardware/clocks.h"
@@ -53,6 +55,7 @@
 #define BIOS10_VBE_MODE_640x400x8      0x0100
 #define BIOS10_VBE_MODE_640x480x8      0x0101
 #define BIOS10_VBE_MODE_800x600x4      0x0102
+#define BIOS10_VBE_MODE_800x600x8      0x0103
 #define BIOS10_VBE_MODE_320x200x15     0x010D
 #define BIOS10_VBE_MODE_320x200x16     0x010E
 #define BIOS10_VBE_MODE_320x200x24     0x010F
@@ -983,7 +986,10 @@ static const Bios10VbeMode bios10_vbe_modes[] = {
 #endif
     { BIOS10_VBE_MODE_800x600x4,  800, 600, 100, 4,  4, 1, 3,
       0, 0, 0, 0, 0, 0, 0, 0 },
-#ifndef MURM_EXT_HOST
+#ifdef MURM_EXT_HOST
+    { BIOS10_VBE_MODE_800x600x8,  800, 600, 800, 8,  1, 8, 4,
+      0, 0, 0, 0, 0, 0, 0, 0 },
+#else
     /* Current SLAVE has no scanout for these packed true-color modes. */
     { BIOS10_VBE_MODE_320x200x15, 320, 200, 640, 15, 1, 2, 6,
       5, 10, 5, 5, 5, 0, 1, 15 },
@@ -999,7 +1005,11 @@ _Static_assert((sizeof(bios10_vbe_modes) / sizeof(bios10_vbe_modes[0]) + 1u) * 2
 
 static bool bios10_vbe_mode_available(uint16_t mode)
 {
-#if defined(M2P2_HSTX_AUDIO)
+#if defined(MURM_EXT_HOST)
+    if (mode == BIOS10_VBE_MODE_800x600x4 || mode == BIOS10_VBE_MODE_800x600x8)
+        return (ext_host_video_capabilities() & EXT_CAP_800X600) != 0;
+    return true;
+#elif defined(M2P2_HSTX_AUDIO)
     return mode != BIOS10_VBE_MODE_800x600x4 || !hstx_video_is_vga();
 #else
     (void)mode;

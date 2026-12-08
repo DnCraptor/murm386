@@ -10,11 +10,12 @@ typedef svga_rpc_context Ctx;
 #define APERTURE 0x20000u
 
 HANDLER(info) {
-    UNUSED(opaque); UNUSED(in); UNUSED(len);
+    UNUSED(in); UNUSED(len);
     out[0] = EXT_RPC_VERSION; out[1] = EXT_RPC_PAYLOAD;
     ext_put16(out + 2, SVGA_VRAM_BYTES / 1024u);
     ext_put16(out + 4, SVGA_VRAM_SRAM_BYTES / 1024u);
-    out[6] = EXT_CAP_SVGA | (svga_vram_has_tail() ? EXT_CAP_VRAM_TAIL : 0);
+    out[6] = EXT_CAP_SVGA | (svga_vram_has_tail() ? EXT_CAP_VRAM_TAIL : 0) |
+             (((Ctx *)opaque)->output_800x600 ? EXT_CAP_800X600 : 0);
     *n = 7; return EXT_RPC_OK;
 }
 HANDLER(io_read) {
@@ -150,7 +151,7 @@ ext_rpc_status svga_rpc_dispatch(Ctx *ctx, const uint8_t *request, size_t reques
 
 /* No permanent buffers. Run with scanout blank, in the RPC context. */
 bool svga_rpc_selftest(VGAState *vga) {
-    Ctx ctx = {vga, false};
+    Ctx ctx = {.vga = vga};
     uint8_t req[EXT_RPC_HEADER + 7], reply[EXT_RPC_FRAME];
     uint8_t *p = req + EXT_RPC_HEADER, *r = reply + EXT_RPC_HEADER;
     size_t n;

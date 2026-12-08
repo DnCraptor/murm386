@@ -12,11 +12,12 @@ enum {
     EXT_FN_VRAM_RAW_READ = 0x18, EXT_FN_VRAM_RAW_WRITE = 0x19
 };
 enum { EXT_VGA_PORT_BASE = 0x3b0, EXT_VGA_PORT_COUNT = 0x30 };
-enum { EXT_CAP_SVGA = 1, EXT_CAP_VRAM_TAIL = 2 };
+enum { EXT_CAP_SVGA = 1, EXT_CAP_VRAM_TAIL = 2, EXT_CAP_800X600 = 4 };
 struct VGAState;
 typedef struct {
     struct VGAState *vga;
     bool display_dirty; /* consumer clears after applying registers */
+    bool output_800x600; /* actual digital output, fixed at SLAVE boot */
 } svga_rpc_context;
 
 ext_rpc_status svga_rpc_dispatch(svga_rpc_context *ctx,

@@ -13,7 +13,7 @@
 
 static uint8_t vram[512 * 1024];
 static uint32_t capacity;
-static int is_remote, has_api, supports101, mode, fail_mode;
+static int is_remote, has_api, supports101, supports103, mode, fail_mode;
 static size_t writes, transferred;
 static unsigned mode_sets, palette_calls;
 static uint8_t palette_first, palette_last;
@@ -46,7 +46,8 @@ int int386(int interrupt, const union REGS *in, union REGS *out)
         out->w.ax = 0x004F;
         out->w.bx = (uint16_t)mode;
     } else if (ax == 0x4F02) {
-        if ((bx == 0x101 && !supports101) || bx == fail_mode) {
+        if ((bx == 0x101 && !supports101) ||
+            (bx == 0x103 && !supports103) || bx == fail_mode) {
             out->w.ax = 0x014F;
             return 0;
         }
@@ -140,6 +141,12 @@ int main(void)
     supports101 = 1;
     test_mode(640,400,0x100,3);
     test_mode(640,480,0x101,0x100);
+    assert(d->enable(800,600,8) != 0 && d->surface() == NULL);
+    supports103 = 1;
+    capacity = 800*600 - 1;
+    assert(d->enable(800,600,8) != 0 && d->surface() == NULL);
+    capacity = sizeof(vram);
+    test_mode(800,600,0x103,0x101);
     test_mode(320,200,0x13,0x101);
     has_api = 0;
     assert(d->enable(640,400,8) != 0);
@@ -151,6 +158,7 @@ int main(void)
     d->disable();
     is_remote = 0;
     test_mode(640,480,0x101,3);
-    puts("VBE8: PASS (local/remote, 100h/101h/13h, rectangles, palette, restore)");
+    test_mode(800,600,0x103,3);
+    puts("VBE8: PASS (local/remote, 100h/101h/103h/13h, rectangles, palette, restore)");
     return 0;
 }

@@ -777,7 +777,7 @@ static void rpc_link_loop(void) {
     guest_session=(ext_session){0};
     if (!ext_sio_init()) fail(8);
     if (!setup_text() || !prepare_register_scanout()) fail(5);
-    svga_rpc_context ctx = {vga_state, false};
+    svga_rpc_context ctx = {.vga = vga_state, .output_800x600 = !analog_output};
     static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
                                    ext_sio_finish_tx, ext_sio_finish_rx,
                                    ext_sio_send16, ext_sio_receive16,

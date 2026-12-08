@@ -1522,9 +1522,13 @@ struct native_dos_FILE
     size_t mem_cap;          /* buffer capacity */
 };
 
-static struct native_dos_FILE native_stdout_file = {1, 0, 1, 1};
+static struct native_dos_FILE native_stdout_file = {
+    .handle = 1, .is_static = 1, .text_mode = 1,
+};
 FILE *stdout = &native_stdout_file;
-static struct native_dos_FILE native_stderr_file = {2, 0, 1, 1};
+static struct native_dos_FILE native_stderr_file = {
+    .handle = 2, .is_static = 1, .text_mode = 1,
+};
 FILE *stderr = &native_stderr_file;
 
 int fflush(FILE *stream)
