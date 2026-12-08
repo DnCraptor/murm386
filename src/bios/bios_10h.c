@@ -914,6 +914,13 @@ static bool bios_10h_00h(CPU* cpu)
             read86(BIOS10_BDA_MODESET_CTL) & 0x7F);
 
     if (!no_clear) {
+#ifdef MURM_EXT_HOST
+        PC *pc = cpu->cb.io;
+        if (ext_host_vga_fill(pc->vga, m->clear_base - 0xa0000u,
+                              m->clear_size, m->text ? ' ' : 0, m->text ? 7 : 0)) {
+            /* Same ordered byte writes, in RPC blocks. */
+        } else
+#endif
         if (m->text) {
             for (uint32_t off = 0; off < m->clear_size; off += 2) {
                 write86(m->clear_base + off + 0, ' ');
@@ -1454,6 +1461,17 @@ static bool bios_10h_scroll_window(CPU* cpu, bool down)
         for (uint8_t r = top; r <= bottom; r++) {
             uint8_t src_r = r + lines;
 
+#ifdef MURM_EXT_HOST
+            {
+                PC *pc = cpu->cb.io;
+                uint32_t dst = bios_10h_text_cell(mode, page, r, left) - 0xa0000u;
+                size_t bytes = ((unsigned)right - left + 1u) * 2u;
+                if (src_r <= bottom) {
+                    uint32_t src = bios_10h_text_cell(mode, page, src_r, left) - 0xa0000u;
+                    if (ext_host_vga_text_copy(pc->vga, dst, src, bytes)) continue;
+                } else if (ext_host_vga_fill(pc->vga, dst, bytes, ' ', attr)) continue;
+            }
+#endif
             for (uint8_t c = left; c <= right; c++) {
                 uint32_t dst = bios_10h_text_cell(mode, page, r, c);
 
@@ -1471,6 +1489,17 @@ static bool bios_10h_scroll_window(CPU* cpu, bool down)
         for (int r = bottom; r >= top; r--) {
             int src_r = r - lines;
 
+#ifdef MURM_EXT_HOST
+            {
+                PC *pc = cpu->cb.io;
+                uint32_t dst = bios_10h_text_cell(mode, page, r, left) - 0xa0000u;
+                size_t bytes = ((unsigned)right - left + 1u) * 2u;
+                if (src_r >= top) {
+                    uint32_t src = bios_10h_text_cell(mode, page, src_r, left) - 0xa0000u;
+                    if (ext_host_vga_text_copy(pc->vga, dst, src, bytes)) continue;
+                } else if (ext_host_vga_fill(pc->vga, dst, bytes, ' ', attr)) continue;
+            }
+#endif
             for (uint8_t c = left; c <= right; c++) {
                 uint32_t dst = bios_10h_text_cell(mode, page, r, c);
 
@@ -2302,11 +2331,23 @@ bool bios_teletype(CPU* cpu, uint8_t ch, uint8_t page) {
         uint16_t line_bytes = cols * 2;
 
         for (uint16_t r = 1; r < rows; r++) {
+#ifdef MURM_EXT_HOST
+            PC *pc = cpu->cb.io;
+            if (ext_host_vga_text_copy(pc->vga,
+                    page_base + (uint32_t)(r - 1) * line_bytes - 0xa0000u,
+                    page_base + (uint32_t)r * line_bytes - 0xa0000u,
+                    line_bytes)) continue;
+#endif
             for (uint16_t x = 0; x < line_bytes; x++)
                 write86(page_base + (uint32_t)(r - 1) * line_bytes + x,
                         read86(page_base + (uint32_t)r * line_bytes + x));
         }
 
+#ifdef MURM_EXT_HOST
+        if (!ext_host_vga_fill(((PC *)cpu->cb.io)->vga,
+                page_base + (uint32_t)(rows - 1) * line_bytes - 0xa0000u,
+                line_bytes, ' ', attr))
+#endif
         for (uint16_t c = 0; c < cols; c++) {
             uint32_t cell = page_base + (uint32_t)(rows - 1) * line_bytes + c * 2u;
             write86(cell + 0, ' ');
@@ -3514,6 +3555,34 @@ static void bios_10h_load_font_block(CPU* cpu,
     block &= 0x07;
 
     bios_10h_font_access_begin(cpu);
+
+#ifdef MURM_EXT_HOST
+    /* ROM/RAM source cannot alias the destination VGA planes. For a user
+     * font in VRAM or outside this conservative range, keep byte ordering. */
+    uint32_t source_bytes = (uint32_t)count * bytes_per_char;
+    if ((src < 0xa0000u && source_bytes <= 0xa0000u - src) ||
+        (src >= 0xc0000u && src < 0x100000u && source_bytes <= 0x100000u - src)) {
+        PC *pc = cpu->cb.io;
+        uint8_t glyphs[3 * BIOS10_FONT_MAX_HEIGHT];
+        for (uint16_t i = 0; i < count;) {
+            unsigned n = count - i > 3 ? 3 : count - i;
+            for (unsigned j = 0; j < n; ++j) {
+                unsigned row = 0;
+                for (; row < bytes_per_char; ++row)
+                    glyphs[j * BIOS10_FONT_MAX_HEIGHT + row] =
+                        read86(src + (uint32_t)(i + j) * bytes_per_char + row);
+                for (; row < BIOS10_FONT_MAX_HEIGHT; ++row)
+                    glyphs[j * BIOS10_FONT_MAX_HEIGHT + row] = 0;
+            }
+            uint32_t dst = bios_10h_font_plane_addr(block, (uint8_t)(first_char + i), 0);
+            ext_host_vga_write_bytes(pc->vga, dst - 0xa0000u,
+                                     glyphs, n * BIOS10_FONT_MAX_HEIGHT);
+            i += n;
+        }
+        bios_10h_font_access_end(cpu);
+        return;
+    }
+#endif
 
     for (uint16_t i = 0; i < count; i++) {
         uint8_t ch = (uint8_t)(first_char + i);

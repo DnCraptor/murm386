@@ -25,8 +25,10 @@ void ext_host_sync(uint8_t fn,const void *req,size_t len,void *reply,size_t repl
     case EXT_FN_VBE_WRITE16:
         assert(len==3 && !reply_len && p[0]<=1);last_value=ext_get16(p+1);break;
     case EXT_FN_VGA_MEM_READ:
-        assert(len==4 && reply_len==1 && p[3]==1);last_address=ext_get24(p);
-        assert(last_address<sizeof remote);r[0]=remote[last_address];break;
+        assert(len==4 && reply_len==p[3] && reply_len && reply_len<=EXT_RPC_PAYLOAD);
+        last_address=ext_get24(p);
+        assert(last_address<sizeof remote && reply_len<=sizeof remote-last_address);
+        memcpy(r,remote+last_address,reply_len);break;
     case EXT_FN_VGA_MEM_WRITE:
     case EXT_FN_VGA_MEM_WRITE16:
     case EXT_FN_VGA_MEM_WRITE32:
@@ -72,6 +74,27 @@ int main(void) {
     assert(!ext_host_vga_write_string(&vga,0x1ffff,data,2) && calls==old);
     assert(!ext_host_vga_write_string(&vga,0,data,-1) && calls==old);
     assert(!ext_host_vga_write_string(&vga,0,NULL,1) && calls==old);
+    for(unsigned n=1;n<=sizeof data;++n) {
+        old=calls;assert(ext_host_vga_write_bytes(&vga,0x18000,data,n));
+        assert(calls-old==(n+124)/125);
+        uint8_t out[511];old=calls;
+        assert(ext_host_vga_read_bytes(&vga,0x18000,out,n));
+        assert(calls-old==(n+127)/128 && !memcmp(out,data,n));
+        assert(!memcmp(remote+0x18000,mirror+0x18000,n));
+    }
+    old=calls;assert(ext_host_vga_fill(&vga,0x18000,32768,' ',7));
+    assert(calls-old==(32768+123)/124);
+    for(unsigned i=0;i<32768;++i)assert(remote[0x18000+i]==((i&1)?7:' '));
+    old=calls;assert(!ext_host_vga_fill(&vga,0x1ffff,2,0,0) && calls==old);
+    assert(!ext_host_vga_read_bytes(&vga,0x1ffff,data,2) && calls==old);
+    assert(!ext_host_vga_write_bytes(&vga,0x1ffff,data,2) && calls==old);
+    assert(!ext_host_vga_text_copy(&vga,0x18000,0x18100,160) && calls==old);
+    vga.gr[6]=12;vga.gr[5]=0x10;
+    assert(ext_host_vga_write_bytes(&vga,0x18100,data,160));
+    old=calls;assert(ext_host_vga_text_copy(&vga,0x18000,0x18100,160));
+    assert(calls-old==4 && !memcmp(remote+0x18000,data,160) && !memcmp(mirror+0x18000,data,160));
+    old=calls;assert(!ext_host_vga_text_copy(&vga,0x18000,0x18002,160) && calls==old);
+    vga.sr[4]=8;assert(!ext_host_vga_text_copy(&vga,0x18000,0x18100,160) && calls==old);
     ext_host_vga_default_palette(&vga,VGA_DEFAULT_PALETTE_EGA);assert(dac_bytes==192);
     dac_bytes=0;ext_host_vga_default_palette(&vga,VGA_DEFAULT_PALETTE_256);assert(dac_bytes==768);
     puts("EXT HOST VGA adapter: PASS (511 block sizes)");

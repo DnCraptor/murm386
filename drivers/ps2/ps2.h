@@ -46,6 +46,9 @@ typedef struct {
  */
 bool ps2_init(PIO pio, uint kbd_clk, uint mouse_clk);
 
+/** Keyboard-only initialization: do not claim a mouse SM or touch its pins. */
+bool ps2_kbd_pio_init(PIO pio, uint kbd_clk);
+
 /** Recalculate PIO clock dividers after clk_sys changes. */
 void ps2_reclock(void);
 

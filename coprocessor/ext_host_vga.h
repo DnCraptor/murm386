@@ -1,5 +1,6 @@
 #pragma once
 #include "vga.h"
+#include <stddef.h>
 
 /* Stage 11.2: remote guest device with transitional local diagnostic mirror. */
 uint32_t ext_host_vga_io_read(VGAState *s, uint32_t addr);
@@ -11,4 +12,10 @@ void ext_host_vga_mem_write(VGAState *s, uint32_t addr, uint8_t value);
 void ext_host_vga_mem_write16(VGAState *s, uint32_t addr, uint16_t value);
 void ext_host_vga_mem_write32(VGAState *s, uint32_t addr, uint32_t value);
 bool ext_host_vga_write_string(VGAState *s, uint32_t addr, uint8_t *buf, int len);
+/* Explicit byte-semantics blocks, not chain4-only wide stores. False
+ * means rejected before any transfer; wire failures stop the guest. */
+bool ext_host_vga_read_bytes(VGAState *s, uint32_t addr, uint8_t *buf, size_t len);
+bool ext_host_vga_write_bytes(VGAState *s, uint32_t addr, const uint8_t *buf, size_t len);
+bool ext_host_vga_fill(VGAState *s, uint32_t addr, size_t len, uint8_t lo, uint8_t hi);
+bool ext_host_vga_text_copy(VGAState *s, uint32_t dst, uint32_t src, size_t len);
 void ext_host_vga_default_palette(VGAState *s, VGADefaultPalette palette);

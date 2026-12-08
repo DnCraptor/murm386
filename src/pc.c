@@ -1485,6 +1485,13 @@ void __not_in_flash_func(iomem_write8)(void *iomem, uword addr, u8 val)
 
 u16 __not_in_flash_func(iomem_read16)(void *iomem, uword addr)
 {
+#ifdef MURM_EXT_HOST
+    PC *pc = iomem;
+    uint8_t b[2];
+    if (addr >= 0xa0000u && addr <= 0xc0000u - sizeof b &&
+        ext_host_vga_read_bytes(pc->vga, addr - 0xa0000u, b, sizeof b))
+        return (u16)b[0] | ((u16)b[1] << 8);
+#endif
 	u16 lo = iomem_read8(iomem, addr);
 	return lo | ((u16) iomem_read8(iomem, addr + 1) << 8);
 }
@@ -1505,6 +1512,13 @@ void __not_in_flash_func(iomem_write16)(void *iomem, uword addr, u16 val)
 
 u32 __not_in_flash_func(iomem_read32)(void *iomem, uword addr)
 {
+#ifdef MURM_EXT_HOST
+    PC *pc = iomem;
+    uint8_t b[4];
+    if (addr >= 0xa0000u && addr <= 0xc0000u - sizeof b &&
+        ext_host_vga_read_bytes(pc->vga, addr - 0xa0000u, b, sizeof b))
+        return (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+#endif
 	u32 lo = iomem_read16(iomem, addr);
 	return lo | ((u32) iomem_read16(iomem, addr + 2) << 16);
 }

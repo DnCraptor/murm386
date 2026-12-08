@@ -1018,6 +1018,7 @@ static void poll_keyboard(void) {
         }
     }
 
+#ifndef MURM_EXT_HOST
     // Poll PS/2 mouse when used either as a PC mouse or as a game-port stick.
     if (pc && (config_get_mouse() || config_get_mouse_joystick()) && !pc->paused) {
         int16_t dx, dy;
@@ -1035,6 +1036,7 @@ static void poll_keyboard(void) {
             mouse_joy_mode != MOUSE_JOYSTICK_ONLY)
             ps2_mouse_event(pc->mouse, dx, my, dz, buttons);
     }
+#endif // !MURM_EXT_HOST
 #endif // BOARD_HAS_PS2
 
 #ifdef USB_HID_ENABLED
@@ -1820,12 +1822,19 @@ static bool init_hardware(void) {
         DBG_PRINT("Olimex RP2350pc: no PS/2 port, skipping PS/2\n");
     } else {
         DBG_PRINT("  Keyboard CLK: GPIO%d, DATA: GPIO%d\n", PS2_PIN_CLK, PS2_PIN_DATA);
+#ifdef MURM_EXT_HOST
+        if (!ps2_kbd_pio_init(PIO_PS2KBD, PS2_PIN_CLK)) {
+            printf("WARNING: PS/2 keyboard PIO init failed\n");
+        }
+        ps2kbd_init();
+#else
         DBG_PRINT("  Mouse    CLK: GPIO%d, DATA: GPIO%d\n", PS2_MOUSE_CLK, PS2_MOUSE_DATA);
         if (!ps2_init(PIO_PS2KBD, PS2_PIN_CLK, PS2_MOUSE_CLK)) {
             printf("WARNING: PS/2 PIO init failed\n");
         }
         ps2kbd_init();
         ps2_mouse_init_device();
+#endif
     }
 #else
     DBG_PRINT("PS/2 not present on this board; USB HID is the only input\n");

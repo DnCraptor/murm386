@@ -588,6 +588,19 @@ bool ps2_init(PIO pio, uint kbd_clk, uint mouse_clk) {
     return true;
 }
 
+bool ps2_kbd_pio_init(PIO pio, uint kbd_clk) {
+    if (!pio_can_add_program(pio, &ps2_rx_program)) return false;
+    int sm = pio_claim_unused_sm(pio, false);
+    if (sm < 0) return false;
+    ps2_pio = pio;
+    kbd_clk_pin = kbd_clk;
+    ps2_program_offset = pio_add_program(pio, &ps2_rx_program);
+    kbd_sm = (uint)sm;
+    ps2_rx_program_init(pio, kbd_sm, ps2_program_offset, kbd_clk);
+    kbd_initialized = true;
+    return true;
+}
+
 void ps2_reclock(void) {
     if (!ps2_pio)
         return;

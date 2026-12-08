@@ -62,9 +62,9 @@
  * adding a future PS/2-less board does not mean revisiting every call
  * site again.
  */
-/* EXT owns PIO0; the combined physical PS/2 driver must stay off.
- * USB HID still feeds the emulated PS/2 controller. */
-#if !defined(BOARD_C2) && !defined(MURM_EXT_HOST)
+/* EXT HOST keeps the keyboard on its original pins, using PIO2.
+ * The mouse remains disabled: its pins belong to the EXT forward bus. */
+#if !defined(BOARD_C2)
 #define BOARD_HAS_PS2 1
 #endif
 
@@ -522,7 +522,11 @@ static inline char get_rp2350_package_letter(void) {
 #else
 #define PIO_VIDEO       pio1
 #define PIO_VIDEO_ADDR  pio1
+#ifdef MURM_EXT_HOST
+#define PIO_PS2KBD      pio2
+#else
 #define PIO_PS2KBD      pio0
+#endif
 #endif
 
 // SD Card PIO (if using PIO SPI)
