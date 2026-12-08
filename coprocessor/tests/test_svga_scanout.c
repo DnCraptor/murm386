@@ -4,6 +4,7 @@
  */
 #include "../svga_scanout.h"
 #include "../svga_vram.h"
+#include "../svga_rpc.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -104,6 +105,44 @@ static void text(void) {
     svga_scanout_render(0, &buf.packet, true, true);
     for (unsigned x = 0; x < 640; ++x) assert(P.vga[x] == 0);
     assert(!svga_scanout_text(sram, 80, 25, 0, 80, 0, 0, 0, false, 0, 0, 0, 0, false));
+}
+/* OSD uses the ordinary text renderer with a different physical start,
+ * font slot 0, full background intensity and no guest cursor/blink. */
+static void osd_text(void) {
+    memset(sram, 0, sizeof sram);
+    sram[2 + 65 * 128] = 0x80;
+    sram[2 + 66 * 128 + 15 * 4] = 0x80;
+    unsigned first = EXT_OSD_CELLS_OFFSET;
+    unsigned last = first + EXT_OSD_CELLS_BYTES - EXT_OSD_CELL_BYTES;
+    sram[first] = 65; sram[first + 1] = 0x21;
+    sram[last] = 66; sram[last + 1] = 0x81;
+    for (unsigned analog = 0; analog < 2; ++analog) {
+        colors(analog != 0);
+        svga_scanout_color(8, 255, 255, 255, true, analog != 0);
+        assert(svga_scanout_text(sram, EXT_OSD_COLS, EXT_OSD_ROWS,
+            EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
+            EXT_OSD_CELLS_OFFSET / EXT_OSD_CELL_BYTES, 0, 0,
+            false, -1, -1, 0, 0, false));
+        svga_scanout_latch();
+        assert(svga_scanout_overlay_kind() == SVGA_OVL_TEXT);
+        reset_packet(); svga_scanout_render(40, &buf.packet, analog != 0, false);
+        if (analog) {
+            assert(P.vga[0] == 0x30303030u);
+            for (unsigned x = 1; x < 8; ++x) assert(P.vga[x] == 0x0c0c0c0cu);
+        } else {
+            assert(P.pixels[0] == 31);
+            for (unsigned x = 1; x < 8; ++x) assert(P.pixels[x] == (31 << 5));
+        }
+        check_packet();
+        reset_packet(); svga_scanout_render(439, &buf.packet, analog != 0, false);
+        if (analog) assert(P.vga[632] == 0x30303030u);
+        else assert(P.pixels[632] == 31);
+        for (unsigned x = 633; x < 640; ++x) {
+            if (analog) assert(P.vga[x] == 0x3f3f3f3fu);
+            else assert(P.pixels[x] == 0x7fffu);
+        }
+        check_packet();
+    }
 }
 static void legacy(void) {
     memset(sram, 0, sizeof sram);
@@ -365,4 +404,4 @@ static void overlay_selection(void) {
     svga_scanout_latch();
     assert(svga_scanout_overlay_kind() == SVGA_OVL_EGA);
 }
-int main(void) { indexed(); text(); legacy(); full_width_legacy(); svga800(); independent_snapshot(); overlay_selection(); puts("SVGA scanout tests PASS"); return 0; }
+int main(void) { indexed(); text(); osd_text(); legacy(); full_width_legacy(); svga800(); independent_snapshot(); overlay_selection(); puts("SVGA scanout tests PASS"); return 0; }

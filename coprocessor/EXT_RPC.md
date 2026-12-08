@@ -66,15 +66,34 @@ individual byte writes. An invalid range is rejected before any access.
 | 15h | VGA_MEM_WRITE | aperture offset u24, 1..125 bytes | none |
 | 16h | VGA_MEM_WRITE16 | aperture offset u24, value u16 | none |
 | 17h | VGA_MEM_WRITE32 | aperture offset u24, value u32 | none |
+| 18h | VRAM_RAW_READ | physical offset u24, count u8 (1..128) | count bytes |
+| 19h | VRAM_RAW_WRITE | physical offset u24, 1..125 bytes | none |
+| 1Ah | OSD_SCANOUT | mode u8: 0 guest, 1 blank, 2 text | none |
 
 GET_INFO capability bits: bit 0 SVGA service, bit 1 backed PSRAM tail,
 bit 2 actual output supports 800x600 (digital SLAVE). A missing bit 2,
 including older r23 firmware, must not enable BIOS modes 102h/103h.
+Bit 3 advertises OSD_SCANOUT.
 The logical VRAM size is 512 KiB even when bit 1 is clear. VGA I/O ports
 are encoded as offsets 0..2Fh relative to 3B0h (absolute ports
 3B0h..3DFh). VBE selectors map to 1CEh/1CFh. Function IDs 10h..1Fh
 are reserved for the initial VGA service; other IDs remain available. Unmapped accesses within the aperture are
 handled by VGAState, not interpreted as host memory addresses.
+
+OSD_SCANOUT only selects scanout; it does not save or write guest memory,
+registers, DAC or latches. The HOST must stop guest execution, drain writes,
+and keep a backup of physical VRAM [0,40768) until it has restored all
+bytes. The font uses normal VGA plane-2 layout in [0,32768), MSB first,
+16 visible rows per glyph, 32 reserved rows per glyph. The 80x25 cells
+are at [32768,40768), four bytes each (character, attribute, ignored,
+ignored). Use synchronous 1Ah: guest -> blank, upload via RAW_WRITE,
+blank -> text; on exit text -> blank, restore all bytes, blank -> guest.
+Repeated modes are harmless; direct guest <-> text is rejected. ACK is
+publication, not a vblank completion fence. Text uses 640x400 centered
+in 640x480, a fixed CGA palette, no blink or cursor. Guest scanout and
+palette are derived again on exit. The lease survives HELLO/QUERY; a new
+SESSION_BEGIN abandons the old override, not a restoration of old bytes.
+A new HOST must initialise a new guest; a lost backup cannot be recovered.
 
 Example: read VGA status port 3DAh, transaction 34h:
 

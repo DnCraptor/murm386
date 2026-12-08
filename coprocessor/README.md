@@ -363,6 +363,48 @@ Standalone BIOS mode tables remain unchanged. Rebuild both firmware sides.
 WINN VBE8 also accepts 800x600; its sole GDI surface is allocated as before.
 No extra static graphics backing, no changes to JIT, DOS API or RPC sizes.
 
+## Stage 11.4a remote OSD scanout primitive (r23)
+
+GET_INFO bit 3 and RPC 1Ah switch between guest, blank and service text.
+Reuse the existing text renderer with a temporary 40768-byte physical
+VRAM lease (font slot 0 and 80x25 interleaved cells). No extra framebuffer,
+no new hot renderer, no writes to guest registers, DAC or latches; restore
+scanout from current guest registers and invalidate the palette cache on
+exit. Both digital and analog use the existing 640x480 timing for OSD.
+The SLAVE primitive does not allocate backup storage or modify VRAM.
+HOST integration is the next stage: pause/flush, allocate and read a
+complete backup before the first raw write, convert the existing OSD font
+and cells, publish updates, then restore before resuming. Fail-stop on
+uncertain writes; keep local diagnostics for absent link/backup.
+Rebuild SLAVE only for this stage; no HOST menu is redirected yet.
+
+## Stage 11.4b HOST OSD lease backend (r23)
+
+The new Core 0/thread-only backend takes a caller-owned, writable 40768-byte
+backup (lifetime: successful begin through synchronous end). No permanent
+buffer, no allocator or filesystem dependency in the backend. The caller
+must suspend guest execution for the complete lease, including callbacks
+that can access VGA, and must not overlap the backup with the font/cells.
+A new atomic ready-capability snapshot is zero until SESSION_BEGIN or
+recovery QUERY succeeds and during link loss/terminal failure. Existing
+BIOS capability queries still retain the last qualified low byte.
+Begin drains pending guest writes via RAW_READ, saves all leased bytes
+before the first mutation, selects blank, expands the LSB-first HOST font
+into the existing MSB-first VGA plane-2 format, uploads 80x25 cells and
+selects text. Updates accept a contiguous range of cells; repeated text
+selection is a synchronous barrier. End selects blank, restores every
+byte, then selects guest and releases ownership only after acknowledgement.
+No VGA register/latch/mirror writes. The transport's fail-stop/reconciliation
+rules apply; do not try another remote operation from the fault-screen path.
+The ready check is advisory, not a guarantee that a subsequent RPC succeeds.
+
+Stage 11.4c still needs integration: a suitable temporary backup allocator
+(or safe local-only fallback), modal guest pause/resume, boot/diagnostic
+handling and OSD update cadence. No menu is redirected by 11.4b alone.
+Rebuild HOST only; SLAVE must already include 11.4a. No protocol or JIT
+arena change. The backend is ordinary cold code, outside the fixed EXT
+transport code placement list.
+
 ## TODO: WINN display drivers
 
 - [x] Adapt the built-in VBE8 driver (100h, 640x400x8) and VGA320.DRV
@@ -425,3 +467,86 @@ No extra static graphics backing, no changes to JIT, DOS API or RPC sizes.
   throughput and had a CRC error at 48 MBd; revisit only with a better
   RX implementation. Investigate EXT6 loading at 60 MBd separately;
   FAST slew trial r15 lost the link and was reverted in r16.
+
+## TODO: review findings (EXT HOST/SLAVE)
+
+- [ ] `CMakeLists.txt` hard-codes `set(SLAVE OFF)`, which forces `HOST ON`
+  and shadows any `-DSLAVE=ON` from the cache: the standalone firmware
+  (no EXT, Z2 default) cannot be configured from this branch at all, and
+  every build requires BOARD=M1. Restore a cache option (default: neither
+  HOST nor SLAVE) before merging into main.
+- [ ] HOST without a reachable SLAVE cannot boot: the first synchronous
+  VGA RPC of the BIOS mode set waits 10 s and stops in
+  `ext_host_guest_fault()` ("RPC timeout"). Decide on a fallback (local
+  text-only display with graphics modes refused) or document that HOST
+  firmware is unusable on its own.
+- [ ] Ctrl+Alt+Del on the HOST PS/2 keyboard is consumed in
+  `key_handler()` and calls `watchdog_reboot()`: the guest never receives
+  it, so DOS warm reboot (and programs that trap it) no longer work. The
+  USB HID keyboard path has no such interception, so the behaviour depends
+  on the keyboard. Prefer a distinct emergency combination, or reboot only
+  while Core 0 is blocked in an RPC wait.
+- [ ] `dos_video_get_buffer()` returns NULL/0 on HOST. Native DOS API
+  clients that still draw through the raw framebuffer pointer instead of
+  the new raw VRAM API (table slot 123) silently lose output. Audit the
+  native apps/ports and fail visibly where the pointer is required.
+- [ ] Text staging (`stage_text`) keeps one 4 KiB window; every write
+  outside it forces a full synchronous flush. Programs that alternate
+  between text pages (page 0 at B800:0000, page 1 at B800:1000) pay a
+  flush per window change. Measure; consider two windows or per-page
+  dirty maps.
+- [ ] `vga_bios_baner()` (HOST) builds `cells[160]` but initializes only
+  `cols` cells and always sends 160 bytes: correct only for 80 columns.
+  Initialize the whole array or send `cols * 2` bytes.
+- [ ] `bios_10h_load_font_block()` (HOST) writes groups of up to three
+  glyphs contiguously from `first_char + i`. When `first_char + count`
+  exceeds 256 a group crosses character 255 into the next 8 KiB font
+  block, unlike the byte loop, which wraps to character 0. Split groups
+  at the 255 -> 0 boundary.
+
+## TODO: CGA graphics modes in the native INT 10h
+
+- [ ] AH=0Eh (teletype) in modes 04h/05h/06h writes character/attribute
+  pairs into B800 as in text mode, producing pixel garbage; scrolling is
+  the text-mode row copy. DOS output (INT 21h -> INT 10h/0Eh) in CGA games
+  is affected. Reuse the AH=09h glyph path (8x8 font, foreground in BL)
+  and scroll by 8 scanlines in both interleaved halves (0000h/2000h).
+- [ ] AH=0Ah returns CF=1 in graphics modes; it needs the same glyph path
+  without attribute changes.
+- [ ] AH=0Bh BH=00h stores raw BL into 0040:0066 and drops the palette bit
+  (bit 5) set by BH=01h. Keep the CGA color-select layout.
+
+## TODO: PIT/PIC
+
+- [ ] `i8259_withdraw_irq()` clears IRR but leaves the CPU interrupt line
+  raised. After CLI, a mode-0 reprogram of PIT channel 0 and STI, the next
+  INTA finds no request and delivers a spurious IRQ7 (INT 0Fh). With a
+  Sound Blaster on IRQ7 its handler runs once more and sends an extra EOI.
+  On a real 8259 with IF=0 the INT output simply drops. Lower the line
+  (through the same XRIP/NVIC bridge as `cpu_raise_irq`) when
+  `pic_get_irq(master) < 0` after the withdrawal.
+- [ ] `i8259_irq1_epoch()` reads the master ISR only, so with AEOI the
+  epoch is always 0 and the IRQ1 scan-code replay for chained INT 09h
+  handlers is disabled. Rare under DOS; document or track the epoch per
+  INTA.
+
+## TODO: XT mode
+
+- [ ] Port 62h: SW1 bit 0 (PB3=0) is always 0. 5150-compatible BIOSes read
+  it as "IPL floppy drives present" and may fall back to ROM BASIC or
+  "no boot device". Set it when the FDC is present, after checking with
+  the XT BIOS images in use (GLaBIOS, Super PC/Turbo XT).
+
+## TODO: video output
+
+- [ ] `font_8x8` (drivers/vga/font8x8.c) is a plain `const` array in flash
+  but is read per glyph scanline by `render_text_line()` (VGA ISR) and
+  `render_text_line_to()` (HDMI) for CGA text. `font_8x16` lives in
+  `.data` for this reason. Moving it costs 2 KiB SRAM: coordinate with
+  the SRAM budget of each build (or reuse an existing RAM font copy).
+
+## TODO: OSD
+
+- [ ] Disk Manager in USB DEVICE mode shows only the Esc/auto-exit hint;
+  the navigation and Enter/Eject hints were dropped while navigation still
+  works. Restore them on a second line.

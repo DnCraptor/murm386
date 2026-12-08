@@ -354,14 +354,15 @@ static void dac_write(unsigned index, unsigned r, unsigned g, unsigned b) {
     vga_ioport_write(vga_state, 0x3c9, b);
 }
 
+/* Style zero invalidates the scanout palette cache (e.g. after OSD). */
+static uint8_t palette_style, palette_dac8;
 static void setup_palette(bool text) {
-    static uint8_t previous_style, previous_dac8;
     const uint8_t style = text ? 1u : 2u;
     const bool dirty = vga_is_palette_dirty(vga_state);
-    if (!dirty && previous_style == style && previous_dac8 == vga_state->dac_8bit)
+    if (!dirty && palette_style == style && palette_dac8 == vga_state->dac_8bit)
         return;
-    previous_style = style;
-    previous_dac8 = vga_state->dac_8bit;
+    palette_style = style;
+    palette_dac8 = vga_state->dac_8bit;
     const uint8_t *dac = vga_get_palette(vga_state);
     for (unsigned i = 0; i < (text ? 16u : 256u); ++i) {
         unsigned idx = i;
@@ -700,6 +701,41 @@ static bool setup_demo(unsigned demo) {
 }
 
 #if EXT_LINK_TEST
+/* Reuse the tested VGA text overlay and the existing physical VRAM.
+ * No VGA register writes, no DAC writes, no new renderer or framebuffer. */
+static void prepare_osd_scanout(uint8_t mode) {
+    _Static_assert(EXT_OSD_LEASE_BYTES <= SVGA_VRAM_SRAM_BYTES,
+                   "OSD lease must fit guaranteed SRAM");
+    if (mode == EXT_OSD_GUEST) {
+        (void)prepare_register_scanout();
+        return;
+    }
+    if (mode == EXT_OSD_BLANK) {
+        request_scan_mode(SCAN_BLANK);
+        return;
+    }
+    scan_request |= SCAN_UPDATING;
+    __dmb();
+    if (!svga_scanout_text(__svga_vram_start, EXT_OSD_COLS, EXT_OSD_ROWS,
+            EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
+            EXT_OSD_CELLS_OFFSET / EXT_OSD_CELL_BYTES, 0, 0,
+            false, -1, -1, 0, 0, false)) {
+        request_scan_mode(SCAN_BLANK);
+        return;
+    }
+    for (unsigned i = 0; i < 16; ++i) {
+        unsigned light = (i & 8u) ? 85u : 0u;
+        unsigned r = ((i & 4u) ? 170u : 0u) + light;
+        unsigned g = ((i & 2u) ? 170u : 0u) + light;
+        unsigned b = ((i & 1u) ? 170u : 0u) + light;
+        if (i == 6) g = 85u; /* CGA brown */
+        svga_scanout_color(i, r, g, b, true, analog_output);
+    }
+    palette_style = 0; /* restore actual guest palette even if DAC is clean */
+    video_phys_target = 0;
+    request_scan_mode(SCAN_TEXT);
+}
+
 /* Put transport and recovery storage in SCRATCH_Y, not VIDEO_WORK.
  * Core 1 is the only reader/writer. Keep the last reply across discovery. */
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
@@ -754,20 +790,32 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
         *reply_len = EXT_RPC_HEADER;
         return EXT_RPC_OK;
     }
-    if (request_len && ext_session_control_fn(request[0]))
-        return ext_session_control(&guest_session,request,request_len,reply,reply_capacity,reply_len);
+    svga_rpc_context *ctx = opaque;
+    if (request_len && ext_session_control_fn(request[0])) {
+        ext_rpc_status result = ext_session_control(&guest_session,request,request_len,
+                                                   reply,reply_capacity,reply_len);
+        /* BEGIN abandons the old guest session, unlike HELLO/QUERY recovery.
+         * The new HOST will initialise VGA; an old scratch lease cannot be
+         * restored after the previous HOST has lost its backup. */
+        if (result == EXT_RPC_OK && request[0] == EXT_WIRE_SESSION_BEGIN &&
+            ctx->osd_mode != EXT_OSD_GUEST) {
+            ctx->osd_mode = EXT_OSD_GUEST;
+            ctx->display_dirty = false;
+            prepare_osd_scanout(EXT_OSD_GUEST);
+        }
+        return result;
+    }
     const bool guest = request_len && request[0] != EXT_FN_GET_INFO;
     if (guest && !ext_session_accept(&guest_session,request,request_len)) {
         *reply_len=0;
         return EXT_RPC_BAD_FRAME;
     }
-    svga_rpc_context *ctx = opaque;
     ext_rpc_status result = svga_rpc_dispatch(ctx, request, request_len, reply, reply_capacity, reply_len);
     if (ctx->display_dirty) {
         ctx->display_dirty = false;
         // Finish RPC-side publication before replying: the next frame can
         // arrive immediately after the response, with no slow handshake.
-        (void)prepare_register_scanout();
+        prepare_osd_scanout(ctx->osd_mode);
     }
     /* Commit after the handler and publication, BEFORE sending its ACK. */
     if (guest) ext_session_commit(&guest_session,reply,*reply_len);

@@ -80,14 +80,37 @@ int main(void) {
     assert(r[0] == EXT_RPC_VERSION && r[1] == EXT_RPC_PAYLOAD);
     assert(ext_get16(r + 2) == SVGA_VRAM_BYTES / 1024u);
     assert(ext_get16(r + 4) == SVGA_VRAM_SRAM_BYTES / 1024u);
-    assert(r[6] == EXT_CAP_SVGA);
+    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_OSD_SCANOUT));
     svga_vram_init(main_vram, tail_vram);
     assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
-    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL));
+    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL | EXT_CAP_OSD_SCANOUT));
     ctx.output_800x600 = true;
     assert(call(EXT_FN_GET_INFO, 0, EXT_RPC_EXPECT) == EXT_RPC_OK);
-    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL | EXT_CAP_800X600));
+    assert(r[6] == (EXT_CAP_SVGA | EXT_CAP_VRAM_TAIL | EXT_CAP_800X600 | EXT_CAP_OSD_SCANOUT));
     ctx.output_800x600 = false;
+    /* No guest register, aperture or physical backing changes by the
+     * override command. Test all transitions, including repeats. */
+    unsigned before_reads = reads, before_writes = writes;
+    memset(main_vram, 0x5a, EXT_OSD_LEASE_BYTES);
+    for (unsigned from = EXT_OSD_GUEST; from <= EXT_OSD_TEXT; ++from) {
+        for (unsigned to = EXT_OSD_GUEST; to <= EXT_OSD_TEXT + 1; ++to) {
+            ctx.osd_mode = (uint8_t)from;
+            ctx.display_dirty = false;
+            p[0] = (uint8_t)to;
+            bool valid = to <= EXT_OSD_TEXT &&
+                         (from == to || from == EXT_OSD_BLANK || to == EXT_OSD_BLANK);
+            assert(call(EXT_FN_OSD_SCANOUT, 1, EXT_RPC_EXPECT) ==
+                   (valid ? EXT_RPC_OK : EXT_RPC_BAD_ARGUMENT));
+            assert(ctx.osd_mode == (valid ? to : from));
+            assert(ctx.display_dirty == (valid && from != to));
+        }
+    }
+    assert(call(EXT_FN_OSD_SCANOUT, 0, EXT_RPC_EXPECT) == EXT_RPC_BAD_LENGTH);
+    assert(call(EXT_FN_OSD_SCANOUT, 2, EXT_RPC_EXPECT) == EXT_RPC_BAD_LENGTH);
+    assert(reads == before_reads && writes == before_writes);
+    for (unsigned i = 0; i < EXT_OSD_LEASE_BYTES; ++i) assert(main_vram[i] == 0x5a);
+    ctx.osd_mode = EXT_OSD_GUEST;
+    ctx.display_dirty = false;
     assert(call(0xff, 0, EXT_RPC_EXPECT) == EXT_RPC_NO_FUNCTION);
     assert(call(0xff, 0, 0) == EXT_RPC_NO_FUNCTION);
     assert(call(EXT_FN_GET_INFO, 1, EXT_RPC_EXPECT) == EXT_RPC_BAD_LENGTH);

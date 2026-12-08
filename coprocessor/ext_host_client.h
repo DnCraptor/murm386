@@ -17,6 +17,10 @@ bool ext_host_get_info(ext_host_info *out);
 /* Core 0/1: last successfully qualified capabilities, initially zero.
  * Retained during transport recovery (the SLAVE output is fixed at boot). */
 uint8_t ext_host_video_capabilities(void);
+/* Same capability snapshot, but zero until BEGIN/QUERY succeeds and while
+ * recovering or after terminal failure. Advisory, not a transport lock:
+ * a subsequent synchronous call still has the usual fail-stop semantics. */
+uint8_t ext_host_ready_capabilities(void);
 
 /* Copy a write into the ordered Core 0 -> Core 1 FIFO. The caller may
  * reuse its buffer immediately. Blocks only on backpressure. */

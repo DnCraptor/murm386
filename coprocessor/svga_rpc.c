@@ -14,7 +14,8 @@ HANDLER(info) {
     out[0] = EXT_RPC_VERSION; out[1] = EXT_RPC_PAYLOAD;
     ext_put16(out + 2, SVGA_VRAM_BYTES / 1024u);
     ext_put16(out + 4, SVGA_VRAM_SRAM_BYTES / 1024u);
-    out[6] = EXT_CAP_SVGA | (svga_vram_has_tail() ? EXT_CAP_VRAM_TAIL : 0) |
+    out[6] = EXT_CAP_SVGA | EXT_CAP_OSD_SCANOUT |
+             (svga_vram_has_tail() ? EXT_CAP_VRAM_TAIL : 0) |
              (((Ctx *)opaque)->output_800x600 ? EXT_CAP_800X600 : 0);
     *n = 7; return EXT_RPC_OK;
 }
@@ -125,6 +126,20 @@ HANDLER(raw_write) {
     svga_vram_write(addr, in + 3, count);
     return EXT_RPC_OK;
 }
+/* Enter/leave text through BLANK, allowing the HOST to transfer the
+ * leased physical bytes without changing VGA registers, DAC or latches. */
+HANDLER(osd_scanout) {
+    UNUSED(len); UNUSED(out); UNUSED(n); Ctx *ctx = opaque;
+    unsigned mode = in[0];
+    if (mode > EXT_OSD_TEXT ||
+        (mode != ctx->osd_mode && mode != EXT_OSD_BLANK &&
+         ctx->osd_mode != EXT_OSD_BLANK)) return EXT_RPC_BAD_ARGUMENT;
+    if (mode != ctx->osd_mode) {
+        ctx->osd_mode = (uint8_t)mode;
+        ctx->display_dirty = true;
+    }
+    return EXT_RPC_OK;
+}
 /* Const function table lives in FLASH. No per-command allocation. */
 static const ext_rpc_entry functions[] = {
     {EXT_FN_GET_INFO,       0, 0, 7, info},
@@ -137,7 +152,8 @@ static const ext_rpc_entry functions[] = {
     {EXT_FN_VGA_MEM_WRITE16,5, 5, 0, mem_write16},
     {EXT_FN_VGA_MEM_WRITE32,7, 7, 0, mem_write32},
     {EXT_FN_VRAM_RAW_READ,  4, 4, EXT_RPC_PAYLOAD, raw_read},
-    {EXT_FN_VRAM_RAW_WRITE, 4, EXT_RPC_PAYLOAD, 0, raw_write}
+    {EXT_FN_VRAM_RAW_WRITE, 4, EXT_RPC_PAYLOAD, 0, raw_write},
+    {EXT_FN_OSD_SCANOUT,    1, 1, 0, osd_scanout}
 };
 ext_rpc_status svga_rpc_dispatch(Ctx *ctx, const uint8_t *request, size_t request_len,
     uint8_t *reply, size_t reply_capacity, size_t *reply_len) {

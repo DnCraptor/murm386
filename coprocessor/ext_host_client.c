@@ -17,6 +17,10 @@ static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
 #endif
 static ext_wire_buffers buffers EXT_DATA(buffers);
 static ext_host_info info;
+/* Low byte retains the qualified video capabilities even on link loss.
+ * Bit 8 is set only for an established, reconciled guest session.
+ * Core 1 alone publishes the complete word; Core 0 only reads it. */
+enum { VIDEO_SESSION_READY = 1u << 8 };
 static uint32_t video_capabilities EXT_DATA(video_capabilities);
 static uint8_t tag;
 static bool started, init_failed, connected, resuming;
@@ -103,7 +107,16 @@ static bool qualify(void) {
     return true;
 }
 
+static void publish_video_session(bool ready) {
+    /* Preserve the last qualified low byte even after info is cleared
+     * during discovery. Only qualification may change the capabilities. */
+    uint32_t caps = __atomic_load_n(&video_capabilities,__ATOMIC_RELAXED) & 0xffu;
+    __atomic_store_n(&video_capabilities,caps | (ready ? VIDEO_SESSION_READY : 0u),
+                     __ATOMIC_RELEASE);
+}
+
 static void lost(void) {
+    publish_video_session(false);
     if (session_started && !guest_session_lost) {
         if (!needs_reconcile) guest_wire_error=ext_wire_host_error();
         needs_reconcile=true;
@@ -131,6 +144,11 @@ bool ext_host_get_info(ext_host_info *out) {
 
 uint8_t ext_host_video_capabilities(void) {
     return (uint8_t)__atomic_load_n(&video_capabilities,__ATOMIC_ACQUIRE);
+}
+
+uint8_t ext_host_ready_capabilities(void) {
+    const uint32_t state = __atomic_load_n(&video_capabilities,__ATOMIC_ACQUIRE);
+    return state & VIDEO_SESSION_READY ? (uint8_t)state : 0;
 }
 
 static void poll_link(void) {
@@ -181,10 +199,12 @@ static void poll_link(void) {
  * The original caller owns its request/reply until then. */
 static void complete_mail(void) {
     last_tag=(uint8_t)(last_tag+1u);last_fn=mail.fn;
+    if (needs_reconcile) publish_video_session(true);
     pending_sent=false;needs_reconcile=false;guest_wire_error=0;
     __atomic_store_n(&mail.state,MAIL_OK,__ATOMIC_RELEASE);
 }
 static void fail_mail(void) {
+    publish_video_session(false);
     guest_session_lost=true;
     mail_wire_error=guest_wire_error;
     if (__atomic_load_n(&mail.state,__ATOMIC_ACQUIRE)==MAIL_PENDING)
@@ -200,6 +220,7 @@ static void process_mail(void) {
         buffers.request[EXT_RPC_HEADER]=1;
         if (!exchange(EXT_WIRE_SESSION_BEGIN,1,0)) { lost(); return; }
         session_started=true;
+        publish_video_session(true);
         next_poll=time_us_32()+KEEPALIVE_US;
     }
     if (needs_reconcile) {
@@ -222,6 +243,7 @@ static void process_mail(void) {
         /* Last acknowledged operation is still last on SLAVE: pending
          * operation was not dispatched. Only now may it be transmitted again. */
         needs_reconcile=false;pending_sent=false;
+        publish_video_session(true);
         next_poll=time_us_32()+KEEPALIVE_US;
     }
     if (!pending) return;

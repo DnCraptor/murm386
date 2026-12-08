@@ -589,7 +589,8 @@ add_executable(${BUILD_NAME}
 if(HOST)
     # Core 1 owns the r21 link. Local scanout stays on PIO1 for stage 11.1b.
     target_sources(${BUILD_NAME} PRIVATE coprocessor/ext_sio.c coprocessor/ext_wire.c
-        coprocessor/ext_host_client.c coprocessor/ext_host_vga.c)
+        coprocessor/ext_host_client.c coprocessor/ext_host_vga.c
+        coprocessor/ext_host_osd.c)
     target_include_directories(${BUILD_NAME} PRIVATE coprocessor)
     target_compile_definitions(${BUILD_NAME} PRIVATE RPC_HOST_DMA_TX=0)
     pico_generate_pio_header(${BUILD_NAME} ${CMAKE_CURRENT_LIST_DIR}/coprocessor/ext_uart.pio)

@@ -153,6 +153,7 @@ int main(int argc,char **argv) {
     mock_core=0;trap_expected=false;
     ext_host_info info;
     assert(ext_host_video_capabilities()==0);
+    assert(ext_host_ready_capabilities()==0);
     ext_host_poll();assert(!init_count && led==4);
     clock_hz=504000000u;
     ext_host_poll();assert(init_count==1 && trials==1 && last_offered==7 && last_return==15);
@@ -169,6 +170,7 @@ int main(int argc,char **argv) {
     poll_after(1);assert(echoes==old_echo+1);
     uint8_t request[]={0,0,0,42};
     assert(begins==1 && slave.active && !slave.last_fn);
+    assert(ext_host_ready_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     uint8_t frame[EXT_RPC_HEADER+4];
     ext_rpc_header(frame,EXT_FN_VGA_MEM_WRITE,4,2,EXT_RPC_EXPECT,0);
     assert(!ext_session_accept(&slave,frame,sizeof frame));
@@ -184,13 +186,16 @@ int main(int argc,char **argv) {
     assert(writes==3 && slave.last_tag==3 && queries==3);
     fail_echo=true;poll_after(20000);fail_echo=false;
     assert(!ext_host_get_info(&info));
+    assert(ext_host_ready_capabilities()==0);
     assert(ext_host_video_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
     assert(writes==4 && slave.last_tag==4 && queries==4 && begins==1);
+    assert(ext_host_ready_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     uint8_t reply[EXT_RPC_PAYLOAD];
     fail_after=true;fail_result=true;
     ext_host_sync(EXT_FN_VGA_MEM_READ,request,4,reply,sizeof reply);
     assert(reads==1 && results==2 && slave.last_tag==5);
+    assert(ext_host_ready_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
     for (unsigned i=0;i<sizeof reply;++i) assert(reply[i]==(uint8_t)(1+i));
     for (unsigned i=0;i<600;++i) {
         if (i%7==0) fail_after=true;
@@ -244,6 +249,7 @@ int main(int argc,char **argv) {
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,request,4);
     for(unsigned i=0;i<1000;++i) poll_after(1000);
     assert(writes==before+1 && !slave.active);
+    assert(ext_host_ready_capabilities()==0);
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,request,4);
     trap_expected=true;
     if (!setjmp(fail_stop)) {
