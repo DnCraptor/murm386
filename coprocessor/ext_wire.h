@@ -9,7 +9,7 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
        EXT_WIRE_OK = 0, EXT_WIRE_BAD_CRC = 1, EXT_WIRE_REJECT = 2 };
 enum { EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02,
        EXT_WIRE_TEST_BUILD = 0x06 };
-#define EXT_LINK_REVISION 19u /* pair-wise wire transport */
+#define EXT_LINK_REVISION 20u /* block wire transport */
 enum { EXT_LINK_BUILD_BYTES = 11 };
 /* SLAVE-side wire failure, captured before rediscovery. */
 enum { EXT_SLAVE_SYNC = 1, EXT_SLAVE_HEADER, EXT_SLAVE_LENGTH,
@@ -25,6 +25,11 @@ typedef struct {
      * narrow masks and unaligned calls without inserting padding. */
     bool (*send16)(void *ctx, uint16_t value);
     bool (*receive16)(void *ctx, uint16_t *value);
+    /* Optional aligned blocks. n is nonzero and even, byte order unchanged.
+     * TX updates CRC while sending. Failure is terminal: never retry.
+     * Neither callback inserts padding or consumes bytes outside the block. */
+    bool (*send_block_crc)(void *ctx, const uint8_t *p, size_t n, uint16_t *crc);
+    bool (*receive_block)(void *ctx, uint8_t *p, size_t n);
 } ext_wire_io;
 typedef ext_rpc_status (*ext_wire_dispatch)(void *ctx, const uint8_t *req,
     size_t req_len, uint8_t *reply, size_t capacity, size_t *reply_len);
@@ -56,4 +61,10 @@ uint32_t ext_wire_host_crc_fault(void);
  * Zero for no report, a length mismatch, or identical request bytes. */
 uint8_t ext_wire_host_crc_xor(void);
 unsigned ext_wire_slave_error(void);
+/* Shared inline fold for streaming CRC in the transport, without a table. */
+static inline uint16_t ext_wire_crc_step(uint16_t crc, uint8_t value) {
+    uint32_t x = (crc >> 8) ^ value;
+    x ^= x >> 4;
+    return (uint16_t)((crc << 8) ^ (x << 12) ^ (x << 5) ^ x);
+}
 uint16_t ext_wire_crc_byte(uint16_t crc, uint8_t value);

@@ -14,7 +14,8 @@
 static ext_wire_buffers buffers;
 static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
                                ext_sio_finish_tx, ext_sio_finish_rx,
-                               ext_sio_send16, ext_sio_receive16};
+                               ext_sio_send16, ext_sio_receive16,
+                               ext_sio_send_block_crc, ext_sio_receive_block};
 static uint8_t tag;
 static unsigned code;
 static uint32_t payload_bytes, rate_errors, handshake_us, sessions, discovery_misses;

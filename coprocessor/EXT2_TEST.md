@@ -35,7 +35,7 @@ required before enabling independently driven parallel data.
 
 Remove local `RPC_FIXED_BOD`, `RPC_EXT6_TEST_BOD` and `RPC_TEST_REVERSE`
 settings: the old configuration and SIO transport no longer exist. Output
-names include `-pio604832-r19` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
+names include `-pio604832-r20` (HOST adds `-cputx` or `-dmatx`). Both firmware images must be updated;
 the bench checks matching revision numbers. The RPC ABI is unchanged.
 
 ## Discovery
@@ -341,3 +341,14 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Icoprocessor \
   coprocessor/tests/test_ext_frame16.c coprocessor/ext_wire.c \
   -o /tmp/ext-frame16 && /tmp/ext-frame16
 ```
+
+## r20 block wire transport
+
+Optional block callbacks handle the even prefix of RPC bodies (at least
+four bytes), streaming CRC during TX and decoding directly into the
+existing wire buffers on RX. The full-mask TX block checks/re-arms RX
+once; RX retains per-word DMA and PIO error checks. Narrow masks and
+unaligned state use the existing pair path; odd tails, CRC and padding
+are unchanged. The IO descriptor grows by two pointers, no new buffers.
+Rebuild both peers with CPU TX (T0). The native frame test covers byte,
+pair and block callbacks for all payload lengths and link widths.

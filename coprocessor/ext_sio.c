@@ -522,6 +522,39 @@ bool ext_sio_send16(void *unused,uint16_t value) {
     return ext_sio_send(unused,(uint8_t)value) &&
            ext_sio_send(unused,(uint8_t)(value>>8));
 }
+/* The wire layer supplies an even block starting at a logical pair
+ * boundary. Re-arm RX once, then stream CRC and FIFO writes in one loop. */
+bool ext_sio_send_block_crc(void *unused,const uint8_t *p,size_t n,uint16_t *crc) {
+    if(!active || (n&1u)) return false;
+    if(!n) return true;
+    uint16_t c=*crc;
+#if defined(BOARD_M1)
+    const bool wide=mask==15;
+#else
+    const bool wide=return_mask==15;
+#endif
+    if(wide && !tx_pending) {
+        if(!rx_dma_before_send()) return false;
+        for(;n;n-=2,p+=2) {
+            uint16_t v=ext_get16(p);
+            c=ext_wire_crc_step(ext_wire_crc_step(c,(uint8_t)v),(uint8_t)(v>>8));
+#if defined(BOARD_M1)
+            if(!fifo_put((uint16_t)~v)) return false;
+#else
+            if(!fifo_put(ext_return_pack4((uint8_t)~(v>>8))) ||
+               !fifo_put(ext_return_pack4((uint8_t)~v))) return false;
+#endif
+        }
+    } else {
+        for(;n;n-=2,p+=2) {
+            uint16_t v=ext_get16(p);
+            c=ext_wire_crc_step(ext_wire_crc_step(c,(uint8_t)v),(uint8_t)(v>>8));
+            if(!ext_sio_send16(unused,v)) return false;
+        }
+    }
+    *crc=c;
+    return true;
+}
 #if defined(BOARD_M1) && RPC_HOST_DMA_TX
 bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc) {
     (void)unused;
@@ -633,6 +666,36 @@ bool ext_sio_receive16(void *unused,uint16_t *value) {
     uint8_t lo,hi;
     if(!ext_sio_receive(unused,&lo) || !ext_sio_receive(unused,&hi)) return false;
     *value=(uint16_t)lo | ((uint16_t)hi<<8);
+    return true;
+}
+/* Decode directly into the existing wire buffer. Keep all per-word DMA,
+ * PIO STOP, RXSTALL and timeout checks; only remove callback/staging cost. */
+bool ext_sio_receive_block(void *unused,uint8_t *p,size_t n) {
+    rx_error=0;
+    if(!active) {rx_error=1;return false;}
+    if(n&1u) {rx_error=4;return false;}
+#if defined(BOARD_M2)
+    const bool wide=mask==15;
+#else
+    const bool wide=return_mask==15;
+#endif
+    if(wide && !rx_pending) {
+        for(;n;n-=2,p+=2) {
+            uint32_t word;
+            if(!rx_wait_word(&word)) return false;
+#if defined(BOARD_M2)
+            ext_put16(p,ext_frame16_forward(word));
+#else
+            ext_put16(p,ext_frame16_return(word));
+#endif
+        }
+    } else {
+        for(;n;n-=2,p+=2) {
+            uint16_t v;
+            if(!ext_sio_receive16(unused,&v)) return false;
+            ext_put16(p,v);
+        }
+    }
     return true;
 }
 void ext_sio_led(unsigned code) {

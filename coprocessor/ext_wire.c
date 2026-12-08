@@ -1,10 +1,7 @@
 #include "ext_wire.h"
 
 uint16_t ext_wire_crc_byte(uint16_t crc, uint8_t value) {
-    // CCITT-FALSE, same polynomial, eight bits folded without a table.
-    uint32_t x = (crc >> 8) ^ value;
-    x ^= x >> 4;
-    return (uint16_t)((crc << 8) ^ (x << 12) ^ (x << 5) ^ x);
+    return ext_wire_crc_step(crc,value);
 }
 static bool send(const ext_wire_io *io, void *bus, uint8_t b) {
     return io->send(bus, b);
@@ -41,7 +38,11 @@ static bool receive_pair(const ext_wire_io *io, void *bus, uint8_t first, uint8_
  * changes granularity; the final odd byte remains a byte operation. */
 static bool send_bytes_crc(const ext_wire_io *io, void *bus,
                            const uint8_t *p, size_t n, uint16_t *crc) {
-    if (io->send16) {
+    if (io->send_block_crc && n>=4) {
+        size_t even=n & ~(size_t)1;
+        if (!io->send_block_crc(bus,p,even,crc)) return false;
+        p+=even; n-=even;
+    } else if (io->send16) {
         while (n>=2) {
             uint16_t v=ext_get16(p);
             *crc=ext_wire_crc_byte(ext_wire_crc_byte(*crc,(uint8_t)v),(uint8_t)(v>>8));
@@ -57,7 +58,11 @@ static bool send_bytes_crc(const ext_wire_io *io, void *bus,
     return true;
 }
 static bool receive_bytes(const ext_wire_io *io, void *bus,uint8_t *p,size_t n) {
-    if (io->receive16) {
+    if (io->receive_block && n>=4) {
+        size_t even=n & ~(size_t)1;
+        if (!io->receive_block(bus,p,even)) return false;
+        p+=even; n-=even;
+    } else if (io->receive16) {
         while (n>=2) {
             uint16_t v;
             if (!io->receive16(bus,&v)) return false;

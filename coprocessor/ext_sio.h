@@ -26,6 +26,8 @@ bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16
 bool ext_sio_receive(void *unused, uint8_t *value);
 bool ext_sio_send16(void *unused, uint16_t value);
 bool ext_sio_receive16(void *unused, uint16_t *value);
+bool ext_sio_send_block_crc(void *unused, const uint8_t *p, size_t n, uint16_t *crc);
+bool ext_sio_receive_block(void *unused, uint8_t *p, size_t n);
 /* Complete an RPC envelope, including a zero pad on odd wide frames. */
 bool ext_sio_finish_tx(void *unused);
 bool ext_sio_finish_rx(void *unused);

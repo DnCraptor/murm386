@@ -755,7 +755,8 @@ static void rpc_link_loop(void) {
     svga_rpc_context ctx = {vga_state, false};
     static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
                                    ext_sio_finish_tx, ext_sio_finish_rx,
-                                   ext_sio_send16, ext_sio_receive16};
+                                   ext_sio_send16, ext_sio_receive16,
+                                   ext_sio_send_block_crc, ext_sio_receive_block};
     for (;;) {
         ext_link_config config;
         ext_sio_led(1);

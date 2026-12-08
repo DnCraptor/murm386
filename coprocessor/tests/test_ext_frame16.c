@@ -61,7 +61,7 @@ typedef struct {
     size_t len,pos,sent;
     uint16_t tx_pending,rx_pending;
     bool wide_tx,wide_rx;
-    unsigned sent_pairs, received_pairs;
+    unsigned sent_pairs, received_pairs, sent_blocks, received_blocks;
 } bus;
 static bool send(void *ctx,uint8_t v) {
     bus *b=ctx;
@@ -110,8 +110,32 @@ static bool receive16(void *ctx,uint16_t *v) {
     *v=(uint16_t)lo | ((uint16_t)hi<<8);
     return true;
 }
-static const ext_wire_io byte_io={send,receive,finish_tx,finish_rx,NULL,NULL};
-static const ext_wire_io pair_io={send,receive,finish_tx,finish_rx,send16,receive16};
+static bool send_block_crc(void *ctx,const uint8_t *p,size_t n,uint16_t *crc) {
+    bus *b=ctx;
+    assert(n>=4 && !(n&1u));
+    ++b->sent_blocks;
+    for(;n;n-=2,p+=2) {
+        uint16_t v=ext_get16(p);
+        *crc=ext_wire_crc_step(ext_wire_crc_step(*crc,p[0]),p[1]);
+        if(!send16(ctx,v)) return false;
+    }
+    return true;
+}
+static bool receive_block(void *ctx,uint8_t *p,size_t n) {
+    bus *b=ctx;
+    assert(n>=4 && !(n&1u));
+    ++b->received_blocks;
+    for(;n;n-=2,p+=2) {
+        uint16_t v;
+        if(!receive16(ctx,&v)) return false;
+        ext_put16(p,v);
+    }
+    return true;
+}
+static const ext_wire_io byte_io={send,receive,finish_tx,finish_rx,NULL,NULL,NULL,NULL};
+static const ext_wire_io pair_io={send,receive,finish_tx,finish_rx,send16,receive16,NULL,NULL};
+static const ext_wire_io block_io={send,receive,finish_tx,finish_rx,send16,receive16,
+                                  send_block_crc,receive_block};
 static bool bulk(void *ctx,const uint8_t *req,size_t n,uint16_t crc) {
     bus *b=ctx;
     uint32_t words[EXT_TX_REQUEST_WORDS];
@@ -138,8 +162,8 @@ static ext_rpc_status dispatch(void *ctx,const uint8_t *req,size_t n,
     }
     return EXT_RPC_OK;
 }
-static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect,bool paired) {
-    const ext_wire_io *io=paired?&pair_io:&byte_io;
+static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect,unsigned mode) {
+    const ext_wire_io *io=mode==2?&block_io:mode==1?&pair_io:&byte_io;
     ext_wire_buffers h={0},s={0};
     bus req={.wide_tx=wide_f},slave={.wide_rx=wide_f,.wide_tx=wide_r};
     bus host={.wide_tx=wide_f,.wide_rx=wide_r};
@@ -168,7 +192,11 @@ static void roundtrip(unsigned payload,bool wide_f,bool wide_r,bool expect,bool 
     if(expect) assert(!memcmp(h.reply+EXT_RPC_HEADER,h.request+EXT_RPC_HEADER,payload));
     assert(host.sent==req.sent && host.pos==host.len && !host.rx_pending && !host.tx_pending);
     assert(!memcmp(host.tx,req.tx,req.sent*sizeof req.tx[0]));
-    if(paired && !(n&1u)) {
+    if(mode==2) {
+        assert(host.sent_blocks==1 && slave.received_blocks==1u+(payload>=4));
+        assert(slave.sent_blocks==(unsigned)expect && host.received_blocks==(unsigned)expect);
+    }
+    if(mode && !(n&1u)) {
         if(wide_f) assert(host.sent_pairs==req.sent && slave.received_pairs==req.sent);
         if(wide_r) assert(host.received_pairs==slave.sent && slave.sent_pairs==slave.sent);
     }
@@ -225,7 +253,7 @@ int main(void) {
     for(unsigned n=0;n<=EXT_RPC_PAYLOAD;++n)
         for(unsigned mode=0;mode<4;++mode)
             for(unsigned expect=0;expect<2;++expect)
-                for(unsigned paired=0;paired<2;++paired)
-                    roundtrip(n,mode&1u,mode&2u,expect,paired);
-    puts("65536 physical pairs, 2064 RPC roundtrips, pair/byte parity, DMA, corrupt pad and CRC report: PASS");
+                for(unsigned io_mode=0;io_mode<3;++io_mode)
+                    roundtrip(n,mode&1u,mode&2u,expect,io_mode);
+    puts("65536 physical pairs, 3096 RPC roundtrips, block/pair/byte parity, DMA, corrupt pad and CRC report: PASS");
 }
