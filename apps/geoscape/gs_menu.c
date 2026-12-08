@@ -1,7 +1,7 @@
 /*
  * Native GEOSCAPE: the start of the game (geoscape "0"): the main menu, the
- * difficulty, the saved games. Positions and colours as the original draws
- * them; the load screen's columns are approximate.
+ * difficulty, the saved games; Options over the geoscape, loading and
+ * saving. Positions and colours as the original draws them.
  */
 #include "gs.h"
 
@@ -17,6 +17,11 @@
 #define STR_DATE 789
 #define STR_LOAD_TITLE 790
 #define STR_QUIT 801
+#define STR_SAVE_TITLE 791
+#define STR_OPTIONS 315
+#define STR_LOAD_GAME_OPT 316
+#define STR_SAVE_GAME 317
+#define STR_ABANDON 800
 #define STR_NAME 68
 #define STR_CANCEL 49
 #define STR_JANUARY 626
@@ -64,7 +69,7 @@ static int main_menu(gs_input *in, unsigned *prev)
     if (sub)
         gs_ui_text_center(&gs_small, 32, 256, 61, 138, sub);
     for (int i = 0; i < 3; ++i)
-        gs_ui_button(64, ys[i], 192, 20, gs_str(&gs_text, labels[i]));
+        gs_ui_button(64, ys[i], 192, 20, gs_str(&gs_text, labels[i]), 134);
 
     for (;;) {
         if (!click(in, prev)) {
@@ -85,7 +90,7 @@ static int difficulty_menu(gs_input *in, unsigned *prev)
     gs_ui_window(64, 10, 192, 180, 136);
     gs_ui_text_center(&gs_small, 64, 192, 30, 138, gs_str(&gs_text, STR_DIFFICULTY));
     for (int i = 0; i < 5; ++i)
-        gs_ui_button(80, 55 + 25 * i, 160, 18, gs_str(&gs_text, STR_BEGINNER + i));
+        gs_ui_button(80, 55 + 25 * i, 160, 18, gs_str(&gs_text, STR_BEGINNER + i), 134);
     for (;;) {
         if (!click(in, prev))
             return -1;
@@ -122,58 +127,195 @@ static void read_save_info(int slot, save_info *s)
         s->month = 0;
 }
 
-static int load_menu(gs_input *in, unsigned *prev)
+/* a row's time and date, as the original lists them */
+static void draw_when(int ty, int hour, int minute, int day, int month, int year)
+{
+    char s[16];
+    snprintf(s, sizeof(s), "%d", hour);
+    int x = 195;
+    gs_draw_text(&gs_small, x, ty, 138, s);
+    x += gs_text_width(&gs_small, s) + 2;
+    gs_draw_text(&gs_small, x, ty, 138, ":");
+    snprintf(s, sizeof(s), "%02d", minute);
+    gs_draw_text(&gs_small, x + 2, ty, 138, s);
+    snprintf(s, sizeof(s), "%d", day);
+    gs_draw_text(&gs_small, 225, ty, 138, s);
+    gs_draw_text(&gs_small, 227 + gs_text_width(&gs_small, s), ty, 138, gs_ui_day_suffix(day));
+    gs_draw_text(&gs_small, 255, ty, 138, gs_str(&gs_text, STR_JANUARY + month));
+    /* the year with a gap after its thousands */
+    snprintf(s, sizeof(s), "%d", year);
+    const char first[2] = {s[0], 0};
+    gs_draw_text(&gs_small, 285, ty, 138, first);
+    gs_draw_text(&gs_small, 291, ty, 138, s + 1);
+}
+
+/* a row's name (with the leader up to the time, 142 and 143 by turns) */
+static void draw_name(int ty, const char *name)
+{
+    gs_draw_text(&gs_small, 36, ty, 138, name);
+    for (int x = 36 + gs_text_width(&gs_small, name) + 1; x < 195; ++x)
+        gs_fb[(ty + 7) * GS_W + x] = (uint8_t)(142 + (x & 1));
+}
+
+/* the window's picture back over a rectangle */
+static void restore(int x, int y, int w, int h)
+{
+    for (int j = y; j < y + h; ++j)
+        memcpy(gs_fb + j * GS_W + x, gs_back + j * GS_W + x, (size_t)w);
+}
+
+/* Linux key codes to the characters the original takes for a name */
+static char key_char(int key, bool shift)
+{
+    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
+    char c = 0;
+    if (key >= 2 && key <= 10)
+        c = (char)('1' + key - 2);
+    else if (key == 11)
+        c = '0';
+    else if (key == 12)
+        c = '-';
+    else if (key == 57)
+        c = ' ';
+    else if (key >= 16 && key <= 25)
+        c = row1[key - 16];
+    else if (key >= 30 && key <= 38)
+        c = row2[key - 30];
+    else if (key >= 44 && key <= 50)
+        c = row3[key - 44];
+    if (shift && c >= 'a' && c <= 'z')
+        c = (char)(c - 32);
+    return c;
+}
+
+#define KEY_BACKSPACE 14
+#define KEY_ENTER 28
+#define KEY_KP_ENTER 96
+#define KEY_LSHIFT 42
+#define KEY_RSHIFT 54
+#define NAME_MAX 22
+
+/* The name of a saved game typed in its row: true on Enter, false on Esc. */
+static bool edit_name(gs_input *in, int ty, const gs_time *now, char *name)
+{
+    size_t len = 0;
+    name[0] = 0;
+    for (;;) {
+        restore(36, ty, 320 - 5 - 36, 10);
+        char shown[NAME_MAX + 2];
+        const bool cursor = (plat_ms() / 300) & 1;
+        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
+        gs_draw_text(&gs_small, 36, ty, 138, shown);
+        for (int x = 36 + gs_text_width(&gs_small, name) + 1 + gs_small.w; x < 195; ++x)
+            gs_fb[(ty + 7) * GS_W + x] = (uint8_t)(142 + (x & 1));
+        draw_when(ty, now->hour, now->minute, now->day, now->month, now->year);
+        plat_poll(in);
+        gs_ui_present(in);
+        const bool shift = in->keys[KEY_LSHIFT] || in->keys[KEY_RSHIFT];
+        for (int i = 0; i < in->pressed_count; ++i) {
+            const int k = in->pressed[i];
+            if (k == GS_KEY_ESC)
+                return false;
+            if ((k == KEY_ENTER || k == KEY_KP_ENTER) && len)
+                return true;
+            if (k == KEY_BACKSPACE && len)
+                name[--len] = 0;
+            const char c = key_char(k, shift);
+            if (c && len < NAME_MAX && gs_text_width(&gs_small, name) < 140) {
+                name[len++] = c;
+                name[len] = 0;
+            }
+        }
+        if (!plat_running())
+            return false;
+    }
+}
+
+/*
+ * The saved games' list: to load (a used slot) or to save (any slot, its
+ * name typed in its row with the game's time and date beside it). Returns
+ * the slot, -1 for Cancel or Esc.
+ */
+static int saves_list(gs_input *in, unsigned *prev, bool save, const gs_time *now,
+                      char *name)
 {
     save_info saves[SAVE_SLOTS];
     char s[16];
 
     gs_ui_palette(6);
-    clear();
-    gs_ui_window(0, 0, 320, 200, 136);
-    gs_ui_text_center(&gs_big, 0, 320, 8, 239, gs_str(&gs_text, STR_LOAD_TITLE));
-    gs_draw_text(&gs_small, 36, 24, 239, gs_str(&gs_text, STR_NAME));
-    gs_draw_text(&gs_small, 195, 24, 239, gs_str(&gs_text, STR_TIME));
-    gs_draw_text(&gs_small, 225, 24, 239, gs_str(&gs_text, STR_DATE));
-    for (int i = 0; i < SAVE_SLOTS; ++i) {
-        const int y = 32 + 14 * i;
-        snprintf(s, sizeof(s), "%d", i + 1);
-        gs_ui_button(10, y, 24, 12, s);
-        read_save_info(i, &saves[i]);
-        if (!saves[i].used)
-            continue;
-        const save_info *v = &saves[i];
-        const int ty = y + 2;
-        gs_draw_text(&gs_small, 36, ty, 138, v->name);
-        /* the leader up to the time, 142 and 143 by turns */
-        for (int x = 36 + gs_text_width(&gs_small, v->name) + 1; x < 195; ++x)
-            gs_fb[(ty + 7) * GS_W + x] = (uint8_t)(142 + (x & 1));
-        snprintf(s, sizeof(s), "%d", v->hour);
-        int x = 195;
-        gs_draw_text(&gs_small, x, ty, 138, s);
-        x += gs_text_width(&gs_small, s) + 2;
-        gs_draw_text(&gs_small, x, ty, 138, ":");
-        snprintf(s, sizeof(s), "%02d", v->minute);
-        gs_draw_text(&gs_small, x + 2, ty, 138, s);
-        snprintf(s, sizeof(s), "%d", v->day);
-        gs_draw_text(&gs_small, 225, ty, 138, s);
-        gs_draw_text(&gs_small, 227 + gs_text_width(&gs_small, s), ty, 138,
-                     gs_ui_day_suffix(v->day));
-        gs_draw_text(&gs_small, 255, ty, 138, gs_str(&gs_text, STR_JANUARY + v->month));
-        /* the year with a gap after its thousands, as the original lists it */
-        snprintf(s, sizeof(s), "%d", v->year);
-        const char first[2] = {s[0], 0};
-        gs_draw_text(&gs_small, 285, ty, 138, first);
-        gs_draw_text(&gs_small, 291, ty, 138, s + 1);
-    }
-    gs_ui_button(120, 172, 80, 16, gs_str(&gs_text, STR_CANCEL));
-
     for (;;) {
-        if (!click(in, prev))
-            return -1;
-        if (gs_ui_inside(120, 172, 80, 16, in))
-            return -1;
-        for (int i = 0; i < SAVE_SLOTS; ++i)
-            if (saves[i].used && gs_ui_inside(10, 32 + 14 * i, 24, 12, in))
+        clear();
+        gs_ui_window(0, 0, 320, 200, 136);
+        gs_ui_text_center(&gs_big, 0, 320, 8, 239,
+                          gs_str(&gs_text, save ? STR_SAVE_TITLE : STR_LOAD_TITLE));
+        gs_draw_text(&gs_small, 36, 24, 239, gs_str(&gs_text, STR_NAME));
+        gs_draw_text(&gs_small, 195, 24, 239, gs_str(&gs_text, STR_TIME));
+        gs_draw_text(&gs_small, 225, 24, 239, gs_str(&gs_text, STR_DATE));
+        for (int i = 0; i < SAVE_SLOTS; ++i) {
+            const int y = 32 + 14 * i;
+            snprintf(s, sizeof(s), "%d", i + 1);
+            gs_ui_button(10, y, 24, 12, s, 134);
+            read_save_info(i, &saves[i]);
+            if (!saves[i].used)
+                continue;
+            const save_info *v = &saves[i];
+            draw_name(y + 2, v->name);
+            draw_when(y + 2, v->hour, v->minute, v->day, v->month, v->year);
+        }
+        gs_ui_button(120, 172, 80, 16, gs_str(&gs_text, STR_CANCEL), 134);
+
+        int slot = -2;
+        while (slot == -2) {
+            if (!click(in, prev) || gs_ui_inside(120, 172, 80, 16, in)) {
+                slot = -1;
+                break;
+            }
+            for (int i = 0; i < SAVE_SLOTS; ++i)
+                if ((save || saves[i].used) && gs_ui_inside(10, 32 + 14 * i, 24, 12, in))
+                    slot = i;
+        }
+        if (slot < 0 || !save)
+            return slot;
+        /* the name in the row, Cancel gone meanwhile */
+        restore(120, 172, 80, 16);
+        if (edit_name(in, 32 + 14 * slot + 2, now, name))
+            return slot;
+    }
+}
+
+int gs_menu_saves(bool save, const gs_time *now, char *name)
+{
+    gs_input in;
+    unsigned prev = ~0u;
+    memset(&in, 0, sizeof(in));
+    in.mouse_x = GS_W / 2;
+    in.mouse_y = GS_H / 2;
+    return saves_list(&in, &prev, save, now, name);
+}
+
+/*
+ * Options over the geoscape: a window of 242 at 20,20 216x160, its title in
+ * the big font at 239, four buttons of 240 at x 38, 180x20.
+ */
+int gs_menu_options(void)
+{
+    static const int16_t ys[4] = {60, 85, 110, 140};
+    static const int16_t labels[4] = {STR_LOAD_GAME_OPT, STR_SAVE_GAME, STR_ABANDON, STR_CANCEL};
+    gs_input in;
+    unsigned prev = ~0u;
+    memset(&in, 0, sizeof(in));
+    in.mouse_x = GS_W / 2;
+    in.mouse_y = GS_H / 2;
+
+    gs_ui_window(20, 20, 216, 160, 242);
+    gs_ui_text_center(&gs_big, 20, 216, 32, 239, gs_str(&gs_text, STR_OPTIONS));
+    for (int i = 0; i < 4; ++i)
+        gs_ui_button(38, ys[i], 180, 20, gs_str(&gs_text, labels[i]), 240);
+    for (;;) {
+        if (!click(&in, &prev))
+            return GS_OPT_CANCEL;
+        for (int i = 0; i < 4; ++i)
+            if (gs_ui_inside(38, ys[i], 180, 20, &in))
                 return i;
     }
 }
@@ -196,7 +338,7 @@ int gs_menu_start(int *difficulty, char *dir, size_t dir_size)
             return GS_MENU_NEW;
         }
         case 1: {
-            const int slot = load_menu(&in, &prev);
+            const int slot = saves_list(&in, &prev, false, NULL, NULL);
             if (slot < 0)
                 continue;
             snprintf(dir, dir_size, "GAME_%d", slot + 1);

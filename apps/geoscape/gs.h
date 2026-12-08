@@ -94,7 +94,7 @@ extern uint8_t gs_palette[768];
 bool gs_ui_load(void);
 void gs_ui_palette(int backpal);
 void gs_ui_window(int x, int y, int w, int h, int border);
-void gs_ui_button(int x, int y, int w, int h, const char *label);
+void gs_ui_button(int x, int y, int w, int h, const char *label, int base);
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
 void gs_ui_cursor_draw(int x, int y);
 void gs_ui_cursor_hide(void);
@@ -102,9 +102,6 @@ void gs_ui_present(const gs_input *in);
 bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in);
 const char *gs_ui_day_suffix(int day);
 
-/* the start of the game: gs_menu.c */
-enum { GS_MENU_NEW, GS_MENU_LOADED, GS_MENU_QUIT };
-int gs_menu_start(int *difficulty, char *dir, size_t dir_size);
 
 /* angles in X-COM units (1/8 degree, 2880 a turn); sines and cosines Q10 */
 static inline int gs_wrap(int a)
@@ -153,6 +150,15 @@ void gs_state_set_time(const gs_time *t);
 bool gs_state_loaded(void);
 bool gs_state_in_battle(void);
 bool gs_state_to_tactical(const char *dir);
+void gs_state_set_name(const char *name);
+
+/* the menus: gs_menu.c */
+enum { GS_MENU_NEW, GS_MENU_LOADED, GS_MENU_QUIT };
+int gs_menu_start(int *difficulty, char *dir, size_t dir_size);
+enum { GS_OPT_LOAD, GS_OPT_SAVE, GS_OPT_ABANDON, GS_OPT_CANCEL };
+int gs_menu_options(void);
+int gs_menu_saves(bool save, const gs_time *now, char *name); /* the slot, or -1 */
+
 
 static inline int gs_le16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
 static inline unsigned gs_le16u(const uint8_t *p) { return (unsigned)(p[0] | p[1] << 8); }

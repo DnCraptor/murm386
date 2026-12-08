@@ -584,13 +584,17 @@ a saved game's 27 files held as they are and written back byte for byte
 the markers of bases, crafts in flight, detected UFOs, crash and landing
 sites, waypoints, terror sites, detected alien bases, blinking; a saved
 game made in a battle handed to TACTICAL as the original does (MISSDAT
-the same as the original's, byte for byte). Reference: the original
+the same as the original's, byte for byte); Options over the geoscape:
+loading, saving (the name typed in its row), abandoning the game. Reference: the original
 GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
 - [ ] Placing the first base after a new game (the banner is shown, the
   clock stands still); the difficulty is chosen but not used yet.
 - [ ] The crafts' and UFOs' flight, their markers moving.
-- [ ] Saving (Options), and the state written to MISSDAT before a battle.
+- [ ] The state written to MISSDAT before a battle.
+- [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
+  the Russian release's font (its high codes), and its own cursor.
+- [ ] A new game cannot be saved until its first base exists.
 - [ ] The saved games list: the time, day and year columns are placed
   from one screen of the original; check other values against it.
 - [ ] The markers' blink: 200 ms by turns here; the original's timing.

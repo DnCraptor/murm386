@@ -4,8 +4,9 @@
  *
  * A window: a 5 pixel frame (border, border-1, border-2, border-1, border)
  * around GEOGRAPH/BACK01.SCR, tinted by one of BACKPALS.DAT's sets.
- * A button: 134 and 135 above and left, 136 inside, 137 and 138 below and
- * right, the label in the small font at 133, centred.
+ * A button of base b: b and b+1 above and left, b+2 inside, b+3 and b+4
+ * below and right, the label in the small font at b-1, centred (134 in the
+ * menus, 240 over the geoscape).
  * The pointer: an arrow of 252..255, its hot spot the top left pixel.
  */
 #include "gs.h"
@@ -43,7 +44,7 @@ bool gs_ui_load(void)
 {
     gs_back = malloc(GS_W * GS_H);
     return gs_back && gs_load_scr("GEOGRAPH/BACK01.SCR", gs_back) &&
-           gs_load_font(&gs_big, "GEODATA/BIGLETS.DAT", 16, 16, 8, 0) &&
+           gs_load_font(&gs_big, "GEODATA/BIGLETS.DAT", 16, 16, 10, 0) &&
            gs_load_font(&gs_small, "GEODATA/SMALLSET.DAT", 8, 9, 5, -1) &&
            gs_load_strings(&gs_text, "GEODATA/ENGLISH.DAT") && gs_load_palette(0, gs_palette);
 }
@@ -74,24 +75,24 @@ void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, con
     gs_draw_text(f, x + (w - gs_text_width(f, s) + 1) / 2, y, color, s);
 }
 
-void gs_ui_button(int x, int y, int w, int h, const char *label)
+void gs_ui_button(int x, int y, int w, int h, const char *label, int base)
 {
     for (int j = 0; j < h; ++j) {
         uint8_t *row = gs_fb + (y + j) * GS_W + x;
         for (int i = 0; i < w; ++i) {
-            uint8_t c = 136;
+            int c = 2;
             if (j == 0 || i == 0)
-                c = 134;
+                c = 0;
             else if (j == h - 1 || i == w - 1)
-                c = 138;
+                c = 4;
             else if (j == 1 || i == 1)
-                c = 135;
+                c = 1;
             else if (j == h - 2 || i == w - 2)
-                c = 137;
-            row[i] = c;
+                c = 3;
+            row[i] = (uint8_t)(base + c);
         }
     }
-    gs_ui_text_center(&gs_small, x, w, y + (h - gs_small.h + 1) / 2, 133, label);
+    gs_ui_text_center(&gs_small, x, w, y + (h - gs_small.h + 1) / 2, (uint8_t)(base - 1), label);
 }
 
 bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in)

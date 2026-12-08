@@ -63,11 +63,11 @@ void gs_time_step(gs_time *t, int seconds)
     }
 }
 
-static void state_free(void)
+static void files_free(gs_file *files)
 {
     for (int i = 0; i < GS_F_COUNT; ++i) {
-        free(gs_state[i].data);
-        gs_state[i] = (gs_file){0};
+        free(files[i].data);
+        files[i] = (gs_file){0};
     }
 }
 
@@ -76,30 +76,33 @@ bool gs_state_loaded(void)
     return gs_state[GS_F_IGLOB].data != NULL;
 }
 
+/* Reads a saved game; the one held before stays if this one is not good. */
 bool gs_state_load(const char *dir)
 {
     char path[80];
-    state_free();
+    gs_file files[GS_F_COUNT] = {{0}};
     for (int i = 0; i < GS_F_COUNT; ++i) {
         size_t size = 0;
         snprintf(path, sizeof(path), "%s/%s", dir, gs_state_names[i]);
-        gs_state[i].data = gs_load_file(path, &size);
-        gs_state[i].size = (uint32_t)size;
+        files[i].data = gs_load_file(path, &size);
+        files[i].size = (uint32_t)size;
         if (i == GS_F_UP && size == 1392) /* a later release's: cut to ours */
-            gs_state[i].size = (uint32_t)(size = state_sizes[i]);
-        if (!gs_state[i].data || size != state_sizes[i]) {
-            state_free();
+            files[i].size = (uint32_t)(size = state_sizes[i]);
+        if (!files[i].data || size != state_sizes[i]) {
+            files_free(files);
             return false;
         }
     }
-    gs_time t;
-    gs_state_time(&t);
-    if (t.month < 0 || t.month > 11 || t.weekday < 0 || t.weekday > 6 || t.day < 1 ||
-        t.day > 31 || t.hour < 0 || t.hour > 23 || t.minute < 0 || t.minute > 59 ||
-        t.second < 0 || t.second > 59) {
-        state_free();
+    const uint8_t *ig = files[GS_F_IGLOB].data;
+    const int32_t month = gs_le32(ig), weekday = gs_le32(ig + 4), day = gs_le32(ig + 8);
+    const int32_t hour = gs_le32(ig + 12), minute = gs_le32(ig + 16), second = gs_le32(ig + 20);
+    if (month < 0 || month > 11 || weekday < 0 || weekday > 6 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+        files_free(files);
         return false;
     }
+    files_free(gs_state);
+    memcpy(gs_state, files, sizeof(files));
     return true;
 }
 
@@ -176,4 +179,15 @@ bool gs_state_to_tactical(const char *dir)
     if (f)
         ok = fclose(f) == 0 && ok;
     return ok;
+}
+
+/* A saved game's name and its battle flag cleared, as the original saves. */
+void gs_state_set_name(const char *name)
+{
+    uint8_t *si = gs_state[GS_F_SAVEINFO].data;
+    memset(si + 0x02, 0, 26);
+    for (int i = 0; i < 25 && name[i]; ++i)
+        si[0x02 + i] = (uint8_t)name[i];
+    si[0x26] = 0;
+    si[0x27] = 0;
 }

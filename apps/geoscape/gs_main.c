@@ -43,6 +43,10 @@ static const int16_t speed_steps[6] = {1, 12, 60, 360, 720, 17280};
 static const rect btn_left = {259, 176, 12, 10}, btn_right = {283, 176, 12, 10};
 static const rect btn_up = {271, 162, 13, 12}, btn_down = {271, 187, 13, 12};
 static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13, 17};
+static const rect btn_options = {257, 48, 63, 11};
+
+/* run_geoscape's and options' outcomes besides GS_EXIT_* */
+enum { GS_RUN_ON = -1, GS_RUN_ABANDON = -2 };
 
 static uint8_t *geobord;
 
@@ -106,52 +110,60 @@ static bool key_pressed(const gs_input *in, int key)
     return false;
 }
 
-int gs_main(int argc, char **argv)
+/* A saved game made in a battle goes to TACTICAL as the original sends it. */
+static int to_tactical(const char *dir)
 {
-    gs_time now = {1999, 0, 1, 5, 12, 0, 0}; /* 1 January 1999, a Friday, noon */
-    char dir[16] = "MISSDAT";
-    bool new_game = false;
-    int difficulty = 0;
+    if (gs_state_to_tactical(dir))
+        return GS_EXIT_TACTICAL;
+    puts("GEOSCAPE: MISSDAT cannot be written.");
+    return GS_EXIT_QUIT;
+}
 
-    geobord = malloc(GS_W * GS_H);
-    if (!geobord || !gs_load_trig() || !gs_ui_load() ||
-        !gs_load_scr("GEOGRAPH/GEOBORD.SCR", geobord) || !gs_globe_load()) {
-        puts("GEOSCAPE: cannot read the game's files (run it from the game's directory).");
-        return GS_EXIT_QUIT;
-    }
-    if (!plat_init()) {
-        puts("GEOSCAPE: no video.");
-        return GS_EXIT_QUIT;
-    }
-
-    const bool from_tactical = argc > 1 && argv[1][0] == '1';
-    if (!from_tactical) {
-        switch (gs_menu_start(&difficulty, dir, sizeof(dir))) {
-        case GS_MENU_NEW:
-            new_game = true;
+/*
+ * Options over the geoscape: load (a battle's save goes to TACTICAL), save
+ * (the state with its clock and its name into GAME_N), abandon the game (back
+ * to the main menu). GS_RUN_ON to go on.
+ */
+static int options(gs_time *now, bool new_game)
+{
+    char dir[16], name[32];
+    switch (gs_menu_options()) {
+    case GS_OPT_LOAD: {
+        const int slot = gs_menu_saves(false, now, name);
+        if (slot < 0)
             break;
-        case GS_MENU_QUIT:
-            plat_shutdown();
-            return GS_EXIT_QUIT;
-        default:
+        snprintf(dir, sizeof(dir), "GAME_%d", slot + 1);
+        if (!gs_state_load(dir))
             break;
-        }
+        if (gs_state_in_battle())
+            return to_tactical(dir);
+        break;
     }
-    (void)difficulty; /* kept for the new game's state */
-    if (!new_game) {
-        if (gs_state_load(dir))
-            gs_state_time(&now);
-        else
-            puts("GEOSCAPE: the saved game cannot be read.");
-        if (!from_tactical && gs_state_loaded() && gs_state_in_battle()) {
-            const bool sent = gs_state_to_tactical(dir);
-            plat_shutdown();
-            if (!sent)
-                puts("GEOSCAPE: MISSDAT cannot be written.");
-            return sent ? GS_EXIT_TACTICAL : GS_EXIT_QUIT;
-        }
+    case GS_OPT_SAVE: {
+        /* a new game has no state until its first base (not done yet) */
+        if (new_game || !gs_state_loaded())
+            break;
+        const int slot = gs_menu_saves(true, now, name);
+        if (slot < 0)
+            break;
+        snprintf(dir, sizeof(dir), "GAME_%d", slot + 1);
+        gs_state_set_time(now);
+        gs_state_set_name(name);
+        if (!gs_state_save(dir))
+            puts("GEOSCAPE: the game cannot be saved.");
+        break;
     }
+    case GS_OPT_ABANDON:
+        return GS_RUN_ABANDON;
+    default:
+        break;
+    }
+    return GS_RUN_ON;
+}
 
+/* The geoscape until it is left: GS_EXIT_*, or GS_RUN_ABANDON. */
+static int run_geoscape(gs_time *now, bool new_game)
+{
     gs_ui_palette(0);
     memcpy(gs_fb, geobord, GS_W * GS_H);
 
@@ -175,16 +187,34 @@ int gs_main(int argc, char **argv)
         if (key_pressed(&in, GS_KEY_ESC))
             break;
 
+        /* Options */
+        if ((clicked & GS_MOUSE_LEFT) && inside(&btn_options, in.mouse_x, in.mouse_y)) {
+            press_button(&btn_options); /* held down while its window is open */
+            const int r = options(now, new_game);
+            if (r != GS_RUN_ON)
+                return r;
+            if (gs_state_loaded() && new_game)
+                new_game = false;
+            if (gs_state_loaded())
+                gs_state_time(now);
+            gs_ui_palette(0);
+            memcpy(gs_fb, geobord, GS_W * GS_H);
+            prev_buttons = ~0u;
+            clock_at = plat_ms();
+            globe_dirty = true;
+            continue;
+        }
+
         /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
         while ((int32_t)(ms - clock_at) >= CLOCK_MS) {
             clock_at += CLOCK_MS;
             if (new_game)
                 continue;
-            const int before = now.minute;
+            const int before = now->minute;
             for (int i = 0; i < speed_steps[speed]; ++i)
-                gs_time_step(&now, 5);
-            if (now.minute != before || speed_steps[speed] > 12)
+                gs_time_step(now, 5);
+            if (now->minute != before || speed_steps[speed] > 12)
                 globe_dirty = true;
         }
         if ((int32_t)(ms - clock_at) > 1000) /* too far behind: drop it */
@@ -246,16 +276,68 @@ int gs_main(int argc, char **argv)
         if (globe_dirty) {
             for (int y = 0; y < GS_H; ++y)
                 memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
-            gs_globe_draw(&globe, &now, gs_fb);
+            gs_globe_draw(&globe, now, gs_fb);
             gs_globe_markers(&globe, gs_fb, blink);
             if (new_game)
                 draw_new_base_banner();
             globe_dirty = false;
         }
-        draw_sidebar(&now, speed);
+        draw_sidebar(now, speed);
         gs_ui_present(&in);
     }
 
-    plat_shutdown();
     return GS_EXIT_QUIT;
+}
+
+int gs_main(int argc, char **argv)
+{
+    geobord = malloc(GS_W * GS_H);
+    if (!geobord || !gs_load_trig() || !gs_ui_load() ||
+        !gs_load_scr("GEOGRAPH/GEOBORD.SCR", geobord) || !gs_globe_load()) {
+        puts("GEOSCAPE: cannot read the game's files (run it from the game's directory).");
+        return GS_EXIT_QUIT;
+    }
+    if (!plat_init()) {
+        puts("GEOSCAPE: no video.");
+        return GS_EXIT_QUIT;
+    }
+
+    bool from_tactical = argc > 1 && argv[1][0] == '1';
+    for (;;) {
+        gs_time now = {1999, 0, 1, 5, 12, 0, 0}; /* 1 January 1999, a Friday, noon */
+        char dir[16] = "MISSDAT";
+        bool new_game = false;
+        int difficulty = 0;
+
+        if (!from_tactical) {
+            switch (gs_menu_start(&difficulty, dir, sizeof(dir))) {
+            case GS_MENU_NEW:
+                new_game = true;
+                break;
+            case GS_MENU_QUIT:
+                plat_shutdown();
+                return GS_EXIT_QUIT;
+            default:
+                break;
+            }
+        }
+        from_tactical = false;
+        (void)difficulty; /* kept for the new game's state */
+        if (!new_game) {
+            if (gs_state_load(dir))
+                gs_state_time(&now);
+            else
+                puts("GEOSCAPE: the saved game cannot be read.");
+            if (strcmp(dir, "MISSDAT") && gs_state_loaded() && gs_state_in_battle()) {
+                const int code = to_tactical(dir);
+                plat_shutdown();
+                return code;
+            }
+        }
+        const int r = run_geoscape(&now, new_game);
+        if (r != GS_RUN_ABANDON) {
+            plat_shutdown();
+            return r;
+        }
+    }
 }
