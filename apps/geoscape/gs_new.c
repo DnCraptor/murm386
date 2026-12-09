@@ -92,6 +92,18 @@ static bool org_read(FILE *f, long offset, void *dst, size_t len)
 
 static uint8_t *file(int i) { return gs_state[i].data; }
 
+bool gs_org_craft_types(uint8_t *dst, size_t size)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return false;
+    /* craft_types points at the records' fuel, 4 bytes in */
+    const bool ok = org_read(f, l->craft_types - 4, dst, size);
+    fclose(f);
+    return ok;
+}
+
 bool gs_new_game(void)
 {
     const org_layout *l;

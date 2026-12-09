@@ -49,6 +49,13 @@ bool gs_ui_load(void)
            gs_load_strings(&gs_text, "GEODATA/ENGLISH.DAT") && gs_load_palette(0, gs_palette);
 }
 
+/* another window picture (GEOGRAPH/BACK*.SCR) behind the windows */
+void gs_ui_back(const char *path)
+{
+    if (!gs_load_scr(path, gs_back))
+        memset(gs_back, 0, GS_W * GS_H);
+}
+
 void gs_ui_palette(int backpal)
 {
     gs_load_backpal(backpal, gs_palette);

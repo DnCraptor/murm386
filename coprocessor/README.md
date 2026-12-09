@@ -613,7 +613,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   to as much again, the total brought to 6000; the original's formula is
   not found yet (its total was 6009). The difficulty is chosen but not
   kept: this release's 60-byte IGLOB.DAT has no place for it.
-- [ ] The crafts' and UFOs' flight, their markers moving.
+- [ ] To check on the device: the crafts (gs_craft.c): Intercept's list,
+  a ready craft sent to a point on the globe ("Target: waypoint"), its
+  flight at its type's speed from GEOSCAPE.ORG, the message at the point
+  (patrol or redirect), a flying craft's window (return to base, new
+  target, patrol, cancel), the landing at its base. The flying craft's
+  window is placed as OpenXcom places it: check it against the original.
+- [ ] The crafts: fuel (spent in flight, the return when low), the status
+  after landing (refuelling, rearming, repairs) and its time, targets
+  other than a point (UFOs, crash and terror sites, bases), the crew and
+  weapons screens; the UFOs' flight.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.

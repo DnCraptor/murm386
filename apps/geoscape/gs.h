@@ -96,6 +96,7 @@ extern uint8_t gs_palette[768];
 
 bool gs_ui_load(void);
 void gs_ui_palette(int backpal);
+void gs_ui_back(const char *path);
 void gs_ui_window(int x, int y, int w, int h, int border);
 void gs_ui_button(int x, int y, int w, int h, const char *label, int base);
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
@@ -161,6 +162,21 @@ void gs_state_set_name(const char *name);
 /* a new game: gs_new.c */
 bool gs_new_game(void);
 bool gs_new_base(int lon, int lat, const char *name);
+/* the original's craft and UFO types: 13 records of 28 bytes (speed first) */
+bool gs_org_craft_types(uint8_t *dst, size_t size);
+
+/* X-COM's crafts: gs_craft.c */
+enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
+bool gs_craft_init(void);
+int gs_craft_step(int steps); /* a craft at its destination; -1 moving; -2 none flying */
+int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
+void gs_craft_target_banner(void);
+bool gs_craft_target_cancel(int x, int y);
+bool gs_craft_to_point(gs_input *in, int craft, int lon, int lat);
+bool gs_craft_arrived(gs_input *in, int craft); /* true: redirect it */
+int gs_craft_orders(gs_input *in, int craft);   /* GS_CRAFT_* */
+bool gs_craft_flying(int craft);
+bool gs_craft_ready(int craft);
 
 /* the menus: gs_menu.c */
 enum { GS_MENU_NEW, GS_MENU_LOADED, GS_MENU_QUIT };

@@ -24,6 +24,7 @@ add_executable(geoscape
     gs_globe.c
     gs_music.c
     gs_new.c
+    gs_craft.c
     gs_plat_ez.c
     ../api/crt0.c
     ../api/crt0.S

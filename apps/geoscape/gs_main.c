@@ -43,6 +43,7 @@ static const int16_t speed_steps[6] = {1, 12, 60, 360, 720, 17280};
 static const rect btn_left = {259, 176, 12, 10}, btn_right = {283, 176, 12, 10};
 static const rect btn_up = {271, 162, 13, 12}, btn_down = {271, 187, 13, 12};
 static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13, 17};
+static const rect btn_intercept = {257, 0, 63, 11};
 static const rect btn_options = {257, 48, 63, 11};
 
 /* run_geoscape's and options' outcomes besides GS_EXIT_* */
@@ -179,6 +180,7 @@ static int run_geoscape(gs_time *now, bool new_game)
     uint32_t clock_at = plat_ms();
     bool globe_dirty = true;
     unsigned blink = 0;
+    int targeting = -1; /* the craft whose target is being chosen */
 
     while (plat_running()) {
         plat_poll(&in);
@@ -206,9 +208,25 @@ static int run_geoscape(gs_time *now, bool new_game)
             continue;
         }
 
+        /* Intercept: a craft in its base gets a target, one in flight orders */
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_intercept, in.mouse_x, in.mouse_y)) {
+            press_button(&btn_intercept);
+            const int c = gs_craft_intercept(&in);
+            if (gs_craft_ready(c))
+                targeting = c;
+            else if (gs_craft_flying(c) && gs_craft_orders(&in, c) == GS_CRAFT_TARGET)
+                targeting = c;
+            memcpy(gs_fb, geobord, GS_W * GS_H);
+            prev_buttons = ~0u;
+            clock_at = plat_ms();
+            globe_dirty = true;
+            continue;
+        }
+
         /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
-        while ((int32_t)(ms - clock_at) >= CLOCK_MS) {
+        int arrived = -1;
+        while ((int32_t)(ms - clock_at) >= CLOCK_MS && arrived < 0) {
             clock_at += CLOCK_MS;
             if (new_game)
                 continue;
@@ -217,6 +235,20 @@ static int run_geoscape(gs_time *now, bool new_game)
                 gs_time_step(now, 5);
             if (now->minute != before || speed_steps[speed] > 12)
                 globe_dirty = true;
+            arrived = gs_craft_step(speed_steps[speed]);
+            if (arrived != -2)
+                globe_dirty = true;
+        }
+        if (arrived >= 0) {
+            /* the clock stands while the player answers */
+            if (gs_craft_arrived(&in, arrived))
+                targeting = arrived;
+            speed = 0;
+            memcpy(gs_fb, geobord, GS_W * GS_H);
+            prev_buttons = ~0u;
+            clock_at = plat_ms();
+            globe_dirty = true;
+            continue;
         }
         if ((int32_t)(ms - clock_at) > 1000) /* too far behind: drop it */
             clock_at = ms;
@@ -280,6 +312,21 @@ static int run_geoscape(gs_time *now, bool new_game)
             }
         }
 
+        /* a craft's target: a click on the globe, or Cancel on the banner */
+        if (targeting >= 0 && (clicked & GS_MOUSE_LEFT)) {
+            int lon, lat;
+            if (gs_craft_target_cancel(in.mouse_x, in.mouse_y)) {
+                targeting = -1;
+            } else if (in.mouse_x < GS_GLOBE_W && in.mouse_y >= 28 &&
+                       gs_globe_point(&globe, in.mouse_x, in.mouse_y, &lon, &lat)) {
+                if (gs_craft_to_point(&in, targeting, lon, lat))
+                    targeting = -1;
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
+            }
+            globe_dirty = true;
+        }
+
         /* a right click on the globe centres it there */
         if ((clicked & GS_MOUSE_RIGHT) && in.mouse_x < GS_GLOBE_W) {
             int lon, lat;
@@ -297,6 +344,8 @@ static int run_geoscape(gs_time *now, bool new_game)
             gs_globe_markers(&globe, gs_fb, blink);
             if (new_game)
                 draw_new_base_banner();
+            else if (targeting >= 0)
+                gs_craft_target_banner();
             globe_dirty = false;
         }
         draw_sidebar(now, speed);
@@ -360,6 +409,7 @@ int gs_main(int argc, char **argv)
                 return leave(to_tactical(dir));
             }
         }
+        gs_craft_init(); /* without GEOSCAPE.ORG the crafts stay where they are */
         const int r = run_geoscape(&now, new_game);
         if (r != GS_RUN_ABANDON)
             return leave(r);
