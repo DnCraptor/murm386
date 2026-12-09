@@ -240,10 +240,12 @@ void ext_sio_idle(void) {
 #include "ext_forward_pio.inl"
 
 /* Legacy receive program and 8-pin window in either direction. */
-static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref) {
+static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref,unsigned phase) {
     pio_interrupt_clear(pio0,RX_ERROR_IRQ);
 #if defined(BOARD_M2)
-    if(ext_fwd_extended(lanes)) return arm_forward_wide_rx(baud,lanes,ref);
+    if(ext_fwd_extended(lanes)) return arm_forward_wide_rx(baud,lanes,ref,phase);
+#else
+    (void)phase;
 #endif
     if(ext_width(lanes)==1) return arm_narrow_rx(pio0,RX_SM,rx_offset,ref,baud);
     pio_sm_config c=ext_group_rx_program_get_default_config(group_offset);
@@ -314,12 +316,12 @@ static bool arm_host_tx(uint32_t baud,unsigned lanes,unsigned symbols) {
 }
 /* Leave enough time for all three full-GPIO listeners to drain the
  * data and STOP snapshots between bytes. */
-static bool broadcast_pattern(unsigned rate,unsigned lanes,bool poll) {
+static bool broadcast_pattern(unsigned rate,unsigned lanes,bool poll,unsigned phase) {
     if(!arm_host_probe(ext_discovery_baud(rate),lanes)) return false;
     const unsigned repeats=poll ? 1u : EXT_PROBE_REPEATS;
     for(unsigned repeat=0;repeat<repeats;++repeat)
         for(unsigned i=0;i<EXT_PROBE_BYTES;++i) {
-            uint8_t value=poll ? ext_poll_byte(rate,i) : ext_probe_byte(rate,i);
+            uint8_t value=poll ? ext_fwd_poll_byte(rate,i,phase) : ext_probe_byte(rate,i);
             for(unsigned j=0;j<6;++j) pio_sm_put(pio0,TX_SM,ext_fwd_probe_pair(lanes,value,j));
             pio_sm_set_enabled(pio0,TX_SM,true);
             if(!drain()) return false;
@@ -328,14 +330,15 @@ static bool broadcast_pattern(unsigned rate,unsigned lanes,bool poll) {
         }
     return true;
 }
-bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_limit,ext_link_config *cfg) {
+bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_limit,
+        const uint8_t phases[3],ext_link_config *cfg) {
     ext_sio_idle();
     probe_mask &= fwd_pool;
     if(!(probe_mask & EXT_FWD_BIT(EXT_FWD_8))) return false;
     for(unsigned r=0;r<3;++r)
-        if((offered&(1u<<r)) && !broadcast_pattern(r,probe_mask,false)) goto fail;
+        if((offered&(1u<<r)) && !broadcast_pattern(r,probe_mask,false,0)) goto fail;
     for(unsigned r=0;r<3;++r) if(offered&(1u<<r)) {
-        if(!broadcast_pattern(r,probe_mask,true) ||
+        if(phases[r]>=EXT_FWD_PHASE_COUNT || !broadcast_pattern(r,probe_mask,true,phases[r]) ||
            !arm_probe_rx(TX_SM,r,22,RETURN_PIN)) goto fail;
         ext_fwd_return_probe probe={0};
         uint32_t words[3]; unsigned count=0;
@@ -354,19 +357,21 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
             if(count!=3) continue;
             count=0;
             for(unsigned lane=0;lane<4;++lane)
-                ext_fwd_return_feed(&probe,lane,ext_probe_lane_word(words,return_pins[lane]-22u),r,offered,probe_mask);
+                ext_fwd_return_feed(&probe,lane,ext_probe_lane_word(words,return_pins[lane]-22u),
+                    ext_fwd_rate_phase(r,phases[r]),offered,probe_mask);
         }
         unsigned back=ext_fwd_return_detected(&probe)&return_limit;
         if(!complete || !(back&1u)) {clear_sm(pio0,TX_SM);continue;}
         const uint8_t *reply=probe.canonical[0];
         cfg->baud=ext_discovery_baud(r);
+        cfg->phase=phases[r];
         cfg->return_mask=(uint8_t)back;
         for(unsigned i=0;i<3;++i) cfg->masks[i]=ext_get16(reply+2+2*i);
         cfg->mask=cfg->masks[r];
         clear_sm(pio0,TX_SM);
         if(!ext_fwd_extended(cfg->mask))
             for(unsigned i=0;i<256;++i) tx_words[i]=ext_lane_pack(cfg->mask,(uint8_t)~i);
-        if(!arm_data_rx(cfg->baud,back,22,RETURN_PIN) ||
+        if(!arm_data_rx(cfg->baud,back,22,RETURN_PIN,0) ||
            !arm_host_tx(cfg->baud,cfg->mask,ext_fwd_symbols(cfg->mask))) goto fail;
         rx_dma_start();
         mask=cfg->mask;return_mask=cfg->return_mask;active=true;
@@ -484,7 +489,7 @@ bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
                 words[r][counts[r]++]=pio_sm_get(pio0,r);
                 if(counts[r]!=9) continue;
                 counts[r]=0;
-                unsigned poll_mask=0;
+                unsigned poll_masks[EXT_FWD_PHASE_COUNT]={0};
                 for(unsigned lane=0;lane<EXT_FWD_COUNT;++lane) {
                     if(!(fwd_pool & EXT_FWD_BIT(lane))) continue;
                     unsigned pin=(unsigned)ext_fwd_gpio(EXT_FWD_M2_TEST_SLAVE,package_b,lane);
@@ -494,14 +499,20 @@ bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
                         if(hits[r][lane]<EXT_PROBE_REQUIRED && ++hits[r][lane]==EXT_PROBE_REQUIRED)
                             masks[r]|=1u<<lane;
                     }
-                    if(ext_poll_feed(r,&poll_pos[r][lane],word)) poll_mask|=1u<<lane;
+                    unsigned phase=ext_fwd_poll_feed(r,&poll_pos[r][lane],word);
+                    if(phase) poll_masks[phase-1u]|=1u<<lane;
                 }
                 /* Polling takes place after all offers. Select exactly once,
                  * only on a poll for the best previously measured rate. */
                 ext_fwd_mask_t usable[3];
                 for(unsigned i=0;i<3;++i) usable[i]=ext_fwd_usable(masks[i]);
-                if(started && (poll_mask&usable[r]) && ext_fwd_best(usable)==r) {
+                unsigned poll_phases=0;
+                for(unsigned p=0;p<EXT_FWD_PHASE_COUNT;++p)
+                    if(poll_masks[p]&usable[r]) poll_phases|=1u<<p;
+                if(started && poll_phases && !(poll_phases&(poll_phases-1u)) &&
+                   ext_fwd_best(usable)==r) {
                     cfg->baud=ext_discovery_baud(r); cfg->mask=usable[r];
+                    cfg->phase=(uint8_t)__builtin_ctz(poll_phases);
                     for(unsigned i=0;i<3;++i) cfg->masks[i]=usable[i];
                     ok=true; goto done;
                 }
@@ -526,13 +537,13 @@ done:
     if(!ok) return false;
     unsigned ref=(unsigned)ext_fwd_gpio(EXT_FWD_M2_TEST_SLAVE,package_b,
         (cfg->mask & EXT_FWD_BIT(EXT_FWD_8))?EXT_FWD_8:31u-__builtin_clz((unsigned)cfg->mask));
-    if(!arm_data_rx(cfg->baud,cfg->mask,20,ref) || !arm_slave_tx(cfg->baud,15,true)) goto fail;
+    if(!arm_data_rx(cfg->baud,cfg->mask,20,ref,cfg->phase) || !arm_slave_tx(cfg->baud,15,true)) goto fail;
     // Start draining RX before advertising the selected configuration.
     // DMA remains armed through HELLO, dispatch, replies and idle periods.
     rx_dma_start();
     mask=cfg->mask; active=true;
     uint8_t reply[EXT_FWD_REPLY_BYTES];
-    ext_fwd_reply(reply,cfg->masks,ext_fwd_best(cfg->masks));
+    ext_fwd_reply(reply,cfg->masks,ext_fwd_rate_phase(ext_fwd_best(cfg->masks),cfg->phase));
     /* HOST still has to finish its final probe gap and change SM0 to RX. */
     busy_wait_us_32(POLL_REPLY_GUARD_US);
     for(unsigned repeat=0;repeat<EXT_PROBE_REPEATS;++repeat)

@@ -181,6 +181,10 @@ static int run_geoscape(gs_time *now, bool new_game)
     bool globe_dirty = true;
     unsigned blink = 0;
     int targeting = -1; /* the craft whose target is being chosen */
+    int saved_zoom = -1; /* the zoom before an interception */
+    int dogfights = gs_dogfight_count();
+    if (dogfights)
+        gs_music_play(GS_MUSIC_INTERCEPT);
 
     while (plat_running()) {
         plat_poll(&in);
@@ -189,6 +193,10 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         if (key_pressed(&in, GS_KEY_ESC))
             break;
+
+        /* a minimised interception's icon */
+        if ((clicked & GS_MOUSE_LEFT) && gs_dogfight_click(in.mouse_x, in.mouse_y))
+            globe_dirty = true;
 
         /* Options */
         if ((clicked & GS_MOUSE_LEFT) && inside(&btn_options, in.mouse_x, in.mouse_y)) {
@@ -246,7 +254,20 @@ static int run_geoscape(gs_time *now, bool new_game)
                 gs_globe_draw(&globe, now, gs_fb);
                 gs_globe_markers(&globe, gs_fb, blink);
                 draw_sidebar(now, speed);
-                if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
+                if (events[i].kind == GS_CRAFT_EV_INTERCEPT) {
+                    /* as the original: 5 secs, the globe on the craft, zoomed in */
+                    speed = 0;
+                    gs_loc_pos(events[i].item, &globe.cen_lon, &globe.cen_lat);
+                    if (globe.zoom < 3) {
+                        if (saved_zoom < 0)
+                            saved_zoom = globe.zoom;
+                        globe.zoom = 3;
+                        globe.radius = gs_globe_radius(globe.zoom);
+                    }
+                    if (!dogfights)
+                        gs_music_play(GS_MUSIC_INTERCEPT);
+                    dogfights = gs_dogfight_count();
+                } else if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
                     if (gs_craft_arrived(&in, &events[i]))
                         targeting = events[i].craft;
                     speed = 0;
@@ -387,6 +408,31 @@ static int run_geoscape(gs_time *now, bool new_game)
             globe_dirty = false;
         }
         draw_sidebar(now, speed);
+        if (dogfights) {
+            gs_dogfight_icons();
+            if (gs_dogfight_open()) { /* the geoscape stands while one is open */
+                uint8_t *backdrop = malloc(GS_W * GS_H);
+                if (backdrop) {
+                    memcpy(backdrop, gs_fb, GS_W * GS_H);
+                    gs_dogfight_run(&in, backdrop, now->month);
+                    free(backdrop);
+                }
+                gs_ui_palette(0);
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
+                globe_dirty = true;
+            }
+            if (!gs_dogfight_count()) { /* the last one over */
+                dogfights = 0;
+                gs_music_play(GS_MUSIC_GEOSCAPE);
+                if (saved_zoom >= 0 && saved_zoom < globe.zoom) {
+                    globe.zoom = saved_zoom;
+                    globe.radius = gs_globe_radius(globe.zoom);
+                }
+                saved_zoom = -1;
+                globe_dirty = true;
+            }
+        }
         gs_ui_present(&in);
     }
 

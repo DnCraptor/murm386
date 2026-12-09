@@ -11,7 +11,7 @@
 #include <setjmp.h>
 
 static uint32_t now=0xfffff000u, clock_hz=378000000u;
-static unsigned init_count, trials, last_offered, last_return, last_probe;
+static unsigned init_count, trials, last_offered, last_return, last_probe, last_phase;
 static unsigned led, echoes, writes, idles;
 static bool peer, fail_echo, wrong_info, wrong_revision;
 static bool fail_before, fail_after, fail_result, fail_query, reset_on_loss;
@@ -67,12 +67,15 @@ uint32_t clock_get_hz(int clock) { (void)clock; return clock_hz; }
 bool ext_sio_init(void) { ++init_count; return true; }
 void ext_sio_idle(void) { ++idles; }
 void ext_sio_led(unsigned c) { led=c; }
-bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_limit,ext_link_config *cfg) {
+bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_limit,
+        const uint8_t phases[3],ext_link_config *cfg) {
     ++trials; last_offered=offered; last_return=return_limit; last_probe=probe_mask;
     if (!peer) return false;
     *cfg=(ext_link_config){0};
     for (unsigned i=0;i<3;++i) if (offered & (1u<<i)) cfg->masks[i]=probe_mask;
-    cfg->baud=baud=ext_discovery_baud(ext_fwd_best(cfg->masks));
+    unsigned selected=ext_fwd_best(cfg->masks);
+    cfg->baud=baud=ext_discovery_baud(selected);
+    cfg->phase=last_phase=phases[selected];
     cfg->mask=(ext_fwd_mask_t)probe_mask; cfg->return_mask=(uint8_t)return_limit;
     return true;
 }
@@ -175,12 +178,16 @@ int main(int argc,char **argv) {
     ext_host_poll();assert(init_count==1 && trials==1 && last_offered==7 && last_return==15);
     poll_after(7999);assert(trials==1);
     peer=true;
-    poll_after(1);assert(trials==2 && last_offered==7 && last_return==15 && !ext_host_get_info(&info));
-    poll_after(8000);assert(trials==3 && last_offered==7 && last_return==1 && !ext_host_get_info(&info));
-    poll_after(8000);assert(trials==4 && last_offered==6 && last_return==15);
+    poll_after(1);assert(trials==2 && last_offered==7 && last_return==15 && !last_phase && !ext_host_get_info(&info));
+    for(unsigned i=1;i<6;++i) {
+        poll_after(8000);
+        assert(trials==2+i && last_offered==7 && last_return==(i<3?15u:1u));
+        assert(last_phase==i%3 && !ext_host_get_info(&info));
+    }
+    poll_after(8000);assert(trials==8 && last_offered==6 && last_return==15 && !last_phase);
     assert(ext_host_get_info(&info) && info.link.baud==48000000u && info.vram_kib==512 && info.sram_kib==501);
     assert(ext_host_video_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
-    assert(led==0 && echoes==69 && writes==0);
+    assert(led==0 && echoes==73 && writes==0);
     unsigned old_echo=echoes;
     poll_after(19999);assert(echoes==old_echo);
     poll_after(1);assert(echoes==old_echo+1);

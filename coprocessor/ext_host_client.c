@@ -25,6 +25,7 @@ static uint32_t video_capabilities EXT_DATA(video_capabilities);
 static uint8_t tag;
 static bool started, init_failed, connected, resuming;
 static unsigned offered=7, probe_mask=EXT_FWD_BENCH, return_limit=15;
+static ext_fwd_retry retry;
 static uint32_t next_poll, resume_start;
 static unsigned keepalive_pattern;
 
@@ -173,10 +174,12 @@ static void poll_link(void) {
      * return to a full search, including peers with a different topology. */
     if (resuming && (uint32_t)(now-resume_start)>=EXT_DISCOVERY_RESUME_US) {
         resuming=false; offered=7; probe_mask=EXT_FWD_BENCH; return_limit=15;
+        ext_fwd_retry_clear(&retry);
     }
     info=(ext_host_info){0};
-    if (ext_sio_discover_host(offered,probe_mask,return_limit,&info.link)) {
+    if (ext_sio_discover_host(offered,probe_mask,return_limit,retry.phase,&info.link)) {
         if (qualify()) {
+            ext_fwd_retry_clear(&retry);
             __atomic_store_n(&video_capabilities,info.capabilities,__ATOMIC_RELEASE);
             connected=true; resuming=false; keepalive_pattern=0;
             next_poll=time_us_32()+KEEPALIVE_US;
@@ -184,12 +187,9 @@ static void poll_link(void) {
             return;
         }
         unsigned selected=ext_fwd_best(info.link.masks);
-        /* Match the tested benchmark's narrow-return trial first. */
-        if (info.link.return_mask!=1) return_limit=1;
-        else {
-            return_limit=15;
-            ext_fwd_reject_trial(&offered,&probe_mask,&resuming,selected);
-        }
+        ext_fwd_retry_failure(&retry,&offered,&probe_mask,&return_limit,
+                              &resuming,selected,info.link.return_mask);
+        if (resuming) resume_start=time_us_32();
         ext_sio_idle();
     }
     next_poll=time_us_32()+EXT_DISCOVERY_RETRY_US;

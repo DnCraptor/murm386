@@ -23,6 +23,7 @@ static unsigned session_offered, session_probe_mask;
 static ext_fwd_mask_t failed_mask;
 static uint32_t failed_baud;
 static ext_link_config link;
+static ext_fwd_retry retry;
 static uint16_t slave_revision;
 static uint16_t slave_cpu_mhz, slave_psram_mhz;
 static uint8_t slave_options, failed_stage, failed_wire, failed_rx;
@@ -273,7 +274,7 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps
     snprintf(label,sizeof label,"O%X P%X D%lu",session_offered,session_probe_mask,
              (unsigned long)discovery_misses);
     if(!draw_label(148,label)) return false;
-    snprintf(label,sizeof label,"H%u 60/48/32",(unsigned)CPU_CLOCK_MHZ);
+    snprintf(label,sizeof label,"H%u PH%u",(unsigned)CPU_CLOCK_MHZ,(unsigned)link.phase);
     if(!draw_label(160,label)) return false;
     snprintf(label,sizeof label,"S%u P%u A%u",slave_cpu_mhz,slave_psram_mhz,slave_options);
     if(!draw_label(172,label)) return false;
@@ -341,16 +342,10 @@ static void remember_failure(unsigned stage, bool runtime) {
     ext_sio_idle();
     ext_sio_led(4);
 }
-/* First exclude widened return data, without changing the offer. Only
- * a failed narrow-return trial may reject the forward rate/mask. */
+/* Share the production HOST's qualification budget and phase sweep. */
 static void reject_trial(unsigned *offered,unsigned *probe_mask,unsigned *return_limit,
                          bool *resuming,unsigned selected) {
-    if(link.return_mask!=1) {
-        *return_limit=1;
-        return;
-    }
-    *return_limit=15;
-    ext_fwd_reject_trial(offered,probe_mask,resuming,selected);
+    ext_fwd_retry_failure(&retry,offered,probe_mask,return_limit,resuming,selected,link.return_mask);
 }
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
@@ -364,7 +359,7 @@ int main(void) {
     for(;;) {
         uint32_t start=time_us_32();
         link=(ext_link_config){0};
-        if(!ext_sio_discover_host(offered,probe_mask,return_limit,&link)) {
+        if(!ext_sio_discover_host(offered,probe_mask,return_limit,retry.phase,&link)) {
             // The peer may still be booting or timing out an old RPC session.
             // No valid selection was received: preserve both offer masks.
             ++discovery_misses;
@@ -372,6 +367,7 @@ int main(void) {
                 // The previous topology may no longer exist. A missing
                 // peer is not evidence against any rate on the new sweep.
                 resuming=false; offered=7; probe_mask=EXT_FWD_BENCH; return_limit=15;
+                ext_fwd_retry_clear(&retry);
             }
             ext_sio_led(1);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
@@ -382,6 +378,7 @@ int main(void) {
         if(!ext_wire_hello(&io,NULL)) {
             remember_failure(6,false);
             reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
+            if(resuming) resume_start=time_us_32();
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -390,6 +387,7 @@ int main(void) {
         if(!read_build_config()) {
             remember_failure(3,false);
             reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
+            if(resuming) resume_start=time_us_32();
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -399,6 +397,7 @@ int main(void) {
         if(!ready) {
             remember_failure(2,false);
             reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
+            if(resuming) resume_start=time_us_32();
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
@@ -409,10 +408,12 @@ int main(void) {
             --sessions;
             remember_failure(work_stage,false);
             reject_trial(&offered,&probe_mask,&return_limit,&resuming,selected);
+            if(resuming) resume_start=time_us_32();
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
         resuming=false;
+        ext_fwd_retry_clear(&retry);
         // Leave the session open. Keepalive fits well inside the existing
         // 100 ms receive timeout; no CLOSE or artificial reconnect pause.
         for(;;) {

@@ -52,22 +52,86 @@ static inline void ext_fwd_reject_trial(unsigned *offered, unsigned *probe_mask,
         *probe_mask == EXT_FWD_LEGACY ? 12u : *probe_mask == 12u ? 8u : EXT_FWD_BENCH;
 }
 
+/* One qualification budget per baud. Unanswered discovery does not spend
+ * it. Keep the winning phase across disconnects, clear only failures. */
+enum { EXT_FWD_PHASE_COUNT = 3, EXT_FWD_ATTEMPTS = 3 };
+typedef struct {
+    uint8_t phase[EXT_RATE_COUNT], failures[EXT_RATE_COUNT];
+} ext_fwd_retry;
+static inline void ext_fwd_retry_clear(ext_fwd_retry *retry) {
+    memset(retry->failures,0,sizeof retry->failures);
+}
+static inline void ext_fwd_retry_failure(ext_fwd_retry *retry,
+        unsigned *offered,unsigned *probe_mask,unsigned *return_limit,
+        bool *resuming,unsigned selected,unsigned actual_return) {
+    if(selected>=EXT_RATE_COUNT) return;
+    retry->phase[selected]=(retry->phase[selected]+1u)%EXT_FWD_PHASE_COUNT;
+    if(++retry->failures[selected]<EXT_FWD_ATTEMPTS) return;
+    ext_fwd_retry_clear(retry);
+    if(actual_return!=1) {
+        *return_limit=1;
+        return;
+    }
+    *return_limit=15;
+    ext_fwd_reject_trial(offered,probe_mask,resuming,selected);
+}
+/* Phase is carried by the existing poll suffix and echoed in the
+ * CRC-protected discovery reply (rate in bits 0..1, phase in bits 2..3).
+ * No additional handshake. Phase 0 is the nominal r24 sample point. */
+static inline unsigned ext_fwd_rate_phase(unsigned rate,unsigned phase) {
+    return rate | (phase<<2);
+}
+static inline unsigned ext_fwd_phase_delay(unsigned phase) {
+    return phase==1 ? 9u : phase==2 ? 11u : 10u;
+}
+static inline uint8_t ext_fwd_poll_byte(unsigned rate,unsigned pos,unsigned phase) {
+    unsigned suffix=0x70u+rate+EXT_RATE_COUNT*phase;
+    return pos<6 ? ext_poll_byte(rate,pos) : pos==6 ? (uint8_t)suffix : (uint8_t)~suffix;
+}
+/* Return phase+1 only after a complete poll; 0 means incomplete/invalid.
+ * State 7..9 remembers the phase from the penultimate byte. */
+static inline unsigned ext_fwd_poll_feed(unsigned rate,uint8_t *pos,uint32_t word) {
+    if(word>>31) {*pos=0;return 0;}
+    uint8_t v=(uint8_t)~(word>>23);
+    if(*pos<6 && v==ext_poll_byte(rate,*pos)) {
+        ++*pos;
+        return 0;
+    }
+    if(*pos==6) {
+        for(unsigned p=0;p<EXT_FWD_PHASE_COUNT;++p)
+            if(v==ext_fwd_poll_byte(rate,6,p)) {
+                *pos=(uint8_t)(7u+p);
+                return 0;
+            }
+    } else if(*pos>=7 && *pos<7+EXT_FWD_PHASE_COUNT) {
+        unsigned p=*pos-7u;
+        if(v==ext_fwd_poll_byte(rate,7,p)) {
+            *pos=0;
+            return p+1;
+        }
+    }
+    *pos=v==ext_poll_byte(rate,0)?1:0;
+    return 0;
+}
+
 /* Discovery reply still uses the four original return wires and the
  * existing inverted UART waveform, but carries three LE16 forward masks.
  * The revision byte rejects r23 replies before operational data mode. */
 static inline void ext_fwd_reply(uint8_t out[EXT_FWD_REPLY_BYTES],
-        const ext_fwd_mask_t masks[3], unsigned rate) {
+        const ext_fwd_mask_t masks[3], unsigned rate_phase) {
     out[0] = 0xc3; out[1] = 0x3c;
     for (unsigned i = 0; i < 3; ++i) ext_put16(out + 2 + 2*i, masks[i]);
-    out[8] = (uint8_t)rate; out[9] = EXT_LINK_REVISION;
+    out[8] = (uint8_t)rate_phase; out[9] = EXT_LINK_REVISION;
     uint16_t crc = 0xffff;
     for (unsigned i = 0; i < 10; ++i) crc = ext_wire_crc_step(crc, out[i]);
     ext_put16(out+10, crc);
 }
 static inline bool ext_fwd_reply_valid(const uint8_t in[EXT_FWD_REPLY_BYTES],
-        unsigned rate, unsigned offered, ext_fwd_mask_t forward_mask) {
-    if (in[0] != 0xc3 || in[1] != 0x3c || in[8] != rate || in[9] != EXT_LINK_REVISION ||
-        rate >= EXT_RATE_COUNT || !(offered & (1u << rate))) return false;
+        unsigned rate_phase, unsigned offered, ext_fwd_mask_t forward_mask) {
+    unsigned rate=rate_phase&3u;
+    if (in[0] != 0xc3 || in[1] != 0x3c || in[8] != rate_phase || in[9] != EXT_LINK_REVISION ||
+        (rate_phase>>2)>=EXT_FWD_PHASE_COUNT || rate >= EXT_RATE_COUNT ||
+        !(offered & (1u << rate))) return false;
     ext_fwd_mask_t masks[3];
     for (unsigned i = 0; i < 3; ++i) {
         masks[i] = ext_get16(in+2+2*i);
@@ -84,7 +148,7 @@ typedef struct {
     uint8_t pos[4], hits[4];
 } ext_fwd_return_probe;
 static inline void ext_fwd_return_feed(ext_fwd_return_probe *p, unsigned lane,
-        uint32_t word, unsigned rate, unsigned offered, ext_fwd_mask_t forward_mask) {
+        uint32_t word, unsigned rate_phase, unsigned offered, ext_fwd_mask_t forward_mask) {
     if (word >> 31) { p->pos[lane] = 0; return; }
     unsigned v = (uint8_t)~(word >> 23), pos = p->pos[lane];
     if (!pos && v != 0xc3) return;
@@ -92,7 +156,7 @@ static inline void ext_fwd_return_feed(ext_fwd_return_probe *p, unsigned lane,
     p->pos[lane] = pos == EXT_FWD_REPLY_BYTES ? 0 : (uint8_t)pos;
     if (pos != EXT_FWD_REPLY_BYTES) return;
     const uint8_t *b = p->bytes[lane];
-    if (!ext_fwd_reply_valid(b, rate, offered, forward_mask)) return;
+    if (!ext_fwd_reply_valid(b, rate_phase, offered, forward_mask)) return;
     if (!p->hits[lane] || memcmp(b,p->canonical[lane],EXT_FWD_REPLY_BYTES)) {
         memcpy(p->canonical[lane],b,EXT_FWD_REPLY_BYTES); p->hits[lane] = 1;
     } else if (p->hits[lane] < EXT_PROBE_REQUIRED) ++p->hits[lane];

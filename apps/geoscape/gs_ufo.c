@@ -148,17 +148,28 @@ static void add32(uint8_t *p, int v)
     gs_put32(p, x + (uint32_t)v);
 }
 
-void gs_ufo_activity(int lon, int lat, int points, int month)
+/* the month's points of a country and a region (ALIEN.DAT, XCOM.DAT) */
+static void add_points(int file, int lon, int lat, int points, int month)
 {
     if (!loaded || month < 0 || month > 11)
         return;
-    uint8_t *m = gs_state[GS_F_ALIEN].data + month * MONTH_SIZE;
+    uint8_t *m = gs_state[file].data + month * MONTH_SIZE;
     const int c = find(countries, COUNTRIES, lon, lat, -1);
     if (c >= 0 && c < COUNTRY_SLOTS)
         add32(m + c * 4, points);
     const int r = find(regions, REGIONS, lon, lat, 0);
     if (r >= 0 && r < REGION_SLOTS)
         add32(m + COUNTRY_SLOTS * 4 + r * 4, points);
+}
+
+void gs_ufo_activity(int lon, int lat, int points, int month)
+{
+    add_points(GS_F_ALIEN, lon, lat, points, month);
+}
+
+void gs_xcom_score(int lon, int lat, int points, int month)
+{
+    add_points(GS_F_XCOM, lon, lat, points, month);
 }
 
 /* ------------------------------------------------------------- missions */
@@ -185,6 +196,8 @@ static int free_loc(void)
 }
 
 void gs_ufo_difficulty(int d) { difficulty = d; }
+
+int gs_difficulty(void) { return difficulty; }
 
 void gs_mission_start(void)
 {
@@ -585,3 +598,30 @@ int gs_loc_craft(int l)
 }
 
 bool gs_loc_is_ufo(int l) { return l >= 0 && l < LOCS && loc(l)[0] == LOC_UFO; }
+
+/* a UFO brought down: its mission may end (40% and 4% a difficulty step it
+ * goes on), then half the times starts again in another zone */
+void gs_mission_after_battle(const uint8_t *u)
+{
+    if (!loaded)
+        return;
+    const int m = get16(u + 0x1c), z = get16(u + 0x1e);
+    if (m < 0 || m >= MISSIONS || z < 0 || z >= ZONES)
+        return;
+    if (gs_rand(100) <= 40 + difficulty * 4 || m == RETALIATION)
+        return;
+    gs_put16(mission(z, m), 0xffff);
+    if (gs_rand(100) <= 50)
+        return;
+    for (int i = 0; i < 30; ++i) {
+        const int z2 = gs_rand(11);
+        if (!gs_state[GS_F_ACTS].data[z2 * MISSIONS + m] || get16(mission(z2, m)) != -1)
+            continue;
+        uint8_t *rec = mission(z2, m);
+        gs_put16(rec, 0);
+        gs_put16(rec + 2, 0);
+        gs_put16(rec + 4, (unsigned)wave(m, 0, 3));
+        gs_put16(rec + 6, (unsigned)get16(u + 0x24));
+        break;
+    }
+}

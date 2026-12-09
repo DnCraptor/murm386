@@ -44,9 +44,9 @@ static void restore_forward_rx(void) {
         panic("EXT: cannot restore discovery programs");
     wide_rx_loaded=false;
 }
-static bool arm_forward_wide_rx(uint32_t baud,ext_fwd_mask_t lanes,unsigned ref) {
+static bool arm_forward_wide_rx(uint32_t baud,ext_fwd_mask_t lanes,unsigned ref,unsigned phase) {
     unsigned symbols=ext_fwd_symbols(lanes);
-    if((symbols!=3 && symbols!=4) || ext_fwd_width(lanes)<4 ||
+    if(phase>=EXT_FWD_PHASE_COUNT || (symbols!=3 && symbols!=4) || ext_fwd_width(lanes)<4 ||
         !ext_fwd_window_fits(EXT_FWD_M2_TEST_SLAVE,package_b,lanes,20,16)) return false;
     /* All three discovery SMs are disabled before this function. */
     if(return_program) {
@@ -71,6 +71,7 @@ static bool arm_forward_wide_rx(uint32_t baud,ext_fwd_mask_t lanes,unsigned ref)
     if(pio_sm_init(pio0,RX_SM,0,&c)) return false;
     const unsigned relative=(ref+32u-20u)&31u;
     pio0->instr_mem[0]=pio_encode_wait_pin(true,relative);
+    pio0->instr_mem[1]=pio_encode_nop()|pio_encode_delay(ext_fwd_phase_delay(phase));
     pio0->instr_mem[11]=pio_encode_wait_pin(false,relative);
     /* Same 8 cycles/sample as the legacy receiver. For 6 lanes, stop
      * immediately after the third sample instead of taking a fourth. */

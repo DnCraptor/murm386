@@ -10,7 +10,7 @@ enum { EXT_WIRE_SYNC0 = 0xa5, EXT_WIRE_SYNC1 = 0x5a,
 enum { EXT_WIRE_TEST_ECHO = 0x01, EXT_WIRE_TEST_CLOSE = 0x02,
        EXT_WIRE_SESSION_BEGIN = 0x03, EXT_WIRE_SESSION_QUERY = 0x04,
        EXT_WIRE_SESSION_RESULT = 0x05, EXT_WIRE_TEST_BUILD = 0x06 };
-#define EXT_LINK_REVISION 24u /* extended forward discovery and pair framing */
+#define EXT_LINK_REVISION 25u /* qualification retries and forward RX phase */
 enum { EXT_LINK_BUILD_BYTES = 11 };
 /* SLAVE-side wire failure, captured before rediscovery. */
 enum { EXT_SLAVE_SYNC = 1, EXT_SLAVE_HEADER, EXT_SLAVE_LENGTH,

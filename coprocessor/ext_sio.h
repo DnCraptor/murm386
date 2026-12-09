@@ -10,15 +10,17 @@
 typedef struct {
     uint32_t baud;
     ext_fwd_mask_t mask, masks[3];
-    uint8_t return_mask;
+    uint8_t return_mask, phase;
 } ext_link_config;
 bool ext_sio_init(void);
 /* HOST sends the offered subset of 60/48/32, in descending order,
  * on the supplied physical probe mask (EXT_FWD_BENCH for a fresh connection).
  * SLAVE listens at all three rates, selects one and replies to its poll.
  * EXT8 is the forward discovery START; EXT18 is the return START.
- * return_limit limits the detected reverse mask; bit 0 must be present. */
-bool ext_sio_discover_host(unsigned offered, unsigned probe_mask, unsigned return_limit, ext_link_config *config);
+ * return_limit limits the detected reverse mask; bit 0 must be present.
+ * phases supplies the requested forward RX phase for each of the three rates. */
+bool ext_sio_discover_host(unsigned offered, unsigned probe_mask, unsigned return_limit,
+                           const uint8_t phases[3], ext_link_config *config);
 /* give_up_us: 0 waits for a HOST forever; otherwise false when no HOST
  * discovery has started within that time. */
 bool ext_sio_discover_slave(ext_link_config *config, uint32_t give_up_us);

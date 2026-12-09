@@ -42,13 +42,15 @@ typedef struct {
     long base, craft_items, craft_types, surnames, first_names;
     long craft_weapons, item_kinds, item_names[4];
     long ufo_plans, ufo_zones, regions, countries, ufo_waves, races;
+    long types, ufo_shapes, shot_shapes, dogfight_numbers, dogfight_messages;
 } org_layout;
 
 static const org_layout layouts[] = {
     {414419, 0x5b4f4, 0x5bd34, 0x5bfac, 0x5c0bc, 0x5ee18, 0x5f4f8, 0x5f504, 0x5e260,
      0x60434, 0x60558, 0x5b324, 0x5f964, 0x5ff04,
      0x5b486, 0x5e4a0, {0x5f3ee, 0x5f3d0, 0x5f418, 0x5f2e8},
-     0x5c9d8, 0x5cbe0, 0x61720, 0x61874, 0x5c7d8, 0x5f7b8},
+     0x5c9d8, 0x5cbe0, 0x61720, 0x61874, 0x5c7d8, 0x5f7b8,
+     0x5b31a, 0x60660, 0x60ba8, 0x60bf0, 0x60c1c},
 };
 
 #define ORG_PATH "UFOEXE/GEOSCAPE.ORG"
@@ -139,6 +141,28 @@ bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t
                     org_read(f, l->ufo_waves, waves, 8 * 64) &&
                     org_read(f, l->races, races, 5 * 70);
     fclose(f);
+    return ok;
+}
+
+bool gs_org_dogfight(uint8_t *types, uint8_t *weapons, uint8_t *ufos, uint8_t *shots,
+                     int16_t *numbers, int16_t *messages)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return false;
+    uint8_t n[27 * 2], m[14 * 2];
+    const bool ok = org_read(f, l->types, types, 13 * 28) &&
+                    org_read(f, l->craft_weapons, weapons, 6 * 18) &&
+                    org_read(f, l->ufo_shapes, ufos, 9 * 169) &&
+                    org_read(f, l->shot_shapes, shots, 6 * 18) &&
+                    org_read(f, l->dogfight_numbers, n, sizeof(n)) &&
+                    org_read(f, l->dogfight_messages, m, sizeof(m));
+    fclose(f);
+    for (int i = 0; ok && i < 27; ++i)
+        numbers[i] = (int16_t)gs_le16u(n + i * 2);
+    for (int i = 0; ok && i < 14; ++i)
+        messages[i] = (int16_t)gs_le16u(m + i * 2);
     return ok;
 }
 

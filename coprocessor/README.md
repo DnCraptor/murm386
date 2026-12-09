@@ -552,6 +552,21 @@ normal emulator HOST. RPC_HOST_DMA_TX remains available for legacy masks;
 the extended path uses CPU TX. Native codec tests are in
 `tests/test_ext_forward_link.c`; SDK linker and hardware UAT pending.
 
+## r25: bounded qualification retries and forward RX phase
+
+UAT r24: 4+4 at 48 MBd and 5+4/6+4 at 32 MBd passed; both extended
+masks failed at 48 MBd with S12 (STOP check). Give each baud three
+qualification attempts at the detected return width, then three at
+EXT18 only before excluding that baud. Do not spend the budget on an
+unanswered discovery. On the extended forward path, rotate the sample
+phase by 0/-1/+1 PIO clocks; retain the successful phase for reconnect.
+The existing POLL suffix requests the phase, and the CRC-protected
+reply confirms it. No new trainer, additional RPC or guest replay.
+Legacy RX timing and the return data path are unchanged. Benchmark
+reports PH0/PH1/PH2 (nominal/early/late on extended masks). Update both
+peers to r25. The 200 ms resume expiry measures unanswered discovery,
+not time spent on a failed qualification.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
@@ -743,11 +758,23 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   altitude, fuel, weapons) with its orders, a UFO or a site as a craft's
   target ("ЦЕЛЬ:" and its name), the pursuit, "НЛО-n ПОТЕРЯН" and the
   orders of the crafts that followed it (home, patrol, its last place).
-- [ ] The crafts: the interception when a craft reaches its UFO (the
-  original's dogfight), a craft at a site or an alien base, the crew and
-  weapons screens; a click on a base or a site on the globe. Not taken
-  from the original: the colours and the background (BACK15) of the list
-  of objects and of the "lost" window.
+- [ ] To check on the device: the interception as the original's code
+  runs it (gs_dogfight.c): the windows (one to four, minimised to their
+  icons), the attack modes, the shots, hits, damage and the messages, the
+  UFO's fire and escape, disengaging, the UFO's picture, the craft's speed
+  held to the UFO's; the globe zoomed and centred on the craft and the
+  interception music while they last; a UFO brought down on land left as
+  a crash site, at sea lost (land tested on WORLD.DAT's polygons here).
+- [ ] The interception: its sounds, the radar's rows the original leaves
+  over the UFO's picture (redrawn whole here), the hyperwave decoder's
+  report in the window.
+- [ ] The crafts: a craft at a site or an alien base (the crew asked about
+  a battle), a crash site's lifetime, the crew and weapons screens; a
+  click on a base or a site on the globe. Not taken from the original:
+  the colours and the background (BACK15) of the list of objects and of
+  the "lost" window.
+- [ ] The globe: the original turns it by steps of its zoom; here by the
+  same step at every zoom.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.
@@ -756,8 +783,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] The markers' blink: 200 ms by turns here; the original's timing.
 - [ ] The globe's shading towards its rim differs from the original's.
 - [ ] Bases, research, manufacture, purchase, transfers, soldiers.
-- [ ] The clock's events: alien missions, detection, interception, funding,
-  the monthly report.
+- [ ] The clock's events: funding, the monthly report.
 - [ ] Back from TACTICAL (`geoscape "1"`): MISSDAT's results, the debriefing.
 - [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the
   OPL2 (gs_music.c) is unchecked on the device, the Roland (`ROLAND.CAT`)

@@ -87,7 +87,7 @@ bool gs_globe_load(void)
 
 int gs_globe_radius(int zoom)
 {
-    static const int16_t radii[6] = {90, 120, 180, 360, 540, 720};
+    static const int16_t radii[6] = {90, 120, 180, 270, 450, 720};
     return radii[zoom < 0 ? 0 : zoom > 5 ? 5 : zoom];
 }
 
@@ -237,6 +237,39 @@ void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
         fill_poly(fb, px, py, p->points, textures + (size_t)(p->texture + zoom_tex) * 1024);
     }
     shade(g, t, fb);
+}
+
+/* Whether the point is on land: the polygons projected about the point
+ * itself, the point at the projection's centre inside one of them. */
+bool gs_globe_on_land(int lon, int lat)
+{
+    const int clat = gs_wrap(lat);
+    const int64_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    for (int i = 0; i < poly_count; ++i) {
+        const polygon *p = &polys[i];
+        int64_t px[4], py[4];
+        bool front = true;
+        for (int j = 0; j < p->points && front; ++j) {
+            const int plat = gs_wrap(p->lat[j]), d = gs_wrap(p->lon[j] - lon);
+            const int64_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
+            front = (cos_clat * cl >> 10) * cd + sin_clat * sl > 0;
+            px[j] = cl * sd;
+            py[j] = cos_clat * sl - ((sin_clat * cl * cd) >> 10);
+        }
+        if (!front)
+            continue;
+        /* the origin on the same side of every edge */
+        int pos = 0, neg = 0;
+        for (int j = 0; j < p->points; ++j) {
+            const int k = j + 1 == p->points ? 0 : j + 1;
+            const int64_t c = px[j] * py[k] - py[j] * px[k];
+            if (c > 0) ++pos;
+            else if (c < 0) ++neg;
+        }
+        if (!pos || !neg)
+            return true;
+    }
+    return false;
 }
 
 /* The screen point's longitude and latitude; false off the globe. */

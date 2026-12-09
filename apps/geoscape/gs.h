@@ -178,12 +178,17 @@ int gs_org_item_name(int item); /* its string, -1 if not known */
 bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries,
                        uint8_t *waves, uint8_t *races);
 int gs_rand(int n); /* 0..n */
+/* the interceptions' tables: the crafts' and UFOs' types (13 x 28 bytes from
+ * the name), the weapons (6 x 18), the UFO shapes (9 x 13x13), the shots' (6
+ * x 3x6), the shots' speeds and the reloading (27 int16), the messages (14) */
+bool gs_org_dogfight(uint8_t *types, uint8_t *weapons, uint8_t *ufos, uint8_t *shots,
+                     int16_t *numbers, int16_t *messages);
 
 /* X-COM's crafts: gs_craft.c */
 enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
 enum {
     GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM, GS_CRAFT_EV_UFO_SEEN,
-    GS_CRAFT_EV_UFO_LOST,
+    GS_CRAFT_EV_UFO_LOST, GS_CRAFT_EV_INTERCEPT, /* item: the craft's LOC entry */
 };
 typedef struct {
     int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
@@ -201,6 +206,9 @@ bool gs_craft_message(gs_input *in, const gs_craft_event *ev);
 /* the UFOs and the alien missions: gs_ufo.c */
 bool gs_ufo_init(void);
 void gs_ufo_difficulty(int difficulty); /* this session's, 0 after a battle */
+int gs_difficulty(void);
+void gs_xcom_score(int lon, int lat, int points, int month); /* XCOM.DAT */
+void gs_mission_after_battle(const uint8_t *ufo);            /* a UFO brought down */
 void gs_mission_start(void);
 void gs_mission_first_base(int lon, int lat);
 void gs_missions_half_hour(int month);
@@ -223,6 +231,16 @@ int gs_pick_one(gs_input *in, const int *found, int n);                /* -1 non
 bool gs_craft_to_object(gs_input *in, int craft, int loc);
 bool gs_ufo_info(gs_input *in, int loc); /* true: centre on it (and 5 secs) */
 int gs_loc_craft(int loc); /* the craft of a LOC entry, -1 if not a craft */
+void gs_craft_go_home(int loc); /* the craft of LOC entry loc to its base */
+
+/* interceptions: gs_dogfight.c */
+bool gs_dogfight_init(void);
+int gs_dogfight_count(void);
+int gs_dogfight_engage(int craft_loc, int ufo_loc); /* its slot, -1 none */
+void gs_dogfight_icons(void);                       /* the minimised ones */
+bool gs_dogfight_run(gs_input *in, const uint8_t *backdrop, int month);
+bool gs_dogfight_click(int x, int y); /* a minimised one's icon: opened */
+bool gs_dogfight_open(void);           /* a window open */
 bool gs_loc_is_ufo(int loc);
 bool gs_craft_flying(int craft);
 bool gs_craft_ready(int craft);
@@ -260,6 +278,7 @@ typedef struct {
 /* the objects shown about a point (gs_craft.c), max 8; for a target only
  * what a craft can fly to */
 int gs_pick(const gs_globe *g, int x, int y, bool target, int *found); /* max 8 */
+bool gs_globe_on_land(int lon, int lat);
 
 bool gs_globe_load(void);
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb);
@@ -272,6 +291,7 @@ int gs_globe_radius(int zoom);
 #define GS_MUSIC_HZ 70
 #define GS_MUSIC_MENU 12   /* the start of the game (the original's 8Ch) */
 #define GS_MUSIC_GEOSCAPE 0 /* the geoscape (80h) */
+#define GS_MUSIC_INTERCEPT 2 /* an interception (82h) */
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */

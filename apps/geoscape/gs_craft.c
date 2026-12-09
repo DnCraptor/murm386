@@ -310,6 +310,37 @@ static void patrol(int c)
         loc(me)[0x10] &= (uint8_t)~2;
 }
 
+/* a craft at a site, an alien base, a landed UFO: one without soldiers
+ * or vehicles aboard waits over a landed UFO, else goes home (the
+ * original's; with them the original asks for the battle: not yet) */
+static void at_site(int c, int kind)
+{
+    uint8_t *p = craft(c);
+    leave_interception(p);
+    bool crew = false;
+    const int me = craft_loc(c);
+    const uint8_t *sol = gs_state[GS_F_SOLDIER].data;
+    for (int i = 0; i < 250 && !crew; ++i)
+        if (get16(sol + i * 68) != -1 && get16(sol + i * 68 + 4) == me)
+            crew = true;
+    for (int i = 0; i < 55 && !crew; ++i)
+        crew = p[0x2c + i] != 0;
+    if (crew)
+        return;
+    if (kind == 6) {
+        gs_put16(p + 0x0c, 1);
+        gs_put16(p + 0x0e, (unsigned)(type_speed(p[0]) / 2));
+    } else {
+        return_to_base(c);
+    }
+}
+
+void gs_craft_go_home(int l)
+{
+    if (l >= 0 && l < LOCS && loc(l)[0] == LOC_CRAFT && loc(l)[1] < CRAFTS)
+        return_to_base(loc(l)[1]);
+}
+
 /* one 5-second step of all that moves (LOC 0x10 bit 1): LOC 0x06 the
  * steps to its next move, 0x08 the remainder of its cost over the speed */
 static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *moved)
@@ -352,8 +383,23 @@ static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *
         *moved = true;
         if (s.lon == tlon && s.lat == tlat) {
             if (dest >= 0) {
-                const int kind = loc(dest)[0];
-                if (kind == LOC_XBASE && e[0] == LOC_CRAFT) {
+                int kind = loc(dest)[0];
+                if (kind == LOC_UFO && loc(dest)[1] < CRAFTS &&
+                    !get16(craft(loc(dest)[1]) + 0x0c))
+                    kind = 6; /* a UFO landed: as a landing site */
+                if (kind == LOC_UFO && e[0] == LOC_CRAFT) {
+                    uint8_t *u = craft(loc(dest)[1]);
+                    if (get16(p + 0x12) == -1) {
+                        if (gs_dogfight_engage(l, dest) >= 0)
+                            n = add_event(ev, n, max, GS_CRAFT_EV_INTERCEPT, e[1], l, false);
+                    } else if (get16(p + 0x0e) < get16(u + 0x0e)) {
+                        leave_interception(p);
+                    }
+                    if (get16(p + 0x0e) > get16(u + 0x0e))
+                        gs_put16(p + 0x0e, (unsigned)get16(u + 0x0e));
+                } else if (kind >= 4 && kind <= 8 && kind != LOC_WAYPOINT && e[0] == LOC_CRAFT) {
+                    at_site(e[1], kind);
+                } else if (kind == LOC_XBASE && e[0] == LOC_CRAFT) {
                     land(e[1]);
                 } else if (kind == LOC_WAYPOINT && e[0] == LOC_CRAFT) {
                     const unsigned id = gs_le16u(loc(dest) + 0x0a);
