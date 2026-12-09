@@ -407,7 +407,8 @@ static bool wait_probe_quiet(void) {
     for(unsigned r=0;r<3;++r) if(!arm_probe_rx(r,r,20,27)) return false;
     return true;
 }
-bool ext_sio_discover_slave(ext_link_config *cfg) {
+bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
+    const uint32_t entered=time_us_32();
     ext_sio_idle();
     pio_sm_claim(pio0,2);
     bool ok=false;
@@ -422,6 +423,7 @@ bool ext_sio_discover_slave(ext_link_config *cfg) {
     uint32_t last_probe=0,led_at=time_us_32();
     for(;;) {
         uint32_t now=time_us_32();
+        if(give_up_us && !started && (uint32_t)(now-entered)>=give_up_us) goto done;
         if(started && ext_discovery_quiet(now,last_probe)) {
             started=false;
             for(unsigned r=0;r<3;++r) {

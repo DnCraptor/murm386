@@ -37,6 +37,10 @@ void ext_host_sync(uint8_t fn, const void *request, size_t len,
  * earlier FIFO slots, and retains it until r22 acknowledgement. */
 bool ext_host_vga_pending(void);
 bool ext_host_vga_next(uint32_t now,uint8_t *fn,uint8_t *data,size_t *len);
+/* Core 1, a SLAVE that has rebooted: operation i (from 0) of the replay of
+ * the HOST's register state; false after the last one. The VRAM contents
+ * are not replayed, the guest redraws them. */
+bool ext_host_vga_restore_step(unsigned i,uint8_t *fn,uint8_t *data,size_t *len);
 void ext_host_vga_complete(void);
 void ext_host_vga_flush(void);
 bool ext_host_background_ready(void); /* Core 1, under adapter staging lock */
@@ -46,6 +50,10 @@ void ext_host_wait_background(void); /* Core 0, explicit ordering only */
 void ext_host_check_context(void);
 enum { EXT_HOST_FAULT_TIMEOUT=1, EXT_HOST_FAULT_SESSION=2,
        EXT_HOST_FAULT_OSD_RESTORE=3 };
+/* Optional platform override, Core 0: true when a guest RPC has had no
+ * progress for 10 s (the SLAVE is gone; the wait goes on), false when it
+ * has completed. */
+void ext_host_link_waiting(bool waiting);
 /* Optional platform override for normal-thread fail-stop diagnostics. */
 void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error)
     __attribute__((noreturn));

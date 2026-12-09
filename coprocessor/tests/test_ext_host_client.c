@@ -33,6 +33,19 @@ bool ext_host_vga_next(uint32_t t,uint8_t *fn,uint8_t *data,size_t *len) {
     bg_inflight=true;bg_pending=false;return true;
 }
 void ext_host_vga_complete(void) { assert(bg_inflight);bg_inflight=false; }
+/* A rebooted SLAVE gets two register writes and a status read. */
+static unsigned restore_ops, waiting_on, waiting_off;
+bool ext_host_vga_restore_step(unsigned i,uint8_t *fn,uint8_t *data,size_t *len) {
+    if (i>=3) return false;
+    *fn=i==2 ? EXT_FN_VGA_IO_READ8 : EXT_FN_VGA_IO_WRITE8;
+    data[0]=(uint8_t)(0x14+i);data[1]=(uint8_t)i;*len=i==2 ? 1 : 2;
+    return true;
+}
+void ext_host_link_waiting(bool waiting) {
+    if (!waiting) { ++waiting_off; return; }
+    ++waiting_on;
+    if (freeze_worker) longjmp(fail_stop,2);
+}
 void ext_host_vga_flush(void) { ext_host_wait_background(); }
 void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
     assert(trap_expected);
@@ -106,7 +119,10 @@ bool ext_wire_host(const ext_wire_io *io,void *bus,ext_wire_buffers *b,size_t n,
     } else {
         assert(ext_session_accept(&slave,b->request,n));
         if (fail_before) { fail_before=false;wire_error=6;return false; }
-        if (fn==EXT_FN_VGA_MEM_WRITE) {
+        if (fn==EXT_FN_VGA_IO_WRITE8 || fn==EXT_FN_VGA_IO_READ8) {
+            assert(b->request[EXT_RPC_HEADER]==0x14+restore_ops%3u);
+            len=fn==EXT_FN_VGA_IO_READ8;r[0]=0;++restore_ops;
+        } else if (fn==EXT_FN_VGA_MEM_WRITE) {
             assert(n==EXT_RPC_HEADER+4 && writes<sizeof write_values);
             write_values[writes++]=b->request[EXT_RPC_HEADER+3];
         } else {
@@ -138,11 +154,11 @@ int main(int argc,char **argv) {
                 assert(!writes);
                 ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,p,4);
             } else ext_host_sync(EXT_FN_VGA_MEM_WRITE,p,4,NULL,0);
-            assert(!"expected timeout");
+            assert(!"expected the waiting notice");
         }
-        assert(fault_reason==EXT_HOST_FAULT_TIMEOUT && fault_wire==0 &&
-               fault_fn==EXT_FN_VGA_MEM_WRITE && !writes);
-        puts("EXT host client timeout: PASS");
+        /* No fail-stop: the platform is told once that the wait goes on. */
+        assert(waiting_on==1 && !fault_reason && !writes);
+        puts("EXT host client waiting notice: PASS");
         return 0;
     }
     trap_expected=true;mock_core=1;
@@ -242,20 +258,19 @@ int main(int argc,char **argv) {
     request[3]=0x83;ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
     assert(writes==before+3 && !ext_host_vga_pending());
     assert(write_values[before]==0x81 && write_values[before+1]==0x82 && write_values[before+2]==0x83);
-    /* A real reset is not a transient line error. It is detected by
-     * the consumer, but only reported on a critical producer access. */
+    /* A SLAVE reboot (session inactive after the loss): a new session, the
+     * register replay, then the interrupted write again and the guest goes
+     * on. No fail-stop. */
     before=writes;
     fail_after=reset_on_loss=true;
     ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,request,4);
     for(unsigned i=0;i<1000;++i) poll_after(1000);
-    assert(writes==before+1 && !slave.active);
-    assert(ext_host_ready_capabilities()==0);
-    ext_host_enqueue(EXT_FN_VGA_MEM_WRITE,request,4);
-    trap_expected=true;
-    if (!setjmp(fail_stop)) {
-        ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
-        assert(!"expected lost session");
-    }
-    assert(writes==before+1 && fault_reason==EXT_HOST_FAULT_SESSION && fault_wire==6 && begins==1);
-    puts("EXT host client: PASS (600 sync + 633 queued writes, cached read, reset rejection)");
+    assert(begins==2 && restore_ops==3 && slave.active);
+    assert(writes==before+2 && write_values[before+1]==request[3]);
+    assert(ext_host_ready_capabilities()==(EXT_CAP_SVGA|EXT_CAP_800X600));
+    request[3]=0x84;
+    ext_host_sync(EXT_FN_VGA_MEM_WRITE,request,4,NULL,0);
+    assert(writes==before+3 && write_values[before+2]==0x84 && !fault_reason);
+    assert(!waiting_on && !waiting_off);
+    puts("EXT host client: PASS (600 sync + 633 queued writes, cached read, SLAVE reboot restore)");
 }

@@ -30,6 +30,13 @@ static uint32_t last_text_flush, tx_cursor;
 static unsigned text_scan, cursor_step;
 static bool text_batch, active_run;
 
+/* The register shadow (the local VGAState), published by Core 0 on its
+ * register writes; Core 1 reads it only to restore a rebooted SLAVE. */
+static VGAState *shadow;
+static void note_shadow(VGAState *s) {
+    __atomic_store_n(&shadow,s,__ATOMIC_RELEASE);
+}
+
 static bool try_run_lock(void) {
     uint32_t expected=0;
     return __atomic_compare_exchange_n(&run_lock,&expected,1u,false,
@@ -308,6 +315,7 @@ static bool deferred_io(const VGAState *s,uint32_t addr) {
 }
 
 void ext_host_vga_io_write(VGAState *s,uint32_t addr,uint32_t value) {
+    note_shadow(s);
     const bool deferred=deferred_io(s,addr);
     if (deferred) order_queued_write();
     else ext_host_vga_flush();
@@ -328,6 +336,7 @@ uint32_t ext_host_vbe_read(VGAState *s,uint32_t offset) {
     return ext_get16(r);
 }
 void ext_host_vbe_write(VGAState *s,uint32_t offset,uint32_t value) {
+    note_shadow(s);
     ext_host_vga_flush();
     if (offset==1 && s->vbe_index==VBE_DISPI_INDEX_BANK)
         value &= ((unsigned)s->vga_ram_size>>16)-1u;
@@ -529,4 +538,62 @@ void ext_host_vga_default_palette(VGAState *s,VGADefaultPalette palette) {
     for (unsigned i=0;i<bytes;++i)
         ext_host_vga_io_write(s,0x3c9,s->palette[i]);
     ext_host_vga_io_write(s,0x3c8,0);
+}
+
+/* Each call walks the sequence from the start to operation i: about a
+ * thousand short steps, once per SLAVE reboot. The order is one a freshly
+ * booted SLAVE accepts: misc, sequencer, CRTC (unlocked first), graphics,
+ * attribute (flip-flop reset by a status read), DAC, the index registers,
+ * DISPI last. */
+#define RESTORE_IO(port,val) do { if (!i--) { *fn=EXT_FN_VGA_IO_WRITE8; \
+    p[0]=(uint8_t)((port)-EXT_VGA_PORT_BASE); p[1]=(uint8_t)(val); \
+    *len=2; return true; } } while (0)
+#define RESTORE_READ(port) do { if (!i--) { *fn=EXT_FN_VGA_IO_READ8; \
+    p[0]=(uint8_t)((port)-EXT_VGA_PORT_BASE); *len=1; return true; } } while (0)
+#define RESTORE_VBE(offset,val) do { if (!i--) { *fn=EXT_FN_VBE_WRITE16; \
+    p[0]=(uint8_t)(offset); ext_put16(p+1,(uint16_t)(val)); \
+    *len=3; return true; } } while (0)
+bool ext_host_vga_restore_step(unsigned i,uint8_t *fn,uint8_t *p,size_t *len) {
+    const VGAState *s=__atomic_load_n(&shadow,__ATOMIC_ACQUIRE);
+    if (!s) return false;
+    const unsigned crtc=(s->msr&1u) ? 0x3d4u : 0x3b4u;
+    RESTORE_IO(0x3c2,s->msr);
+    for (unsigned r=0;r<8;++r) { RESTORE_IO(0x3c4,r); RESTORE_IO(0x3c5,s->sr[r]); }
+    RESTORE_IO(crtc,0x11); RESTORE_IO(crtc+1,s->cr[0x11]&0x7fu);
+    for (unsigned r=0;r<=0x18;++r) {
+        if (r==0x11) continue;
+        RESTORE_IO(crtc,r); RESTORE_IO(crtc+1,s->cr[r]);
+    }
+    RESTORE_IO(crtc,0x11); RESTORE_IO(crtc+1,s->cr[0x11]);
+    for (unsigned r=0;r<9;++r) { RESTORE_IO(0x3ce,r); RESTORE_IO(0x3cf,s->gr[r]); }
+    RESTORE_READ(crtc+6);
+    for (unsigned r=0;r<21;++r) { RESTORE_IO(0x3c0,r); RESTORE_IO(0x3c0,s->ar[r]); }
+    RESTORE_IO(0x3c0,s->ar_index);
+    if (!s->ar_flip_flop) RESTORE_READ(crtc+6);
+    RESTORE_IO(0x3c6,s->pel_mask);
+    RESTORE_IO(0x3c8,0);
+    for (unsigned k=0;k<768;++k) RESTORE_IO(0x3c9,s->palette[k]);
+    if (s->dac_state==3) {
+        RESTORE_IO(0x3c7,s->dac_read_index);
+        for (unsigned k=0;k<s->dac_sub_index;++k) RESTORE_READ(0x3c9);
+    } else {
+        RESTORE_IO(0x3c8,s->dac_write_index);
+        for (unsigned k=0;k<s->dac_sub_index && k<3u;++k) RESTORE_IO(0x3c9,s->dac_cache[k]);
+    }
+    RESTORE_IO(0x3c4,s->sr_index);
+    RESTORE_IO(crtc,s->cr_index);
+    RESTORE_IO(0x3ce,s->gr_index);
+    if (s->vbe_regs[VBE_DISPI_INDEX_ENABLE]&VBE_DISPI_ENABLED) {
+        static const uint8_t regs[]={VBE_DISPI_INDEX_XRES,VBE_DISPI_INDEX_YRES,
+            VBE_DISPI_INDEX_BPP,VBE_DISPI_INDEX_VIRT_WIDTH,VBE_DISPI_INDEX_X_OFFSET,
+            VBE_DISPI_INDEX_Y_OFFSET,VBE_DISPI_INDEX_BANK};
+        for (unsigned r=0;r<sizeof regs;++r) {
+            RESTORE_VBE(0,regs[r]); RESTORE_VBE(1,s->vbe_regs[regs[r]]);
+        }
+        RESTORE_VBE(0,VBE_DISPI_INDEX_ENABLE);
+        RESTORE_VBE(1,(s->vbe_regs[VBE_DISPI_INDEX_ENABLE]|VBE_DISPI_NOCLEARMEM)&
+                      ~VBE_DISPI_LFB_ENABLED);
+    }
+    RESTORE_VBE(0,s->vbe_index);
+    return false;
 }

@@ -62,6 +62,10 @@ void osd_remote_arm(void);
 void osd_present(void);
 /* Fatal path only, never resume the guest after this call. No RPC/SD I/O. */
 void osd_force_local_fault(void);
+/* Boot errors only (no guest has run): after osd_force_local_fault() and
+ * osd_show(), copy the screen to the SLAVE once it is connected. Call
+ * repeatedly from the halt loop; a no-op until then and after. */
+void osd_fault_mirror_remote(void);
 #endif
 
 // Clear OSD buffer

@@ -496,25 +496,26 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
   (no EXT, Z2 default) cannot be configured from this branch at all, and
   every build requires BOARD=M1. Restore a cache option (default: neither
   HOST nor SLAVE) before merging into main.
-- [ ] HOST without a reachable SLAVE cannot boot: the first synchronous
-  VGA RPC of the BIOS mode set waits 10 s and stops in
-  `ext_host_guest_fault()` ("RPC timeout"). Decide on a fallback (local
+- [ ] HOST without a reachable SLAVE: the first synchronous VGA RPC of
+  the BIOS mode set now waits for the SLAVE with the local "EXT VGA"
+  plaque instead of stopping. Still to decide: a fallback (local
   text-only display with graphics modes refused) or document that HOST
-  firmware is unusable on its own.
-- [ ] A lost SLAVE stops the HOST: `wait_queue()`,
-  `ext_host_wait_background()` and `ext_host_sync()` give up after 10 s in
-  `ext_host_guest_fault()` and halt. Wanted: no timeout, a HOST plaque
-  "no SLAVE, waiting" and the guest carrying on when the link is back. A
-  SLAVE that rebooted (`SESSION_QUERY` r[0]==0, now `fail_mail()`) gets
-  its registers restored by the HOST; the VRAM contents come back as the
-  guest goes on drawing.
-- [ ] Fatal boot errors (no SD card and the others of
-  `show_error_screen()`) are drawn only on the local adapter
-  (`osd_force_local_fault()`): show them on the SLAVE too when it is
-  connected.
-- [ ] SLAVE side: a lost HOST is only a blinking LED. After two missed
-  rounds in a row reset to the boot picture, or a hot restart through the
-  watchdog.
+  firmware needs the SLAVE.
+- [ ] To verify on the boards: a lost SLAVE no longer stops the HOST.
+  `wait_queue()`, `ext_host_wait_background()` and `ext_host_sync()` wait
+  without a deadline; after 10 s `ext_host_link_waiting()` shows the
+  local "EXT VGA" plaque, removed when the RPC completes. A SLAVE that
+  rebooted (`SESSION_QUERY` r[0]==0) gets a new session and the HOST's
+  register state (`ext_host_vga_restore_step()`: misc, SR, CRTC, GR, AR,
+  DAC, indices, DISPI), then the pending operation again; the VRAM
+  contents (a text-mode font included) come back only as the guest
+  redraws them.
+- [ ] To verify on the boards: fatal boot errors (`boot_halt_func()`,
+  `wait_for_sd_card_func()`) are copied to the SLAVE once it is
+  connected (`osd_fault_mirror_remote()`); guest faults stay local only.
+- [ ] To verify on the boards: the SLAVE restarts through the watchdog
+  (back to the boot picture) when, after a HOST has changed the display,
+  no HOST discovery has started for 2 s (`HOST_LOST_US`).
 - [ ] Ctrl+Alt+Del on the HOST PS/2 keyboard is consumed in
   `key_handler()` and calls `watchdog_reboot()`: the guest never receives
   it, so DOS warm reboot (and programs that trap it) no longer work. The

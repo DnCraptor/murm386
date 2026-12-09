@@ -229,6 +229,16 @@ void osd_present(void) {
     /* Full 80x25 frame for initial UAT; dirty-cell runs follow in 11.4d. */
     (void)ext_host_osd_update(0, OSD_COLS * OSD_ROWS, osd_buffer);
 }
+
+void osd_fault_mirror_remote(void) {
+    /* Boot errors only: no guest has run, so no RPC can be outstanding.
+     * The lease is never ended: nothing resumes after a boot error. */
+    if (!local_fault || !osd_visible || ext_host_osd_active() ||
+        !ext_host_osd_available())
+        return;
+    (void)ext_host_osd_begin(gfx_buffer + OSD_BUFFER_SIZE, EXT_OSD_LEASE_BYTES,
+                             font_8x16, osd_buffer);
+}
 #endif
 
 bool __time_critical_func(osd_is_visible)(void) {

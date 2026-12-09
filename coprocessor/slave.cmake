@@ -58,7 +58,7 @@ target_compile_options(${BUILD_NAME} PRIVATE
 )
 target_link_libraries(${BUILD_NAME} PRIVATE
     pico_stdlib pico_multicore hardware_dma hardware_clocks hardware_vreg hardware_irq
-    hardware_resets hardware_gpio hardware_sync hardware_xip_cache
+    hardware_resets hardware_gpio hardware_sync hardware_xip_cache hardware_watchdog
 )
 # SDK startup, vector table, and scratch/stack setup stay unchanged.
 # RAM holds only the last 11 KiB of main SRAM; the VRAM is a separate region.

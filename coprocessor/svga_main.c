@@ -5,6 +5,7 @@
 #include "hardware/clocks.h"
 #include "hardware/structs/qmi.h"
 #include "hardware/vreg.h"
+#include "hardware/watchdog.h"
 #include "board_config.h"
 #include "hstx_video.h"
 #include "svga_vram.h"
@@ -740,6 +741,12 @@ static void prepare_osd_scanout(uint8_t mode) {
  * Core 1 is the only reader/writer. Keep the last reply across discovery. */
 static ext_wire_buffers link_buffers __scratch_y("ext_link_buffers");
 static ext_session guest_session __scratch_y("ext_guest_session");
+/* Set once a HOST has changed the display (a guest operation or a new
+ * session). A HOST gone for HOST_LOST_US after that: a watchdog restart,
+ * back to the boot picture; the HOST restores the registers when it is
+ * back (ext_host_client.c). Brief link losses are recovered as before. */
+static bool host_owned_display;
+enum { HOST_LOST_US = 2000000u };
 /* First failure since the last BUILD report. A failed follow-up probe
  * must not overwrite the operational failure that triggered discovery. */
 static uint8_t link_fault[4]; /* wire, RX, mask, nominal MBd */
@@ -791,6 +798,10 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
         return EXT_RPC_OK;
     }
     svga_rpc_context *ctx = opaque;
+    if (request_len && (request[0] == EXT_WIRE_SESSION_BEGIN ||
+                        (!ext_session_control_fn(request[0]) &&
+                         request[0] != EXT_FN_GET_INFO)))
+        host_owned_display = true;
     if (request_len && ext_session_control_fn(request[0])) {
         ext_rpc_status result = ext_session_control(&guest_session,request,request_len,
                                                    reply,reply_capacity,reply_len);
@@ -833,7 +844,9 @@ static void rpc_link_loop(void) {
     for (;;) {
         ext_link_config config;
         ext_sio_led(1);
-        if (ext_sio_discover_slave(&config)) {
+        if (!ext_sio_discover_slave(&config, host_owned_display ? HOST_LOST_US : 0u)) {
+            if (host_owned_display) watchdog_reboot(0, 0, 0);
+        } else {
             if (!ext_wire_accept(&io,NULL)) {
                 link_record_fault(EXT_SLAVE_HELLO,&config);
             } else for (;;) {

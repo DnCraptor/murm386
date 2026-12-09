@@ -332,6 +332,25 @@ void halt_func(void) {
     __unreachable();
 }
 
+#ifdef MURM_EXT_HOST
+/* A boot error, before any guest: show the same screen on the SLAVE as
+ * soon as it is connected (Core 1 keeps discovering it meanwhile). */
+static void boot_error_mirror(void) {
+    osd_fault_mirror_remote();
+}
+#endif
+
+/* halt_func() for errors found while booting, before the guest runs. */
+static void boot_halt_func(void) {
+    while (1) {
+#ifdef MURM_EXT_HOST
+        boot_error_mirror();
+#endif
+        sleep_ms(100);
+    }
+    __unreachable();
+}
+
 /**
  * Display a fatal error screen (red box on black background).
  * Halts execution after displaying the message.
@@ -382,7 +401,7 @@ static void show_error_screen(const char *title, const char *message, const char
         osd_print(box_x + 3, msg_y + 2, detail, error_attr);
     }
 
-    if (phalt_func == halt_func)
+    if (phalt_func == halt_func || phalt_func == boot_halt_func)
         osd_print(box_x + 3, box_y + box_h - 2, "Please check hardware and restart.", error_attr);
 
     osd_show();
@@ -396,6 +415,35 @@ static void show_error_screen(const char *title, const char *message, const char
 }
 
 #ifdef MURM_EXT_HOST
+/* No answer from the SLAVE for 10 s: say so on the local adapter and go
+ * on waiting (ext_host_client.c); gone again once the RPC has completed.
+ * Not over a menu that already owns the OSD. */
+void ext_host_link_waiting(bool waiting) {
+    static bool shown;
+    if (waiting) {
+        printf("EXT VGA: no answer from the SLAVE, waiting\n");
+        if (shown || !vga_initialized || osd_is_visible()) return;
+        osd_init();
+        osd_clear();
+        uint8_t black_attr = OSD_ATTR(OSD_WHITE, OSD_BLACK);
+        osd_fill(0, 0, OSD_COLS, OSD_ROWS, ' ', black_attr);
+        int box_w = 60, box_h = 8;
+        int box_x = (OSD_COLS - box_w) / 2, box_y = (OSD_ROWS - box_h) / 2;
+        uint8_t warn_attr = OSD_ATTR(OSD_BLACK, OSD_YELLOW);
+        osd_fill(box_x, box_y, box_w, box_h, ' ', warn_attr);
+        osd_draw_box_titled(box_x, box_y, box_w, box_h, " EXT VGA ", warn_attr);
+        osd_print(box_x + 3, box_y + 3, "No answer from the SLAVE adapter.", warn_attr);
+        osd_print(box_x + 3, box_y + 5, "Waiting; work goes on when it is back.", warn_attr);
+        osd_show();
+        shown = true;
+    } else {
+        if (!shown) return;
+        printf("EXT VGA: the SLAVE answers again\n");
+        osd_hide();
+        shown = false;
+    }
+}
+
 /* A failed guest RPC is not retryable. Keep the local monitor available
  * to distinguish this fail-stop from an x86 software hang. */
 void ext_host_guest_fault(uint8_t fn,unsigned reason,unsigned wire_error) {
@@ -1763,6 +1811,9 @@ static void detect_boot_video_override(void)
 
 static void wait_for_sd_card_func(void) {
     while (true) {
+#ifdef MURM_EXT_HOST
+        boot_error_mirror();
+#endif
         sleep_ms(100);
         FRESULT res = f_mount(&fatfs, "", 1);
         if (res == FR_OK)
@@ -1986,7 +2037,7 @@ static bool init_hardware(void) {
 #endif
         show_error_screen(" PSRAM Error ",
                           "QSPI PSRAM not detected (>= 4 MB is required).",
-                          "Try another build, with swap-file support.", halt_func);
+                          "Try another build, with swap-file support.", boot_halt_func);
         __unreachable();
     }
 #endif
@@ -2005,12 +2056,12 @@ static bool init_hardware(void) {
         if (res == FR_NO_FILESYSTEM) {
             show_error_screen(" SD Card Error ",
                               "SD card has no supported filesystem.",
-                              "Format it as FAT and restart.", halt_func);
+                              "Format it as FAT and restart.", boot_halt_func);
             __unreachable();
         }
 
         snprintf(detail, sizeof(detail), "FatFS error code: %d", res);
-        show_error_screen(" SD Card Error ", "Failed to mount SD card.", detail, halt_func);
+        show_error_screen(" SD Card Error ", "Failed to mount SD card.", detail, boot_halt_func);
         __unreachable();
     }
     DBG_PRINT("  SD card mounted\n");
@@ -2022,7 +2073,7 @@ static bool init_hardware(void) {
 #endif
         show_error_screen(" Directory Error ",
                           "Failed to create directory '" SD_DATA_DIR_SLASH "'.",
-                          "Check SD card write protection/filesystem.", halt_func);
+                          "Check SD card write protection/filesystem.", boot_halt_func);
         __unreachable();
     }
     DBG_PRINT("  " SD_DATA_DIR_SLASH " directory ready\n");

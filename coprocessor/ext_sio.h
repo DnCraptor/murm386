@@ -17,7 +17,9 @@ bool ext_sio_init(void);
  * EXT8 is the forward discovery START; EXT18 is the return START.
  * return_limit limits the detected reverse mask; bit 0 must be present. */
 bool ext_sio_discover_host(unsigned offered, unsigned probe_mask, unsigned return_limit, ext_link_config *config);
-bool ext_sio_discover_slave(ext_link_config *config);
+/* give_up_us: 0 waits for a HOST forever; otherwise false when no HOST
+ * discovery has started within that time. */
+bool ext_sio_discover_slave(ext_link_config *config, uint32_t give_up_us);
 bool ext_sio_send(void *unused, uint8_t value);
 #if defined(BOARD_M1) && RPC_HOST_DMA_TX
 /* HOST only: DMA a complete RPC request using the active forward mask. */
