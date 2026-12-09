@@ -1,5 +1,19 @@
 /*
- * Native GEOSCAPE: the UFOs' flight, as the original's GEOSCAPE.EXE does it.
+ * Native GEOSCAPE: the alien missions and the UFOs' flight, as the
+ * original's GEOSCAPE.EXE does them.
+ *
+ * Missions (MISSIONS.DAT: 12 zones x 7 missions of wave, UFOs of the wave
+ * so far, half hours to the next UFO, race): one starts in a zone drawn by
+ * ZONAL.DAT's weights, the mission by the zone's ACTS.DAT weights (that
+ * weight then 0, the zone's too when it was its last), its race from the
+ * months played (GEOSCAPE.ORG's table). Each half hour a running mission
+ * counts down and sends the UFO of its wave (8 waves of type, number, plan,
+ * time: the next one in time/2 + 0..time); after its last wave it ends, an
+ * alien base mission with the alien base (LOC type 4). A new game starts
+ * one; its first base a research mission in its zone (5 half hours); each
+ * month two, from the 13th month (less the difficulty) a retaliation in an
+ * X-COM base's zone, from the 16th a terror mission. Each day an alien base
+ * adds 5 activity and sends a supply ship to itself one time in 17.
  *
  * A UFO (LOC type 1, its CRAFT.DAT record: 0x14/0x16 the place it flies
  * to, 0x1C its mission, 0x1E the mission's zone, 0x20 the stage of its
@@ -10,8 +24,21 @@
  * and, taking off, adds to the alien activity of the country and region
  * under it (ALIEN.DAT, the month's: mission 1 30, 2 50, 5 10).
  *
+ * Detection, each half hour: a UFO is seen within 200 (1/1024 of the
+ * earth's radius, a chord) of a craft out of its base, within 800 of a base
+ * with a hyperwave decoder, or by a base's radars: within 750 BASE 0x12's
+ * chance, within 500 0x10's, in % less 15 for each size above 3 (type
+ * table), less 30 landed, 20 very low, 10 low or very high; once seen it
+ * stays seen while some radar has it. Newly seen it gets its number and the
+ * player is told. Each UFO adds 1 to the activity there (2 landed). Every
+ * 10 minutes a craft patrolling finds an alien base, 50 - 2 (distance / 20)
+ * in %.
+ *
  * Not yet: a craft following a UFO told it is lost (the original asks for
- * its orders), a mission 5 battleship building its alien base on landing.
+ * its orders), the terror ship's terror site on landing, the end of an
+ * infiltration (a country's pact), the retaliation UFOs' search for X-COM
+ * bases and their attack, IGLOB.DAT's counts of UFOs, the hyperwave
+ * decoder's longer message.
  */
 #include "gs.h"
 
@@ -22,13 +49,18 @@ enum {
     PLANS = 10, PLAN_SIZE = 52, ZONES = 12, ZONE_SIZE = 480, KINDS = 6, PLACES = 10,
     REGIONS = 34, COUNTRIES = 37, BOX_SIZE = 10,
     MONTH_SIZE = 124, COUNTRY_SLOTS = 16, REGION_SLOTS = 15,
+    MISSIONS = 7, WAVES = 8, MISSION_KINDS = 8, RACE_STEPS = 5, LOCS = 50, CRAFTS = 50,
+    LOC_UFO = 1, LOC_XBASE = 3, LOC_ABASE = 4,
+    SUPPLY = 7, RETALIATION = 6, TERROR = 5, ALIEN_BASE = 4, RESEARCH = 0,
 };
 
 static uint8_t plans[PLANS * PLAN_SIZE];
 static uint8_t zones[ZONES * ZONE_SIZE];
 static uint8_t regions[REGIONS * BOX_SIZE], countries[COUNTRIES * BOX_SIZE];
 static uint8_t types[TYPE_SIZE * TYPES];
+static uint8_t waves[MISSION_KINDS * WAVES * 8], races[RACE_STEPS * 70];
 static bool loaded;
+static int difficulty;
 
 static int16_t get16(const uint8_t *p) { return (int16_t)gs_le16(p); }
 static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
@@ -36,7 +68,7 @@ static uint8_t *craft(int i) { return gs_state[GS_F_CRAFT].data + i * CRAFT_SIZE
 
 bool gs_ufo_init(void)
 {
-    loaded = gs_org_ufo_tables(plans, zones, regions, countries) &&
+    loaded = gs_org_ufo_tables(plans, zones, regions, countries, waves, races) &&
              gs_org_craft_types(types, sizeof(types));
     return loaded;
 }
@@ -127,4 +159,419 @@ void gs_ufo_activity(int lon, int lat, int points, int month)
     const int r = find(regions, REGIONS, lon, lat, 0);
     if (r >= 0 && r < REGION_SLOTS)
         add32(m + COUNTRY_SLOTS * 4 + r * 4, points);
+}
+
+/* ------------------------------------------------------------- missions */
+
+static uint8_t *mission(int zone, int m)
+{
+    return gs_state[GS_F_MISSIONS].data + (zone * MISSIONS + m) * 8;
+}
+
+/* wave w of mission kind m: field 0 type, 1 UFOs, 2 plan, 3 time */
+static int wave(int m, int w, int field)
+{
+    return get16(waves + (m * WAVES + w) * 8 + field * 2);
+}
+
+static int months(void) { return get16(gs_state[GS_F_UIGLOB].data + 8); }
+
+static int free_loc(void)
+{
+    for (int i = 0; i < LOCS; ++i)
+        if (!loc(i)[0])
+            return i;
+    return -1;
+}
+
+void gs_ufo_difficulty(int d) { difficulty = d; }
+
+void gs_mission_start(void)
+{
+    if (!loaded)
+        return;
+    uint8_t *zonal = gs_state[GS_F_ZONAL].data, *acts = gs_state[GS_F_ACTS].data;
+    int total = 0;
+    for (int z = 0; z < ZONES; ++z)
+        total += zonal[z];
+    if (!total)
+        return;
+    int r = gs_rand(total - 1) + 1, z = 0;
+    while (z < ZONES - 1 && (r -= zonal[z]) > 0)
+        ++z;
+    uint8_t *a = acts + z * MISSIONS;
+    int all = 0;
+    for (int m = 0; m < MISSIONS; ++m)
+        all += a[m];
+    if (!all)
+        return;
+    r = gs_rand(all - 1) + 1;
+    int m = 0;
+    while (m < MISSIONS - 1 && (r -= a[m]) > 0)
+        ++m;
+    if (a[m] == all)
+        zonal[z] = 0;
+    a[m] = 0;
+    uint8_t *rec = mission(z, m);
+    int w = get16(rec);
+    if (w == -1) {
+        w = 0;
+        gs_put16(rec, 0);
+    }
+    const int t = (uint16_t)wave(m, w, 3);
+    gs_put16(rec + 4, (unsigned)(gs_rand(t) + t / 2));
+    const int n = months();
+    const int step = n >= 9 ? 4 : n >= 6 ? 3 : n >= 3 ? 2 : n >= 1 ? 1 : 0;
+    gs_put16(rec + 6, races[step * 70 + m * 10 + gs_rand(9)]);
+}
+
+/* a mission's start with its first UFO in 5 half hours */
+static void start_now(int zone, int m, int race)
+{
+    uint8_t *rec = mission(zone, m);
+    gs_put16(rec, 0);
+    gs_put16(rec + 2, 0);
+    gs_put16(rec + 4, 5);
+    gs_put16(rec + 6, (unsigned)race);
+}
+
+static int region_of(int lon, int lat) { return find(regions, REGIONS, lon, lat, 0); }
+
+void gs_mission_first_base(int lon, int lat)
+{
+    if (!loaded)
+        return;
+    const int z = region_of(lon, lat);
+    if (z >= 0 && z < ZONES)
+        start_now(z, RESEARCH, 0);
+}
+
+/* a UFO of wave w of mission m from zone; a supply ship to LOC entry to */
+static void new_ufo(int zone, int m, int w, int to)
+{
+    const int l = free_loc();
+    if (l < 0)
+        return;
+    int c = 0;
+    while (c < CRAFTS && craft(c)[0] != 0xff)
+        ++c;
+    if (c == CRAFTS)
+        return;
+    uint8_t *e = loc(l), *p = craft(c), *xb = gs_state[GS_F_XBASES].data + zone * 4;
+    e[0] = LOC_UFO;
+    e[1] = (uint8_t)c;
+    gs_put16(e + 6, 1);
+    gs_put16(e + 8, 0);
+    gs_put16(e + 0x0a, 0);
+    e[0x0e] = 0;
+    e[0x10] = (uint8_t)((e[0x10] | 3) & ~4);
+    const bool base_known = m == RETALIATION && get16(xb);
+    p[0] = (uint8_t)(base_known ? 11 : wave(m, w, 0));
+    gs_put16(p + 0x0a, 0);
+    const int plan = wave(m, w, 2);
+    if (plan < 0 || plan >= PLANS || p[0] >= TYPES) {
+        e[0] = 0;
+        p[0] = 0xff;
+        return;
+    }
+    const uint8_t *pl = plans + plan * PLAN_SIZE;
+    gs_put16(p + 0x0c, (unsigned)get16(pl + 0x12));
+    gs_put16(p + 0x0e, (unsigned)get16(types + p[0] * TYPE_SIZE) * (unsigned)get16(pl + 0x22) / 100u);
+    p[4] = 2;
+    gs_put16(p + 0x10, 0xffff);
+    int lon, lat;
+    place(zone, get16(pl + 2), &lon, &lat);
+    gs_put16(e + 2, (unsigned)lon);
+    gs_put16(e + 4, (unsigned)lat);
+    place(zone, get16(pl + 4), &lon, &lat);
+    if (base_known) { /* straight at the X-COM base the aliens know */
+        p[4] = 1;
+        gs_put16(p + 0x10, (unsigned)get16(xb + 2));
+        gs_put16(mission(zone, m), 0xffff);
+    } else {
+        gs_put16(p + 0x14, (unsigned)lon);
+        gs_put16(p + 0x16, (unsigned)lat);
+    }
+    gs_put16(p + 0x18, 0);
+    gs_put16(p + 0x1a, 0);
+    gs_put16(p + 0x1c, (unsigned)m);
+    gs_put16(p + 0x1e, (unsigned)zone);
+    gs_put16(p + 0x22, (unsigned)plan);
+    gs_put16(p + 0x20, 0);
+    p[0x64] &= (uint8_t)~3;
+    gs_put16(p + 0x24, m < MISSIONS ? (unsigned)get16(mission(zone, m) + 6) : 0u);
+    if (m == SUPPLY && to >= 0) {
+        gs_put16(p + 0x14, (unsigned)get16(loc(to) + 2));
+        gs_put16(p + 0x16, (unsigned)get16(loc(to) + 4));
+        gs_put16(p + 0x24, loc(to)[1]);
+    }
+}
+
+/* an alien base mission done: the base, at a place of its kind 4 */
+static void build_alien_base(int zone, int race, int month)
+{
+    const int l = free_loc();
+    if (l < 0)
+        return;
+    uint8_t *e = loc(l), *ui = gs_state[GS_F_UIGLOB].data;
+    e[0] = LOC_ABASE;
+    e[0x10] = (uint8_t)((e[0x10] | 1) & ~2);
+    e[1] = (uint8_t)race;
+    int lon, lat;
+    place(zone, 4, &lon, &lat);
+    gs_put16(e + 2, (unsigned)lon);
+    gs_put16(e + 4, (unsigned)lat);
+    gs_put16(e + 0x0a, gs_le16u(ui + 4));
+    gs_put16(ui + 4, gs_le16u(ui + 4) + 1u);
+    gs_ufo_activity(lon, lat, 50, month);
+}
+
+void gs_missions_half_hour(int month)
+{
+    if (!loaded)
+        return;
+    for (int z = 0; z < ZONES; ++z)
+        for (int m = 0; m < MISSIONS; ++m) {
+            uint8_t *rec = mission(z, m);
+            const int w = get16(rec);
+            if (w == -1)
+                continue;
+            const int16_t left = (int16_t)(get16(rec + 4) - 1);
+            gs_put16(rec + 4, (uint16_t)left);
+            if (left)
+                continue;
+            const int t = (uint16_t)wave(m, w, 3);
+            gs_put16(rec + 4, (unsigned)(gs_rand(t) + t / 2));
+            new_ufo(z, m, w, -1);
+            gs_put16(rec + 2, gs_le16u(rec + 2) + 1u);
+            if (get16(rec + 2) != wave(m, w, 1))
+                continue;
+            const int next = get16(rec) + 1;
+            gs_put16(rec, (unsigned)next);
+            gs_put16(rec + 2, 0);
+            if (next == WAVES || wave(m, next, 1) == -1) { /* the last wave sent */
+                gs_put16(rec, 0xffff);
+                gs_put16(rec + 4, 0);
+                if (m == ALIEN_BASE)
+                    build_alien_base(z, get16(rec + 6), month);
+            }
+        }
+}
+
+void gs_missions_day(int month)
+{
+    if (!loaded)
+        return;
+    for (int l = 0; l < LOCS; ++l) {
+        if (loc(l)[0] != LOC_ABASE)
+            continue;
+        const int lon = get16(loc(l) + 2), lat = get16(loc(l) + 4);
+        gs_ufo_activity(lon, lat, 5, month);
+        if (gs_rand(100) < 6)
+            new_ufo(region_of(lon, lat), SUPPLY, 0, l);
+    }
+}
+
+void gs_missions_month(int month, int year)
+{
+    if (!loaded)
+        return;
+    const int n = months();
+    if (!n)
+        gs_mission_start();
+    if (year != 1999 || month != 0) {
+        gs_mission_start();
+        gs_mission_start();
+    }
+    if (n >= 13 - difficulty) /* a retaliation in the zone of an X-COM base */
+        for (int l = 0; l < LOCS; ++l) {
+            if (loc(l)[0] != LOC_XBASE)
+                continue;
+            const int z = region_of(get16(loc(l) + 2), get16(loc(l) + 4));
+            if (z >= 0 && z < ZONES && get16(mission(z, RETALIATION)) == -1) {
+                start_now(z, RETALIATION, gs_rand(4));
+                break;
+            }
+        }
+    if (n >= 16 - difficulty) /* a terror mission, not in zones 1 and 2 */
+        for (int i = 0; i < 40; ++i) {
+            const int z = gs_rand(10);
+            if (z == 1 || z == 2)
+                continue;
+            if (get16(mission(z, TERROR)) == -1) {
+                start_now(z, TERROR, gs_rand(4));
+                break;
+            }
+        }
+    gs_put16(gs_state[GS_F_UIGLOB].data + 8, (unsigned)(n + 1));
+}
+
+/* ------------------------------------------------------------ detection */
+
+static unsigned isqrt(unsigned v)
+{
+    unsigned r = 0, bit = 1u << 30;
+    while (bit > v)
+        bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) {
+            v -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return r;
+}
+
+/* a point on the sphere of radius 1024, as the original's */
+static void vec(int lon, int lat, int v[3])
+{
+    int c, s;
+    if (lat >= 0) {
+        c = gs_cos[lat];
+        s = gs_sin[lat];
+    } else {
+        c = gs_sin[720 + lat];
+        s = -gs_sin[-lat];
+    }
+    v[0] = (int16_t)((c * gs_sin[lon]) >> 10);
+    v[1] = s;
+    v[2] = (int16_t)((c * gs_cos[lon]) >> 10);
+}
+
+/* the chord between two places, in 1/1024 of the radius */
+static int dist(const uint8_t *a, const uint8_t *b)
+{
+    int u[3], v[3];
+    vec(get16(a + 2), get16(a + 4), u);
+    vec(get16(b + 2), get16(b + 4), v);
+    const int dx = u[0] - v[0], dy = u[1] - v[1], dz = u[2] - v[2];
+    return (int)isqrt((unsigned)(dx * dx + dy * dy + dz * dz));
+}
+
+static bool radars_see(const uint8_t *u, int bonus, bool seen, bool *hyper)
+{
+    bool found = false;
+    for (int l = 0; l < LOCS; ++l) {
+        const uint8_t *e = loc(l);
+        if (e[0] == 2 && !found && e[1] < CRAFTS && !(craft(e[1])[0x64] & 1) && dist(u, e) < 200)
+            found = true;
+        if (e[0] != LOC_XBASE || e[1] >= 8)
+            continue;
+        const uint8_t *b = gs_state[GS_F_BASE].data + e[1] * 292;
+        if (get16(b + 0x14) && dist(u, e) < 800) {
+            *hyper = true;
+            return true;
+        }
+        if (found)
+            continue;
+        const int d = dist(u, e);
+        int chance = 0;
+        if (d < 750)
+            chance = get16(b + 0x12);
+        if (d < 500)
+            chance = get16(b + 0x10);
+        if (!chance)
+            continue;
+        if (seen || gs_rand(100) < chance * (bonus + 100) / 100)
+            found = true;
+    }
+    return found;
+}
+
+int gs_ufo_detect(int month, int *seen, int max)
+{
+    if (!loaded)
+        return 0;
+    int n = 0;
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *e = loc(l);
+        if (e[0] != LOC_UFO || e[1] >= CRAFTS)
+            continue;
+        uint8_t *p = craft(e[1]);
+        const int alt = get16(p + 0x0c);
+        int bonus = p[0] < TYPES ? (3 - get16(types + p[0] * TYPE_SIZE + 8)) * 15 : 0;
+        if (alt == 0)
+            bonus = -30;
+        if (alt == 1)
+            bonus -= 20;
+        if (alt == 2 || alt == 4)
+            bonus -= 10;
+        bool hyper = false;
+        if (radars_see(e, bonus, !(e[0x10] & 1), &hyper)) {
+            if (e[0x10] & 1) { /* newly seen */
+                e[0x10] &= (uint8_t)~1;
+                p[0x64] = (uint8_t)((p[0x64] & ~0x40) | (hyper ? 0x40 : 0));
+                bool tell = e[0x10] & 4;
+                if (!gs_le16u(e + 0x0a)) {
+                    uint8_t *ui = gs_state[GS_F_UIGLOB].data;
+                    gs_put16(e + 0x0a, gs_le16u(ui));
+                    gs_put16(ui, gs_le16u(ui) + 1u);
+                    tell = true;
+                }
+                if (tell && n < max)
+                    seen[n++] = l;
+            }
+        } else if (!(e[0x10] & 1)) { /* lost */
+            e[0x10] |= 1;
+        }
+        gs_ufo_activity(get16(e + 2), get16(e + 4), alt ? 1 : 2, month);
+    }
+    return n;
+}
+
+void gs_ufo_find_bases(void)
+{
+    if (!loaded)
+        return;
+    for (int c = 0; c < LOCS; ++c) {
+        const uint8_t *e = loc(c);
+        if (e[0] != 2 || e[1] >= CRAFTS)
+            continue;
+        const uint8_t *p = craft(e[1]);
+        if ((p[0x64] & 1) || p[4])
+            continue;
+        for (int l = 0; l < LOCS; ++l) {
+            uint8_t *b = loc(l);
+            if (b[0] != LOC_ABASE || !(b[0x10] & 1))
+                continue;
+            const int chance = 50 - dist(e, b) / 20 * 2;
+            if (chance > 0 && gs_rand(100) < chance) {
+                b[0x10] &= (uint8_t)~1;
+                break;
+            }
+        }
+    }
+}
+
+/* the UFO's heading to its place: 0 north .. 7 north-west, as the original
+ * reckons it (latitude grows southwards) */
+int gs_ufo_heading(int l)
+{
+    const uint8_t *e = loc(l), *p = craft(e[1]);
+    int dx = (int16_t)(get16(p + 0x14) - get16(e + 2));
+    if (dx < 0)
+        dx += 2880;
+    int dy = (int16_t)(get16(e + 4) - get16(p + 0x16));
+    const bool north = dy > 0;
+    if (!north)
+        dy = -dy;
+    const bool east = dx < 1440;
+    int across = dx - (east ? 720 : 2160);
+    if (across < 0)
+        across = -across;
+    across = 720 - across;
+    if (dy > across * 2)
+        return north ? 0 : 4;
+    if (across > dy * 2)
+        return east ? 2 : 6;
+    return north ? (east ? 1 : 7) : (east ? 3 : 5);
+}
+
+void gs_loc_pos(int l, int *lon, int *lat)
+{
+    *lon = get16(loc(l) + 2);
+    *lat = get16(loc(l) + 4);
 }

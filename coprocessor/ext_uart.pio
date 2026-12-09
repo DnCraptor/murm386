@@ -103,3 +103,29 @@ stop:
     mov pins, null [7]
     nop [7]
 .wrap
+
+; Opt-in slow GPIO trainer, loaded instead of the legacy TX/RX program.
+; Full GPIO sample, eight PIO ticks per symbol. 18 words = START, 16 data,
+; STOP. IRQ WAIT halts before another pull, so TXSTALL means underrun.
+.program ext_wide_train_tx
+.wrap_target
+    set x, 17
+symbol:
+    pull block
+    out pins, 32 [5]
+    jmp x-- symbol
+    irq wait 1
+.wrap
+
+; GP0..31 input window, EXT8/GP27 is the START reference on M2.
+; One committed DMA word per symbol, including the checked STOP word.
+.program ext_wide_train_rx
+.wrap_target
+    wait 1 pin 27
+    set x, 16 [10]
+sample:
+    in pins, 32
+    push block
+    jmp x-- sample [5]
+    irq wait 1
+.wrap

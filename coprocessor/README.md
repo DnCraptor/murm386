@@ -526,6 +526,71 @@ unconnected. No M2 HOST build is enabled by this pin plan.
 - [ ] Final board: assign RX GPIO for EXT14/16/28/23, revisit GP0, and
   qualify all available forward lines for each supported HOST profile.
 
+## Stage 11.6b: opt-in forward GPIO training bench
+
+`EXT_WIDE_TRAIN_TEST=ON` selects the standalone HOST benchmark (not the
+emulator), and enables the corresponding SLAVE training phase. Both images
+must use this option; the filename has the `-train` suffix. OFF preserves
+the ordinary r23 protocol and GPIO configuration. The temporary handshake
+is deliberately bench-only and not compatible with an old peer. No guest
+RPC, VRAM or JIT changes are included.
+
+After the existing SELECT, send a CRC16-protected OFFER (16-bit mask and
+16-bit token), receive its exact echo, then train at 1 MBd. The frame has
+one START symbol, sixteen distinct balanced Walsh-coded data symbols and
+one STOP symbol. Every pair of lane signatures differs in eight positions.
+The SLAVE samples GP0..31 with PIO and the existing RX DMA buffer, masking
+all inputs except its mapped pool. A signature seen on a different mapped
+input disqualifies its source; missing, inverted, noisy and mixed signatures
+cannot pass exact matching. This is a digital connectivity test, not proof
+of electrical safety or of reliable operation at 32/48/60 MBd.
+
+The trainer temporarily replaces the inactive legacy HOST TX (7 -> 5 PIO
+instructions) or SLAVE grouped RX (9 -> 6 instructions). The return channel
+and its negotiated mask remain unchanged. Check TXSTALL, RX error, STOP,
+timeouts and completion IRQ, release the extra TX outputs and restore the
+legacy programs and RX DMA before returning the CRC-protected RESULT. The
+ordinary HELLO/qualification and throughput benchmarks then run over the
+original negotiated r23 data path. On a failed training exchange, retry
+discovery; a valid result with fewer accepted lines is not a link failure.
+No additional permanent sample buffer is allocated. Full SDK/linker and
+hardware UAT are still required.
+
+The M1/M2 bench has an explicit `EXT_WIDE_WIRED_MASK` (default 0x003f;
+may be limited to 0x000f or 0x001f). It cannot enable contacts beyond
+EXT2/4/6/8/10/12. Runtime package detection removes EXT12 on M1 A and
+GP8/EXT25 from the M2 A input pool. M2 B listens on GP0/1/8/20/21/26/27/28;
+M2 A on the same set excluding GP8. The remaining contacts in the forward
+plan are reserved for future board profiles. Never bridge EXT16 to the
+M2 3V3 rail or intentionally short two driven pins. Do not connect or drive
+an additional line where it conflicts with populated SPI PSRAM or other
+active circuitry.
+
+The benchmark replaces its H504 baud-summary row with `Wxxx Axxx Cxxx`:
+W = offered, A = accepted, C = digital alias/conflict, all hexadecimal.
+Expected with working original wiring:
+
+| HOST | Extra connected contacts | W | A | C |
+| --- | --- | --- | --- | --- |
+| M1 A | none | 01F | 00F | 000 |
+| M1 A | EXT10 | 01F | 01F | 000 |
+| M1 B | none | 03F | 00F | 000 |
+| M1 B | EXT10 | 03F | 01F | 000 |
+| M1 B | EXT12 | 03F | 02F | 000 |
+| M1 B | EXT10/12 | 03F | 03F | 000 |
+
+Run the native tests (including the real bench helpers with PIO/DMA mocks):
+
+```
+sh coprocessor/tests/test_ext_wide_training.sh
+```
+
+- [x] Extended mask encoding, CRC, per-lane training and opt-in bench.
+- [ ] Board UAT with original wiring, then EXT10 and EXT12 separately.
+- [ ] Enable actual 5+4/6+4 operational frames only after board UAT.
+- [ ] Negotiate the wide mode and qualify it at operational baud rates;
+  retain the measured r23 fast path and fallback to legacy masks.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
@@ -674,10 +739,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   base by a click on the globe and "Имя базы?". Its files compared with
   the original's new game: the same but for the random values and the
   bytes the original leaves uninitialised.
-- [ ] A new game's countries' first funding: here each one's base plus up
-  to as much again, the total brought to 6000; the original's formula is
-  not found yet (its total was 6009). The difficulty is chosen but not
-  kept: this release's 60-byte IGLOB.DAT has no place for it.
+- [ ] To check on the device: a new game's countries' first funding as
+  the original's code makes it (gs_new.c). The difficulty is kept for the
+  session only, as the original does (IGLOB.DAT has no place for it).
 - [ ] To check on the device: the crafts (gs_craft.c): Intercept's list,
   a ready craft sent to a point on the globe ("Target: waypoint"), its
   flight at its type's speed from GEOSCAPE.ORG, the message at the point
@@ -696,9 +760,25 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   speed, the fuel it uses); the UFOs of a saved game along their flight
   plans (GEOSCAPE.ORG), landing, waiting, taking off (ALIEN.DAT's
   activity), leaving at the plan's end.
-- [ ] The UFOs: the alien missions that make them, their detection, a
-  craft following a UFO that leaves (the original's "UFO-n lost" and the
-  craft's orders), the mission 5 battleship building an alien base.
+- [ ] To check on the device: the alien missions as the original's code
+  runs them (gs_ufo.c): the new game's mission and the first base's
+  research mission, two each month, retaliation and terror missions in
+  their months, the waves' UFOs every half hour, the alien base at an
+  alien base mission's end, the alien bases' supply ships and activity.
+- [ ] To check on the device: the UFOs' detection as the original's code
+  does it (gs_ufo.c: radars, crafts, hyperwave decoders), the "UFO seen"
+  window (centre on it / cancel), the UFO markers, alien bases found by
+  patrolling crafts. Not taken from the original: the window's colours,
+  its background (BACK15 with palette 4 here), the gap between a label
+  and its value.
+- [ ] The UFOs: the hyperwave decoder's longer window (type, race,
+  mission, zone), a craft following a UFO
+  that leaves (the original's "UFO-n lost" and the craft's orders), the
+  terror ship's terror site on landing, the end of an infiltration (a
+  country's pact), the retaliation UFOs' search for X-COM bases and their
+  attack, the start of a retaliation after an X-COM success (a flag the
+  original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
+  for the original's own loading of a saved game.
 - [ ] The crafts: targets other than a point (UFOs, crash and terror
   sites, bases), the crew and weapons screens; the window of a craft out
   of its base (return, new target, patrol) is placed as OpenXcom places it.

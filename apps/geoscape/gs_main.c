@@ -252,6 +252,8 @@ static int run_geoscape(gs_time *now, bool new_game)
                     speed = 0;
                 } else if (gs_craft_message(&in, &events[i])) {
                     speed = 0;
+                    if (events[i].kind == GS_CRAFT_EV_UFO_SEEN)
+                        gs_loc_pos(events[i].item, &globe.cen_lon, &globe.cen_lat);
                 }
             }
             memcpy(gs_fb, geobord, GS_W * GS_H);
@@ -407,7 +409,12 @@ int gs_main(int argc, char **argv)
             }
         }
         from_tactical = false;
-        (void)difficulty; /* the Russian release's IGLOB.DAT has no place for it */
+        /* the original's tables (GEOSCAPE.ORG): without them nothing flies */
+        gs_craft_init();
+        gs_ufo_init();
+        /* kept for this session only, as the original (IGLOB.DAT has no place) */
+        if (new_game)
+            gs_ufo_difficulty(difficulty);
         if (new_game && !gs_new_game())
             continue; /* without the original's tables: back to the menu */
         if (!new_game) {
@@ -419,8 +426,6 @@ int gs_main(int argc, char **argv)
                 return leave(to_tactical(dir));
             }
         }
-        gs_craft_init(); /* without GEOSCAPE.ORG the crafts stay where they are */
-        gs_ufo_init();
         const int r = run_geoscape(&now, new_game);
         if (r != GS_RUN_ABANDON)
             return leave(r);

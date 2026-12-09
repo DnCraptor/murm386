@@ -171,25 +171,40 @@ int gs_org_item_name(int item); /* its string, -1 if not known */
 /* the UFOs' tables: 10 flight plans of 52 bytes (stages; per stage the
  * place, altitude, speed %; the time landed), 12 zones' places (6 kinds of
  * 10 boxes, lon/lat/lon range/lat range), the regions' (34) and the
- * countries' (37) boxes of 10 bytes (lon from/to, lat from/to, number) */
-bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries);
+ * countries' (37) boxes of 10 bytes (lon from/to, lat from/to, number);
+ * the missions' 8 waves of 8 bytes (UFO type, UFOs, plan, time) for 8
+ * kinds; the races by months played (5 x 7 missions x 10) */
+bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries,
+                       uint8_t *waves, uint8_t *races);
 int gs_rand(int n); /* 0..n */
 
 /* X-COM's crafts: gs_craft.c */
 enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
-enum { GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM };
+enum { GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM, GS_CRAFT_EV_UFO_SEEN };
 typedef struct {
-    int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED) */
+    int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
+                              the UFO's LOC entry (UFO_SEEN) */
     bool refuel;           /* missing to refuel, else to rearm */
 } gs_craft_event;
 bool gs_craft_init(void);
 /* the clock and the crafts on by steps of 5 seconds, stopped after the
  * moment that gave events: their number (to the player in that order) */
 int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved);
-bool gs_craft_message(gs_input *in, const gs_craft_event *ev); /* true: OK - 5 secs */
+/* true: OK - 5 secs; for a UFO seen: centre on it (and 5 secs) */
+bool gs_craft_message(gs_input *in, const gs_craft_event *ev);
 
-/* the UFOs: gs_ufo.c */
+/* the UFOs and the alien missions: gs_ufo.c */
 bool gs_ufo_init(void);
+void gs_ufo_difficulty(int difficulty); /* this session's, 0 after a battle */
+void gs_mission_start(void);
+void gs_mission_first_base(int lon, int lat);
+void gs_missions_half_hour(int month);
+void gs_missions_day(int month);
+void gs_missions_month(int month, int year); /* the new month's */
+int gs_ufo_detect(int month, int *seen, int max); /* each half hour: UFOs newly seen */
+void gs_ufo_find_bases(void);                     /* each 10 minutes */
+int gs_ufo_heading(int loc);                      /* 0 north .. 7 north-west */
+void gs_loc_pos(int loc, int *lon, int *lat);
 void gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan */
 void gs_ufo_activity(int lon, int lat, int points, int month); /* ALIEN.DAT */
 int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */

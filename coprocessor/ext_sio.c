@@ -32,6 +32,20 @@ static uint8_t tx_offset, rx_offset, group_offset, probe_offset, rx_error;
 static uint8_t mask, return_mask;
 static bool active;
 static uint16_t tx_pending, rx_pending; /* 0 or VALID | byte */
+#if EXT_WIDE_TRAIN_TEST
+#include "ext_wide_select.h"
+static uint8_t wide_stage;
+unsigned ext_sio_wide_stage(void) { return wide_stage; }
+#if defined(BOARD_M1)
+/* Only one destructive-to-the-link trial per power-up. Keep its result
+ * across discovery failures, including failure of the first HELLO. */
+static bool wide_attempted;
+static ext_link_config wide_last;
+static bool wide_train_host(ext_link_config *cfg);
+#else
+static bool wide_train_slave(ext_link_config *cfg);
+#endif
+#endif
 #if defined(BOARD_M1)
 #ifdef MURM_EXT_HOST
 #define EXT_DATA(name) __attribute__((section(".bss.ext_host_sram." #name)))
@@ -329,8 +343,33 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
            !arm_host_tx(cfg->baud,cfg->mask,ext_frame_symbols(cfg->mask))) goto fail;
         rx_dma_start();
         mask=cfg->mask;return_mask=cfg->return_mask;active=true;
-        uint8_t select[4];ext_return_select(select,back);
+        uint8_t select[4];
+#if EXT_WIDE_TRAIN_TEST
+        const bool train = !wide_attempted;
+        if (train) {
+            wide_attempted = true;
+            wide_stage = WIDE_STAGE_SELECT;
+        }
+        ext_wide_select(select,back,train);
+#else
+        ext_return_select(select,back);
+#endif
         for(unsigned i=0;i<4;++i) if(!ext_sio_send(NULL,select[i])) goto fail;
+#if EXT_WIDE_TRAIN_TEST
+        if (train) {
+            /* SELECT must finish before the slave switches its TX program.
+             * Give it an explicit control-phase boundary before OFFER. */
+            if (!ext_sio_finish_tx(NULL) || !drain()) goto fail;
+            busy_wait_us_32(1000);
+            const bool ok = wide_train_host(cfg);
+            wide_last = *cfg;
+            if (!ok) goto fail;
+        }
+        cfg->wide_offered = wide_last.wide_offered;
+        cfg->wide_accepted = wide_last.wide_accepted;
+        cfg->wide_conflict = wide_last.wide_conflict;
+        cfg->wide_stage = wide_stage;
+#endif
         return true;
     }
 fail:
@@ -482,9 +521,20 @@ done:
         for(unsigned i=0;i<8;++i) if(!send_return_probe(reply[i])) goto fail;
     uint8_t select[4];
     for(unsigned i=0;i<4;++i) if(!ext_sio_receive(NULL,&select[i])) goto fail;
+#if EXT_WIDE_TRAIN_TEST
+    bool train;
+    if (!ext_wide_select_decode(select,&train)) goto fail;
+    if (train) wide_stage = WIDE_STAGE_SELECT;
+#else
     if(!ext_return_selection_valid(select)) goto fail;
+#endif
     return_mask=cfg->return_mask=select[1];
     if(!arm_slave_tx(cfg->baud,return_mask,false)) goto fail;
+#if EXT_WIDE_TRAIN_TEST
+    /* A normal SELECT always bypasses the trainer, even following a
+     * failed extended attempt. Do not overwrite the saved diagnostic. */
+    if (train && !wide_train_slave(cfg)) goto fail;
+#endif
     return true;
 fail:
     ext_sio_idle(); return false;
@@ -709,3 +759,7 @@ void ext_sio_led(unsigned code) {
     uint32_t phase=(time_us_32()/1000u)%2000u;
     gpio_put(PICO_DEFAULT_LED_PIN,code==0 || (phase<code*300u && phase%300u<120u));
 }
+
+#if EXT_WIDE_TRAIN_TEST
+#include "ext_wide_train.inl"
+#endif

@@ -272,9 +272,19 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps
     snprintf(label,sizeof label,"O%X P%X D%lu",session_offered,session_probe_mask,
              (unsigned long)discovery_misses);
     if(!draw_label(148,label)) return false;
+#if EXT_WIDE_TRAIN_TEST
+    snprintf(label,sizeof label,"W%03X A%03X C%03X",(unsigned)link.wide_offered,
+             (unsigned)link.wide_accepted,(unsigned)link.wide_conflict);
+#else
     snprintf(label,sizeof label,"H%u 60/48/32",(unsigned)CPU_CLOCK_MHZ);
+#endif
     if(!draw_label(160,label)) return false;
+#if EXT_WIDE_TRAIN_TEST
+    snprintf(label,sizeof label,"TRAIN H%02X S%02X",(unsigned)link.wide_stage,
+             (unsigned)(slave_options >> 3));
+#else
     snprintf(label,sizeof label,"S%u P%u A%u",slave_cpu_mhz,slave_psram_mhz,slave_options);
+#endif
     if(!draw_label(172,label)) return false;
     snprintf(label,sizeof label,"S%u%u M%X %u",(unsigned)slave_fault[0],
              (unsigned)slave_fault[1],(unsigned)slave_fault[2],(unsigned)slave_fault[3]);

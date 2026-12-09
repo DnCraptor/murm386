@@ -67,6 +67,13 @@
 #define STR_CRAFT_NAME 569 /* .. 573 by type */
 #define STR_WEAPONS_CREW 799
 #define STR_LOW_FUEL 802
+#define STR_UFO_N 235
+#define STR_HEADING_0 357 /* .. 364: north .. north-west */
+#define STR_SIZE_0 367    /* by the type's size */
+#define STR_ALTITUDE_0 373 /* .. 377: landed .. very high */
+#define STR_DETECTED 378
+#define STR_SIZE 379      /* altitude, heading, speed follow */
+#define STR_CENTRE_ON_UFO 383
 
 enum {
     CRAFT_SIZE = 104, LOC_SIZE = 20, LOCS = 50, CRAFTS = 50, SOLDIER_SIZE = 68,
@@ -518,6 +525,15 @@ static int rearm_pass(gs_craft_event *ev, int n, int max)
     return n;
 }
 
+static int detect(int month, gs_craft_event *ev, int n, int max)
+{
+    int seen[8];
+    const int k = gs_ufo_detect(month, seen, 8);
+    for (int i = 0; i < k; ++i)
+        n = add_event(ev, n, max, GS_CRAFT_EV_UFO_SEEN, -1, seen[i], false);
+    return n;
+}
+
 int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved)
 {
     *moved = false;
@@ -528,20 +544,31 @@ int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved
     int n = 0;
     /* step by step, as the original; stopped by what the player is told */
     while (steps-- > 0 && !n) {
-        const int minute = t->minute, hour = t->hour;
+        const int minute = t->minute, hour = t->hour, day = t->day, month = t->month;
         gs_time_step(t, 5);
         n = move_all(t, ev, n, max, moved);
         if (t->minute == minute)
             continue;
-        if (t->minute == 30)
+        if (t->minute == 30) {
+            gs_missions_half_hour(t->month);
+            n = detect(t->month, ev, n, max);
             n = refuel_pass(ev, n, max);
-        if (t->minute % 10 == 0)
+        }
+        if (t->minute % 10 == 0) {
             n = fuel_pass(ev, n, max);
+            gs_ufo_find_bases();
+        }
         if (t->hour != hour) {
+            gs_missions_half_hour(t->month);
+            n = detect(t->month, ev, n, max);
             n = refuel_pass(ev, n, max);
             repair_pass();
             n = rearm_pass(ev, n, max);
         }
+        if (t->day != day)
+            gs_missions_day(t->month);
+        if (t->month != month)
+            gs_missions_month(t->month, t->year);
     }
     return n;
 }
@@ -854,8 +881,53 @@ static bool two_buttons(gs_input *in, const box *ok, const box *five)
     return slow;
 }
 
+/* a UFO seen, as the original's window: 24,48,208,120 on BACK15, its
+ * number, size, altitude, heading and speed; Centre on UFO - 5 secs,
+ * Cancel (48,128 and 48,144, 160x12) */
+static bool ufo_seen(gs_input *in, int l)
+{
+    static const box centre = {48, 128, 160, 12}, cancel = {48, 144, 160, 12};
+    const uint8_t *e = loc(l), *p = craft(e[1]);
+    const int alt = get16(p + 0x0c);
+    char s[48];
+    gs_ui_back("GEOGRAPH/BACK15.SCR");
+    gs_ui_palette(4);
+    gs_ui_window(24, 48, 208, 120, 242);
+    snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, STR_UFO_N), gs_le16u(e + 0x0a));
+    gs_draw_text(&gs_big, 48, 56, 239, s);
+    gs_draw_text(&gs_small, 48, 72, 239, gs_str(&gs_text, STR_DETECTED));
+    const int size = p[0] < TYPES ? get16(types + p[0] * TYPE_SIZE + 8) : 0;
+    snprintf(s, sizeof(s), "%d", alt ? get16(p + 0x0e) : 0);
+    const char *values[4] = {gs_str(&gs_text, STR_SIZE_0 + size),
+                             gs_str(&gs_text, STR_ALTITUDE_0 + alt),
+                             gs_str(&gs_text, STR_HEADING_0 + gs_ufo_heading(l)), s};
+    for (int i = 0; i < 4; ++i) {
+        const char *label = gs_str(&gs_text, STR_SIZE + i);
+        const int y = 82 + i * 8;
+        gs_draw_text(&gs_small, 48, y, 239, label);
+        gs_draw_text(&gs_small, 48 + gs_text_width(&gs_small, label) + gs_small.space, y, 138,
+                     values[i]);
+    }
+    gs_ui_button(centre.x, centre.y, centre.w, centre.h, gs_str(&gs_text, STR_CENTRE_ON_UFO), 134);
+    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL), 134);
+    unsigned prev = ~0u;
+    bool go = false;
+    while (wait_click(in, &prev)) {
+        if (in_box(&centre, in)) {
+            go = true;
+            break;
+        }
+        if (in_box(&cancel, in))
+            break;
+    }
+    with_back12(false);
+    return go;
+}
+
 bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
 {
+    if (ev->kind == GS_CRAFT_EV_UFO_SEEN)
+        return ufo_seen(in, ev->item);
     char name[40];
     craft_name(ev->craft, name, sizeof(name));
     with_back12(true);

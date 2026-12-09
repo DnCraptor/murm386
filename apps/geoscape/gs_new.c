@@ -23,9 +23,11 @@
  * 40+0..30, reactions 30+0..30, strength 20+0..20, firing 40+0..30, throwing
  * 50+0..30, melee 20+0..20, psi strength 0..100, bravery 5+0..5, look 0..3.
  *
- * Not yet as in the original: the countries' first funding (here each one's
- * base plus up to as much again, the total brought to 6000 thousand: the
- * original's total, its formula not found) and the random numbers.
+ * The countries' first funding as the original's: each one's base plus up
+ * to as much again, all then moved by a 16th of what the total lacks to
+ * 6000 (thousand). A new game starts an alien mission, the first base a
+ * research mission in its zone (gs_ufo.c). Not as in the original: the
+ * random numbers.
  */
 #include "gs.h"
 
@@ -39,14 +41,14 @@ typedef struct {
     long research, product, facil, purchase, up, zonal, acts, diplom;
     long base, craft_items, craft_types, surnames, first_names;
     long craft_weapons, item_kinds, item_names[4];
-    long ufo_plans, ufo_zones, regions, countries;
+    long ufo_plans, ufo_zones, regions, countries, ufo_waves, races;
 } org_layout;
 
 static const org_layout layouts[] = {
     {414419, 0x5b4f4, 0x5bd34, 0x5bfac, 0x5c0bc, 0x5ee18, 0x5f4f8, 0x5f504, 0x5e260,
      0x60434, 0x60558, 0x5b324, 0x5f964, 0x5ff04,
      0x5b492, 0x5e4a0, {0x5f3ee, 0x5f3d0, 0x5f418, 0x5f2e8},
-     0x5c9d8, 0x5cbe0, 0x61720, 0x61874},
+     0x5c9d8, 0x5cbe0, 0x61720, 0x61874, 0x5c7d8, 0x5f7b8},
 };
 
 #define ORG_PATH "UFOEXE/GEOSCAPE.ORG"
@@ -123,7 +125,8 @@ bool gs_org_craft_weapons(uint8_t *dst, size_t size)
     return ok;
 }
 
-bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries)
+bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries,
+                       uint8_t *waves, uint8_t *races)
 {
     const org_layout *l;
     FILE *f = org_open(&l);
@@ -132,7 +135,9 @@ bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t
     const bool ok = org_read(f, l->ufo_plans, plans, 10 * 52) &&
                     org_read(f, l->ufo_zones, zones, 12 * 480) &&
                     org_read(f, l->regions, regions, 34 * 10) &&
-                    org_read(f, l->countries, countries, 37 * 10);
+                    org_read(f, l->countries, countries, 37 * 10) &&
+                    org_read(f, l->ufo_waves, waves, 8 * 64) &&
+                    org_read(f, l->races, races, 5 * 70);
     fclose(f);
     return ok;
 }
@@ -194,16 +199,18 @@ bool gs_new_game(void)
         gs_put16(file(GS_F_MISSIONS) + i, 0xffff);
     for (int i = 0; i < 4; ++i)
         file(GS_F_INTER)[i * 142] = 1;
-    /* the next number of each kind of marker: UFO, terror site, alien base,
-     * landing, crash, waypoint, Skyranger, Lightning, Avenger, Interceptor,
-     * Firestorm */
-    static const uint8_t ids[11] = {1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1};
+    /* the next number of each kind of marker (UFO, terror site, alien base),
+     * a count the original keeps 0 here, the months played (0 until the
+     * new game's mission starts), then the waypoint's, Skyranger's,
+     * Lightning's, Avenger's, Interceptor's, Firestorm's numbers */
+    static const uint8_t ids[11] = {1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1};
     for (int i = 0; i < 11; ++i)
         gs_put16(file(GS_F_UIGLOB) + i * 2, ids[i]);
     file(GS_F_SAVEINFO)[0] = 1;
 
     const gs_time start = {1999, 0, 1, 5, 12, 0, 0};
     gs_state_set_time(&start);
+    gs_missions_month(0, 1999); /* as the original: one mission, 1 month played */
     return true;
 }
 
@@ -305,20 +312,26 @@ static void add_soldier(const char *first_names, const char *surnames, int base_
     }
 }
 
-/* each country's funding for its first month, the total TOTAL_FUNDING */
+/* each country's funding for its first month, as the original makes it:
+ * its base plus up to as much again, then all moved by the same amount
+ * (a 16th of what the total lacks to TOTAL_FUNDING, towards zero) */
 static int32_t first_funding(void)
 {
-    int raw[COUNTRIES], total = 0, sum = 0;
+    int raw[COUNTRIES], total = 0;
     for (int i = 0; i < COUNTRIES; ++i) {
-        const int base = gs_le16(file(GS_F_DIPLOM) + i * DIPLOM_SIZE + 0x20);
+        const int base = (int16_t)gs_le16u(file(GS_F_DIPLOM) + i * DIPLOM_SIZE + 0x20);
         raw[i] = base + gs_rand(base);
         total += raw[i];
     }
+    const int shift = (TOTAL_FUNDING - total) / COUNTRIES;
+    int sum = 0;
     for (int i = 0; i < COUNTRIES; ++i) {
         uint8_t *d = file(GS_F_DIPLOM) + i * DIPLOM_SIZE;
-        const int funding = total ? raw[i] * TOTAL_FUNDING / total : 0;
+        const int funding = raw[i] + shift;
         gs_put16(d + 0x04, (unsigned)funding);
         gs_put16(d + 0x04 + 11 * 2, (unsigned)funding);
+        if (funding < 0)
+            gs_put16(d + 0x1c, 0); /* as the original does */
         sum += funding;
     }
     return (int32_t)sum * 1000;
@@ -354,6 +367,7 @@ bool gs_new_base(int lon, int lat, const char *name)
     base[0x10] = 10;   /* as the original sets it for the first base */
     base[0x120] = 0;   /* built */
     const int base_loc = add_loc(3, 0, lon, lat, 0);
+    gs_mission_first_base(lon, lat);
 
     const int sky = add_craft(SKYRANGER, gs_le16u(type_rec + SKYRANGER * CRAFT_TYPE_SIZE),
                               base_loc, lon, lat);

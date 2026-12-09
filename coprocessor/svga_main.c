@@ -772,6 +772,9 @@ static ext_rpc_status link_dispatch(void *opaque, const uint8_t *request, size_t
         ext_put16(info + 4, PSRAM_MAX_FREQ_MHZ);
         info[6] = (SLAVE_PSRAM ? 1u : 0u) | (FORCE_VGA ? 2u : 0u) |
                    (FORCE_HDMI ? 4u : 0u);
+#if EXT_WIDE_TRAIN_TEST
+        info[6] |= (uint8_t)(ext_sio_wide_stage() << 3);
+#endif
         for(unsigned i=0;i<4;++i) info[7+i]=link_fault[i];
         *reply_len = EXT_RPC_HEADER + EXT_LINK_BUILD_BYTES;
         return EXT_RPC_OK;
