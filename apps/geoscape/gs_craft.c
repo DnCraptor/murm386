@@ -68,6 +68,20 @@
 #define STR_WEAPONS_CREW 799
 #define STR_LOW_FUEL 802
 #define STR_UFO_N 235
+#define STR_TARGET 273
+#define STR_STATUS_LOW_DAMAGED 288 /* low fuel: damaged, returning; 289 returning */
+#define STR_STATUS_PATROL 290
+#define STR_STATUS_PURSUIT 291
+#define STR_STATUS_BASE 298 /* speed, top speed, altitude follow */
+#define STR_ALT_VERY_LOW 302 /* .. 305 very high */
+#define STR_FUEL 306
+#define STR_WEAPON_1 307
+#define STR_NOTHING 308
+#define STR_AMMO 309
+#define STR_WEAPON_2 310
+#define STR_UFO_LOST 384
+#define STR_LAST_KNOWN 386
+#define STR_ALIEN_BASE_N 390 /* crash site, landing site, waypoint, terror site */
 #define STR_HEADING_0 357 /* .. 364: north .. north-west */
 #define STR_SIZE_0 367    /* by the type's size */
 #define STR_ALTITUDE_0 373 /* .. 377: landed .. very high */
@@ -200,7 +214,21 @@ static void land(int c)
 static int add_event(gs_craft_event *ev, int n, int max, int kind, int c, int item, bool refuel)
 {
     if (n < max)
-        ev[n++] = (gs_craft_event){kind, c, item, refuel};
+        ev[n++] = (gs_craft_event){kind, c, item, refuel, 0, 0, 0};
+    return n;
+}
+
+static bool followed(int l);
+
+/* a UFO lost by the crafts following it: its number and last place kept */
+static int add_lost(gs_craft_event *ev, int n, int max, int l)
+{
+    if (n >= max)
+        return n;
+    n = add_event(ev, n, max, GS_CRAFT_EV_UFO_LOST, -1, l, false);
+    ev[n - 1].id = gs_le16u(loc(l) + 0x0a);
+    ev[n - 1].lon = get16(loc(l) + 2);
+    ev[n - 1].lat = get16(loc(l) + 4);
     return n;
 }
 
@@ -333,7 +361,10 @@ static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *
                     n = add_event(ev, n, max, GS_CRAFT_EV_ARRIVED, e[1], (int)id, false);
                 }
             } else if (e[0] == LOC_UFO) {
+                const bool seen = !(e[0x10] & 1);
                 gs_ufo_next_stage(l);
+                if (!e[0] && seen && followed(l))
+                    n = add_lost(ev, n, max, l);
             }
         }
         const int speed = get16(p + 0x0e);
@@ -479,14 +510,14 @@ static bool rearm_weapon(uint8_t *p, int at, uint8_t warned, uint8_t *base, int 
         gs_put16(p + at + 1, 100);
         return true;
     }
-    const int most = get16(r);
+    const int most = get16(r + 12);
     if (ammo >= most)
         return false;
-    const int item = r[4], per = item == CANNON_ROUNDS ? 50 : 1;
+    const int item = r[16], per = item == CANNON_ROUNDS ? 50 : 1;
     uint8_t *stock = base + 0x60 + item * 2;
     const bool more = gs_le16u(stock) != 0;
     const int have = (int)gs_le16u(stock) * per;
-    int add = get16(r + 2);
+    int add = get16(r + 14);
     if (add > have) {
         add = have;
         if (ammo + add < most) {
@@ -527,8 +558,11 @@ static int rearm_pass(gs_craft_event *ev, int n, int max)
 
 static int detect(int month, gs_craft_event *ev, int n, int max)
 {
-    int seen[8];
-    const int k = gs_ufo_detect(month, seen, 8);
+    int seen[8], lost[8], nlost = 0;
+    const int k = gs_ufo_detect(month, seen, 8, lost, &nlost);
+    for (int i = 0; i < nlost; ++i)
+        if (followed(lost[i]))
+            n = add_lost(ev, n, max, lost[i]);
     for (int i = 0; i < k; ++i)
         n = add_event(ev, n, max, GS_CRAFT_EV_UFO_SEEN, -1, seen[i], false);
     return n;
@@ -626,6 +660,12 @@ static bool wait_click(gs_input *in, unsigned *prev)
 static void with_back12(bool on)
 {
     gs_ui_back(on ? "GEOGRAPH/BACK12.SCR" : "GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(on ? 4 : 0);
+}
+
+static void with_back15(bool on)
+{
+    gs_ui_back(on ? "GEOGRAPH/BACK15.SCR" : "GEOGRAPH/BACK01.SCR");
     gs_ui_palette(on ? 4 : 0);
 }
 
@@ -762,44 +802,302 @@ bool gs_craft_arrived(gs_input *in, const gs_craft_event *ev)
     return again;
 }
 
-/* a craft in flight: GS_CRAFT_* chosen */
+static bool ufo_seen(gs_input *in, int l, bool detected);
+
+/* a LOC entry's name, as the original's: NLO-n, the craft's, the base's,
+ * alien base-n, crash site-n, landing site-n, waypoint-n, terror site-n */
+static void loc_name(int l, char *out, size_t size)
+{
+    const uint8_t *e = loc(l);
+    const unsigned id = gs_le16u(e + 0x0a);
+    out[0] = 0;
+    if (e[0] == LOC_CRAFT && e[1] < CRAFTS) {
+        craft_name(e[1], out, size);
+    } else if (e[0] == LOC_XBASE && e[1] < 8) {
+        const uint8_t *b = gs_state[GS_F_BASE].data + e[1] * BASE_SIZE;
+        size_t n = 0;
+        while (n < 16 && b[n] && n + 1 < size) {
+            out[n] = (char)b[n];
+            ++n;
+        }
+        out[n] = 0;
+    } else if (e[0] == LOC_UFO) {
+        snprintf(out, size, "%s%u", gs_str(&gs_text, STR_UFO_N), id);
+    } else if (e[0] >= 4 && e[0] <= 8) {
+        snprintf(out, size, "%s%u", gs_str(&gs_text, STR_ALIEN_BASE_N + e[0] - 4), id);
+    }
+}
+
+static void label_value(int x, int y, const char *label, const char *value)
+{
+    gs_draw_text(&gs_small, x, y, 239, label);
+    gs_draw_text(&gs_small, x + gs_text_width(&gs_small, label), y, 138, value);
+}
+
+/* the craft's window, as the original's: 8,8,240,184 on BACK12, its name,
+ * status, base, speeds, altitude, fuel, weapons */
+static void craft_info(int c)
+{
+    const uint8_t *p = craft(c);
+    char s[64], v[48];
+    with_back12(true);
+    gs_ui_window(8, 8, 240, 184, 242);
+    craft_name(c, s, sizeof(s));
+    gs_draw_text(&gs_big, 32, 20, 239, s);
+    v[0] = 0;
+    if (p[0x64] & LOW_FUEL) {
+        snprintf(v, sizeof(v), "%s", gs_str(&gs_text, STR_STATUS_LOW_DAMAGED + (gs_le16u(p + 0x0a) ? 0 : 1)));
+    } else if (p[4] == 0) {
+        snprintf(v, sizeof(v), "%s", gs_str(&gs_text, STR_STATUS_PATROL));
+    } else if (p[4] == 3) {
+        snprintf(v, sizeof(v), "%s", gs_str(&gs_text, STR_STATUS_PURSUIT));
+    } else if (p[4] == 1) {
+        /* by the destination's kind: UFO, -, base, alien base, crash site,
+         * landing site, waypoint, terror site */
+        static const int16_t kinds[8] = {292, -1, 293, 294, 295, 296, 297, 248};
+        const int d = get16(p + 0x10);
+        const int kind = d >= 0 && d < LOCS ? loc(d)[0] : 0;
+        if (kind >= 1 && kind <= 8 && kinds[kind - 1] >= 0) {
+            if (kind == LOC_XBASE)
+                snprintf(v, sizeof(v), "%s", gs_str(&gs_text, kinds[kind - 1]));
+            else
+                snprintf(v, sizeof(v), "%s%u", gs_str(&gs_text, kinds[kind - 1]),
+                         gs_le16u(loc(d) + 0x0a));
+        }
+    }
+    label_value(32, 36, gs_str(&gs_text, STR_STATUS_COLON), v);
+    const int b = get16(p + 0x1a);
+    v[0] = 0;
+    if (b >= 0 && b < LOCS)
+        loc_name(b, v, sizeof(v));
+    label_value(32, 52, gs_str(&gs_text, STR_STATUS_BASE), v);
+    snprintf(v, sizeof(v), "%d", get16(p + 0x0e));
+    label_value(32, 60, gs_str(&gs_text, STR_STATUS_BASE + 1), v);
+    snprintf(v, sizeof(v), "%d", type_speed(p[0]));
+    label_value(32, 68, gs_str(&gs_text, STR_STATUS_BASE + 2), v);
+    const int alt = get16(p + 0x0c);
+    label_value(32, 76, gs_str(&gs_text, STR_STATUS_BASE + 3),
+                alt >= 0 && alt <= 4 ? gs_str(&gs_text, STR_ALT_VERY_LOW + (alt ? alt - 1 : 0)) : "");
+    const int full = type_fuel(p[0]);
+    snprintf(v, sizeof(v), "%d%%", full ? get16(p + 0x18) * 100 / full : 0);
+    label_value(32, 84, gs_str(&gs_text, STR_FUEL), v);
+    for (int i = 0; i < 2; ++i) {
+        const int w = (int8_t)p[i ? 5 : 1], y = 92 + i * 8;
+        const char *label = gs_str(&gs_text, i ? STR_WEAPON_2 : STR_WEAPON_1);
+        if (w < 0 || w >= WEAPONS) {
+            label_value(32, y, label, gs_str(&gs_text, STR_NOTHING));
+            continue;
+        }
+        label_value(32, y, label, gs_str(&gs_text, get16(weapons + w * WEAPON_SIZE) - 1));
+        snprintf(v, sizeof(v), "%d", get16(p + (i ? 6 : 2)));
+        label_value(164, y, gs_str(&gs_text, STR_AMMO), v);
+    }
+}
+
+static int choose(gs_input *in, const box *b, const int *labels, int n)
+{
+    for (int i = 0; i < n; ++i)
+        gs_ui_button(b[i].x, b[i].y, b[i].w, b[i].h, gs_str(&gs_text, labels[i]), 134);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev))
+        for (int i = 0; i < n; ++i)
+            if (in_box(&b[i], in))
+                return i;
+    return n - 1;
+}
+
+/* patrolling where it is, as the original orders it */
+static void hold(int c)
+{
+    uint8_t *p = craft(c);
+    const int me = craft_loc(c);
+    p[4] = 0;
+    gs_put16(p + 0x0e, (unsigned)(type_speed(p[0]) / 2));
+    gs_put16(p + 0x10, 0xffff);
+    if (me >= 0)
+        loc(me)[0x10] &= (uint8_t)~2;
+}
+
+/* a craft out of its base: GS_CRAFT_* chosen (the buttons as the original's) */
 int gs_craft_orders(gs_input *in, int c)
 {
     static const box buttons[4] = {
-        {22, 124, 212, 12}, {22, 140, 212, 12}, {22, 156, 212, 12}, {22, 172, 212, 12},
+        {32, 116, 192, 12}, {32, 132, 192, 12}, {32, 148, 192, 12}, {32, 164, 192, 12},
     };
     static const int labels[4] = {STR_RETURN, STR_NEW_TARGET, STR_PATROL, STR_CANCEL};
-    char name[40], s[64];
-    craft_name(c, name, sizeof(name));
-    with_back12(true);
-    gs_ui_window(8, 8, 240, 184, 242);
-    gs_ui_text_center(&gs_big, 8, 240, 20, 239, name);
-    const unsigned status = gs_le16u(craft(c) + 0x2a);
-    snprintf(s, sizeof(s), "%s %s", gs_str(&gs_text, STR_STATUS_COLON),
-             gs_str(&gs_text, STR_READY + (status < 5 ? status : 0)));
-    gs_draw_text(&gs_small, 32, 40, 239, s);
-    for (int i = 0; i < 4; ++i)
-        gs_ui_button(buttons[i].x, buttons[i].y, buttons[i].w, buttons[i].h,
-                     gs_str(&gs_text, labels[i]), 134);
-    unsigned prev = ~0u;
-    int r = GS_CRAFT_CANCEL;
-    while (wait_click(in, &prev)) {
-        int i = 0;
-        while (i < 4 && !in_box(&buttons[i], in))
-            ++i;
-        if (i == 4)
-            continue;
-        r = i;
-        break;
-    }
+    craft_info(c);
+    const int r = choose(in, buttons, labels, 4);
     with_back12(false);
-    if (r == GS_CRAFT_RETURN) {
+    uint8_t *p = craft(c);
+    if ((r == GS_CRAFT_RETURN || r == GS_CRAFT_PATROL) && (p[4] == 1 || p[4] == 3))
         drop_waypoint(c);
+    if (p[0x64] & LOW_FUEL)
+        return GS_CRAFT_CANCEL;
+    if (r == GS_CRAFT_RETURN) {
         return_to_base(c);
     } else if (r == GS_CRAFT_PATROL) {
-        patrol(c);
+        drop_waypoint(c);
+        gs_put16(p + 0x0c, 2);
+        hold(c);
     }
     return r;
+}
+
+/* the objects shown about a point of the screen (max 8): as the original
+ * finds them, a box of 30720 / ((cos lat + 1) zoom) by 32 / zoom units
+ * (zoom: the globe's radius / 90); for a target not crafts, bases, waypoints */
+int gs_pick(const gs_globe *g, int x, int y, bool target, int *found)
+{
+    int lon, lat;
+    if (!gs_state_loaded() || !gs_globe_point(g, x, y, &lon, &lat))
+        return 0;
+    int zoom = g->radius / 90;
+    if (zoom < 1)
+        zoom = 1;
+    const int c = (lat >= 0 ? gs_cos[lat] : gs_sin[720 + lat]) + 1;
+    int n = 0;
+    for (int l = 0; l < LOCS && n < 8; ++l) {
+        const uint8_t *e = loc(l);
+        if (!e[0] || (e[0x10] & 1))
+            continue;
+        if (e[0] == LOC_CRAFT && (e[1] >= CRAFTS || (craft(e[1])[0x64] & IN_BASE)))
+            continue;
+        int dlon = lon - get16(e + 2);
+        if (dlon < 0)
+            dlon = -dlon;
+        if (dlon > 1440)
+            dlon = 2880 - dlon;
+        if (dlon >= 0x7800 / (c * zoom))
+            continue;
+        int dlat = lat - get16(e + 4);
+        if (dlat < 0)
+            dlat = -dlat;
+        if (dlat >= 32 / zoom)
+            continue;
+        if (target && (e[0] == LOC_CRAFT || e[0] == LOC_XBASE || e[0] == LOC_WAYPOINT))
+            continue;
+        found[n++] = l;
+    }
+    return n;
+}
+
+/* one of several objects, as the original asks: -1 none */
+int gs_pick_one(gs_input *in, const int *found, int n)
+{
+    if (n <= 0)
+        return -1;
+    if (n == 1)
+        return found[0];
+    box b[8];
+    char names[8][40];
+    const int top = 94 - 10 * n;
+    with_back15(true);
+    gs_ui_window(60, top, 136, 20 * n + 12, 242);
+    for (int i = 0; i < n; ++i) {
+        b[i] = (box){70, top + 8 + 20 * i, 116, 16};
+        loc_name(found[i], names[i], sizeof(names[i]));
+        gs_ui_button(b[i].x, b[i].y, b[i].w, b[i].h, names[i], 134);
+    }
+    unsigned prev = ~0u;
+    int r = -1;
+    while (r < 0 && wait_click(in, &prev))
+        for (int i = 0; i < n; ++i)
+            if (in_box(&b[i], in))
+                r = found[i];
+    with_back12(false);
+    return r;
+}
+
+/* a craft's target an object: "Target:" and its name, OK / Cancel */
+bool gs_craft_to_object(gs_input *in, int c, int l)
+{
+    static const box ok = {68, 104, 50, 12}, cancel = {138, 104, 50, 12};
+    char s[64], name[40];
+    loc_name(l, name, sizeof(name));
+    snprintf(s, sizeof(s), "%s%s", gs_str(&gs_text, STR_TARGET), name);
+    gs_ui_window(16, 64, 224, 72, 242);
+    gs_ui_text_center(&gs_big, 16, 224, 80, 239, s);
+    gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 134);
+    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL), 134);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev)) {
+        if (in_box(&cancel, in))
+            return false;
+        if (!in_box(&ok, in))
+            continue;
+        drop_waypoint(c);
+        send_to(c, l);
+        return true;
+    }
+    return false;
+}
+
+bool gs_ufo_info(gs_input *in, int l)
+{
+    return ufo_seen(in, l, false);
+}
+
+/* the crafts following UFO l */
+static bool follows(int c, int l)
+{
+    const uint8_t *p = craft(c);
+    return p[0] < XCOM_TYPES && (p[4] == 1 || p[4] == 3) && get16(p + 0x10) == l;
+}
+
+static bool followed(int l)
+{
+    for (int c = 0; c < CRAFTS; ++c)
+        if (follows(c, l))
+            return true;
+    return false;
+}
+
+/* a UFO lost: told when followed, then each craft following it is asked:
+ * home, patrol, or to the UFO's last known place (a waypoint) */
+static void ufo_lost(gs_input *in, const gs_craft_event *ev)
+{
+    static const box ok = {98, 112, 60, 12};
+    static const box buttons[3] = {{16, 132, 224, 12}, {16, 148, 224, 12}, {16, 164, 224, 12}};
+    static const int labels[3] = {STR_RETURN, STR_PATROL, STR_LAST_KNOWN};
+    char s[40];
+    snprintf(s, sizeof(s), "%s%d", gs_str(&gs_text, STR_UFO_N), ev->id);
+    with_back15(true);
+    gs_ui_window(32, 48, 192, 104, 242);
+    gs_ui_text_center(&gs_big, 32, 192, 72, 239, s);
+    gs_ui_text_center(&gs_big, 32, 192, 88, 239, gs_str(&gs_text, STR_UFO_LOST));
+    gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 134);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev) && !in_box(&ok, in)) {
+    }
+    for (int c = 0; c < CRAFTS; ++c) {
+        if (!follows(c, ev->item))
+            continue;
+        craft_info(c);
+        gs_ui_text_center(&gs_big, 8, 240, 108, 239, gs_str(&gs_text, STR_REDIRECT));
+        const int r = choose(in, buttons, labels, 3);
+        uint8_t *p = craft(c);
+        drop_waypoint(c);
+        if (r == 0) {
+            return_to_base(c);
+        } else if (r == 1) {
+            hold(c);
+        } else {
+            const int w = free_loc();
+            if (w < 0)
+                continue;
+            uint8_t *e = loc(w);
+            uint8_t *next = gs_state[GS_F_UIGLOB].data + 5 * 2;
+            memset(e, 0, LOC_SIZE);
+            e[0] = LOC_WAYPOINT;
+            gs_put16(e + 2, (unsigned)ev->lon);
+            gs_put16(e + 4, (unsigned)ev->lat);
+            gs_put16(e + 0x0a, gs_le16u(next));
+            gs_put16(next, gs_le16u(next) + 1u);
+            p[4] = 1;
+            gs_put16(p + 0x10, (unsigned)w);
+        }
+    }
+    with_back12(false);
 }
 
 /* s word-wrapped to w and centred in [x, x+w), its lines centred about y */
@@ -884,18 +1182,18 @@ static bool two_buttons(gs_input *in, const box *ok, const box *five)
 /* a UFO seen, as the original's window: 24,48,208,120 on BACK15, its
  * number, size, altitude, heading and speed; Centre on UFO - 5 secs,
  * Cancel (48,128 and 48,144, 160x12) */
-static bool ufo_seen(gs_input *in, int l)
+static bool ufo_seen(gs_input *in, int l, bool detected)
 {
     static const box centre = {48, 128, 160, 12}, cancel = {48, 144, 160, 12};
     const uint8_t *e = loc(l), *p = craft(e[1]);
     const int alt = get16(p + 0x0c);
     char s[48];
-    gs_ui_back("GEOGRAPH/BACK15.SCR");
-    gs_ui_palette(4);
+    with_back15(true);
     gs_ui_window(24, 48, 208, 120, 242);
     snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, STR_UFO_N), gs_le16u(e + 0x0a));
     gs_draw_text(&gs_big, 48, 56, 239, s);
-    gs_draw_text(&gs_small, 48, 72, 239, gs_str(&gs_text, STR_DETECTED));
+    if (detected)
+        gs_draw_text(&gs_small, 48, 72, 239, gs_str(&gs_text, STR_DETECTED));
     const int size = p[0] < TYPES ? get16(types + p[0] * TYPE_SIZE + 8) : 0;
     snprintf(s, sizeof(s), "%d", alt ? get16(p + 0x0e) : 0);
     const char *values[4] = {gs_str(&gs_text, STR_SIZE_0 + size),
@@ -927,7 +1225,11 @@ static bool ufo_seen(gs_input *in, int l)
 bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
 {
     if (ev->kind == GS_CRAFT_EV_UFO_SEEN)
-        return ufo_seen(in, ev->item);
+        return ufo_seen(in, ev->item, true);
+    if (ev->kind == GS_CRAFT_EV_UFO_LOST) {
+        ufo_lost(in, ev);
+        return false;
+    }
     char name[40];
     craft_name(ev->craft, name, sizeof(name));
     with_back12(true);

@@ -59,10 +59,7 @@ bad_stop:
     wait 0 pin 0
 .wrap
 
-; SLAVE discovery: all four forward lanes sampled in parallel. EXT8 is
-; the shared START reference. GP20..27 has holes; software ignores them.
-; Autopush at 32 bits: four data samples per word, two words per byte.
-; The third word contains one stop sample in bits 24..31 (explicit PUSH).
+; HOST discovery RX: eight-bit return window, three FIFO words per byte.
 .program ext_probe_rx
 .wrap_target
     wait 1 pin 7
@@ -74,7 +71,7 @@ probe_bits:
     push block
 .wrap
 
-; SLAVE discovery TX: two physical symbols per word. The CPU queues the
+; Discovery TX: two physical symbols per word. The CPU queues the
 ; complete 12-symbol broadcast byte before enabling this SM. Pull occurs
 ; only at a preloaded pair boundary or while all lanes are idle LOW.
 .program ext_return_probe_tx
@@ -104,28 +101,38 @@ stop:
     nop [7]
 .wrap
 
-; Opt-in slow GPIO trainer, loaded instead of the legacy TX/RX program.
-; Full GPIO sample, eight PIO ticks per symbol. 18 words = START, 16 data,
-; STOP. IRQ WAIT halts before another pull, so TXSTALL means underrun.
-.program ext_wide_train_tx
+; Extended forward RX: GP20..31,GP0..3. Two 16-bit samples per DMA
+; word; two words per 16-bit payload, regardless of 3/4 data symbols.
+; The final PUSH is after STOP, so the consumer never sees a complete
+; frame with a bad stop bit. For 3 symbols C patches offsets 6 and 7.
+.program ext_forward_wide_rx
 .wrap_target
-    set x, 17
-symbol:
-    pull block
-    out pins, 32 [5]
-    jmp x-- symbol
-    irq wait 1
+start:
+    wait 1 pin 0
+    nop [10]
+    in pins, 16 [7]
+    in pins, 16
+    push block [6]
+    in pins, 16 [7]
+    in pins, 16 [7]
+    jmp pin bad_stop
+    push block
+    jmp start
+bad_stop:
+    irq set 0
+    wait 0 pin 0
 .wrap
 
-; GP0..31 input window, EXT8/GP27 is the START reference on M2.
-; One committed DMA word per symbol, including the checked STOP word.
-.program ext_wide_train_rx
+; SLAVE discovery: full GPIO bank (all mapped inputs), same symbol phase.
+; Eight data snapshots and a STOP snapshot. The last autopush can stall
+; on the eight-word joined FIFO; software drains it before checking stall.
+.program ext_forward_probe_rx
 .wrap_target
     wait 1 pin 27
-    set x, 16 [10]
-sample:
+    set x, 7 [10]
+probe_bits:
     in pins, 32
-    push block
-    jmp x-- sample [5]
-    irq wait 1
+    jmp x-- probe_bits [6]
+    in pins, 32
+    nop
 .wrap

@@ -331,12 +331,38 @@ static int run_geoscape(gs_time *now, bool new_game)
                 targeting = -1;
             } else if (in.mouse_x < GS_GLOBE_W && in.mouse_y >= 28 &&
                        gs_globe_point(&globe, in.mouse_x, in.mouse_y, &lon, &lat)) {
-                if (gs_craft_to_point(&in, targeting, lon, lat))
+                int found[8];
+                const int n = gs_pick(&globe, in.mouse_x, in.mouse_y, true, found);
+                if (n) { /* a UFO, a site, an alien base */
+                    const int l = gs_pick_one(&in, found, n);
+                    if (l >= 0 && gs_craft_to_object(&in, targeting, l))
+                        targeting = -1;
+                } else if (gs_craft_to_point(&in, targeting, lon, lat)) {
                     targeting = -1;
+                }
                 prev_buttons = ~0u;
                 clock_at = plat_ms();
             }
             globe_dirty = true;
+        } else if (!new_game && (clicked & GS_MOUSE_LEFT) && in.mouse_x < GS_GLOBE_W) {
+            /* an object on the globe: a UFO's window, a craft's orders */
+            int found[8];
+            const int n = gs_pick(&globe, in.mouse_x, in.mouse_y, false, found);
+            const int l = gs_pick_one(&in, found, n);
+            const int c = gs_loc_craft(l);
+            if (c >= 0) {
+                if (gs_craft_orders(&in, c) == GS_CRAFT_TARGET)
+                    targeting = c;
+            } else if (l >= 0 && gs_loc_is_ufo(l) && gs_ufo_info(&in, l)) {
+                gs_loc_pos(l, &globe.cen_lon, &globe.cen_lat);
+                speed = 0;
+            }
+            if (n) {
+                memcpy(gs_fb, geobord, GS_W * GS_H);
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
+                globe_dirty = true;
+            }
         }
 
         /* a right click on the globe centres it there */

@@ -526,70 +526,31 @@ unconnected. No M2 HOST build is enabled by this pin plan.
 - [ ] Final board: assign RX GPIO for EXT14/16/28/23, revisit GP0, and
   qualify all available forward lines for each supported HOST profile.
 
-## Stage 11.6b: opt-in forward GPIO training bench
+## Stage 11.6b: r24 operational forward extension
 
-`EXT_WIDE_TRAIN_TEST=ON` selects the standalone HOST benchmark (not the
-emulator), and enables the corresponding SLAVE training phase. Both images
-must use this option; the filename has the `-train` suffix. OFF preserves
-the ordinary r23 protocol and GPIO configuration. The temporary handshake
-is deliberately bench-only and not compatible with an old peer. No guest
-RPC, VRAM or JIT changes are included.
+Replace the separate GPIO trainer with the normal 60/48/32 MBd discovery
+and actual RPC traffic. Both peers must run r24. Discovery probes the
+M1-M2 forward pool (EXT2/4/6/8/10/12); EXT12 is excluded on M1 A.
+SLAVE observes all mapped input pins including GP28 and GP8 (B only),
+but selects only the safe M1-M2 bench subset. Future M1/M2 profiles
+remain in ext_forward_plan.h. Do not connect M1 EXT16 to M2 3V3.
+The reply contains three 16-bit masks and CRC16; the return data path
+is unchanged. Selection scores the actual byte/pair framing goodput.
+HELLO/ECHO and CRC remain the existing operational qualification.
+Four or more selected forward lines carry 16-bit frames. Legacy mask F
+keeps its original one-word RX fast path. A mixed 4/5/6 mask uses one
+8-bit-sample TX word and two 16-bit-sample RX words; the second RX word
+is committed only after STOP. Six lanes use three data symbols, five
+use four. Both fit the existing finite DMA reservation; no VRAM or JIT
+arena change. For fewer than four selected lines, retain the validated
+legacy subset. Failed qualification falls back through rates, then the
+legacy 4/2/1 lane groups. No new trainer, RPC or service handshake.
 
-After the existing SELECT, send a CRC16-protected OFFER (16-bit mask and
-16-bit token), receive its exact echo, then train at 1 MBd. The frame has
-one START symbol, sixteen distinct balanced Walsh-coded data symbols and
-one STOP symbol. Every pair of lane signatures differs in eight positions.
-The SLAVE samples GP0..31 with PIO and the existing RX DMA buffer, masking
-all inputs except its mapped pool. A signature seen on a different mapped
-input disqualifies its source; missing, inverted, noisy and mixed signatures
-cannot pass exact matching. This is a digital connectivity test, not proof
-of electrical safety or of reliable operation at 32/48/60 MBd.
-
-The trainer temporarily replaces the inactive legacy HOST TX (7 -> 5 PIO
-instructions) or SLAVE grouped RX (9 -> 6 instructions). The return channel
-and its negotiated mask remain unchanged. Check TXSTALL, RX error, STOP,
-timeouts and completion IRQ, release the extra TX outputs and restore the
-legacy programs and RX DMA before returning the CRC-protected RESULT. The
-ordinary HELLO/qualification and throughput benchmarks then run over the
-original negotiated r23 data path. On a failed training exchange, retry
-discovery; a valid result with fewer accepted lines is not a link failure.
-No additional permanent sample buffer is allocated. Full SDK/linker and
-hardware UAT are still required.
-
-The M1/M2 bench has an explicit `EXT_WIDE_WIRED_MASK` (default 0x003f;
-may be limited to 0x000f or 0x001f). It cannot enable contacts beyond
-EXT2/4/6/8/10/12. Runtime package detection removes EXT12 on M1 A and
-GP8/EXT25 from the M2 A input pool. M2 B listens on GP0/1/8/20/21/26/27/28;
-M2 A on the same set excluding GP8. The remaining contacts in the forward
-plan are reserved for future board profiles. Never bridge EXT16 to the
-M2 3V3 rail or intentionally short two driven pins. Do not connect or drive
-an additional line where it conflicts with populated SPI PSRAM or other
-active circuitry.
-
-The benchmark replaces its H504 baud-summary row with `Wxxx Axxx Cxxx`:
-W = offered, A = accepted, C = digital alias/conflict, all hexadecimal.
-Expected with working original wiring:
-
-| HOST | Extra connected contacts | W | A | C |
-| --- | --- | --- | --- | --- |
-| M1 A | none | 01F | 00F | 000 |
-| M1 A | EXT10 | 01F | 01F | 000 |
-| M1 B | none | 03F | 00F | 000 |
-| M1 B | EXT10 | 03F | 01F | 000 |
-| M1 B | EXT12 | 03F | 02F | 000 |
-| M1 B | EXT10/12 | 03F | 03F | 000 |
-
-Run the native tests (including the real bench helpers with PIO/DMA mocks):
-
-```
-sh coprocessor/tests/test_ext_wide_training.sh
-```
-
-- [x] Extended mask encoding, CRC, per-lane training and opt-in bench.
-- [ ] Board UAT with original wiring, then EXT10 and EXT12 separately.
-- [ ] Enable actual 5+4/6+4 operational frames only after board UAT.
-- [ ] Negotiate the wide mode and qualify it at operational baud rates;
-  retain the measured r23 fast path and fallback to legacy masks.
+Build with EXT_HOST_BENCH=ON for the standalone HOST benchmark; use the
+existing SLAVE switch on the other build. Disable EXT_HOST_BENCH for
+normal emulator HOST. RPC_HOST_DMA_TX remains available for legacy masks;
+the extended path uses CPU TX. Native codec tests are in
+`tests/test_ext_forward_link.c`; SDK linker and hardware UAT pending.
 
 ## TODO: deferred performance work
 
@@ -745,9 +706,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] To check on the device: the crafts (gs_craft.c): Intercept's list,
   a ready craft sent to a point on the globe ("Target: waypoint"), its
   flight at its type's speed from GEOSCAPE.ORG, the message at the point
-  (patrol or redirect), a flying craft's window (return to base, new
-  target, patrol, cancel), the landing at its base. The flying craft's
-  window is placed as OpenXcom places it: check it against the original.
+  (patrol or redirect), the landing at its base.
 - [ ] To check on the device: the crafts' fuel, low fuel and the return
   home ("топливо на исходе", OK / OK - 5 сек), the status after landing
   (repairs, refuelling, rearming, ready) and its times, "Не хватает ..."
@@ -772,16 +731,23 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   its background (BACK15 with palette 4 here), the gap between a label
   and its value.
 - [ ] The UFOs: the hyperwave decoder's longer window (type, race,
-  mission, zone), a craft following a UFO
-  that leaves (the original's "UFO-n lost" and the craft's orders), the
+  mission, zone), the
   terror ship's terror site on landing, the end of an infiltration (a
   country's pact), the retaliation UFOs' search for X-COM bases and their
   attack, the start of a retaliation after an X-COM success (a flag the
   original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
   for the original's own loading of a saved game.
-- [ ] The crafts: targets other than a point (UFOs, crash and terror
-  sites, bases), the crew and weapons screens; the window of a craft out
-  of its base (return, new target, patrol) is placed as OpenXcom places it.
+- [ ] To check on the device: as the original's code does them
+  (gs_craft.c): a click on the globe (the objects about it, a list when
+  several), a UFO's window, a craft's window (status, base, speeds,
+  altitude, fuel, weapons) with its orders, a UFO or a site as a craft's
+  target ("ЦЕЛЬ:" and its name), the pursuit, "НЛО-n ПОТЕРЯН" and the
+  orders of the crafts that followed it (home, patrol, its last place).
+- [ ] The crafts: the interception when a craft reaches its UFO (the
+  original's dogfight), a craft at a site or an alien base, the crew and
+  weapons screens; a click on a base or a site on the globe. Not taken
+  from the original: the colours and the background (BACK15) of the list
+  of objects and of the "lost" window.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.

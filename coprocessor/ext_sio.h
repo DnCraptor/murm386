@@ -2,33 +2,19 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "ext_forward_plan.h"
 #ifndef RPC_HOST_DMA_TX
 #define RPC_HOST_DMA_TX 0
-#endif
-#ifndef EXT_WIDE_TRAIN_TEST
-#define EXT_WIDE_TRAIN_TEST 0
 #endif
 /* Historical file name; transport is PIO-only, directions are permanent. */
 typedef struct {
     uint32_t baud;
-    uint8_t mask, masks[3], return_mask;
-#if EXT_WIDE_TRAIN_TEST
-    uint16_t wide_offered, wide_accepted, wide_conflict;
-    uint8_t wide_stage; /* last attempted training stage, including fallback */
-#endif
+    ext_fwd_mask_t mask, masks[3];
+    uint8_t return_mask;
 } ext_link_config;
-#if EXT_WIDE_TRAIN_TEST
-/* Stage numbers fit the high five bits of the bench BUILD options byte. */
-enum { WIDE_STAGE_NONE, WIDE_STAGE_SELECT, WIDE_STAGE_OFFER,
-       WIDE_STAGE_ECHO, WIDE_STAGE_VALIDATE, WIDE_STAGE_CONFIG,
-       WIDE_STAGE_DATA, WIDE_STAGE_DONE, WIDE_STAGE_FRAMING,
-       WIDE_STAGE_RESTORE, WIDE_STAGE_RESULT, WIDE_STAGE_RESULT_CHECK,
-       WIDE_STAGE_OK };
-unsigned ext_sio_wide_stage(void);
-#endif
 bool ext_sio_init(void);
 /* HOST sends the offered subset of 60/48/32, in descending order,
- * on the supplied physical probe mask (15 for a fresh connection).
+ * on the supplied physical probe mask (EXT_FWD_BENCH for a fresh connection).
  * SLAVE listens at all three rates, selects one and replies to its poll.
  * EXT8 is the forward discovery START; EXT18 is the return START.
  * return_limit limits the detected reverse mask; bit 0 must be present. */

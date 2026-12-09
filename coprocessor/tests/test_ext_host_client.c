@@ -2,7 +2,7 @@
  * and link ext_host_client.c. The wire and hardware are mocked; this tests
  * the client state machine, not the already-tested r21 physical transport. */
 #include "ext_host_client.h"
-#include "ext_discovery.h"
+#include "ext_forward_link.h"
 #include "svga_rpc.h"
 #include "ext_session.h"
 #include <assert.h>
@@ -72,8 +72,8 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
     if (!peer) return false;
     *cfg=(ext_link_config){0};
     for (unsigned i=0;i<3;++i) if (offered & (1u<<i)) cfg->masks[i]=probe_mask;
-    cfg->baud=baud=ext_discovery_baud(ext_discovery_best(cfg->masks));
-    cfg->mask=(uint8_t)probe_mask; cfg->return_mask=(uint8_t)return_limit;
+    cfg->baud=baud=ext_discovery_baud(ext_fwd_best(cfg->masks));
+    cfg->mask=(ext_fwd_mask_t)probe_mask; cfg->return_mask=(uint8_t)return_limit;
     return true;
 }
 bool ext_sio_send(void *ctx,uint8_t v) { (void)ctx;(void)v;return true; }

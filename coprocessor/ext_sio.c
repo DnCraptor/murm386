@@ -1,5 +1,5 @@
 #include "ext_sio.h"
-#include "ext_discovery.h"
+#include "ext_forward_link.h"
 #include "ext_lane_codec.h"
 #include "ext_return_codec.h"
 #include "pico/stdlib.h"
@@ -13,7 +13,7 @@
 #include "ext_rx_frame.h"
 #include "ext_frame16.h"
 
-/* Fixed directions: EXT2/4/6/8 forward, EXT18/22/24/26 return.
+/* Fixed directions: EXT2/4/6/8/10/12 forward, EXT18/22/24/26 return.
  * No SIO signalling, no direction reversal, no separate clock. */
 #if defined(BOARD_M1)
 static const uint8_t pins[4]={14,15,16,17};
@@ -22,36 +22,25 @@ static const uint8_t pins[4]={20,21,26,27};
 #endif
 enum { RETURN_PIN=22, TX_SM=0, RX_SM=1, RX_ERROR_IRQ=0,
        RX_TIMEOUT_US=100000, PROBE_BYTE_GAP_US=12,
-       POLL_REPLY_GUARD_US=80, REPLY_TIMEOUT_US=800 };
+       POLL_REPLY_GUARD_US=80, REPLY_TIMEOUT_US=1200 };
 #if defined(BOARD_M1)
 static const uint8_t return_pins[4]={22,26,27,28};
 #else
 static const uint8_t return_pins[4]={22,10,11,9};
 #endif
 static uint8_t tx_offset, rx_offset, group_offset, probe_offset, rx_error;
-static uint8_t mask, return_mask;
+static ext_fwd_mask_t mask, fwd_pool;
+static bool package_b;
+static uint8_t return_mask;
 static bool active;
 static uint16_t tx_pending, rx_pending; /* 0 or VALID | byte */
-#if EXT_WIDE_TRAIN_TEST
-#include "ext_wide_select.h"
-static uint8_t wide_stage;
-unsigned ext_sio_wide_stage(void) { return wide_stage; }
-#if defined(BOARD_M1)
-/* Only one destructive-to-the-link trial per power-up. Keep its result
- * across discovery failures, including failure of the first HELLO. */
-static bool wide_attempted;
-static ext_link_config wide_last;
-static bool wide_train_host(ext_link_config *cfg);
-#else
-static bool wide_train_slave(ext_link_config *cfg);
-#endif
-#endif
 #if defined(BOARD_M1)
 #ifdef MURM_EXT_HOST
 #define EXT_DATA(name) __attribute__((section(".bss.ext_host_sram." #name)))
 #else
 #define EXT_DATA(name)
 #endif
+static const pio_program_t *host_program;
 static uint32_t tx_words[256] EXT_DATA(tx_words); /* HOST only. */
 #if RPC_HOST_DMA_TX
 #include "ext_tx_frame.h"
@@ -152,7 +141,7 @@ static void mux_input(unsigned pin) {
 }
 static void release_outputs(void) {
 #if defined(BOARD_M1)
-    pio_sm_set_consecutive_pindirs(pio0,TX_SM,pins[0],4,false);
+    pio_sm_set_pindirs_with_mask(pio0,TX_SM,0,(uint32_t)fwd_pool<<14);
 #else
     /* Only the mandatory return line remains actively LOW at idle. */
     const uint32_t outputs=EXT_RETURN_PHYS_MASK<<9;
@@ -174,19 +163,34 @@ bool ext_sio_init(void) {
         return false;
     }
 #endif
-    for(unsigned i=0;i<4;++i) {
-        mux_input(pins[i]);
-        mux_input(return_pins[i]);
-    }
+    package_b = !(*(io_ro_32 *)(SYSINFO_BASE + SYSINFO_PACKAGE_SEL_OFFSET) & 1u);
+#if defined(BOARD_M1)
+    const enum ext_fwd_role role = EXT_FWD_M1_HOST;
+    fwd_pool = ext_fwd_mapped(role,package_b) & EXT_FWD_BENCH;
+#else
+    const enum ext_fwd_role role = EXT_FWD_M2_TEST_SLAVE;
+    fwd_pool = ext_fwd_mapped(role,package_b);
+#endif
+    for(unsigned i=0;i<EXT_FWD_COUNT;++i)
+        if(fwd_pool & EXT_FWD_BIT(i)) mux_input((unsigned)ext_fwd_gpio(role,package_b,i));
+    for(unsigned i=0;i<4;++i) mux_input(return_pins[i]);
+#if defined(BOARD_M2)
+    /* Fixed layout permits replacing group+probe (15 words) with the
+     * extended receiver while retaining the 11-word return TX slot. */
+    int group=pio_add_program_at_offset(pio0,&ext_group_rx_program,0);
+    int probe=pio_add_program_at_offset(pio0,&ext_forward_probe_rx_program,9);
+    int rx=pio_add_program_at_offset(pio0,&ext_uart_rx_program,15);
+#else
     int group=pio_add_program(pio0,&ext_group_rx_program);
     int probe=pio_add_program(pio0,&ext_probe_rx_program);
     int rx=pio_add_program(pio0,&ext_uart_rx_program);
+#endif
     if(rx<0 || group<0 || probe<0) return false;
     group_offset=(uint8_t)group; probe_offset=(uint8_t)probe; rx_offset=(uint8_t)rx;
 #if defined(BOARD_M1)
     int tx=pio_add_program(pio0,&ext_group_tx_program);
     if(tx<0) return false;
-    tx_offset=(uint8_t)tx;
+    tx_offset=(uint8_t)tx;host_program=&ext_group_tx_program;
 #endif
     release_outputs();
     return true;
@@ -232,9 +236,15 @@ void ext_sio_idle(void) {
     active=false; mask=return_mask=0;
     tx_pending=rx_pending=0;
 }
-/* Same receive program and 8-pin window size in either direction. */
+/* Additional forward-only PIO configurations, no extra SM or DMA channel. */
+#include "ext_forward_pio.inl"
+
+/* Legacy receive program and 8-pin window in either direction. */
 static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref) {
     pio_interrupt_clear(pio0,RX_ERROR_IRQ);
+#if defined(BOARD_M2)
+    if(ext_fwd_extended(lanes)) return arm_forward_wide_rx(baud,lanes,ref);
+#endif
     if(ext_width(lanes)==1) return arm_narrow_rx(pio0,RX_SM,rx_offset,ref,baud);
     pio_sm_config c=ext_group_rx_program_get_default_config(group_offset);
     if(!divider(&c,baud)) return false;
@@ -258,61 +268,76 @@ static bool arm_data_rx(uint32_t baud,unsigned lanes,unsigned base,unsigned ref)
     return true;
 }
 static bool arm_probe_rx(unsigned sm,unsigned rate,unsigned base,unsigned ref) {
+#if defined(BOARD_M2)
+    pio_sm_config c=ext_forward_probe_rx_program_get_default_config(probe_offset);
+    sm_config_set_in_pins(&c,0);
+    (void)base; (void)ref;
+#else
     pio_sm_config c=ext_probe_rx_program_get_default_config(probe_offset);
-    if(!divider(&c,ext_discovery_baud(rate))) return false;
     sm_config_set_in_pins(&c,base);
+#endif
+    if(!divider(&c,ext_discovery_baud(rate))) return false;
     sm_config_set_in_shift(&c,true,true,32);
     sm_config_set_fifo_join(&c,PIO_FIFO_JOIN_RX);
     if(pio_sm_init(pio0,sm,probe_offset,&c)) return false;
 #if defined(BOARD_M1)
     pio0->instr_mem[probe_offset]=pio_encode_wait_pin(true,ref-base);
-#else
-    (void)ref;
 #endif
     pio_sm_set_enabled(pio0,sm,true);
     return true;
 }
 #if defined(BOARD_M1)
-/* HOST transmitter uses a contiguous nibble in both discovery and RPC.
- * Inactive pads are Hi-Z. The data word contains zeros at unused positions. */
+/* HOST RPC transmitter: nibble fast path, or an 8-bit OUT window for
+ * pair-framed extended masks. Inactive pads stay Hi-Z. */
 static bool arm_host_tx(uint32_t baud,unsigned lanes,unsigned symbols) {
+    if(!load_host_program(&ext_group_tx_program)) return false;
+    const bool extended=ext_fwd_extended(lanes);
     pio_sm_config c=ext_group_tx_program_get_default_config(tx_offset);
     if(!divider(&c,baud)) return false;
     pio_sm_set_enabled(pio0,TX_SM,false);
     /* Keep the already driven pins LOW through divider changes. */
-    sm_config_set_out_pins(&c,pins[0],4);
+    sm_config_set_out_pins(&c,pins[0],extended?8:4);
     sm_config_set_set_pins(&c,pins[0],4);
     sm_config_set_out_shift(&c,true,false,32);
     sm_config_set_fifo_join(&c,PIO_FIFO_JOIN_TX);
     if(pio_sm_init(pio0,TX_SM,tx_offset,&c)) return false;
-    pio0->instr_mem[tx_offset+2]=pio_encode_set(pio_pins,lanes)|pio_encode_delay(7);
+    pio0->instr_mem[tx_offset+2]=(extended?pio_encode_mov_not(pio_pins,pio_null):
+        pio_encode_set(pio_pins,lanes))|pio_encode_delay(7);
+    pio0->instr_mem[tx_offset+3]=pio_encode_out(pio_pins,extended?8:4)|pio_encode_delay(6);
+    pio0->instr_mem[tx_offset+5]=(extended?pio_encode_mov(pio_pins,pio_null):
+        pio_encode_set(pio_pins,0))|pio_encode_delay(7);
     pio_sm_exec_wait_blocking(pio0,TX_SM,pio_encode_set(pio_y,symbols-1));
-    pio_sm_set_pins_with_mask(pio0,TX_SM,0,15u<<pins[0]);
-    pio_sm_set_pindirs_with_mask(pio0,TX_SM,lanes<<pins[0],15u<<pins[0]);
+    pio_sm_set_pins_with_mask(pio0,TX_SM,0,(uint32_t)fwd_pool<<14);
+    pio_sm_set_pindirs_with_mask(pio0,TX_SM,(uint32_t)lanes<<14,(uint32_t)fwd_pool<<14);
     pio_sm_set_enabled(pio0,TX_SM,true);
     return true;
 }
-/* A probe byte is deliberately spaced: SLAVE's three listeners deliver
- * three FIFO words each, which software can validate between bytes. */
+/* Leave enough time for all three full-GPIO listeners to drain the
+ * data and STOP snapshots between bytes. */
 static bool broadcast_pattern(unsigned rate,unsigned lanes,bool poll) {
-    if(!arm_host_tx(ext_discovery_baud(rate),lanes,8)) return false;
+    if(!arm_host_probe(ext_discovery_baud(rate),lanes)) return false;
     const unsigned repeats=poll ? 1u : EXT_PROBE_REPEATS;
     for(unsigned repeat=0;repeat<repeats;++repeat)
         for(unsigned i=0;i<EXT_PROBE_BYTES;++i) {
             uint8_t value=poll ? ext_poll_byte(rate,i) : ext_probe_byte(rate,i);
-            if(!fifo_put(ext_lane_broadcast((uint8_t)~value)) || !drain()) return false;
-            busy_wait_us_32(PROBE_BYTE_GAP_US);
+            for(unsigned j=0;j<6;++j) pio_sm_put(pio0,TX_SM,ext_fwd_probe_pair(lanes,value,j));
+            pio_sm_set_enabled(pio0,TX_SM,true);
+            if(!drain()) return false;
+            pio_sm_set_enabled(pio0,TX_SM,false);
+            busy_wait_us_32(2u*PROBE_BYTE_GAP_US);
         }
     return true;
 }
 bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_limit,ext_link_config *cfg) {
     ext_sio_idle();
+    probe_mask &= fwd_pool;
+    if(!(probe_mask & EXT_FWD_BIT(EXT_FWD_8))) return false;
     for(unsigned r=0;r<3;++r)
         if((offered&(1u<<r)) && !broadcast_pattern(r,probe_mask,false)) goto fail;
     for(unsigned r=0;r<3;++r) if(offered&(1u<<r)) {
         if(!broadcast_pattern(r,probe_mask,true) ||
            !arm_probe_rx(TX_SM,r,22,RETURN_PIN)) goto fail;
-        ext_return_probe probe={0};
+        ext_fwd_return_probe probe={0};
         uint32_t words[3]; unsigned count=0;
         uint32_t start=time_us_32(),last=start;
         bool complete=false;
@@ -321,7 +346,7 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
             if(pio_sm_is_rx_fifo_empty(pio0,TX_SM)) {
                 // All repeats are separated by <= 14 us. Do not switch
                 // the receiver while the SLAVE is still broadcasting.
-                if(ext_return_detected(&probe) && (uint32_t)(time_us_32()-last)>50u) {complete=true;break;}
+                if(ext_fwd_return_detected(&probe) && (uint32_t)(time_us_32()-last)>50u) {complete=true;break;}
                 continue;
             }
             last=time_us_32();
@@ -329,47 +354,24 @@ bool ext_sio_discover_host(unsigned offered,unsigned probe_mask,unsigned return_
             if(count!=3) continue;
             count=0;
             for(unsigned lane=0;lane<4;++lane)
-                ext_return_feed(&probe,lane,ext_probe_lane_word(words,return_pins[lane]-22u),r,offered,probe_mask);
+                ext_fwd_return_feed(&probe,lane,ext_probe_lane_word(words,return_pins[lane]-22u),r,offered,probe_mask);
         }
-        unsigned back=ext_return_detected(&probe)&return_limit;
+        unsigned back=ext_fwd_return_detected(&probe)&return_limit;
         if(!complete || !(back&1u)) {clear_sm(pio0,TX_SM);continue;}
         const uint8_t *reply=probe.canonical[0];
-        cfg->baud=ext_discovery_baud(r); cfg->mask=reply[2+r];
+        cfg->baud=ext_discovery_baud(r);
         cfg->return_mask=(uint8_t)back;
-        for(unsigned i=0;i<3;++i) cfg->masks[i]=reply[2+i];
+        for(unsigned i=0;i<3;++i) cfg->masks[i]=ext_get16(reply+2+2*i);
+        cfg->mask=cfg->masks[r];
         clear_sm(pio0,TX_SM);
-        for(unsigned i=0;i<256;++i) tx_words[i]=ext_lane_pack(cfg->mask,(uint8_t)~i);
+        if(!ext_fwd_extended(cfg->mask))
+            for(unsigned i=0;i<256;++i) tx_words[i]=ext_lane_pack(cfg->mask,(uint8_t)~i);
         if(!arm_data_rx(cfg->baud,back,22,RETURN_PIN) ||
-           !arm_host_tx(cfg->baud,cfg->mask,ext_frame_symbols(cfg->mask))) goto fail;
+           !arm_host_tx(cfg->baud,cfg->mask,ext_fwd_symbols(cfg->mask))) goto fail;
         rx_dma_start();
         mask=cfg->mask;return_mask=cfg->return_mask;active=true;
-        uint8_t select[4];
-#if EXT_WIDE_TRAIN_TEST
-        const bool train = !wide_attempted;
-        if (train) {
-            wide_attempted = true;
-            wide_stage = WIDE_STAGE_SELECT;
-        }
-        ext_wide_select(select,back,train);
-#else
-        ext_return_select(select,back);
-#endif
+        uint8_t select[4];ext_return_select(select,back);
         for(unsigned i=0;i<4;++i) if(!ext_sio_send(NULL,select[i])) goto fail;
-#if EXT_WIDE_TRAIN_TEST
-        if (train) {
-            /* SELECT must finish before the slave switches its TX program.
-             * Give it an explicit control-phase boundary before OFFER. */
-            if (!ext_sio_finish_tx(NULL) || !drain()) goto fail;
-            busy_wait_us_32(1000);
-            const bool ok = wide_train_host(cfg);
-            wide_last = *cfg;
-            if (!ok) goto fail;
-        }
-        cfg->wide_offered = wide_last.wide_offered;
-        cfg->wide_accepted = wide_last.wide_accepted;
-        cfg->wide_conflict = wide_last.wide_conflict;
-        cfg->wide_stage = wide_stage;
-#endif
         return true;
     }
 fail:
@@ -449,15 +451,18 @@ static bool wait_probe_quiet(void) {
 bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
     const uint32_t entered=time_us_32();
     ext_sio_idle();
+    restore_forward_rx();
     pio_sm_claim(pio0,2);
     bool ok=false;
-    uint8_t pos[3][4]={{0}}, poll_pos[3][4]={{0}}, hits[3][4]={{0}}, masks[3]={0};
-    uint32_t words[3][3];
+    uint8_t pos[3][EXT_FWD_COUNT]={{0}}, poll_pos[3][EXT_FWD_COUNT]={{0}},
+            hits[3][EXT_FWD_COUNT]={{0}};
+    ext_fwd_mask_t masks[3]={0};
+    uint32_t words[3][9];
     uint8_t counts[3]={0};
     for(unsigned r=0;r<3;++r) if(!arm_probe_rx(r,r,20,27)) goto done;
     if(!wait_probe_quiet()) goto done;
-    /* One RX SM per baud. Each frame samples the entire GP20..27
-     * window, not one SM per pad. EXT8 is the discovery START reference. */
+    /* One RX SM per baud; nine full GPIO snapshots per UART byte.
+     * EXT8 remains the discovery START reference. */
     bool started=false;
     uint32_t last_probe=0,led_at=time_us_32();
     for(;;) {
@@ -467,24 +472,23 @@ bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
             started=false;
             for(unsigned r=0;r<3;++r) {
                 masks[r]=counts[r]=0;
-                for(unsigned j=0;j<4;++j) pos[r][j]=poll_pos[r][j]=hits[r][j]=0;
+                for(unsigned j=0;j<EXT_FWD_COUNT;++j) pos[r][j]=poll_pos[r][j]=hits[r][j]=0;
                 if(!arm_probe_rx(r,r,20,27)) goto done;
             }
         }
         for(unsigned r=0;r<3;++r) {
-            if(pio0->fdebug&(1u<<(PIO_FDEBUG_RXSTALL_LSB+r))) {
-                counts[r]=0;
-                ext_discovery_restart_probe(masks[r],pos[r],poll_pos[r],hits[r]);
-                if(!arm_probe_rx(r,r,20,27)) goto done;
-                continue;
-            }
+            /* Joined FIFO holds eight words. The ninth (STOP) may
+             * stall until the first pop. Drain BEFORE examining RXSTALL;
+             * that expected final stall does not invalidate a byte. */
             while(!pio_sm_is_rx_fifo_empty(pio0,r)) {
                 words[r][counts[r]++]=pio_sm_get(pio0,r);
-                if(counts[r]!=3) continue;
+                if(counts[r]!=9) continue;
                 counts[r]=0;
                 unsigned poll_mask=0;
-                for(unsigned lane=0;lane<4;++lane) {
-                    uint32_t word=ext_probe_lane_word(words[r],pins[lane]-20u);
+                for(unsigned lane=0;lane<EXT_FWD_COUNT;++lane) {
+                    if(!(fwd_pool & EXT_FWD_BIT(lane))) continue;
+                    unsigned pin=(unsigned)ext_fwd_gpio(EXT_FWD_M2_TEST_SLAVE,package_b,lane);
+                    uint32_t word=ext_fwd_probe_word(words[r],pin);
                     if(ext_probe_feed(r,&pos[r][lane],word)) {
                         started=true; last_probe=time_us_32();
                         if(hits[r][lane]<EXT_PROBE_REQUIRED && ++hits[r][lane]==EXT_PROBE_REQUIRED)
@@ -494,10 +498,23 @@ bool ext_sio_discover_slave(ext_link_config *cfg, uint32_t give_up_us) {
                 }
                 /* Polling takes place after all offers. Select exactly once,
                  * only on a poll for the best previously measured rate. */
-                if(started && (poll_mask&masks[r]) && ext_discovery_best(masks)==r) {
-                    cfg->baud=ext_discovery_baud(r); cfg->mask=masks[r];
-                    for(unsigned i=0;i<3;++i) cfg->masks[i]=masks[i];
+                ext_fwd_mask_t usable[3];
+                for(unsigned i=0;i<3;++i) usable[i]=ext_fwd_usable(masks[i]);
+                if(started && (poll_mask&usable[r]) && ext_fwd_best(usable)==r) {
+                    cfg->baud=ext_discovery_baud(r); cfg->mask=usable[r];
+                    for(unsigned i=0;i<3;++i) cfg->masks[i]=usable[i];
                     ok=true; goto done;
+                }
+            }
+            if(pio0->fdebug&(1u<<(PIO_FDEBUG_RXSTALL_LSB+r))) {
+                if(!counts[r]) pio0->fdebug=1u<<(PIO_FDEBUG_RXSTALL_LSB+r);
+                else if(counts[r]!=8) {
+                    counts[r]=0;
+                    for(unsigned j=0;j<EXT_FWD_COUNT;++j) {
+                        pos[r][j]=poll_pos[r][j]=0;
+                        hits[r][j]=(masks[r]&EXT_FWD_BIT(j))?EXT_PROBE_REQUIRED:0;
+                    }
+                    if(!arm_probe_rx(r,r,20,27)) goto done;
                 }
             }
         }
@@ -507,34 +524,24 @@ done:
     for(unsigned r=0;r<3;++r) clear_sm(pio0,r);
     pio_sm_unclaim(pio0,2);
     if(!ok) return false;
-    unsigned ref=pins[31u-__builtin_clz(cfg->mask)];
+    unsigned ref=(unsigned)ext_fwd_gpio(EXT_FWD_M2_TEST_SLAVE,package_b,
+        (cfg->mask & EXT_FWD_BIT(EXT_FWD_8))?EXT_FWD_8:31u-__builtin_clz((unsigned)cfg->mask));
     if(!arm_data_rx(cfg->baud,cfg->mask,20,ref) || !arm_slave_tx(cfg->baud,15,true)) goto fail;
     // Start draining RX before advertising the selected configuration.
     // DMA remains armed through HELLO, dispatch, replies and idle periods.
     rx_dma_start();
     mask=cfg->mask; active=true;
-    uint8_t reply[8];
-    ext_discovery_reply(reply,cfg->masks,ext_discovery_best(cfg->masks));
+    uint8_t reply[EXT_FWD_REPLY_BYTES];
+    ext_fwd_reply(reply,cfg->masks,ext_fwd_best(cfg->masks));
     /* HOST still has to finish its final probe gap and change SM0 to RX. */
     busy_wait_us_32(POLL_REPLY_GUARD_US);
     for(unsigned repeat=0;repeat<EXT_PROBE_REPEATS;++repeat)
-        for(unsigned i=0;i<8;++i) if(!send_return_probe(reply[i])) goto fail;
+        for(unsigned i=0;i<sizeof reply;++i) if(!send_return_probe(reply[i])) goto fail;
     uint8_t select[4];
     for(unsigned i=0;i<4;++i) if(!ext_sio_receive(NULL,&select[i])) goto fail;
-#if EXT_WIDE_TRAIN_TEST
-    bool train;
-    if (!ext_wide_select_decode(select,&train)) goto fail;
-    if (train) wide_stage = WIDE_STAGE_SELECT;
-#else
     if(!ext_return_selection_valid(select)) goto fail;
-#endif
     return_mask=cfg->return_mask=select[1];
     if(!arm_slave_tx(cfg->baud,return_mask,false)) goto fail;
-#if EXT_WIDE_TRAIN_TEST
-    /* A normal SELECT always bypasses the trainer, even following a
-     * failed extended attempt. Do not overwrite the saved diagnostic. */
-    if (train && !wide_train_slave(cfg)) goto fail;
-#endif
     return true;
 fail:
     ext_sio_idle(); return false;
@@ -544,10 +551,10 @@ bool ext_sio_send(void *unused,uint8_t value) {
     (void)unused;
     if(!active || !rx_dma_before_send()) return false;
 #if defined(BOARD_M1)
-    if(mask==15) {
+    if(mask==15 || ext_fwd_extended(mask)) {
         uint16_t pair;
         if(!ext_frame16_queue(&tx_pending,value,&pair)) return true;
-        return fifo_put((uint16_t)~pair);
+        return fifo_put(ext_fwd_extended(mask)?ext_fwd_pack_pair(mask,pair):(uint16_t)~pair);
     }
     return fifo_put(tx_words[value]);
 #else
@@ -566,8 +573,9 @@ bool ext_sio_send(void *unused,uint8_t value) {
  * RX DMA rearm check. Other cases use the original byte path. */
 bool ext_sio_send16(void *unused,uint16_t value) {
 #if defined(BOARD_M1)
-    if(mask==15 && !tx_pending) {
-        return active && rx_dma_before_send() && fifo_put((uint16_t)~value);
+    if((mask==15 || ext_fwd_extended(mask)) && !tx_pending) {
+        return active && rx_dma_before_send() &&
+            fifo_put(ext_fwd_extended(mask)?ext_fwd_pack_pair(mask,value):(uint16_t)~value);
     }
 #else
     if(return_mask==15 && !tx_pending) {
@@ -616,7 +624,7 @@ bool ext_sio_send_block_crc(void *unused,const uint8_t *p,size_t n,uint16_t *crc
 bool ext_sio_send_request(void *unused, const uint8_t *request, size_t n, uint16_t crc) {
     (void)unused;
     rx_error = 0;
-    if (!active) return false;
+    if (!active || ext_fwd_extended(mask)) return false;
     if (tx_pending) return false;
     const size_t count = mask==15 ? ext_tx_request_words16(tx_frame, request, n, crc) :
         ext_tx_request_words(tx_frame, tx_words, request, n, crc);
@@ -675,10 +683,26 @@ static inline bool rx_wait_word(uint32_t *word) {
         else if((uint32_t)(time_us_32()-start)>=RX_TIMEOUT_US) {rx_error=1;return false;}
     }
 }
+#if defined(BOARD_M2)
+static bool receive_forward_pair(uint16_t *value) {
+    uint32_t a,b;
+    if(!rx_wait_word(&a) || !rx_wait_word(&b)) return false;
+    if(!ext_fwd_unpack_pair(mask,a,b,value)) {rx_error=4;return false;}
+    return true;
+}
+#endif
 bool ext_sio_receive(void *unused,uint8_t *value) {
     (void)unused; rx_error=0;
     if(!active) {rx_error=1;return false;}
     if(rx_pending) return rx_status_ok() && ext_frame16_take(&rx_pending,value);
+#if defined(BOARD_M2)
+    if(ext_fwd_extended(mask)) {
+        uint16_t pair;
+        if(!receive_forward_pair(&pair)) return false;
+        *value=ext_frame16_split(&rx_pending,pair);
+        return true;
+    }
+#endif
     uint32_t word;
     if(!rx_wait_word(&word)) return false;
 #if defined(BOARD_M2)
@@ -706,6 +730,7 @@ bool ext_sio_receive16(void *unused,uint16_t *value) {
     rx_error=0;
     if(!active) {rx_error=1;return false;}
 #if defined(BOARD_M2)
+    if(ext_fwd_extended(mask) && !rx_pending) return receive_forward_pair(value);
     if(mask==15 && !rx_pending) {
         uint32_t word;
         if(!rx_wait_word(&word)) return false;
@@ -759,7 +784,3 @@ void ext_sio_led(unsigned code) {
     uint32_t phase=(time_us_32()/1000u)%2000u;
     gpio_put(PICO_DEFAULT_LED_PIN,code==0 || (phase<code*300u && phase%300u<120u));
 }
-
-#if EXT_WIDE_TRAIN_TEST
-#include "ext_wide_train.inl"
-#endif

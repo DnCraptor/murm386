@@ -1,12 +1,12 @@
 #include "ext_host_client.h"
-#include "ext_discovery.h"
+#include "ext_forward_link.h"
 #include "svga_rpc.h"
 #include "ext_session.h"
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
 #include <string.h>
 
-/* Keep the tested r21 transport unchanged. All state belongs to Core 1. */
+/* All transport state belongs to Core 1. */
 static const ext_wire_io io = {ext_sio_send, ext_sio_receive,
     ext_sio_finish_tx, ext_sio_finish_rx, ext_sio_send16, ext_sio_receive16,
     ext_sio_send_block_crc, ext_sio_receive_block};
@@ -24,7 +24,7 @@ enum { VIDEO_SESSION_READY = 1u << 8 };
 static uint32_t video_capabilities EXT_DATA(video_capabilities);
 static uint8_t tag;
 static bool started, init_failed, connected, resuming;
-static unsigned offered=7, probe_mask=15, return_limit=15;
+static unsigned offered=7, probe_mask=EXT_FWD_BENCH, return_limit=15;
 static uint32_t next_poll, resume_start;
 static unsigned keepalive_pattern;
 
@@ -123,14 +123,14 @@ static void lost(void) {
         needs_reconcile=true;
     }
     connected=false;
-    unsigned selected=ext_discovery_best(info.link.masks);
+    unsigned selected=ext_fwd_best(info.link.masks);
     if (selected<EXT_RATE_COUNT) {
         ext_discovery_resume(&offered,&probe_mask,selected,info.link.mask);
         return_limit=info.link.return_mask;
         resuming=true;
         resume_start=time_us_32();
     } else {
-        offered=7; probe_mask=15; return_limit=15; resuming=false;
+        offered=7; probe_mask=EXT_FWD_BENCH; return_limit=15; resuming=false;
     }
     ext_sio_idle();
     next_poll=time_us_32()+EXT_DISCOVERY_RETRY_US;
@@ -172,7 +172,7 @@ static void poll_link(void) {
     /* A missing peer is not a failed lane or rate. After the resume window
      * return to a full search, including peers with a different topology. */
     if (resuming && (uint32_t)(now-resume_start)>=EXT_DISCOVERY_RESUME_US) {
-        resuming=false; offered=7; probe_mask=15; return_limit=15;
+        resuming=false; offered=7; probe_mask=EXT_FWD_BENCH; return_limit=15;
     }
     info=(ext_host_info){0};
     if (ext_sio_discover_host(offered,probe_mask,return_limit,&info.link)) {
@@ -183,12 +183,12 @@ static void poll_link(void) {
             ext_sio_led(0);
             return;
         }
-        unsigned selected=ext_discovery_best(info.link.masks);
+        unsigned selected=ext_fwd_best(info.link.masks);
         /* Match the tested benchmark's narrow-return trial first. */
         if (info.link.return_mask!=1) return_limit=1;
         else {
             return_limit=15;
-            ext_discovery_reject_trial(&offered,&probe_mask,&resuming,selected);
+            ext_fwd_reject_trial(&offered,&probe_mask,&resuming,selected);
         }
         ext_sio_idle();
     }

@@ -481,8 +481,9 @@ static bool radars_see(const uint8_t *u, int bonus, bool seen, bool *hyper)
     return found;
 }
 
-int gs_ufo_detect(int month, int *seen, int max)
+int gs_ufo_detect(int month, int *seen, int max, int *lost, int *nlost)
 {
+    *nlost = 0;
     if (!loaded)
         return 0;
     int n = 0;
@@ -515,6 +516,8 @@ int gs_ufo_detect(int month, int *seen, int max)
                     seen[n++] = l;
             }
         } else if (!(e[0x10] & 1)) { /* lost */
+            if (*nlost < max)
+                lost[(*nlost)++] = l;
             e[0x10] |= 1;
         }
         gs_ufo_activity(get16(e + 2), get16(e + 4), alt ? 1 : 2, month);
@@ -575,3 +578,10 @@ void gs_loc_pos(int l, int *lon, int *lat)
     *lon = get16(loc(l) + 2);
     *lat = get16(loc(l) + 4);
 }
+
+int gs_loc_craft(int l)
+{
+    return l >= 0 && l < LOCS && loc(l)[0] == 2 && loc(l)[1] < CRAFTS ? loc(l)[1] : -1;
+}
+
+bool gs_loc_is_ufo(int l) { return l >= 0 && l < LOCS && loc(l)[0] == LOC_UFO; }

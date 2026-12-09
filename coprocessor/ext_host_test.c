@@ -5,7 +5,7 @@
 #include "board_config.h"
 #include "ext_sio.h"
 #include "ext_wire.h"
-#include "ext_discovery.h"
+#include "ext_forward_link.h"
 #include "svga_rpc.h"
 #include "vga.h"
 #include <stdio.h>
@@ -20,7 +20,7 @@ static uint8_t tag;
 static unsigned code;
 static uint32_t payload_bytes, rate_errors, handshake_us, sessions, discovery_misses;
 static unsigned session_offered, session_probe_mask;
-static uint8_t failed_mask;
+static ext_fwd_mask_t failed_mask;
 static uint32_t failed_baud;
 static ext_link_config link;
 static uint16_t slave_revision;
@@ -39,7 +39,8 @@ static bool call(uint8_t fn, unsigned len, bool expect, unsigned result_len) {
     size_t n;
     ext_rpc_header(buffers.request, fn, len, ++tag, expect ? EXT_RPC_EXPECT : 0, 0);
 #if RPC_HOST_DMA_TX
-    bool ok = ext_wire_host_tx(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n, ext_sio_send_request) &&
+    bool ok = ext_wire_host_tx(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n,
+        ext_fwd_extended(link.mask)?NULL:ext_sio_send_request) &&
 #else
     bool ok = ext_wire_host(&io, NULL, &buffers, EXT_RPC_HEADER + len, &n) &&
 #endif
@@ -245,9 +246,9 @@ static bool draw_label(unsigned y, const char *text) {
 }
 static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps,uint32_t read_bps) {
     char label[24];
-    snprintf(label,sizeof label,"H%u S%u SM1/3 T%u",(unsigned)EXT_LINK_REVISION,(unsigned)slave_revision,(unsigned)RPC_HOST_DMA_TX);
+    snprintf(label,sizeof label,"H%u S%u SM1/3 T%u",(unsigned)EXT_LINK_REVISION,(unsigned)slave_revision,(unsigned)(RPC_HOST_DMA_TX && !ext_fwd_extended(link.mask)));
     if(!draw_label(8,label)) return false;
-    snprintf(label,sizeof label,"H>S %uB %lu BD",ext_width(link.mask),(unsigned long)link.baud);
+    snprintf(label,sizeof label,"H>S %uB %lu BD",ext_fwd_width(link.mask),(unsigned long)link.baud);
     if(!draw_label(24,label)) return false;
     snprintf(label,sizeof label,"S>H %uB %lu BD",ext_width(link.return_mask),(unsigned long)link.baud);
     if(!draw_label(36,label)) return false;
@@ -272,19 +273,9 @@ static bool show_rates(uint32_t useful_bps, uint32_t echo_bps,uint32_t write_bps
     snprintf(label,sizeof label,"O%X P%X D%lu",session_offered,session_probe_mask,
              (unsigned long)discovery_misses);
     if(!draw_label(148,label)) return false;
-#if EXT_WIDE_TRAIN_TEST
-    snprintf(label,sizeof label,"W%03X A%03X C%03X",(unsigned)link.wide_offered,
-             (unsigned)link.wide_accepted,(unsigned)link.wide_conflict);
-#else
     snprintf(label,sizeof label,"H%u 60/48/32",(unsigned)CPU_CLOCK_MHZ);
-#endif
     if(!draw_label(160,label)) return false;
-#if EXT_WIDE_TRAIN_TEST
-    snprintf(label,sizeof label,"TRAIN H%02X S%02X",(unsigned)link.wide_stage,
-             (unsigned)(slave_options >> 3));
-#else
     snprintf(label,sizeof label,"S%u P%u A%u",slave_cpu_mhz,slave_psram_mhz,slave_options);
-#endif
     if(!draw_label(172,label)) return false;
     snprintf(label,sizeof label,"S%u%u M%X %u",(unsigned)slave_fault[0],
              (unsigned)slave_fault[1],(unsigned)slave_fault[2],(unsigned)slave_fault[3]);
@@ -359,7 +350,7 @@ static void reject_trial(unsigned *offered,unsigned *probe_mask,unsigned *return
         return;
     }
     *return_limit=15;
-    ext_discovery_reject_trial(offered,probe_mask,resuming,selected);
+    ext_fwd_reject_trial(offered,probe_mask,resuming,selected);
 }
 int main(void) {
     gpio_init(PICO_DEFAULT_LED_PIN);
@@ -367,7 +358,7 @@ int main(void) {
     gpio_put(PICO_DEFAULT_LED_PIN,1);
     if(!host_clock_init() || !ext_sio_init()) for(;;) ext_sio_led(4);
     bool green=false;
-    unsigned offered=7, probe_mask=15, return_limit=15;
+    unsigned offered=7, probe_mask=EXT_FWD_BENCH, return_limit=15;
     bool resuming=false;
     uint32_t resume_start=0;
     for(;;) {
@@ -380,13 +371,13 @@ int main(void) {
             if(resuming && (uint32_t)(time_us_32()-resume_start)>=EXT_DISCOVERY_RESUME_US) {
                 // The previous topology may no longer exist. A missing
                 // peer is not evidence against any rate on the new sweep.
-                resuming=false; offered=7; probe_mask=15; return_limit=15;
+                resuming=false; offered=7; probe_mask=EXT_FWD_BENCH; return_limit=15;
             }
             ext_sio_led(1);
             busy_wait_us_32(EXT_DISCOVERY_RETRY_US);
             continue;
         }
-        unsigned selected=ext_discovery_best(link.masks);
+        unsigned selected=ext_fwd_best(link.masks);
         session_offered=offered; session_probe_mask=probe_mask;
         if(!ext_wire_hello(&io,NULL)) {
             remember_failure(6,false);
