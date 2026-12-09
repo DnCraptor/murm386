@@ -183,6 +183,8 @@ bool gs_org_read(long linear, void *dst, size_t len); /* the original's data at 
 
 /* gs_battle.c: a crash or landing site's battle written to MISSDAT */
 bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t);
+bool gs_battle_terror(int craft_loc, int site_loc, const gs_time *t);
+bool gs_battle_alien_base(int craft_loc, int site_loc);
 
 /* gs_debrief.c: back from TACTICAL, its outcome taken and told */
 bool gs_after_battle(gs_input *in, int month);
@@ -198,6 +200,7 @@ enum {
     GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM, GS_CRAFT_EV_UFO_SEEN,
     GS_CRAFT_EV_UFO_LOST, GS_CRAFT_EV_INTERCEPT, /* item: the craft's LOC entry */
     GS_CRAFT_EV_SITE,                           /* item: the site's LOC entry */
+    GS_CRAFT_EV_TERROR,                         /* item: the new terror site's LOC entry */
 };
 typedef struct {
     int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
@@ -228,7 +231,9 @@ int gs_ufo_detect(int month, int *seen, int max, int *lost, int *nlost);
 void gs_ufo_find_bases(void);                     /* each 10 minutes */
 int gs_ufo_heading(int loc);                      /* 0 north .. 7 north-west */
 void gs_loc_pos(int loc, int *lon, int *lat);
-void gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan */
+bool gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan: true when
+                                        a terror ship made a terror site */
+int gs_ufo_city(int loc);            /* a terror site's city: its name's string, -1 */
 void gs_ufo_activity(int lon, int lat, int points, int month); /* ALIEN.DAT */
 int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
 void gs_craft_target_banner(void);
@@ -241,9 +246,11 @@ bool gs_craft_to_object(gs_input *in, int craft, int loc);
 bool gs_ufo_info(gs_input *in, int loc); /* true: centre on it (and 5 secs) */
 int gs_loc_craft(int loc); /* the craft of a LOC entry, -1 if not a craft */
 int gs_loc_of_craft(int c); /* a craft's LOC entry, -1 if none */
+int gs_loc_kind(int loc);   /* a LOC entry's type */
 void gs_craft_go_home(int loc); /* the craft of LOC entry loc to its base */
 bool gs_craft_site(gs_input *in, const gs_craft_event *ev);     /* "Начать задание?" */
 void gs_craft_briefing(gs_input *in, const gs_craft_event *ev); /* the battle's briefing */
+bool gs_craft_terror(gs_input *in, const gs_craft_event *ev);   /* a terror site: centre? */
 void gs_craft_after_site(const gs_craft_event *ev, bool battle); /* then home */
 
 /* interceptions: gs_dogfight.c */
@@ -308,6 +315,8 @@ int gs_globe_radius(int zoom);
 #define GS_MUSIC_GEOSCAPE 0 /* the geoscape (80h) */
 #define GS_MUSIC_INTERCEPT 2 /* an interception (82h) */
 #define GS_MUSIC_BRIEFING 3  /* a battle's briefing (83h) */
+#define GS_MUSIC_TERROR 7    /* a terror site's briefing (87h) */
+#define GS_MUSIC_ALIEN_BASE 4 /* an alien base's briefing (84h) */
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */

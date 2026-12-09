@@ -51,7 +51,7 @@ enum {
     MONTH_SIZE = 124, COUNTRY_SLOTS = 16, REGION_SLOTS = 15,
     MISSIONS = 7, WAVES = 8, MISSION_KINDS = 8, RACE_STEPS = 5, LOCS = 50, CRAFTS = 50,
     LOC_UFO = 1, LOC_XBASE = 3, LOC_ABASE = 4,
-    SUPPLY = 7, RETALIATION = 6, TERROR = 5, ALIEN_BASE = 4, RESEARCH = 0,
+    SUPPLY = 7, RETALIATION = 6, TERROR = 5, TERROR_SHIP = 10, ALIEN_BASE = 4, RESEARCH = 0,
 };
 
 static uint8_t plans[PLANS * PLAN_SIZE];
@@ -92,19 +92,19 @@ static void place(int zone, int kind, int *lon, int *lat)
     *lat = y;
 }
 
-void gs_ufo_next_stage(int l)
+bool gs_ufo_next_stage(int l)
 {
     if (!loaded)
-        return;
+        return false;
     uint8_t *e = loc(l), *p = craft(e[1]);
     const int stage = get16(p + 0x20) + 1, plan = get16(p + 0x22);
     if (plan < 0 || plan >= PLANS || p[0] >= TYPES)
-        return;
+        return false;
     const uint8_t *pl = plans + plan * PLAN_SIZE;
     if (stage == get16(pl)) { /* gone */
         e[0] = 0;
         p[0] = 0xff;
-        return;
+        return false;
     }
     gs_put16(p + 0x20, (unsigned)stage);
     const int zone = get16(p + 0x1e), kind = get16(pl + 2 + stage * 2);
@@ -118,14 +118,48 @@ void gs_ufo_next_stage(int l)
     const unsigned speed = (unsigned)get16(types + p[0] * TYPE_SIZE) *
                            (unsigned)get16(pl + 0x22 + stage * 2) / 100u;
     gs_put16(p + 0x0e, speed);
-    if (!get16(p + 0x0c)) { /* landing: its time on the ground */
-        gs_put16(e + 6, (unsigned)get16(pl + 0x32));
-        return;
+    if (!get16(p + 0x0c)) {
+        if (get16(p + 0x1c) == TERROR && p[0] == TERROR_SHIP) {
+            /* a terror ship landed (0x165c7): a terror site for 4..10 hours */
+            uint8_t *ui = gs_state[GS_F_UIGLOB].data + 2;
+            gs_put16(e + 0x0a, (unsigned)get16(ui));
+            gs_put16(ui, (unsigned)(get16(ui) + 1));
+            e[0] = 8;
+            gs_put16(e + 6, (unsigned)(gs_rand(6) + 4));
+            e[0x10] &= 0xfc;
+            return true;
+        }
+        gs_put16(e + 6, (unsigned)get16(pl + 0x32)); /* landed: its time on the ground */
+        return false;
     }
     if (speed) {
         gs_put16(e + 6, 5400u / speed);
         gs_put16(e + 8, 5400u % speed);
     }
+    return false;
+}
+
+/* the city of a terror site, its name's string (0x166a0; the first city's
+ * when none is there, as the original) */
+int gs_ufo_city(int l)
+{
+    if (!loaded)
+        return -1;
+    const uint8_t *e = loc(l);
+    int name = 0x2d9;
+    for (int z = 0; z < ZONES; ++z) {
+        if (z == 1 || z == 2)
+            continue;
+        for (int c = 0; c < PLACES; ++c) {
+            const uint8_t *b = zones + z * ZONE_SIZE + 3 * 80 + c * 8;
+            if (get16(b) == -1)
+                continue;
+            if (get16(b) == get16(e + 2) && get16(b + 2) == get16(e + 4))
+                return name - 1;
+            ++name;
+        }
+    }
+    return 0x2d9 - 1;
 }
 
 /* the number of the first box (from, to; a longitude range may wrap) */
@@ -584,6 +618,11 @@ int gs_ufo_heading(int l)
     if (across > dy * 2)
         return east ? 2 : 6;
     return north ? (east ? 1 : 7) : (east ? 3 : 5);
+}
+
+int gs_loc_kind(int l)
+{
+    return l >= 0 && l < LOCS ? loc(l)[0] : 0;
 }
 
 void gs_loc_pos(int l, int *lon, int *lat)

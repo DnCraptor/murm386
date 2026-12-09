@@ -272,9 +272,17 @@ static int run_geoscape(gs_time *now, bool new_game)
                     const bool yes = gs_craft_site(&in, &events[i]);
                     bool battle = false;
                     if (yes) {
-                        gs_music_play(GS_MUSIC_BRIEFING);
                         const int me = gs_loc_of_craft(events[i].craft);
-                        battle = gs_battle_site(me, events[i].item, now);
+                        if (gs_loc_kind(events[i].item) == 4) {
+                            gs_music_play(GS_MUSIC_ALIEN_BASE);
+                            battle = gs_battle_alien_base(me, events[i].item);
+                        } else if (gs_loc_kind(events[i].item) == 8) {
+                            gs_music_play(GS_MUSIC_TERROR);
+                            battle = gs_battle_terror(me, events[i].item, now);
+                        } else {
+                            gs_music_play(GS_MUSIC_BRIEFING);
+                            battle = gs_battle_site(me, events[i].item, now);
+                        }
                         if (!battle) {
                             puts("GEOSCAPE: the battle cannot be written to MISSDAT.");
                             gs_music_play(GS_MUSIC_GEOSCAPE);
@@ -287,6 +295,11 @@ static int run_geoscape(gs_time *now, bool new_game)
                         if (gs_state_to_battle(now))
                             return GS_EXIT_TACTICAL;
                         puts("GEOSCAPE: MISSDAT cannot be written.");
+                    }
+                } else if (events[i].kind == GS_CRAFT_EV_TERROR) {
+                    if (gs_craft_terror(&in, &events[i])) {
+                        gs_loc_pos(events[i].item, &globe.cen_lon, &globe.cen_lat);
+                        speed = 0;
                     }
                 } else if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
                     if (gs_craft_arrived(&in, &events[i]))

@@ -77,6 +77,15 @@
 #define STR_NO 280
 #define STR_READY_FOR 343   /* two lines */
 #define STR_BEGIN_MISSION 344
+#define STR_CENTRE_SITE 48
+#define STR_CANCEL_SITE 49
+#define STR_TERRORISE 932
+#define STR_TERROR_SITE 248
+#define STR_TERROR_MISSION 249
+#define STR_TERROR_BRIEF 250
+#define STR_ABASE_ATTACK 244
+#define STR_CRAFT_LABEL2 245 /* the same "КОРАБЛЬ>", another of its strings */
+#define STR_ABASE_BRIEF 246
 #define STR_TARGET 273
 #define STR_STATUS_LOW_DAMAGED 288 /* low fuel: damaged, returning; 289 returning */
 #define STR_STATUS_PATROL 290
@@ -347,7 +356,7 @@ static int at_site(int c, int kind, int site, gs_craft_event *ev, int n, int max
             crew = p[0x2c + i] != 0;
     }
     if (crew) {
-        if (kind == 5 || kind == 6)
+        if (kind >= 4 && kind <= 8 && kind != 7)
             n = add_event(ev, n, max, GS_CRAFT_EV_SITE, c, site, false);
         return n;
     }
@@ -433,7 +442,8 @@ static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *
                 }
             } else if (e[0] == LOC_UFO) {
                 const bool seen = !(e[0x10] & 1);
-                gs_ufo_next_stage(l);
+                if (gs_ufo_next_stage(l))
+                    n = add_event(ev, n, max, GS_CRAFT_EV_TERROR, -1, l, false);
                 if (!e[0] && seen && followed(l))
                     n = add_lost(ev, n, max, l);
             }
@@ -639,6 +649,38 @@ static int detect(int month, gs_craft_event *ev, int n, int max)
     return n;
 }
 
+/* every hour, crash and terror sites (0x29bb0): their hours counted down;
+ * at the end kept 3 hours more while a craft is on its way, else gone (a
+ * terror site's 1000 points to the aliens) */
+static void sites_hour(int month)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *e = loc(l);
+        if (e[0] != 5 && e[0] != 8)
+            continue;
+        const int left = get16(e + 6) - 1;
+        gs_put16(e + 6, (unsigned)left);
+        if (left)
+            continue;
+        bool coming = false;
+        for (int k = 0; k < LOCS; ++k) {
+            const uint8_t *f = loc(k);
+            if (f[0] == LOC_CRAFT && f[1] < CRAFTS && craft(f[1])[4] &&
+                get16(craft(f[1]) + 0x10) == l)
+                coming = true;
+        }
+        if (coming) {
+            gs_put16(e + 6, 3);
+            continue;
+        }
+        if (e[0] == 8)
+            gs_ufo_activity(get16(e + 2), get16(e + 4), 1000, month);
+        e[0] = 0;
+        if (e[1] < CRAFTS)
+            craft(e[1])[0] = 0xff;
+    }
+}
+
 int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved)
 {
     *moved = false;
@@ -669,6 +711,7 @@ int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved
             n = refuel_pass(ev, n, max);
             repair_pass();
             n = rearm_pass(ev, n, max);
+            sites_hour(t->month);
         }
         if (t->day != day)
             gs_missions_day(t->month);
@@ -1137,6 +1180,32 @@ bool gs_craft_site(gs_input *in, const gs_craft_event *ev)
     return r;
 }
 
+/* a terror site made (0x166a0): "Aliens terrorise" and the city over
+ * BACK03; centre on it (5 Secs) or cancel */
+bool gs_craft_terror(gs_input *in, const gs_craft_event *ev)
+{
+    static const box centre = {28, 140, 200, 16}, cancel = {28, 160, 200, 16};
+    gs_ui_back("GEOGRAPH/BACK03.SCR");
+    gs_ui_palette(3); /* the original's 4th */
+    gs_ui_window(0, 0, 256, 200, 0x88);
+    gs_ui_text_center(&gs_big, 0, 256, 56, TEXT_TEAL, gs_str(&gs_text, STR_TERRORISE));
+    gs_ui_text_center(&gs_big, 0, 256, 80, TEXT_TEAL, gs_str(&gs_text, gs_ufo_city(ev->item)));
+    gs_ui_button(centre.x, centre.y, centre.w, centre.h, gs_str(&gs_text, STR_CENTRE_SITE), 0x86);
+    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL_SITE), 0x86);
+    unsigned prev = ~0u;
+    bool r = false;
+    while (wait_click(in, &prev)) {
+        if (in_box(&centre, in)) {
+            r = true;
+            break;
+        }
+        if (in_box(&cancel, in))
+            break;
+    }
+    with_back15(false);
+    return r;
+}
+
 /* small text in lines of at most w pixels, broken at spaces */
 static void wrapped(int x, int y, int w, int step, uint8_t color, const char *s)
 {
@@ -1168,18 +1237,33 @@ static void wrapped(int x, int y, int w, int step, uint8_t color, const char *s)
 void gs_craft_briefing(gs_input *in, const gs_craft_event *ev)
 {
     static const box ok = {100, 164, 120, 18};
-    const bool crash = loc(ev->item)[0] == 5;
+    const int kind = loc(ev->item)[0];
+    const bool crash = kind == 5, terror = kind == 8, abase = kind == 4;
     char s[64], name[40];
-    gs_ui_back("GEOGRAPH/BACK16.SCR");
-    gs_ui_palette(0);
+    gs_ui_back(abase ? "GEOGRAPH/BACK01.SCR" : "GEOGRAPH/BACK16.SCR");
+    gs_ui_palette(terror ? 2 : 0); /* the original's 3rd and 1st */
     gs_ui_window(0, 0, 320, 200, 0xf2);
-    gs_draw_text(&gs_big, 16, 24, TEXT_TEAL, gs_str(&gs_text, crash ? STR_CRASHED_UFO : STR_UFO_LANDED));
-    snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, STR_UFO_N), gs_le16u(loc(ev->item) + 0x0a));
-    gs_draw_text(&gs_big, 16, 40, TEXT_TEAL, s);
+    gs_draw_text(&gs_big, 16, 24, TEXT_TEAL,
+                 gs_str(&gs_text, abase    ? STR_ABASE_ATTACK
+                                  : terror ? STR_TERROR_MISSION
+                                  : crash  ? STR_CRASHED_UFO
+                                           : STR_UFO_LANDED));
+    int y = 40;
+    if (!abase) {
+        snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, terror ? STR_TERROR_SITE : STR_UFO_N),
+                 gs_le16u(loc(ev->item) + 0x0a));
+        gs_draw_text(&gs_big, 16, y, TEXT_TEAL, s);
+        y += 16;
+    }
     craft_name(ev->craft, name, sizeof(name));
-    snprintf(s, sizeof(s), "%s %s", gs_str(&gs_text, STR_CRAFT_LABEL), name);
-    gs_draw_text(&gs_big, 16, 56, TEXT_TEAL, s);
-    wrapped(16, 72, 288, 8, TEXT_TEAL, gs_str(&gs_text, crash ? STR_CRASH_BRIEF : STR_LANDING_BRIEF));
+    snprintf(s, sizeof(s), "%s %s",
+             gs_str(&gs_text, terror || abase ? STR_CRAFT_LABEL2 : STR_CRAFT_LABEL), name);
+    gs_draw_text(&gs_big, 16, y, TEXT_TEAL, s);
+    wrapped(16, abase ? 64 : 72, 288, 8, TEXT_TEAL,
+            gs_str(&gs_text, abase    ? STR_ABASE_BRIEF
+                             : terror ? STR_TERROR_BRIEF
+                             : crash  ? STR_CRASH_BRIEF
+                                      : STR_LANDING_BRIEF));
     gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 0x86);
     unsigned prev = ~0u;
     while (wait_click(in, &prev) && !in_box(&ok, in)) {

@@ -25,6 +25,7 @@ enum {
     UNIPOS_MAX = 80, UNIREF_MAX = 80, OBPOS_MAX = 170,
     GEODATA_SIZE = 0x5c, MISSION_SIZE = 0xaa,
     MAX_PLACED = 40, /* units from the craft */
+    STR_CIVILIAN = 625,
 };
 
 /* GEODATA.DAT (the original's 0x6cfb8) */
@@ -60,7 +61,7 @@ static const org_table tables[T_TABLES] = {
     {0x67b6e, 13 * 2},   /* a globe texture's terrain */
     {0x67b88, 10 * 20},  /* the aliens' weapons by months */
     {0x6888a, 6 * 16},   /* a race's unit by rank */
-    {0x688ec, 24 * 39},  /* the alien units */
+    {0x688ec, 33 * 39},  /* the units: aliens, civilians (25, 26), tanks (24, 32) */
     {0x68c94, 0x40},     /* the tanks (cannon, rockets, laser) */
     {0x68dcc, 0x40},     /* the tanks (plasma, launcher) */
     {0x662b6, 4 * 10},   /* the armours */
@@ -680,12 +681,18 @@ static void alien(const uint8_t *e, int race, int months)
     const int type = get16(b->mission + M_TYPE);
     if ((type == 0 || type == 4) && gs_rand(99) < e[4])
         u[0x2b] = 1;
-    char *name = (char *)u + 0x56;
-    snprintf(name, 25, "%s", gs_str(&gs_text, get16(b->t[T_TYPE_STR] + (int8_t)u[0] * 2) - 1));
+    /* the original's strings by number: 0 and 1 both its first one, which
+     * is longer than the 25 bytes and runs on (only the 25 copied here) */
+    char name[96];
+    const int ts = get16(b->t[T_TYPE_STR] + (int8_t)u[0] * 2);
+    snprintf(name, sizeof(name), "%s", gs_str(&gs_text, ts > 0 ? ts - 1 : 0));
     if (e[1] < 7) {
         const size_t n = strlen(name);
-        snprintf(name + n, 25 - n, " %s", gs_str(&gs_text, get16(b->t[T_RANK_STR] + u[0x2a] * 2) - 1));
+        snprintf(name + n, sizeof(name) - n, " %s",
+                 gs_str(&gs_text, get16(b->t[T_RANK_STR] + u[0x2a] * 2) - 1));
     }
+    const size_t len = strlen(name) + 1;
+    memcpy(u + 0x56, name, len < 25 ? len : 25);
     u[0x6f] = 0;
     u[0x71] = 0;
     u[0x72] = 0;
@@ -780,6 +787,83 @@ static void alien_units(int ufo_type, int race, int months)
     }
 }
 
+/* a terror site's civilians (0x38260): 8..16, men or women all */
+static void civilians(void)
+{
+    const uint8_t *t = b->t[T_UNITS] + (gs_rand(1) == 1 ? 25 : 26) * 39;
+    const uint8_t *crew = b->t[T_CREW];
+    const int n = gs_rand(8) + 8;
+    for (int k = 0; k < n; ++k) {
+        if (b->n_unipos >= UNIPOS_MAX)
+            continue;
+        uint8_t *u = new_ref();
+        u[0x2a] = t[1];
+        u[0x78] = (uint8_t)((u[0x78] & 0xfd) | (t[3] & 1) << 1);
+        u[0x78] &= 0x7f;
+        u[0x00] = t[0];
+        u[0x0a] = 0;
+        u[0x0b] = t[2];
+        u[0x0c] = t[4];
+        u[0x0e] = 0;
+        u[0x0d] = t[5];
+        u[0x0f] = t[6];
+        u[0x10] = t[7];
+        u[0x11] = t[8];
+        memcpy(u + 0x12, t + 0x0c, 5);
+        u[0x17] = t[9];
+        u[0x18] = t[0x0a];
+        u[0x19] = u[0x0c];
+        u[0x1a] = u[0x0d];
+        u[0x1b] = u[0x0f];
+        u[0x1c] = u[0x10];
+        memcpy(u + 0x1d, t + 0x0c, 8);
+        u[0x2f] = 0;
+        u[0x2e] = t[0x15];
+        u[0x30] = t[0x16];
+        u[0x31] = t[0x18];
+        u[0x32] = t[0x19];
+        u[0x33] = t[0x1a];
+        u[0x35] = 0xff;
+        u[0x36] = 0xff;
+        u[0x34] = t[0x17];
+        u[0x37] = t[0x1b];
+        u[0x38] = t[0x0b];
+        u[0x25] = t[0x1c];
+        u[0x3a] = 0x64;
+        u[0x39] = t[0x1d];
+        u[0x3c] = 0;
+        u[0x3b] = t[0x1e];
+        u[0x3e] = 0;
+        u[0x3d] = t[0x1f];
+        u[0x26] = t[0x22];
+        memset(u + 0x3f, 0, 6);
+        u[0x48] = 0;
+        u[0x47] = t[0x20];
+        u[0x4a] = 0;
+        u[0x2b] = 1;
+        u[0x49] = t[0x26];
+        if (get16(b->mission + M_TYPE) < 2 && gs_rand(99) < crew[4])
+            u[0x2b] = 1; /* as the original: 1 either way */
+        snprintf((char *)u + 0x56, 25, "%s", gs_str(&gs_text, STR_CIVILIAN));
+        u[0x6f] = 0;
+        u[0x71] = 0;
+        u[0x72] = 0;
+        u[0x73] = 0;
+        u[0x74] = 0;
+        u[0x75] = 0xff;
+        u[0x76] = 0;
+        u[0x78] &= 0x3a;
+        uint8_t *p = new_pos();
+        p[0] = 0xff;
+        p[1] = 0;
+        p[2] = 0;
+        p[9] = 2;
+        p[10] = (uint8_t)((((p[10] | 2) & 0xbf) & 0xfb) | (t[0x23] & 1) << 2);
+        b->n_uniref++;
+        b->n_unipos++;
+    }
+}
+
 /* ---- MISSION.DAT (0x385d0) ---- */
 
 static void alien_items_known(void)
@@ -835,6 +919,45 @@ static int terrain_at(int lon, int lat)
     return terrain;
 }
 
+/* the light, the site, the craft, the items known; the files (0x34420 and
+ * 0x35970 alike) */
+static bool finish(int craft_loc, int site_loc, const gs_time *t)
+{
+    const uint8_t *site = loc(site_loc);
+    gs_put16(b->mission + M_LIGHT, t ? (unsigned)light_at(get16(site + 2), t) : 0u);
+    b->mission[M_SITE] = (uint8_t)site_loc;
+    b->mission[M_CRAFT] = (uint8_t)craft_loc;
+    b->mission[M_STAGE] = 0;
+    b->mission[M_CRASH] = site[0] == 5;
+    alien_items_known();
+    const bool ok = write_battle();
+    free_tables();
+    return ok;
+}
+
+static void empty_records(void)
+{
+    for (int i = 0; i < UNIPOS_MAX; ++i)
+        b->unipos[i * UNIPOS_SIZE + 0x0a] &= 0xfd;
+    for (int i = 0; i < UNIREF_MAX; ++i)
+        b->uniref[i * UNIREF_SIZE] = 0xff;
+    for (int i = 0; i < OBPOS_MAX; ++i)
+        b->obpos[i * OBPOS_SIZE] = 0xff;
+}
+
+static void empty_map(int size)
+{
+    gs_put16(b->geo + G_H, 4);
+    gs_put16(b->geo + G_TERRAIN, 0);
+    b->geo[G_PLACED] = 0;
+    gs_put16(b->geo + G_W, (unsigned)size);
+    gs_put16(b->geo + G_L, (unsigned)size);
+    for (int i = 0; i < size * size; ++i) {
+        *cell(i) = 0xff;
+        b->geo[G_FLAG + i] = 1;
+    }
+}
+
 /* 0x34420: a crash (LOC 5) or landing (LOC 6) site's battle */
 bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t)
 {
@@ -844,36 +967,96 @@ bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t)
     }
     const int ufo = type_of_loc(site_loc);
     const uint8_t *site = loc(site_loc);
-    const int size = 4 + (ufo >= 7);
-    gs_put16(b->geo + G_H, 4);
-    gs_put16(b->geo + G_TERRAIN, 0);
     gs_put16(b->mission + M_TYPE, 0);
-    b->geo[G_PLACED] = 0;
-    gs_put16(b->geo + G_W, (unsigned)size);
-    gs_put16(b->geo + G_L, (unsigned)size);
-    for (int i = 0; i < size * size; ++i) {
-        *cell(i) = 0xff;
-        b->geo[G_FLAG + i] = 1;
-    }
+    empty_map(4 + (ufo >= 7));
     const int terrain = terrain_at(get16(site + 2), get16(site + 4));
     place(ufo, terrain);
     place(type_of_loc(craft_loc), terrain);
     terrain_blocks(terrain);
-    for (int i = 0; i < UNIPOS_MAX; ++i)
-        b->unipos[i * UNIPOS_SIZE + 0x0a] &= 0xfd;
-    for (int i = 0; i < UNIREF_MAX; ++i)
-        b->uniref[i * UNIREF_SIZE] = 0xff;
-    for (int i = 0; i < OBPOS_MAX; ++i)
-        b->obpos[i * OBPOS_SIZE] = 0xff;
+    empty_records();
     xcom_units(craft_loc);
     alien_units(ufo, get16(craft(site[1]) + 0x24), get16(gs_state[GS_F_UIGLOB].data + 8));
-    gs_put16(b->mission + M_LIGHT, (unsigned)light_at(get16(site + 2), t));
-    b->mission[M_SITE] = (uint8_t)site_loc;
-    b->mission[M_CRAFT] = (uint8_t)craft_loc;
-    b->mission[M_STAGE] = 0;
-    b->mission[M_CRASH] = site[0] == 5;
-    alien_items_known();
-    const bool ok = write_battle();
-    free_tables();
-    return ok;
+    return finish(craft_loc, site_loc, t);
+}
+
+/* 0x35970: a terror site's battle: a city (terrain 5) of 5x5 blocks, the
+ * craft's, the terror ship's crew, the civilians */
+bool gs_battle_terror(int craft_loc, int site_loc, const gs_time *t)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    const uint8_t *site = loc(site_loc);
+    gs_put16(b->mission + M_TYPE, 1);
+    empty_map(5);
+    place(type_of_loc(craft_loc), 5);
+    terrain_blocks(5);
+    empty_records();
+    xcom_units(craft_loc);
+    alien_units(type_of_loc(site_loc), get16(craft(site[1]) + 0x24),
+                get16(gs_state[GS_F_UIGLOB].data + 8));
+    civilians();
+    return finish(craft_loc, site_loc, t);
+}
+
+/* an alien base's 5x5 blocks of 2 levels (0x34cc0): its control room (2x2),
+ * two supply rooms, up to three 2x2 rooms (10 tries each), the rest */
+static void alien_base_blocks(void)
+{
+    const int w = 5;
+    for (int i = 0; i < w * w; ++i) {
+        *cell(i) = 0xfc;
+        b->geo[G_FLAG + i] = 1;
+    }
+    int c = gs_rand(w - 2) * w;
+    c += gs_rand(w - 2);
+    *cell(c) = 0;
+    *cell(c + 1) = 0xff;
+    *cell(c + w) = 0xfe;
+    *cell(c + w + 1) = 0xfd;
+    for (int n = 0; n < 2;) {
+        const int r = gs_rand(w * w - 1);
+        if (*cell(r) == 0xfc) {
+            *cell(r) = 4;
+            ++n;
+        }
+    }
+    for (int k = 0; k < w - 2; ++k)
+        for (int tries = 0; tries < 10; ++tries) {
+            int r = gs_rand(w - 2) * w;
+            r += gs_rand(w - 2);
+            if (*cell(r) != 0xfc || *cell(r + 1) != 0xfc || *cell(r + w) != 0xfc ||
+                *cell(r + w + 1) != 0xfc)
+                continue;
+            *cell(r) = (uint8_t)(gs_rand(2) + 1);
+            *cell(r + 1) = 0xff;
+            *cell(r + w) = 0xfe;
+            *cell(r + w + 1) = 0xfd;
+            break;
+        }
+    for (int i = 0; i < w * w; ++i)
+        if (*cell(i) == 0xfc)
+            *cell(i) = (uint8_t)(gs_rand(100) > 60 ? 7 : gs_rand(6) + 5);
+}
+
+/* 0x34cc0: an alien base's battle: its own blocks (terrain 4), no craft's;
+ * the crew of the "UFO" 13, the base's race; no light */
+bool gs_battle_alien_base(int craft_loc, int site_loc)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    gs_put16(b->geo + G_W, 5);
+    gs_put16(b->geo + G_L, 5);
+    gs_put16(b->geo + G_H, 2);
+    gs_put16(b->geo + G_TERRAIN, 4);
+    b->geo[G_PLACED] = 0;
+    gs_put16(b->mission + M_TYPE, 3);
+    alien_base_blocks();
+    empty_records();
+    xcom_units(craft_loc);
+    alien_units(13, loc(site_loc)[1], get16(gs_state[GS_F_UIGLOB].data + 8));
+    return finish(craft_loc, site_loc, NULL);
 }

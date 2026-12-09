@@ -767,8 +767,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   its background (BACK15 with palette 4 here), the gap between a label
   and its value.
 - [ ] The UFOs: the hyperwave decoder's longer window (type, race,
-  mission, zone), the
-  terror ship's terror site on landing, the end of an infiltration (a
+  mission, zone), the end of an infiltration (a
   country's pact), the retaliation UFOs' search for X-COM bases and their
   attack, the start of a retaliation after an X-COM success (a flag the
   original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
@@ -797,15 +796,31 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   MISSION.DAT, the briefing, the craft sent home, then TACTICAL. TACTICAL
   itself not run on them yet. The briefing's layout is from the code only:
   the original stops in js-dos after "Да", its screen not seen.
-- [ ] Battles: a terror site, an alien base (and its second stage), a base's
-  defence. The terrain under a site found on WORLD.DAT's polygons here, the
+- [ ] To check on the device: terror sites as the original's code makes
+  them (gs_ufo.c, gs_craft.c, gs_battle.c): a terror ship landing on a
+  terror mission leaves a terror site (UIGLOB.DAT's terror number, 4..10
+  hours), "ПРИШЕЛЬЦЫ ТЕРРОРИЗИРУЮТ" with its city (centre on it / cancel);
+  crash and terror sites counted down each hour, kept 3 hours more while a
+  craft flies to them, a terror site's end 1000 points to the aliens; the
+  terror battle: a city map of 5x5, the craft's, the terror ship's crew,
+  8..16 civilians, its briefing. An alien unit whose name is the
+  original's string 0 gets its first 25 bytes; the original copies the
+  whole string over the record's next fields.
+- [ ] To check on the device: an alien base's battle as the original's
+  code sets it up (gs_battle_alien_base): 5x5 blocks of 2 levels (its
+  control room, two supply rooms, up to three 2x2 rooms), no craft's
+  blocks, the soldiers placed by TACTICAL and their equipment in the supply
+  rooms, the base's crew (the crew table's "UFO" 13, the base's race),
+  Elerium-115 in its rooms, the briefing over BACK01.
+- [ ] Battles: Cydonia (its two stages), a base's defence. The
+  hourly countdown's other half (transfers' arrivals, 0x29c7f) is not
+  done. The terrain under a site found on WORLD.DAT's polygons here, the
   original by drawing them: a point on a polygon's edge may fall on the
   other side.
 - [ ] The other BACK15 windows (UFO seen, lost, the list of objects) use
   BACKPALS.DAT entry 4: the original counts its palettes from 1, so its
   entries there are to be read again from its code.
-- [ ] The crafts: a craft at an alien base or a terror site with a crew, a
-  crash site's lifetime, the crew and weapons screens; a
+- [ ] The crafts: the crew and weapons screens; a
   click on a base or a site on the globe. Not taken from the original:
   the colours and the background (BACK15) of the list of objects and of
   the "lost" window.
