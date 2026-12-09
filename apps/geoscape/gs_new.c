@@ -38,11 +38,13 @@ typedef struct {
     long size;
     long research, product, facil, purchase, up, zonal, acts, diplom;
     long base, craft_items, craft_types, surnames, first_names;
+    long craft_weapons, item_kinds, item_names[4];
 } org_layout;
 
 static const org_layout layouts[] = {
     {414419, 0x5b4f4, 0x5bd34, 0x5bfac, 0x5c0bc, 0x5ee18, 0x5f4f8, 0x5f504, 0x5e260,
-     0x60434, 0x60558, 0x5b324, 0x5f964, 0x5ff04},
+     0x60434, 0x60558, 0x5b324, 0x5f964, 0x5ff04,
+     0x5b492, 0x5e4a0, {0x5f3ee, 0x5f3d0, 0x5f418, 0x5f2e8}},
 };
 
 #define ORG_PATH "UFOEXE/GEOSCAPE.ORG"
@@ -102,6 +104,36 @@ bool gs_org_craft_types(uint8_t *dst, size_t size)
     const bool ok = org_read(f, l->craft_types - 4, dst, size);
     fclose(f);
     return ok;
+}
+
+bool gs_org_craft_weapons(uint8_t *dst, size_t size)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return false;
+    const bool ok = org_read(f, l->craft_weapons, dst, size);
+    fclose(f);
+    return ok;
+}
+
+/* an item's name in ENGLISH.DAT, as the original finds it: by the item's
+ * kind (kinds 0-1, 2, 3-6, 7 and up have a table each), -1 if unknown */
+int gs_org_item_name(int item)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return -1;
+    uint8_t kind = 0, id[2] = {0, 0};
+    int r = -1;
+    if (org_read(f, l->item_kinds + item, &kind, 1)) {
+        const int t = kind < 2 ? 0 : kind == 2 ? 1 : kind < 7 ? 2 : 3;
+        if (org_read(f, l->item_names[t] + item * 2, id, 2))
+            r = (int)gs_le16u(id) - 1; /* the original counts its strings from 1 */
+    }
+    fclose(f);
+    return r;
 }
 
 bool gs_new_game(void)

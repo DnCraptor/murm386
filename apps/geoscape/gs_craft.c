@@ -14,10 +14,24 @@
  * Flight: a craft (CRAFT.DAT 0x04 flying, 0x10 its destination's LOC
  * entry, 0x1A its base's, 0x2A status) moves its LOC entry along the great
  * circle at its type's speed in knots (GEOSCAPE.ORG's craft table): speed /
- * 43200 degrees each 5 seconds of game time, all the steps of a clock tick
- * at once. The positions are kept finer than LOC's 1/8 degree in memory.
- * Not yet: fuel, the crafts' targets other than a waypoint (UFOs, sites),
- * the status after landing (refuelling, rearming).
+ * 43200 degrees each 5 seconds of game time. The positions are kept finer
+ * than LOC's 1/8 degree in memory.
+ *
+ * As the original's code does it (its GEOSCAPE.EXE read): the launch
+ * (0x0C 3, 0x0E the speed, the LOC entries' 0x10 bits 2 and 4, LOC 0x06 60,
+ * 0x64 bit 0 off), the return (to 0x1A at full speed) and the landing
+ * (repairs if 0x0A damage, else refuelling). Every 10 minutes the fuel
+ * spent in the air (Skyranger and Interceptor speed / 100, the others 1)
+ * and the low-fuel test: the 10-minute spells the fuel still lasts at the
+ * type's speed against 12 (|dlon| cos(lat) + |dlat|) / speed + 1 (1/32
+ * degree), the craft then turned home with "low fuel". At half and full
+ * hours refuelling (+50; +5 for an Elerium-115 of the base's, the others);
+ * each hour a point of repairs, then rearming from the base's stock (the
+ * weapon's rate an hour, cannon rounds 50 to an item; lasers and plasma at
+ * once), "not enough" told once (0x64 bits 2, 3, 4).
+ * The low-fuel and "not enough" windows are placed as the original's code
+ * places them (16,40,224,120 and 0,20,256,160, OK and OK - 5 secs).
+ * Not yet: the crafts' targets other than a waypoint (UFOs, sites).
  */
 #include "gs.h"
 
@@ -43,17 +57,29 @@
 #define STR_REACHED 395
 #define STR_DESTINATION 396
 #define STR_PATROLLING 397
+#define STR_OK_5_SECS 180
+#define STR_NOT_ENOUGH 192
+#define STR_TO_REFUEL 193
+#define STR_TO_REARM 194
+#define STR_AT 195
 #define STR_CRAFT_NAME 569 /* .. 573 by type */
 #define STR_WEAPONS_CREW 799
+#define STR_LOW_FUEL 802
 
 enum {
     CRAFT_SIZE = 104, LOC_SIZE = 20, LOCS = 50, CRAFTS = 50, SOLDIER_SIZE = 68,
     SOLDIERS = 250, BASE_SIZE = 292, TYPE_SIZE = 28, TYPES = 13, XCOM_TYPES = 5,
     LOC_CRAFT = 2, LOC_XBASE = 3, LOC_WAYPOINT = 7,
-    STATUS_READY = 0, STATUS_OUT = 1,
+    WEAPON_SIZE = 18, WEAPONS = 6, INTER_SIZE = 142,
+    STATUS_READY = 0, STATUS_OUT = 1, STATUS_REPAIRS = 2, STATUS_REFUELLING = 3,
+    STATUS_REARMING = 4,
+    /* CRAFT.DAT 0x64 */
+    IN_BASE = 1, LOW_FUEL = 2, NO_ELERIUM = 4, NO_AMMO_LEFT = 8, NO_AMMO_RIGHT = 0x10,
+    SKYRANGER = 0, INTERCEPTOR = 3, ELERIUM = 60, CANNON_ROUNDS = 8,
 };
 
 static uint8_t types[TYPE_SIZE * TYPES];
+static uint8_t weapons[WEAPON_SIZE * WEAPONS];
 static bool types_loaded;
 /* the LOC entries' positions in degrees, finer than the file's 1/8 */
 static float loc_lon[LOCS], loc_lat[LOCS];
@@ -92,9 +118,13 @@ static int16_t round8(float deg)
 static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
 static uint8_t *craft(int i) { return gs_state[GS_F_CRAFT].data + i * CRAFT_SIZE; }
 
+static int type_speed(int type) { return type < TYPES ? (int16_t)gs_le16(types + type * TYPE_SIZE) : 0; }
+static int type_fuel(int type) { return type < TYPES ? (int16_t)gs_le16(types + type * TYPE_SIZE + 4) : 0; }
+
 bool gs_craft_init(void)
 {
-    types_loaded = gs_org_craft_types(types, sizeof(types));
+    types_loaded = gs_org_craft_types(types, sizeof(types)) &&
+                   gs_org_craft_weapons(weapons, sizeof(weapons));
     return types_loaded;
 }
 
@@ -190,44 +220,307 @@ static bool fly(int c, int n)
     return false;
 }
 
-int gs_craft_step(int steps)
-{
-    if (!gs_state_loaded() || !types_loaded)
-        return -2;
-    int r = -2;
-    for (int c = 0; c < CRAFTS; ++c) {
-        uint8_t *p = craft(c);
-        if (p[0] == 0xff || !p[4] || gs_le16u(p + 0x10) == 0xffff)
-            continue;
-        r = -1;
-        if (!fly(c, steps))
-            continue;
-        const int dest = (int)gs_le16u(p + 0x10);
-        if (dest == (int)gs_le16u(p + 0x1a)) {
-            /* home: landed */
-            p[4] = 0;
-            gs_put16(p + 0x10, 0xffff);
-            gs_put16(p + 0x2a, STATUS_READY);
-            continue;
-        }
-        return c; /* at its destination: the player is asked */
-    }
-    return r;
-}
-
-static void send_to(int c, int dest)
-{
-    uint8_t *p = craft(c);
-    p[4] = 1;
-    gs_put16(p + 0x10, (unsigned)dest);
-    gs_put16(p + 0x2a, STATUS_OUT);
-}
-
 static void drop_waypoint(int c)
 {
     const int dest = (int)gs_le16u(craft(c) + 0x10);
     if (dest < LOCS && loc(dest)[0] == LOC_WAYPOINT)
         loc(dest)[0] = 0;
+}
+
+static int16_t get16(const uint8_t *p) { return (int16_t)gs_le16(p); }
+
+/* the craft's place in INTER.DAT (an interception) given up */
+static void leave_interception(uint8_t *p)
+{
+    const int i = get16(p + 0x12);
+    if (i >= 0 && (size_t)(i + 1) * INTER_SIZE <= gs_state[GS_F_INTER].size)
+        gs_put16(gs_state[GS_F_INTER].data + i * INTER_SIZE, 1);
+    gs_put16(p + 0x12, 0xffff);
+}
+
+/* off to LOC entry dest, as the original launches a craft */
+static void send_to(int c, int dest)
+{
+    uint8_t *p = craft(c);
+    const int me = craft_loc(c);
+    gs_put16(p + 0x2a, STATUS_OUT);
+    if (me >= 0) {
+        loc(me)[0x10] |= 2;
+        if (p[0x64] & IN_BASE) {
+            gs_put16(loc(me) + 6, 60);
+            gs_put16(loc(me) + 8, 0);
+            p[0x64] &= (uint8_t)~IN_BASE;
+        }
+    }
+    leave_interception(p);
+    gs_put16(p + 0x10, (unsigned)dest);
+    gs_put16(p + 0x0c, 3);
+    p[4] = 1;
+    loc(dest)[0x10] |= 4;
+    gs_put16(p + 0x0e, (unsigned)type_speed(p[0]));
+}
+
+/* home, as the original turns a craft back (its orders, its fuel) */
+static void return_to_base(int c)
+{
+    uint8_t *p = craft(c);
+    const int me = craft_loc(c);
+    gs_put16(p + 0x0e, (unsigned)type_speed(p[0]));
+    if (me >= 0)
+        loc(me)[0x10] |= 2;
+    p[4] = 1;
+    gs_put16(p + 0x10, gs_le16u(p + 0x1a));
+    leave_interception(p);
+}
+
+/* at its base: repairs if damaged, else refuelling */
+static void land(int c)
+{
+    uint8_t *p = craft(c);
+    const int me = craft_loc(c);
+    if (me >= 0)
+        loc(me)[0x10] &= (uint8_t)~2;
+    gs_put16(p + 0x0e, 0);
+    gs_put16(p + 0x0c, 0);
+    p[0x64] = (uint8_t)((p[0x64] | IN_BASE) & ~LOW_FUEL);
+    p[4] = 0;
+    gs_put16(p + 0x10, 0xffff);
+    gs_put16(p + 0x2a, gs_le16u(p + 0x0a) ? STATUS_REPAIRS : STATUS_REFUELLING);
+}
+
+static int add_event(gs_craft_event *ev, int n, int max, int kind, int c, int item, bool refuel)
+{
+    if (n < max)
+        ev[n++] = (gs_craft_event){kind, c, item, refuel};
+    return n;
+}
+
+/* n steps of the crafts in flight */
+static int move_all(int steps, gs_craft_event *ev, int n, int max, bool *moved)
+{
+    for (int c = 0; c < CRAFTS; ++c) {
+        uint8_t *p = craft(c);
+        if (p[0] >= XCOM_TYPES || !p[4] || gs_le16u(p + 0x10) == 0xffff)
+            continue;
+        *moved = true;
+        if (!fly(c, steps))
+            continue;
+        if (gs_le16u(p + 0x10) == gs_le16u(p + 0x1a))
+            land(c);
+        else
+            n = add_event(ev, n, max, GS_CRAFT_EV_ARRIVED, c, 0, false);
+    }
+    return n;
+}
+
+/* every 10 minutes: the fuel spent in the air; low, the craft turns home
+ * (the original's test: the 10-minute spells its fuel lasts at its type's
+ * speed against the way home, |dlon| cos(lat) + |dlat|, flown at it) */
+static int fuel_pass(gs_craft_event *ev, int n, int max)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        if (loc(l)[0] != LOC_CRAFT || loc(l)[1] >= CRAFTS)
+            continue;
+        const int c = loc(l)[1];
+        uint8_t *p = craft(c);
+        if (!gs_le16u(p + 0x0c) || (p[0x64] & IN_BASE))
+            continue;
+        const int type = p[0];
+        const int use = type == SKYRANGER || type == INTERCEPTOR ? get16(p + 0x0e) / 100 : 1;
+        int fuel = get16(p + 0x18);
+        if (use >= fuel)
+            continue;
+        fuel -= use;
+        gs_put16(p + 0x18, (unsigned)fuel);
+        if (p[0x64] & LOW_FUEL)
+            continue;
+        const int left = fuel - use, speed = type_speed(type);
+        if (left >= type_fuel(type) / 2 || speed < 100)
+            continue;
+        const int spells = left / (speed / 100);
+        const int b = get16(p + 0x1a);
+        if (b < 0 || b >= LOCS)
+            continue;
+        int dlon = get16(loc(l) + 2) - get16(loc(b) + 2);
+        if (dlon < 0)
+            dlon = -dlon;
+        if (dlon > 1440)
+            dlon = 2880 - dlon;
+        int dlat = get16(loc(l) + 4) - get16(loc(b) + 4);
+        if (dlat < 0)
+            dlat = -dlat;
+        const int mid = (get16(loc(b) + 4) + get16(loc(l) + 4)) / 2;
+        const int cosv = mid >= 0 ? gs_cos[mid] : gs_sin[720 + mid];
+        const int way = (cosv >> 8) * dlon + dlat * 4;
+        if (way * 12 / speed + 1 < spells)
+            continue;
+        if (p[4] == 1)
+            drop_waypoint(c);
+        return_to_base(c);
+        p[0x64] |= LOW_FUEL;
+        n = add_event(ev, n, max, GS_CRAFT_EV_LOW_FUEL, c, 0, false);
+    }
+    return n;
+}
+
+static uint8_t *base_of(const uint8_t *p)
+{
+    const int b = get16(p + 0x1a);
+    if (b < 0 || b >= LOCS)
+        return NULL;
+    return gs_state[GS_F_BASE].data + loc(b)[1] * BASE_SIZE;
+}
+
+/* the crafts at their bases with this status */
+static uint8_t *docked(int l, unsigned status)
+{
+    if (loc(l)[0] != LOC_CRAFT || loc(l)[0x0e] || loc(l)[1] >= CRAFTS)
+        return NULL;
+    uint8_t *p = craft(loc(l)[1]);
+    return gs_le16u(p + 0x2a) == status ? p : NULL;
+}
+
+/* every 30 minutes: fuel 50, or 5 for an Elerium-115 of the base's */
+static int refuel_pass(gs_craft_event *ev, int n, int max)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *p = docked(l, STATUS_REFUELLING);
+        if (!p)
+            continue;
+        const int full = type_fuel(p[0]);
+        int fuel = get16(p + 0x18);
+        if (p[0] == SKYRANGER || p[0] == INTERCEPTOR) {
+            fuel += 50;
+        } else {
+            uint8_t *base = base_of(p);
+            if (!base)
+                continue;
+            uint8_t *stock = base + 0x60 + ELERIUM * 2;
+            if (!gs_le16u(stock)) {
+                if (!(p[0x64] & NO_ELERIUM))
+                    n = add_event(ev, n, max, GS_CRAFT_EV_NO_ITEM, loc(l)[1], ELERIUM, true);
+                p[0x64] |= NO_ELERIUM;
+                continue;
+            }
+            gs_put16(stock, gs_le16u(stock) - 1u);
+            fuel += 5;
+            if (fuel >= full)
+                p[0x64] &= (uint8_t)~NO_ELERIUM;
+        }
+        if (fuel >= full) {
+            fuel = full;
+            gs_put16(p + 0x2a, STATUS_REARMING);
+        }
+        gs_put16(p + 0x18, (unsigned)fuel);
+    }
+    return n;
+}
+
+/* every hour: a point of damage */
+static void repair_pass(void)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *p = docked(l, STATUS_REPAIRS);
+        if (!p)
+            continue;
+        const unsigned damage = gs_le16u(p + 0x0a) - 1u;
+        gs_put16(p + 0x0a, damage);
+        if (!damage)
+            gs_put16(p + 0x2a, STATUS_REFUELLING);
+    }
+}
+
+/* one weapon (type at 'at', ammunition at at+1) from the base's stock:
+ * true while it still takes some */
+static bool rearm_weapon(uint8_t *p, int at, uint8_t warned, uint8_t *base, int c,
+                         gs_craft_event *ev, int *n, int max)
+{
+    const int w = (int8_t)p[at];
+    if (w < 0 || w >= WEAPONS)
+        return false;
+    const uint8_t *r = weapons + w * WEAPON_SIZE;
+    int ammo = get16(p + at + 1);
+    if (w > 3) { /* lasers and plasma: full at once */
+        if (ammo >= 100)
+            return false;
+        gs_put16(p + at + 1, 100);
+        return true;
+    }
+    const int most = get16(r);
+    if (ammo >= most)
+        return false;
+    const int item = r[4], per = item == CANNON_ROUNDS ? 50 : 1;
+    uint8_t *stock = base + 0x60 + item * 2;
+    const bool more = gs_le16u(stock) != 0;
+    const int have = (int)gs_le16u(stock) * per;
+    int add = get16(r + 2);
+    if (add > have) {
+        add = have;
+        if (ammo + add < most) {
+            if (!(p[0x64] & warned))
+                *n = add_event(ev, *n, max, GS_CRAFT_EV_NO_ITEM, c, item, false);
+            p[0x64] |= warned;
+        }
+    }
+    if (ammo + add > most) {
+        add = most - ammo;
+        p[0x64] &= (uint8_t)~warned;
+    }
+    ammo += add;
+    gs_put16(p + at + 1, (unsigned)ammo);
+    if (add) {
+        const int used = add / per ? add / per : 1;
+        gs_put16(stock, gs_le16u(stock) - (unsigned)used);
+    }
+    return more;
+}
+
+/* every hour, after the repairs: ammunition from the base's stock */
+static int rearm_pass(gs_craft_event *ev, int n, int max)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *p = docked(l, STATUS_REARMING);
+        uint8_t *base = p ? base_of(p) : NULL;
+        if (!base)
+            continue;
+        const int c = loc(l)[1];
+        bool busy = rearm_weapon(p, 1, NO_AMMO_LEFT, base, c, ev, &n, max);
+        busy |= rearm_weapon(p, 5, NO_AMMO_RIGHT, base, c, ev, &n, max);
+        if (!busy)
+            gs_put16(p + 0x2a, STATUS_READY);
+    }
+    return n;
+}
+
+int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved)
+{
+    *moved = false;
+    if (!gs_state_loaded() || !types_loaded) {
+        gs_time_step(t, 5 * steps);
+        return 0;
+    }
+    int n = 0;
+    while (steps > 0 && !n) {
+        /* up to the next 10 minutes: the original's moments for the crafts */
+        int chunk = ((10 - t->minute % 10) * 60 - t->second + 4) / 5;
+        if (chunk > steps)
+            chunk = steps;
+        steps -= chunk;
+        const int minute = t->minute, hour = t->hour;
+        gs_time_step(t, 5 * chunk);
+        n = move_all(chunk, ev, n, max, moved);
+        if (t->hour == hour && t->minute / 10 == minute / 10)
+            continue;
+        if (t->minute == 30)
+            n = refuel_pass(ev, n, max);
+        n = fuel_pass(ev, n, max);
+        if (t->hour != hour) {
+            n = refuel_pass(ev, n, max);
+            repair_pass();
+            n = rearm_pass(ev, n, max);
+        }
+    }
+    return n;
 }
 
 /* --------------------------------------------------------------- windows */
@@ -456,12 +749,125 @@ int gs_craft_orders(gs_input *in, int c)
     with_back12(false);
     if (r == GS_CRAFT_RETURN) {
         drop_waypoint(c);
-        send_to(c, (int)gs_le16u(craft(c) + 0x1a));
+        return_to_base(c);
     } else if (r == GS_CRAFT_PATROL) {
         drop_waypoint(c);
         gs_put16(craft(c) + 0x10, 0xffff);
     }
     return r;
+}
+
+/* s word-wrapped to w and centred in [x, x+w), its lines centred about y */
+static void text_wrapped(const gs_font *f, int x, int w, int y, int step, uint8_t color,
+                         const char *s)
+{
+    char lines[6][64];
+    int n = 0;
+    while (*s && n < 6) {
+        while (*s == ' ')
+            ++s;
+        char *line = lines[n];
+        size_t len = 0;
+        line[0] = 0;
+        while (*s) {
+            const char *end = s;
+            while (*end && *end != ' ')
+                ++end;
+            char try[64];
+            const size_t word = (size_t)(end - s);
+            if (len + 1 + word >= sizeof(try))
+                break;
+            memcpy(try, line, len);
+            size_t k = len;
+            if (k)
+                try[k++] = ' ';
+            memcpy(try + k, s, word);
+            try[k + word] = 0;
+            if (len && gs_text_width(f, try) > w)
+                break;
+            memcpy(line, try, k + word + 1);
+            len = k + word;
+            s = end;
+            while (*s == ' ')
+                ++s;
+        }
+        if (!len && *s) { /* a word wider than the line */
+            size_t word = 0;
+            while (s[word] && s[word] != ' ')
+                ++word;
+            len = word < 63 ? word : 63;
+            memcpy(line, s, len);
+            line[len] = 0;
+            s += word;
+        }
+        ++n;
+    }
+    y -= n * step / 2;
+    for (int i = 0; i < n; ++i)
+        gs_ui_text_center(f, x, w, y + i * step, color, lines[i]);
+}
+
+/* a joined with b, a space between them unless one of them has it */
+static void join(char *out, size_t size, const char *b)
+{
+    size_t len = strlen(out);
+    if (len && out[len - 1] != ' ' && *b && *b != ' ' && len + 1 < size)
+        out[len++] = ' ';
+    while (*b && len + 1 < size)
+        out[len++] = *b++;
+    out[len] = 0;
+}
+
+static bool two_buttons(gs_input *in, const box *ok, const box *five)
+{
+    gs_ui_button(ok->x, ok->y, ok->w, ok->h, gs_str(&gs_text, STR_OK), 134);
+    gs_ui_button(five->x, five->y, five->w, five->h, gs_str(&gs_text, STR_OK_5_SECS), 134);
+    unsigned prev = ~0u;
+    bool slow = false;
+    while (wait_click(in, &prev)) {
+        if (in_box(ok, in))
+            break;
+        if (in_box(five, in)) {
+            slow = true;
+            break;
+        }
+    }
+    with_back12(false);
+    return slow;
+}
+
+bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
+{
+    char name[40];
+    craft_name(ev->craft, name, sizeof(name));
+    with_back12(true);
+    if (ev->kind == GS_CRAFT_EV_LOW_FUEL) {
+        /* as the original: 16,40,224,120; OK 30,120 and OK - 5 secs 136,120 (90x18) */
+        static const box ok = {30, 120, 90, 18}, five = {136, 120, 90, 18};
+        gs_ui_window(16, 40, 224, 120, 242);
+        gs_ui_text_center(&gs_big, 21, 214, 60, 239, name);
+        text_lines(&gs_small, 21, 214, 78, 10, 239, gs_str(&gs_text, STR_LOW_FUEL), true);
+        return two_buttons(in, &ok, &five);
+    }
+    /* not enough of an item: 0,20,256,160; OK 48,150 and OK - 5 secs 172,150 (100x18) */
+    static const box ok = {48, 150, 100, 18}, five = {172, 150, 100, 18};
+    char s[160] = "", base[17] = "";
+    const int item = gs_org_item_name(ev->item);
+    const uint8_t *b = base_of(craft(ev->craft));
+    if (b) {
+        memcpy(base, b, 16);
+        base[16] = 0;
+    }
+    join(s, sizeof(s), gs_str(&gs_text, STR_NOT_ENOUGH));
+    if (item >= 0)
+        join(s, sizeof(s), gs_str(&gs_text, item));
+    join(s, sizeof(s), gs_str(&gs_text, ev->refuel ? STR_TO_REFUEL : STR_TO_REARM));
+    join(s, sizeof(s), name);
+    join(s, sizeof(s), gs_str(&gs_text, STR_AT));
+    join(s, sizeof(s), base);
+    gs_ui_window(0, 20, 256, 160, 242);
+    text_wrapped(&gs_big, 5, 246, 96, 16, 239, s);
+    return two_buttons(in, &ok, &five);
 }
 
 bool gs_craft_flying(int c)

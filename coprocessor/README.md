@@ -461,6 +461,71 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
 - [ ] Evaluate S3/Cirrus-compatible register interfaces separately for
   existing guest Windows display drivers. Benchmark before committing.
 
+## TODO: recovery and wide forward transport (Stages 11.5/11.6)
+
+Recovery policy: when the SLAVE session survives, reconcile the outstanding
+RPC exactly, preserving order and avoiding duplicate side effects. When the
+SLAVE actually resets, start a new session, restore the VGA register state
+and continue best-effort; graphics VRAM is not reconstructed. The guest
+may redraw it; the user can reset HOST if the missing content is critical.
+Do not allocate a permanent graphics mirror. This is not a promise of
+lossless continuation across a physical reset.
+
+- [ ] Correct register replay ordering (DISPI enable before virtual width,
+  viewport offsets and bank; also audit DAC/index and CGA state).
+- [ ] Handle a SLAVE reset during an active remote OSD lease; do not send
+  TEXT directly from GUEST. Audit text/font recovery from the local mirror.
+- [ ] Keep exact r23 reconciliation for transient transport errors; test
+  physical reset separately from CRC errors and lost ACKs.
+
+The forward pin plan is in `ext_forward_plan.h`. Keep EXT18/22/24/26 as
+four return lanes. Forward lane IDs are independent of GPIO numbers; keep
+legacy bits 0..3 (EXT2/4/6/8), reserve bits 4..11 for new contacts. Use a
+16-bit logical mask, not the old nibble or an 8-bit mask. The following
+are candidate assignments, not an instruction to bridge all contacts
+between different board types or enable outputs before qualification.
+
+| EXT | M1 HOST TX | M2 HOST TX (future) | M2 test SLAVE RX |
+| --- | --- | --- | --- |
+| 2 | GP14 | GP20 | GP20 |
+| 4 | GP15 | GP21 | GP21 |
+| 6 | GP16 | GP26 | GP26 |
+| 8 | GP17 | GP27 | GP27 |
+| 10 | GP18 | GP0 | GP0 (temporary; target QMI CS1 conflict) |
+| 12 | GP19 (B only) | GP1 | GP1 |
+| 14 | GP20 | - | TBD |
+| 16 | GP21 | - | TBD |
+| 15 | - | GP28 | GP28 |
+| 25 | - | GP8 (B only) | GP8 (B only) |
+| 28 | GP29 | - | TBD |
+| 23 | TBD | - | TBD |
+
+EXT23 is reserved as requested, but the wiring sheet labels it SND L,
+not GP23 (GP23 is EXT36 on M1). No GPIO assigned until clarified.
+On M1 RP2350A exclude EXT12 before configuring pins (QMI CS GP19).
+On M2 RP2350A exclude EXT25 before configuring pins (QMI CS GP8), both
+for a future HOST and for the test SLAVE. M1/M2 B uses GP47 QMI CS.
+The target board must not reuse GP0 for RX while it is QMI CS1.
+Old SPI PSRAM, PS/2, audio and ADC wiring must not drive candidate lines.
+M1 EXT15 is GND and EXT16 is 3V3 on M2: never connect those mismatched
+contacts as a data lane on the M1/M2 bench. Other unmatched lines remain
+unconnected. No M2 HOST build is enabled by this pin plan.
+
+- [x] Define the role/package pin plan and test all logical mask subsets.
+- [ ] Extended discovery: listen on all mapped SLAVE inputs (GP20/21/26/27,
+  GP0/1, GP28 and GP8 only on B), qualify the actual connected subset,
+  preserve EXT8/EXT18 as discovery references and legacy fallback. Do not
+  drive unresolved pads. Use lane-distinct training to detect shorts.
+- [ ] M1/M2 bench: try 5+4 (A HOST), 6+4 (B HOST). PIO GPIO base 0 and
+  IN_BASE 20 can sample GP20..31,0..3 with IN PINS,16. The complete M2 B
+  RX pool additionally needs GP8 (e.g. 24- or 32-bit sample window).
+  Check PIO instruction memory, RX DMA frame sizes, CRC/STOP and linker
+  budget. Keep 501 KiB SRAM VRAM and both JIT arena sizes unchanged.
+- [ ] Compare actual goodput across lane counts, rates and frame widths;
+  preserve the tested 4+4 fast path. No return widening at this stage.
+- [ ] Final board: assign RX GPIO for EXT14/16/28/23, revisit GP0, and
+  qualify all available forward lines for each supported HOST profile.
+
 ## TODO: deferred performance work
 
 - [ ] PM32 SRAM JIT arena: replace the two fixed L1 slots with dynamic
@@ -619,10 +684,14 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   (patrol or redirect), a flying craft's window (return to base, new
   target, patrol, cancel), the landing at its base. The flying craft's
   window is placed as OpenXcom places it: check it against the original.
-- [ ] The crafts: fuel (spent in flight, the return when low), the status
-  after landing (refuelling, rearming, repairs) and its time, targets
-  other than a point (UFOs, crash and terror sites, bases), the crew and
-  weapons screens; the UFOs' flight.
+- [ ] To check on the device: the crafts' fuel, low fuel and the return
+  home ("топливо на исходе", OK / OK - 5 сек), the status after landing
+  (repairs, refuelling, rearming, ready) and its times, "Не хватает ..."
+  for Elerium-115 or ammunition, all as the original's code does it. The
+  colours and background of these two windows (BACK12, palette 4 here) and
+  the spaces in the "Не хватает" sentence are not taken from the original.
+- [ ] The crafts: targets other than a point (UFOs, crash and terror
+  sites, bases), the crew and weapons screens; the UFOs' flight.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.

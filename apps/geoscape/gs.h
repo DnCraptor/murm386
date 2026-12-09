@@ -164,11 +164,23 @@ bool gs_new_game(void);
 bool gs_new_base(int lon, int lat, const char *name);
 /* the original's craft and UFO types: 13 records of 28 bytes (speed first) */
 bool gs_org_craft_types(uint8_t *dst, size_t size);
+/* the crafts' weapons: 6 records of 18 bytes (the most ammunition, ammunition
+ * an hour, the ammunition's item) */
+bool gs_org_craft_weapons(uint8_t *dst, size_t size);
+int gs_org_item_name(int item); /* its string, -1 if not known */
 
 /* X-COM's crafts: gs_craft.c */
 enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
+enum { GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM };
+typedef struct {
+    int kind, craft, item; /* item: the one missing (GS_CRAFT_EV_NO_ITEM) */
+    bool refuel;           /* missing to refuel, else to rearm */
+} gs_craft_event;
 bool gs_craft_init(void);
-int gs_craft_step(int steps); /* a craft at its destination; -1 moving; -2 none flying */
+/* the clock and the crafts on by steps of 5 seconds, stopped after the
+ * moment that gave events: their number (to the player in that order) */
+int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved);
+bool gs_craft_message(gs_input *in, const gs_craft_event *ev); /* true: OK - 5 secs */
 int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
 void gs_craft_target_banner(void);
 bool gs_craft_target_cancel(int x, int y);

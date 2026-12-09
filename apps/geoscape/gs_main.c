@@ -225,25 +225,35 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
-        int arrived = -1;
-        while ((int32_t)(ms - clock_at) >= CLOCK_MS && arrived < 0) {
+        gs_craft_event events[8];
+        int n_events = 0;
+        while ((int32_t)(ms - clock_at) >= CLOCK_MS && !n_events) {
             clock_at += CLOCK_MS;
             if (new_game)
                 continue;
             const int before = now->minute;
-            for (int i = 0; i < speed_steps[speed]; ++i)
-                gs_time_step(now, 5);
-            if (now->minute != before || speed_steps[speed] > 12)
-                globe_dirty = true;
-            arrived = gs_craft_step(speed_steps[speed]);
-            if (arrived != -2)
+            bool moved;
+            n_events = gs_craft_run(now, speed_steps[speed], events, 8, &moved);
+            if (now->minute != before || speed_steps[speed] > 12 || moved)
                 globe_dirty = true;
         }
-        if (arrived >= 0) {
-            /* the clock stands while the player answers */
-            if (gs_craft_arrived(&in, arrived))
-                targeting = arrived;
-            speed = 0;
+        if (n_events) {
+            /* the clock stands while the player answers, in turn */
+            for (int i = 0; i < n_events; ++i) {
+                /* over the globe and the clock at that moment */
+                for (int y = 0; y < GS_H; ++y)
+                    memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
+                gs_globe_draw(&globe, now, gs_fb);
+                gs_globe_markers(&globe, gs_fb, blink);
+                draw_sidebar(now, speed);
+                if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
+                    if (gs_craft_arrived(&in, events[i].craft))
+                        targeting = events[i].craft;
+                    speed = 0;
+                } else if (gs_craft_message(&in, &events[i])) {
+                    speed = 0;
+                }
+            }
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
             clock_at = plat_ms();
