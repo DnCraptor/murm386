@@ -168,12 +168,18 @@ bool gs_org_craft_types(uint8_t *dst, size_t size);
  * an hour, the ammunition's item) */
 bool gs_org_craft_weapons(uint8_t *dst, size_t size);
 int gs_org_item_name(int item); /* its string, -1 if not known */
+/* the UFOs' tables: 10 flight plans of 52 bytes (stages; per stage the
+ * place, altitude, speed %; the time landed), 12 zones' places (6 kinds of
+ * 10 boxes, lon/lat/lon range/lat range), the regions' (34) and the
+ * countries' (37) boxes of 10 bytes (lon from/to, lat from/to, number) */
+bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries);
+int gs_rand(int n); /* 0..n */
 
 /* X-COM's crafts: gs_craft.c */
 enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
 enum { GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM };
 typedef struct {
-    int kind, craft, item; /* item: the one missing (GS_CRAFT_EV_NO_ITEM) */
+    int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED) */
     bool refuel;           /* missing to refuel, else to rearm */
 } gs_craft_event;
 bool gs_craft_init(void);
@@ -181,11 +187,16 @@ bool gs_craft_init(void);
  * moment that gave events: their number (to the player in that order) */
 int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved);
 bool gs_craft_message(gs_input *in, const gs_craft_event *ev); /* true: OK - 5 secs */
+
+/* the UFOs: gs_ufo.c */
+bool gs_ufo_init(void);
+void gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan */
+void gs_ufo_activity(int lon, int lat, int points, int month); /* ALIEN.DAT */
 int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
 void gs_craft_target_banner(void);
 bool gs_craft_target_cancel(int x, int y);
 bool gs_craft_to_point(gs_input *in, int craft, int lon, int lat);
-bool gs_craft_arrived(gs_input *in, int craft); /* true: redirect it */
+bool gs_craft_arrived(gs_input *in, const gs_craft_event *ev); /* true: redirect it */
 int gs_craft_orders(gs_input *in, int craft);   /* GS_CRAFT_* */
 bool gs_craft_flying(int craft);
 bool gs_craft_ready(int craft);

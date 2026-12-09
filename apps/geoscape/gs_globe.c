@@ -319,7 +319,7 @@ void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
             shape = M_CROSS, color = 13;
             break;
         case 2: /* X-COM craft, out of its base */
-            if (e[1] >= 50 || !craft[e[1] * 104 + 0x04])
+            if (e[1] >= 50 || (craft[e[1] * 104 + 0x64] & 1))
                 continue;
             shape = M_DIAMOND, color = 11;
             break;

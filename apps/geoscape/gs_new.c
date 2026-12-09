@@ -39,12 +39,14 @@ typedef struct {
     long research, product, facil, purchase, up, zonal, acts, diplom;
     long base, craft_items, craft_types, surnames, first_names;
     long craft_weapons, item_kinds, item_names[4];
+    long ufo_plans, ufo_zones, regions, countries;
 } org_layout;
 
 static const org_layout layouts[] = {
     {414419, 0x5b4f4, 0x5bd34, 0x5bfac, 0x5c0bc, 0x5ee18, 0x5f4f8, 0x5f504, 0x5e260,
      0x60434, 0x60558, 0x5b324, 0x5f964, 0x5ff04,
-     0x5b492, 0x5e4a0, {0x5f3ee, 0x5f3d0, 0x5f418, 0x5f2e8}},
+     0x5b492, 0x5e4a0, {0x5f3ee, 0x5f3d0, 0x5f418, 0x5f2e8},
+     0x5c9d8, 0x5cbe0, 0x61720, 0x61874},
 };
 
 #define ORG_PATH "UFOEXE/GEOSCAPE.ORG"
@@ -59,9 +61,13 @@ enum {
 
 static uint32_t rng;
 
-/* 0..n, as the original's random numbers are */
-static int rnd(int n)
+/* 0..n, as the original's random numbers are (not its generator) */
+int gs_rand(int n)
 {
+    if (!rng)
+        rng = plat_ms() * 2654435761u | 1u;
+    if (n < 0)
+        return 0;
     rng ^= rng << 13;
     rng ^= rng >> 17;
     rng ^= rng << 5;
@@ -113,6 +119,20 @@ bool gs_org_craft_weapons(uint8_t *dst, size_t size)
     if (!f)
         return false;
     const bool ok = org_read(f, l->craft_weapons, dst, size);
+    fclose(f);
+    return ok;
+}
+
+bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return false;
+    const bool ok = org_read(f, l->ufo_plans, plans, 10 * 52) &&
+                    org_read(f, l->ufo_zones, zones, 12 * 480) &&
+                    org_read(f, l->regions, regions, 34 * 10) &&
+                    org_read(f, l->countries, countries, 37 * 10);
     fclose(f);
     return ok;
 }
@@ -255,11 +275,11 @@ static void add_soldier(const char *first_names, const char *surnames, int base_
         char name[26];
         int first = 0;
         for (int tries = 0; tries < 10; ++tries) {
-            const int nation = rnd(NATIONS - 1) * NAMES;
-            first = rnd(NAMES - 1);
+            const int nation = gs_rand(NATIONS - 1) * NAMES;
+            first = gs_rand(NAMES - 1);
             snprintf(name, sizeof(name), "%.*s %.*s", FIRST_NAME - 1,
                      first_names + (nation + first) * FIRST_NAME, SURNAME - 1,
-                     surnames + (nation + rnd(NAMES - 1)) * SURNAME);
+                     surnames + (nation + gs_rand(NAMES - 1)) * SURNAME);
             if (!name_taken(name))
                 break;
         }
@@ -269,18 +289,18 @@ static void add_soldier(const char *first_names, const char *surnames, int base_
         gs_put16(s + 0x06, 0xffff);
         gs_put16(s + 0x0e, 30); /* its value */
         memcpy(s + 0x10, name, strlen(name));
-        s[0x2a] = (uint8_t)(50 + rnd(10));
-        s[0x2b] = (uint8_t)(25 + rnd(15));
-        s[0x2c] = (uint8_t)(40 + rnd(30));
-        s[0x2d] = (uint8_t)(30 + rnd(30));
-        s[0x2e] = (uint8_t)(20 + rnd(20));
-        s[0x2f] = (uint8_t)(40 + rnd(30));
-        s[0x30] = (uint8_t)(50 + rnd(30));
-        s[0x31] = (uint8_t)(20 + rnd(20));
-        s[0x32] = (uint8_t)rnd(100);
-        s[0x34] = (uint8_t)(5 + rnd(5));
+        s[0x2a] = (uint8_t)(50 + gs_rand(10));
+        s[0x2b] = (uint8_t)(25 + gs_rand(15));
+        s[0x2c] = (uint8_t)(40 + gs_rand(30));
+        s[0x2d] = (uint8_t)(30 + gs_rand(30));
+        s[0x2e] = (uint8_t)(20 + gs_rand(20));
+        s[0x2f] = (uint8_t)(40 + gs_rand(30));
+        s[0x30] = (uint8_t)(50 + gs_rand(30));
+        s[0x31] = (uint8_t)(20 + gs_rand(20));
+        s[0x32] = (uint8_t)gs_rand(100);
+        s[0x34] = (uint8_t)(5 + gs_rand(5));
         s[0x42] = first >= WOMEN_FROM;
-        s[0x43] = (uint8_t)rnd(3);
+        s[0x43] = (uint8_t)gs_rand(3);
         return;
     }
 }
@@ -291,7 +311,7 @@ static int32_t first_funding(void)
     int raw[COUNTRIES], total = 0, sum = 0;
     for (int i = 0; i < COUNTRIES; ++i) {
         const int base = gs_le16(file(GS_F_DIPLOM) + i * DIPLOM_SIZE + 0x20);
-        raw[i] = base + rnd(base);
+        raw[i] = base + gs_rand(base);
         total += raw[i];
     }
     for (int i = 0; i < COUNTRIES; ++i) {

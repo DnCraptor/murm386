@@ -11,14 +11,17 @@
  * 140x12). The craft's own window (return to base, new target, patrol) is
  * placed as OpenXcom places it, not yet checked against the original.
  *
- * Flight: a craft (CRAFT.DAT 0x04 flying, 0x10 its destination's LOC
- * entry, 0x1A its base's, 0x2A status) moves its LOC entry along the great
- * circle at its type's speed in knots (GEOSCAPE.ORG's craft table): speed /
- * 43200 degrees each 5 seconds of game time. The positions are kept finer
- * than LOC's 1/8 degree in memory.
+ * Flight as the original's (its GEOSCAPE.EXE read), for crafts and UFOs:
+ * each 5-second step an entry moving (LOC 0x10 flag 2) counts down LOC 0x06
+ * and then moves 1/8 degree towards its destination (CRAFT.DAT 0x04: 1 a
+ * LOC entry 0x10, 2 a place 0x14/0x16), in longitude, latitude or both as
+ * the way's two parts compare, at a cost of 5400 or 7560; the cost and
+ * LOC 0x08 over the speed (0x0E, knots) give the next count and remainder.
+ * A craft takes off 60 steps after its launch; at its waypoint it patrols
+ * there (the waypoint gone, half speed, not moving); at its base it lands.
  *
  * As the original's code does it (its GEOSCAPE.EXE read): the launch
- * (0x0C 3, 0x0E the speed, the LOC entries' 0x10 bits 2 and 4, LOC 0x06 60,
+ * (0x0C 3, 0x0E the speed, the LOC entries' 0x10 flags 2 and 4, LOC 0x06 60,
  * 0x64 bit 0 off), the return (to 0x1A at full speed) and the landing
  * (repairs if 0x0A damage, else refuelling). Every 10 minutes the fuel
  * spent in the air (Skyranger and Interceptor speed / 100, the others 1)
@@ -35,7 +38,6 @@
  */
 #include "gs.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -69,7 +71,7 @@
 enum {
     CRAFT_SIZE = 104, LOC_SIZE = 20, LOCS = 50, CRAFTS = 50, SOLDIER_SIZE = 68,
     SOLDIERS = 250, BASE_SIZE = 292, TYPE_SIZE = 28, TYPES = 13, XCOM_TYPES = 5,
-    LOC_CRAFT = 2, LOC_XBASE = 3, LOC_WAYPOINT = 7,
+    LOC_UFO = 1, LOC_CRAFT = 2, LOC_XBASE = 3, LOC_WAYPOINT = 7,
     WEAPON_SIZE = 18, WEAPONS = 6, INTER_SIZE = 142,
     STATUS_READY = 0, STATUS_OUT = 1, STATUS_REPAIRS = 2, STATUS_REFUELLING = 3,
     STATUS_REARMING = 4,
@@ -81,40 +83,6 @@ enum {
 static uint8_t types[TYPE_SIZE * TYPES];
 static uint8_t weapons[WEAPON_SIZE * WEAPONS];
 static bool types_loaded;
-/* the LOC entries' positions in degrees, finer than the file's 1/8 */
-static float loc_lon[LOCS], loc_lat[LOCS];
-static int16_t loc_seen_lon[LOCS], loc_seen_lat[LOCS];
-
-#define PI 3.14159265f
-#define DEG (PI / 180.0f)
-
-/* The native runtime has sin, cos, atan and sqrt (dos-api-math.c) */
-static float f_sin(float x) { return (float)sin(x); }
-static float f_cos(float x) { return (float)cos(x); }
-static float f_sqrt(float x) { return x > 0 ? (float)sqrt(x) : 0; }
-
-static float f_atan2(float y, float x)
-{
-    if (x > 0)
-        return (float)atan(y / x);
-    if (x < 0)
-        return (float)atan(y / x) + (y < 0 ? -PI : PI);
-    return y > 0 ? PI / 2 : y < 0 ? -PI / 2 : 0;
-}
-
-static float f_asin(float v)
-{
-    if (v > 1) v = 1;
-    if (v < -1) v = -1;
-    return f_atan2(v, f_sqrt(1 - v * v));
-}
-
-static int16_t round8(float deg)
-{
-    const float v = deg * 8.0f;
-    return (int16_t)(v < 0 ? v - 0.5f : v + 0.5f);
-}
-
 static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
 static uint8_t *craft(int i) { return gs_state[GS_F_CRAFT].data + i * CRAFT_SIZE; }
 
@@ -144,32 +112,6 @@ static void craft_name(int c, char *out, size_t size)
              l >= 0 ? gs_le16u(loc(l) + 0x0a) : 0u);
 }
 
-/* position (degrees) of LOC entry i: the finer one while it matches the file */
-static void loc_pos(int i, float *lon, float *lat)
-{
-    const int16_t fl = (int16_t)gs_le16(loc(i) + 2), fa = (int16_t)gs_le16(loc(i) + 4);
-    if (fl != loc_seen_lon[i] || fa != loc_seen_lat[i]) {
-        loc_lon[i] = fl / 8.0f;
-        loc_lat[i] = fa / 8.0f;
-        loc_seen_lon[i] = fl;
-        loc_seen_lat[i] = fa;
-    }
-    *lon = loc_lon[i];
-    *lat = loc_lat[i];
-}
-
-static void loc_set(int i, float lon, float lat)
-{
-    while (lon < 0) lon += 360.0f;
-    while (lon >= 360.0f) lon -= 360.0f;
-    loc_lon[i] = lon;
-    loc_lat[i] = lat;
-    loc_seen_lon[i] = (int16_t)(round8(lon) % 2880);
-    loc_seen_lat[i] = round8(lat);
-    gs_put16(loc(i) + 2, (uint16_t)loc_seen_lon[i]);
-    gs_put16(loc(i) + 4, (uint16_t)loc_seen_lat[i]);
-}
-
 static int free_loc(void)
 {
     for (int i = 0; i < LOCS; ++i)
@@ -179,46 +121,6 @@ static int free_loc(void)
 }
 
 /* ---------------------------------------------------------------- flight */
-
-static void to_vec(float lon, float lat, float v[3])
-{
-    v[0] = f_cos(lat * DEG) * f_cos(lon * DEG);
-    v[1] = f_cos(lat * DEG) * f_sin(lon * DEG);
-    v[2] = f_sin(lat * DEG);
-}
-
-/* n 5-second steps of craft c towards its destination: true on arrival */
-static bool fly(int c, int n)
-{
-    uint8_t *p = craft(c);
-    const int me = craft_loc(c), dest = (int)gs_le16u(p + 0x10);
-    if (me < 0 || dest >= LOCS)
-        return false;
-    float lon, lat, tlon, tlat;
-    loc_pos(me, &lon, &lat);
-    loc_pos(dest, &tlon, &tlat);
-    const int type = p[0];
-    const float step = (type < TYPES ? gs_le16u(types + type * TYPE_SIZE) : 0) * (float)n /
-                       43200.0f * DEG;
-    float a[3], b[3];
-    to_vec(lon, lat, a);
-    to_vec(tlon, tlat, b);
-    /* the angle between them from both its sine and cosine: exact when small */
-    const float cx = a[1] * b[2] - a[2] * b[1], cy = a[2] * b[0] - a[0] * b[2],
-                cz = a[0] * b[1] - a[1] * b[0];
-    const float angle = f_atan2(f_sqrt(cx * cx + cy * cy + cz * cz),
-                               a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
-    if (angle <= step || step <= 0) {
-        loc_set(me, tlon, tlat);
-        return true;
-    }
-    const float s = f_sin(angle), ka = f_sin(angle - step) / s, kb = f_sin(step) / s;
-    float v[3];
-    for (int k = 0; k < 3; ++k)
-        v[k] = ka * a[k] + kb * b[k];
-    loc_set(me, f_atan2(v[1], v[0]) / DEG, f_asin(v[2]) / DEG);
-    return false;
-}
 
 static void drop_waypoint(int c)
 {
@@ -295,20 +197,144 @@ static int add_event(gs_craft_event *ev, int n, int max, int kind, int c, int it
     return n;
 }
 
-/* n steps of the crafts in flight */
-static int move_all(int steps, gs_craft_event *ev, int n, int max, bool *moved)
+/* one move of 1/8 degree towards a place, as the original's (its cost in
+ * 1/5400 of a 5-second step at a knot: 5400 straight, 7560 diagonal) */
+typedef struct { int lon, lat, cost; } step;
+
+static int cos_q10(int lat) { return lat >= 0 ? gs_cos[lat] : gs_sin[720 + lat]; }
+
+static step step_to(int lon, int lat, int tlon, int tlat)
 {
-    for (int c = 0; c < CRAFTS; ++c) {
-        uint8_t *p = craft(c);
-        if (p[0] >= XCOM_TYPES || !p[4] || gs_le16u(p + 0x10) == 0xffff)
-            continue;
-        *moved = true;
-        if (!fly(c, steps))
-            continue;
-        if (gs_le16u(p + 0x10) == gs_le16u(p + 0x1a))
-            land(c);
+    step s = {lon, lat, 0};
+    if (lat == 720 || lat == -720) {
+        s.lon = tlon;
+        s.lat = lat == 720 ? 719 : -719;
+    } else {
+        int dlon = lon > tlon ? lon - tlon : tlon - lon;
+        if (dlon > 1440)
+            dlon = 2880 - dlon;
+        int east;
+        if (lon < tlon)
+            east = tlon - lon >= 1440 ? -1 : 1;
         else
-            n = add_event(ev, n, max, GS_CRAFT_EV_ARRIVED, c, 0, false);
+            east = lon - tlon >= 1440 ? 1 : -1;
+        const int dlat = lat > tlat ? lat - tlat : tlat - lat;
+        int here = cos_q10(lat);
+        int a = dlon * cos_q10(tlat), b = dlat << 10;
+        int north = lat < tlat ? 1 : lat > tlat ? -1 : 0;
+        if (dlon > 720 && 1440 - dlat < dlon) { /* over the pole */
+            if ((tlat < 0 ? -tlat : tlat) <= (lat < 0 ? -lat : lat)) {
+                north = north ? -north : lat > 0 ? 1 : -1;
+                if (a < 720 << 10)
+                    a = (1440 << 10) - a;
+            }
+            if (b < 720 << 10)
+                b = (1440 << 10) - b;
+        }
+        if (!here)
+            here = 1;
+        int dx = (int16_t)((east << 10) / here);
+        if ((dx < 0 ? -dx : dx) > dlon)
+            dx = dx < 0 ? -dlon : dlon;
+        const int nlon = (int16_t)(lon + dx), nlat = (int16_t)(lat + north);
+        if (a > b) {
+            s.lon = nlon;
+            s.cost = 5400;
+            if (a < b * 2) {
+                s.lat = nlat;
+                s.cost = 7560;
+            }
+        } else {
+            s.lat = nlat;
+            s.cost = 5400;
+            if (b < a * 2) {
+                s.lon = nlon;
+                s.cost = 7560;
+            }
+        }
+    }
+    if (s.lon >= 2880)
+        s.lon -= 2880;
+    if (s.lon < 0)
+        s.lon += 2880;
+    if (s.lat == 720 || s.lat == -720)
+        s.lon = tlon;
+    return s;
+}
+
+/* a craft at its waypoint: the waypoint gone, it patrols at half speed */
+static void patrol(int c)
+{
+    uint8_t *p = craft(c);
+    const int me = craft_loc(c);
+    drop_waypoint(c);
+    gs_put16(p + 0x10, 0xffff);
+    gs_put16(p + 0x0e, (unsigned)(type_speed(p[0]) / 2));
+    p[4] = 0;
+    if (me >= 0)
+        loc(me)[0x10] &= (uint8_t)~2;
+}
+
+/* one 5-second step of all that moves (LOC 0x10 bit 1): LOC 0x06 the
+ * steps to its next move, 0x08 the remainder of its cost over the speed */
+static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *moved)
+{
+    for (int l = 0; l < LOCS; ++l) {
+        uint8_t *e = loc(l);
+        if (!(e[0x10] & 2) || !e[0] || e[1] >= CRAFTS)
+            continue;
+        const int wait = get16(e + 6) - 1;
+        gs_put16(e + 6, (unsigned)wait);
+        if (wait > 0)
+            continue;
+        uint8_t *p = craft(e[1]);
+        if (!get16(p + 0x0c)) { /* a UFO taking off */
+            gs_put16(p + 0x0c, 1);
+            const int mission = get16(p + 0x1c);
+            const int points = mission == 1 ? 30 : mission == 2 ? 50 : mission == 5 ? 10 : 0;
+            if (points)
+                gs_ufo_activity(get16(e + 2), get16(e + 4), points, t->month);
+        }
+        int tlon, tlat, dest = -1;
+        if (p[4] == 1) {
+            dest = get16(p + 0x10);
+            if (dest < 0 || dest >= LOCS)
+                continue;
+            tlon = get16(loc(dest) + 2);
+            tlat = get16(loc(dest) + 4);
+            const int alt = loc(dest)[1] < CRAFTS ? get16(craft(loc(dest)[1]) + 0x0c) : 0;
+            gs_put16(p + 0x0c, alt ? (unsigned)alt : 1u);
+            gs_put16(p + 0x0e, (unsigned)type_speed(p[0]));
+        } else if (p[4] == 2) {
+            tlon = get16(p + 0x14);
+            tlat = get16(p + 0x16);
+        } else {
+            continue;
+        }
+        const step s = step_to(get16(e + 2), get16(e + 4), tlon, tlat);
+        gs_put16(e + 2, (unsigned)s.lon);
+        gs_put16(e + 4, (unsigned)s.lat);
+        *moved = true;
+        if (s.lon == tlon && s.lat == tlat) {
+            if (dest >= 0) {
+                const int kind = loc(dest)[0];
+                if (kind == LOC_XBASE && e[0] == LOC_CRAFT) {
+                    land(e[1]);
+                } else if (kind == LOC_WAYPOINT && e[0] == LOC_CRAFT) {
+                    const unsigned id = gs_le16u(loc(dest) + 0x0a);
+                    patrol(e[1]);
+                    n = add_event(ev, n, max, GS_CRAFT_EV_ARRIVED, e[1], (int)id, false);
+                }
+            } else if (e[0] == LOC_UFO) {
+                gs_ufo_next_stage(l);
+            }
+        }
+        const int speed = get16(p + 0x0e);
+        if (speed && get16(p + 0x0c)) {
+            const int cost = s.cost + get16(e + 8);
+            gs_put16(e + 6, (unsigned)(cost / speed));
+            gs_put16(e + 8, (unsigned)(cost % speed));
+        }
     }
     return n;
 }
@@ -500,20 +526,17 @@ int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved
         return 0;
     }
     int n = 0;
-    while (steps > 0 && !n) {
-        /* up to the next 10 minutes: the original's moments for the crafts */
-        int chunk = ((10 - t->minute % 10) * 60 - t->second + 4) / 5;
-        if (chunk > steps)
-            chunk = steps;
-        steps -= chunk;
+    /* step by step, as the original; stopped by what the player is told */
+    while (steps-- > 0 && !n) {
         const int minute = t->minute, hour = t->hour;
-        gs_time_step(t, 5 * chunk);
-        n = move_all(chunk, ev, n, max, moved);
-        if (t->hour == hour && t->minute / 10 == minute / 10)
+        gs_time_step(t, 5);
+        n = move_all(t, ev, n, max, moved);
+        if (t->minute == minute)
             continue;
         if (t->minute == 30)
             n = refuel_pass(ev, n, max);
-        n = fuel_pass(ev, n, max);
+        if (t->minute % 10 == 0)
+            n = fuel_pass(ev, n, max);
         if (t->hour != hour) {
             n = refuel_pass(ev, n, max);
             repair_pass();
@@ -681,16 +704,14 @@ bool gs_craft_to_point(gs_input *in, int c, int lon, int lat)
     return false;
 }
 
-/* craft c at its destination: true to redirect it, false: it patrols */
-bool gs_craft_arrived(gs_input *in, int c)
+/* a craft at its waypoint (already patrolling there): true to redirect it */
+bool gs_craft_arrived(gs_input *in, const gs_craft_event *ev)
 {
+    const int c = ev->craft;
     static const box ok = {58, 144, 140, 12}, redirect = {58, 160, 140, 12};
-    char name[40], target[40] = "";
+    char name[40], target[40];
     craft_name(c, name, sizeof(name));
-    const int dest = (int)gs_le16u(craft(c) + 0x10);
-    if (dest < LOCS && loc(dest)[0] == LOC_WAYPOINT)
-        snprintf(target, sizeof(target), "%s%u", gs_str(&gs_text, STR_WAYPOINT_N),
-                 gs_le16u(loc(dest) + 0x0a));
+    snprintf(target, sizeof(target), "%s%d", gs_str(&gs_text, STR_WAYPOINT_N), ev->item);
     with_back12(true);
     gs_ui_window(16, 16, 224, 168, 242);
     gs_ui_text_center(&gs_big, 16, 224, 48, 239, name);
@@ -711,8 +732,6 @@ bool gs_craft_arrived(gs_input *in, int c)
         }
     }
     with_back12(false);
-    drop_waypoint(c);
-    gs_put16(craft(c) + 0x10, 0xffff); /* patrolling where it is */
     return again;
 }
 
@@ -751,8 +770,7 @@ int gs_craft_orders(gs_input *in, int c)
         drop_waypoint(c);
         return_to_base(c);
     } else if (r == GS_CRAFT_PATROL) {
-        drop_waypoint(c);
-        gs_put16(craft(c) + 0x10, 0xffff);
+        patrol(c);
     }
     return r;
 }
@@ -872,7 +890,7 @@ bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
 
 bool gs_craft_flying(int c)
 {
-    return c >= 0 && c < CRAFTS && craft(c)[0] != 0xff && craft(c)[4];
+    return c >= 0 && c < CRAFTS && craft(c)[0] < XCOM_TYPES && !(craft(c)[0x64] & IN_BASE);
 }
 
 bool gs_craft_ready(int c)

@@ -690,8 +690,18 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   for Elerium-115 or ammunition, all as the original's code does it. The
   colours and background of these two windows (BACK12, palette 4 here) and
   the spaces in the "Не хватает" sentence are not taken from the original.
+- [ ] To check on the device: the flight as the original's code does it
+  (gs_craft.c, gs_ufo.c): 1/8-degree moves timed by LOC 0x06/0x08, the
+  take-off 5 minutes after a launch, patrolling at the waypoint (half
+  speed, the fuel it uses); the UFOs of a saved game along their flight
+  plans (GEOSCAPE.ORG), landing, waiting, taking off (ALIEN.DAT's
+  activity), leaving at the plan's end.
+- [ ] The UFOs: the alien missions that make them, their detection, a
+  craft following a UFO that leaves (the original's "UFO-n lost" and the
+  craft's orders), the mission 5 battleship building an alien base.
 - [ ] The crafts: targets other than a point (UFOs, crash and terror
-  sites, bases), the crew and weapons screens; the UFOs' flight.
+  sites, bases), the crew and weapons screens; the window of a craft out
+  of its base (return, new target, patrol) is placed as OpenXcom places it.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.

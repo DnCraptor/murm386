@@ -247,7 +247,7 @@ static int run_geoscape(gs_time *now, bool new_game)
                 gs_globe_markers(&globe, gs_fb, blink);
                 draw_sidebar(now, speed);
                 if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
-                    if (gs_craft_arrived(&in, events[i].craft))
+                    if (gs_craft_arrived(&in, &events[i]))
                         targeting = events[i].craft;
                     speed = 0;
                 } else if (gs_craft_message(&in, &events[i])) {
@@ -420,6 +420,7 @@ int gs_main(int argc, char **argv)
             }
         }
         gs_craft_init(); /* without GEOSCAPE.ORG the crafts stay where they are */
+        gs_ufo_init();
         const int r = run_geoscape(&now, new_game);
         if (r != GS_RUN_ABANDON)
             return leave(r);

@@ -3,7 +3,7 @@
  * chosen frames as raw dumps (768 bytes of palette, then 320x200 pixels).
  *
  *   cc -O2 -o gs_host gs_main.c gs_menu.c gs_ui.c gs_res.c gs_save.c gs_globe.c \
- *      gs_music.c gs_new.c gs_craft.c gs_host.c -lm
+ *      gs_music.c gs_new.c gs_craft.c gs_ufo.c gs_host.c -lm
  *   cd <the game's directory> && GS_DUMP=1,29 path/to/gs_host 1
  *
  * writes frame001.raw and frame029.raw there. GS_SCRIPT replaces the script:
