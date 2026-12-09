@@ -512,19 +512,20 @@ contacts as a data lane on the M1/M2 bench. Other unmatched lines remain
 unconnected. No M2 HOST build is enabled by this pin plan.
 
 - [x] Define the role/package pin plan and test all logical mask subsets.
-- [ ] Extended discovery: listen on all mapped SLAVE inputs (GP20/21/26/27,
-  GP0/1, GP28 and GP8 only on B), qualify the actual connected subset,
-  preserve EXT8/EXT18 as discovery references and legacy fallback. Do not
-  drive unresolved pads. Use lane-distinct training to detect shorts.
-- [ ] M1/M2 bench: try 5+4 (A HOST), 6+4 (B HOST). PIO GPIO base 0 and
-  IN_BASE 20 can sample GP20..31,0..3 with IN PINS,16. The complete M2 B
-  RX pool additionally needs GP8 (e.g. 24- or 32-bit sample window).
-  Check PIO instruction memory, RX DMA frame sizes, CRC/STOP and linker
-  budget. Keep 501 KiB SRAM VRAM and both JIT arena sizes unchanged.
-- [ ] Compare actual goodput across lane counts, rates and frame widths;
-  preserve the tested 4+4 fast path. No return widening at this stage.
+- [x] Extended discovery: listen on all mapped SLAVE inputs (GP20/21/26/27,
+  GP0/1, GP28 and GP8 only on B), negotiate the connected bench subset,
+  preserve EXT8/EXT18 as discovery references and legacy fallback.
+  Qualify with normal HELLO/ECHO/RPC; no separate training phase.
+- [x] M1/M2 bench: operational 4+4, 5+4 and 6+4 verified with r24.
+  PIO GPIO base 0 and IN_BASE 20 sample GP20..31,0..3 with IN PINS,16.
+  Keep 501 KiB SRAM VRAM and both JIT arena sizes unchanged.
+- [x] Compare actual goodput on the temporary bench: r24 4+4/48 MBd
+  is faster than 5+4 or 6+4/32 MBd. Preserve the 4+4 fast path.
+  No return widening at this stage.
 - [ ] Final board: assign RX GPIO for EXT14/16/28/23, revisit GP0, and
   qualify all available forward lines for each supported HOST profile.
+  The complete M2 B RX pool additionally needs GP8 (e.g. 24- or 32-bit
+  sample window). Check PIO instruction memory, DMA and linker budgets.
 
 ## Stage 11.6b: r24 operational forward extension
 
@@ -550,7 +551,7 @@ Build with EXT_HOST_BENCH=ON for the standalone HOST benchmark; use the
 existing SLAVE switch on the other build. Disable EXT_HOST_BENCH for
 normal emulator HOST. RPC_HOST_DMA_TX remains available for legacy masks;
 the extended path uses CPU TX. Native codec tests are in
-`tests/test_ext_forward_link.c`; SDK linker and hardware UAT pending.
+`tests/test_ext_forward_link.c`; bench hardware UAT passed.
 
 ## r25: bounded qualification retries and forward RX phase
 
@@ -566,6 +567,25 @@ Legacy RX timing and the return data path are unchanged. Benchmark
 reports PH0/PH1/PH2 (nominal/early/late on extended masks). Update both
 peers to r25. The 200 ms resume expiry measures unanswered discovery,
 not time spent on a failed qualification.
+
+UAT 2026-12-09 (r25, 0c14773): 6+4, mask 3F/F, 32 MBd, PH0, ERR 12,
+C1 R0 E00, handshake 1524 us. RPC 994038 B/s, ECHO 4325237 B/s,
+WRITE 3405704 B/s, READ 3795066 B/s. The additional attempts and phase
+sweep did not improve the negotiated speed over r24. No runtime error
+was reported in the captured benchmark round.
+
+### TODO: final coprocessor PCB only
+
+- [ ] Requalify the extended bus at 48/60 MBd on the final dedicated PCB
+  before further physical-layer speed/phase/slew tuning. The temporary
+  M1/M2 bench retains unrelated peripheral circuitry on reused GPIOs.
+  PS/2 mouse Zener loading on M2 GP0/1 (EXT10/12) is a suspected cause,
+  not an established diagnosis. Assess the actual signal integrity and
+  loading on the final circuit before attributing failures to the PIO.
+  Repeat the 4/5/6 and final-width comparisons on the new hardware.
+  Preserve r25 retries and fallback; do not spend further tuning effort
+  on the temporary bench. Software-level RPC/bulk/DMA/CRC efficiency
+  and correctness work may proceed independently of this deferral.
 
 ## TODO: deferred performance work
 
@@ -592,8 +612,9 @@ not time spent on a failed qualification.
   no SLAVE TX DMA buffer without a measured benefit and memory budget.
 - [ ] Keep physical 16-bit frames. r17 32-bit forward trial regressed
   throughput and had a CRC error at 48 MBd; revisit only with a better
-  RX implementation. Investigate EXT6 loading at 60 MBd separately;
-  FAST slew trial r15 lost the link and was reverted in r16.
+  RX implementation. Defer EXT6 loading at 60 MBd and physical-layer
+  slew/phase tuning to the final coprocessor PCB; FAST slew trial r15
+  lost the link and was reverted in r16.
 
 ## TODO: review findings (EXT HOST/SLAVE)
 
