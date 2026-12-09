@@ -106,6 +106,23 @@ bool gs_state_load(const char *dir)
     return true;
 }
 
+/* All the files at their sizes, zero-filled (a new game is built in them). */
+bool gs_state_blank(void)
+{
+    gs_file files[GS_F_COUNT] = {{0}};
+    for (int i = 0; i < GS_F_COUNT; ++i) {
+        files[i].data = calloc(1, state_sizes[i]);
+        files[i].size = state_sizes[i];
+        if (!files[i].data) {
+            files_free(files);
+            return false;
+        }
+    }
+    files_free(gs_state);
+    memcpy(gs_state, files, sizeof(files));
+    return true;
+}
+
 bool gs_state_save(const char *dir)
 {
     char path[80];

@@ -24,6 +24,7 @@
 #define STR_ABANDON 800
 #define STR_NAME 68
 #define STR_CANCEL 49
+#define STR_BASE_NAME 145 /* "Base name?" */
 #define STR_JANUARY 626
 
 #define SAVE_SLOTS 10
@@ -222,6 +223,44 @@ static bool edit_name(gs_input *in, int ty, const gs_time *now, char *name)
                 name[--len] = 0;
             const char c = key_char(k, shift);
             if (c && len < NAME_MAX && gs_text_width(&gs_small, name) < 140) {
+                name[len++] = c;
+                name[len] = 0;
+            }
+        }
+        if (!plat_running())
+            return false;
+    }
+}
+
+/*
+ * "Base name?" over the globe, as the original asks it for a new base: the
+ * name typed in the big font with a blinking '*', Enter with a name to take
+ * it, Esc to give up.
+ */
+bool gs_menu_base_name(gs_input *in, char *name)
+{
+    size_t len = 0;
+    name[0] = 0;
+    for (;;) {
+        gs_ui_window(32, 60, 192, 80, 242);
+        gs_ui_text_center(&gs_big, 32, 192, 76, 239, gs_str(&gs_text, STR_BASE_NAME));
+        char shown[GS_BASE_NAME_MAX + 2];
+        const bool cursor = (plat_ms() / 300) & 1;
+        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
+        gs_draw_text(&gs_big, 54, 108, 239, shown);
+        plat_poll(in);
+        gs_ui_present(in);
+        const bool shift = in->keys[KEY_LSHIFT] || in->keys[KEY_RSHIFT];
+        for (int i = 0; i < in->pressed_count; ++i) {
+            const int k = in->pressed[i];
+            if (k == GS_KEY_ESC)
+                return false;
+            if ((k == KEY_ENTER || k == KEY_KP_ENTER) && len)
+                return true;
+            if (k == KEY_BACKSPACE && len)
+                name[--len] = 0;
+            const char c = key_char(k, shift);
+            if (c && len < GS_BASE_NAME_MAX && gs_text_width(&gs_big, name) < 150) {
                 name[len++] = c;
                 name[len] = 0;
             }

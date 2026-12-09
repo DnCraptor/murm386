@@ -147,6 +147,7 @@ extern gs_file gs_state[GS_F_COUNT];
 extern const char *const gs_state_names[GS_F_COUNT];
 
 bool gs_state_load(const char *dir);
+bool gs_state_blank(void);
 bool gs_state_save(const char *dir);
 void gs_state_time(gs_time *t);
 void gs_state_set_time(const gs_time *t);
@@ -157,12 +158,18 @@ bool gs_state_to_tactical(const char *dir);
 void gs_state_quit(void);
 void gs_state_set_name(const char *name);
 
+/* a new game: gs_new.c */
+bool gs_new_game(void);
+bool gs_new_base(int lon, int lat, const char *name);
+
 /* the menus: gs_menu.c */
 enum { GS_MENU_NEW, GS_MENU_LOADED, GS_MENU_QUIT };
 int gs_menu_start(int *difficulty, char *dir, size_t dir_size);
 enum { GS_OPT_LOAD, GS_OPT_SAVE, GS_OPT_ABANDON, GS_OPT_CANCEL };
 int gs_menu_options(void);
 int gs_menu_saves(bool save, const gs_time *now, char *name); /* the slot, or -1 */
+#define GS_BASE_NAME_MAX 15
+bool gs_menu_base_name(gs_input *in, char *name); /* true with a name, false on Esc */
 
 
 static inline int gs_le16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }

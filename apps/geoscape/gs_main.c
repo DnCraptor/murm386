@@ -46,7 +46,7 @@ static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13
 static const rect btn_options = {257, 48, 63, 11};
 
 /* run_geoscape's and options' outcomes besides GS_EXIT_* */
-enum { GS_RUN_ON = -1, GS_RUN_ABANDON = -2 };
+enum { GS_RUN_ON = -1, GS_RUN_ABANDON = -2, GS_RUN_LOADED = -3 };
 
 static uint8_t *geobord;
 
@@ -122,7 +122,7 @@ static int to_tactical(const char *dir)
 /*
  * Options over the geoscape: load (a battle's save goes to TACTICAL), save
  * (the state with its clock and its name into GAME_N), abandon the game (back
- * to the main menu). GS_RUN_ON to go on.
+ * to the main menu). GS_RUN_ON to go on, GS_RUN_LOADED after a load.
  */
 static int options(gs_time *now, bool new_game)
 {
@@ -137,10 +137,10 @@ static int options(gs_time *now, bool new_game)
             break;
         if (gs_state_in_battle())
             return to_tactical(dir);
-        break;
+        return GS_RUN_LOADED;
     }
     case GS_OPT_SAVE: {
-        /* a new game has no state until its first base (not done yet) */
+        /* a new game is not saved before its first base */
         if (new_game || !gs_state_loaded())
             break;
         const int slot = gs_menu_saves(true, now, name);
@@ -192,12 +192,12 @@ static int run_geoscape(gs_time *now, bool new_game)
         if ((clicked & GS_MOUSE_LEFT) && inside(&btn_options, in.mouse_x, in.mouse_y)) {
             press_button(&btn_options); /* held down while its window is open */
             const int r = options(now, new_game);
-            if (r != GS_RUN_ON)
-                return r;
-            if (gs_state_loaded() && new_game)
+            if (r == GS_RUN_LOADED) {
                 new_game = false;
-            if (gs_state_loaded())
                 gs_state_time(now);
+            } else if (r != GS_RUN_ON) {
+                return r;
+            }
             gs_ui_palette(0);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
@@ -262,6 +262,22 @@ static int run_geoscape(gs_time *now, bool new_game)
             if (globe.cen_lat < -720) globe.cen_lat = -720;
             if (globe.cen_lat > 720) globe.cen_lat = 720;
             globe_dirty = true;
+        }
+
+        /* the new game's first base: a left click on the globe, its name */
+        if (new_game && (clicked & GS_MOUSE_LEFT) && in.mouse_x < GS_GLOBE_W) {
+            int lon, lat;
+            char name[GS_BASE_NAME_MAX + 1];
+            if (gs_globe_point(&globe, in.mouse_x, in.mouse_y, &lon, &lat)) {
+                if (gs_menu_base_name(&in, name) && gs_new_base(lon, lat, name)) {
+                    new_game = false;
+                    globe.cen_lon = lon; /* the original turns the globe to it */
+                    globe.cen_lat = lat;
+                }
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
+                globe_dirty = true;
+            }
         }
 
         /* a right click on the globe centres it there */
@@ -332,7 +348,9 @@ int gs_main(int argc, char **argv)
             }
         }
         from_tactical = false;
-        (void)difficulty; /* kept for the new game's state */
+        (void)difficulty; /* the Russian release's IGLOB.DAT has no place for it */
+        if (new_game && !gs_new_game())
+            continue; /* without the original's tables: back to the menu */
         if (!new_game) {
             if (gs_state_load(dir))
                 gs_state_time(&now);

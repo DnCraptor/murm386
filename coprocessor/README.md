@@ -603,19 +603,20 @@ the same as the original's, byte for byte); Options over the geoscape:
 loading, saving (the name typed in its row), abandoning the game. Reference: the original
 GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
-- [ ] Placing the first base after a new game (the banner is shown, the
-  clock stands still); the difficulty is chosen but not used yet. The
-  original: a click on the globe, "Имя базы?" (big font, `*` cursor), Enter;
-  the game's starting files then come partly from tables inside the
-  original GEOSCAPE.EXE (FACIL, PRODUCT, PURCHASE, RESEARCH, UP, ...) and
-  partly generated (soldiers, funding, the base, the crafts). The tables
-  are to be read from the original kept as `UFOEXE\GEOSCAPE.ORG`, not put
-  into this repository.
+- [ ] To check on the device: a new game (gs_new.c) built as the original
+  builds it, its tables read from the original kept as
+  `UFOEXE\GEOSCAPE.ORG` (the Russian release's layout only); the first
+  base by a click on the globe and "Имя базы?". Its files compared with
+  the original's new game: the same but for the random values and the
+  bytes the original leaves uninitialised.
+- [ ] A new game's countries' first funding: here each one's base plus up
+  to as much again, the total brought to 6000; the original's formula is
+  not found yet (its total was 6009). The difficulty is chosen but not
+  kept: this release's 60-byte IGLOB.DAT has no place for it.
 - [ ] The crafts' and UFOs' flight, their markers moving.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.
-- [ ] A new game cannot be saved until its first base exists.
 - [ ] The saved games list: the time, day and year columns are placed
   from one screen of the original; check other values against it.
 - [ ] The markers' blink: 200 ms by turns here; the original's timing.
