@@ -11,7 +11,7 @@
 
 #include "conio.h"
 #include "dos.h"
-#include "dos_keyboard.h"
+#include "dos_guest_ptr.h"
 #include "dos_video.h"
 #include "dos_yield.h"
 #include "ez.h"
@@ -121,26 +121,68 @@ void plat_present(const uint8_t *fb)
     dos_yield();
 }
 
+/* A BIOS key (set 1 scan code in AH, ASCII in AL) as the Linux key code
+ * gs.h uses: the same numbers for the main block; the grey keys apart. */
+static int bios_key(uint8_t sc, uint8_t al)
+{
+    if (sc == 0xe0) /* grey Enter and / */
+        return al == 0x0d ? 96 : 98;
+    if (al == 0xe0 || al == 0) {
+        switch (sc) {
+        case 0x48: return GS_KEY_UP;
+        case 0x50: return GS_KEY_DOWN;
+        case 0x4b: return GS_KEY_LEFT;
+        case 0x4d: return GS_KEY_RIGHT;
+        case 0x49: return GS_KEY_PAGEUP;
+        case 0x51: return GS_KEY_PAGEDOWN;
+        default: break;
+        }
+    }
+    return sc < 0x59 ? sc : -1;
+}
+
+/* Until when a key counts as held: the BIOS gives presses and their
+ * repeats, no releases. A little over the repeat period. */
+#define KEY_HOLD_MS 120
+static uint32_t key_until[128];
+
 void plat_poll(gs_input *in)
 {
-    dos_keyboard_event_t ev;
     /*
      * Each yield services at most 16 guest IRQs, one PS/2 byte each: a
      * frame's worth of mouse packets with the timer's and the keyboard's
      * needs more than one, or the mouse's queue backs up (the pointer then
      * hangs at the screen's edges). Four per poll, as many as 64.
+     *
+     * The keys are taken from the BIOS keyboard buffer (INT 16h) and the
+     * shift flags at 40:17h, as WINN takes them: the yields run the
+     * firmware's keyboard poll, which moves every key from the host queue
+     * to the guest's keyboard controller, so dos_keyboard_get_event()
+     * found none (no key worked). KEYRUS changes AL only; the scan codes
+     * stay, and they are what the original reads for a name.
      */
     for (int i = 0; i < 4; ++i)
         dos_yield();
+    const uint32_t now = plat_ms();
+    volatile uint8_t *bda = (volatile uint8_t *)dos_guest_far_ptr(0x40, 0);
     in->pressed_count = 0;
-    while (dos_keyboard_get_event(&ev, DOS_KEYBOARD_EVENT_CONSUME) > 0) {
-        if (ev.keycode < 0 || ev.keycode >= (int)sizeof(in->keys))
+    while (*(volatile uint16_t *)&bda[0x1a] != *(volatile uint16_t *)&bda[0x1c]) {
+        union REGS r = {0};
+        r.h.ah = 0x10;
+        int386(0x16, &r, &r);
+        const int k = bios_key(r.h.ah, r.h.al);
+        if (k <= 0 || k >= (int)sizeof(in->keys))
             continue;
-        if (ev.is_down && !in->keys[ev.keycode] &&
-            in->pressed_count < (int)sizeof(in->pressed))
-            in->pressed[in->pressed_count++] = (uint8_t)ev.keycode;
-        in->keys[ev.keycode] = ev.is_down != 0;
+        /* a repeat is a press too, as in DOS (a held letter types on) */
+        if (in->pressed_count < (int)sizeof(in->pressed))
+            in->pressed[in->pressed_count++] = (uint8_t)k;
+        key_until[k] = now + KEY_HOLD_MS;
     }
+    for (int k = 0; k < (int)sizeof(in->keys); ++k)
+        in->keys[k] = (int32_t)(key_until[k] - now) > 0;
+    const uint8_t shifts = bda[0x17];
+    in->keys[42] = (shifts & 0x02) != 0; /* left Shift */
+    in->keys[54] = (shifts & 0x01) != 0; /* right Shift */
     if (mouse_present) {
         union REGS r = {0};
         r.w.ax = 0x0003;
