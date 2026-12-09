@@ -1,0 +1,879 @@
+/*
+ * A battle at a crash or landing site, set up for TACTICAL as the original
+ * GEOSCAPE.EXE sets it up (its 0x34420 and what it calls): the map's blocks
+ * (MISSDAT/GEODATA.DAT: the terrain under the site, the UFO's and the
+ * craft's blocks, the rest by the terrain's own rules), the craft's soldiers,
+ * tanks and equipment and the UFO's crew with their weapons (UNIREF.DAT,
+ * UNIPOS.DAT, OBPOSREF.DAT), the light at the site and the alien items
+ * researched (MISSION.DAT). The tables are the original's, read from
+ * UFOEXE/GEOSCAPE.ORG; OBDATA.DAT is the game's.
+ *
+ * Not as in the original: the random numbers (the original mixes the
+ * pointer's place into them); the bytes the original leaves as they were in
+ * memory are 0 here.
+ */
+#include "gs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    LOC_SIZE = 20, CRAFT_SIZE = 104, SOLDIER_SIZE = 68, BASE_SIZE = 292,
+    SOLDIERS = 250, LOCS = 50,
+    UNIPOS_SIZE = 14, UNIREF_SIZE = 124, OBPOS_SIZE = 16, OBDATA_SIZE = 54,
+    UNIPOS_MAX = 80, UNIREF_MAX = 80, OBPOS_MAX = 170,
+    GEODATA_SIZE = 0x5c, MISSION_SIZE = 0xaa,
+    MAX_PLACED = 40, /* units from the craft */
+};
+
+/* GEODATA.DAT (the original's 0x6cfb8) */
+enum {
+    G_W = 0x00, G_L = 0x02, G_H = 0x04, G_CRAFT = 0x06, G_UFO = 0x08,
+    G_TERRAIN = 0x0a, G_BLOCK = 0x0c, G_FLAG = 0x30, G_PLACED = 0x54,
+    G_ENTRY = 0x55, /* [type, x*10, y*10] per placed craft (0) or UFO (1) */
+};
+
+/* MISSION.DAT (the original's 0x6d294) */
+enum {
+    M_TYPE = 0x14, M_LIGHT = 0x4a, M_SITE = 0x4c, M_CRAFT = 0x4d,
+    M_STAGE = 0x4e, M_CRASH = 0x4f, M_KNOWN = 0x76, M_CYDONIA = 0xa8,
+};
+
+/* the original's tables (linear addresses in GEOSCAPE.EXE) */
+typedef struct {
+    long at;
+    int len;
+} org_table;
+
+enum {
+    T_BLOCKS, T_TERRAIN, T_START, T_SCATTER, T_TEXTURE, T_TIER, T_RACE,
+    T_UNITS, T_HWP_A, T_HWP_B, T_ARMOR, T_TYPE_STR, T_RANK_STR, T_LOOSE,
+    T_CREW, T_TABLES
+};
+
+static const org_table tables[T_TABLES] = {
+    {0x65464, 13 * 59},  /* craft and UFO blocks: w, l, height, slot */
+    {0x65360, 9 * 26},   /* the terrains' blocks */
+    {0x67a64, 5 * 78},   /* the soldiers' places in a craft */
+    {0x67b4e, 16 * 2},   /* where items fall about a place */
+    {0x67b6e, 13 * 2},   /* a globe texture's terrain */
+    {0x67b88, 10 * 20},  /* the aliens' weapons by months */
+    {0x6888a, 6 * 16},   /* a race's unit by rank */
+    {0x688ec, 24 * 39},  /* the alien units */
+    {0x68c94, 0x40},     /* the tanks (cannon, rockets, laser) */
+    {0x68dcc, 0x40},     /* the tanks (plasma, launcher) */
+    {0x662b6, 4 * 10},   /* the armours */
+    {0x6615c, 14 * 2},   /* a unit's name (string) */
+    {0x66178, 8 * 2},    /* a rank's name (string) */
+    {0x65763, 17 * 6},   /* items in a UFO */
+    {0x657c9, 55 * 20},  /* a UFO's crew */
+};
+
+static struct {
+    uint8_t *t[T_TABLES];
+    uint8_t *obdata;
+    size_t obdata_size;
+    uint8_t geo[GEODATA_SIZE];
+    uint8_t mission[MISSION_SIZE];
+    uint8_t unipos[UNIPOS_MAX * UNIPOS_SIZE];
+    uint8_t uniref[UNIREF_MAX * UNIREF_SIZE];
+    uint8_t obpos[OBPOS_MAX * OBPOS_SIZE];
+    int n_unipos, n_uniref, n_obpos, start; /* 0x6ee14, 0x6ee12, 0x6ee10, 0x6ee16 */
+    int16_t used[20];                       /* 0x6ede8 */
+} *b;
+
+static int get16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
+static uint8_t *craft(int i) { return gs_state[GS_F_CRAFT].data + i * CRAFT_SIZE; }
+static uint8_t *soldier(int i) { return gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE; }
+static uint8_t *base(int i) { return gs_state[GS_F_BASE].data + i * BASE_SIZE; }
+static uint8_t *cell(int i) { return b->geo + G_BLOCK + i; }
+static int W(void) { return get16(b->geo + G_W); }
+static int L(void) { return get16(b->geo + G_L); }
+static int H(void) { return get16(b->geo + G_H); }
+static int type_of_loc(int l) { return (int8_t)craft(loc(l)[1])[0]; }
+
+static void free_tables(void)
+{
+    if (!b)
+        return;
+    for (int i = 0; i < T_TABLES; ++i)
+        free(b->t[i]);
+    free(b->obdata);
+    free(b);
+    b = NULL;
+}
+
+static bool load_tables(void)
+{
+    b = calloc(1, sizeof(*b));
+    if (!b)
+        return false;
+    for (int i = 0; i < T_TABLES; ++i) {
+        b->t[i] = malloc((size_t)tables[i].len);
+        if (!b->t[i] || !gs_org_read(tables[i].at, b->t[i], (size_t)tables[i].len))
+            return false;
+    }
+    b->obdata = gs_load_file("GEODATA/OBDATA.DAT", &b->obdata_size);
+    return b->obdata != NULL;
+}
+
+/* ---- the map (0x35e70, 0x36070 and the terrains') ---- */
+
+/* the craft's or the UFO's blocks at a random free place (0x35e70) */
+static void place(int type, int terrain)
+{
+    const uint8_t *t = b->t[T_BLOCKS] + type * 59;
+    const int w = t[0], l = t[1];
+    int x0, y0;
+    bool free_place = false;
+    do {
+        x0 = gs_rand(W() - w);
+        y0 = gs_rand(L() - l);
+        free_place = true;
+        for (int x = x0; x < x0 + w; ++x)
+            for (int y = y0; y < y0 + l; ++y)
+                if (*cell(x * L() + y) < 0xfc)
+                    free_place = false;
+    } while (!free_place);
+    for (int x = x0; x < x0 + w; ++x)
+        for (int y = y0; y < y0 + l; ++y) {
+            *cell(x * L() + y) = b->t[T_TERRAIN][terrain * 26 + gs_rand(9)];
+            b->geo[G_FLAG + x * L() + y] = 0;
+        }
+    const int slot = t[3];
+    uint8_t *e = b->geo + G_ENTRY + slot * 3;
+    e[1] = (uint8_t)(x0 * 10);
+    e[2] = (uint8_t)(y0 * 10);
+    e[0] = (uint8_t)type;
+    gs_put16(b->geo + (slot ? G_UFO : G_CRAFT), (unsigned)type);
+    b->geo[G_PLACED]++;
+}
+
+/* the cells still free: from 0..n, or the terrain's own 16 (n < 0) */
+static void fill_free(int terrain, int n, int from)
+{
+    for (int i = 0; i < W() * L(); ++i)
+        if (*cell(i) == 0xff)
+            *cell(i) = n < 0 ? b->t[T_TERRAIN][terrain * 26 + 10 + gs_rand(15)]
+                             : (uint8_t)(gs_rand(n) + from);
+}
+
+/* up to `times` 2x2 blocks (each tried 20 times): rand(n) + from */
+static void big_blocks(int times, int n, int from)
+{
+    for (int k = 0; k < times; ++k)
+        for (int tries = 0; tries < 20; ++tries) {
+            const int x = gs_rand(W() - 2), y = gs_rand(L() - 2);
+            bool ok = true;
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j)
+                    if (*cell((x + i) * L() + y + j) != 0xff)
+                        ok = false;
+            if (!ok)
+                continue;
+            int c = x * L() + y;
+            *cell(c++) = (uint8_t)(gs_rand(n) + from);
+            *cell(c) = 0xfe;
+            c += L() - 1;
+            *cell(c++) = 0xfe;
+            *cell(c) = 0xfe;
+            break;
+        }
+}
+
+/* a row (x) or a column (y) clear of the blocks already placed (0x36300) */
+static int clear_line(int at, bool row)
+{
+    const int n = row ? L() : W(), wrap = row ? W() : L();
+    for (;;) {
+        bool moved = false;
+        for (int i = 0; i < n && !moved; ++i) {
+            const int c = *cell(row ? at * L() + i : i * L() + at);
+            if (c < 0xff && c > 1) {
+                if (++at == wrap)
+                    at = 0;
+                moved = true;
+            }
+        }
+        if (!moved)
+            return at;
+    }
+}
+
+static void roads(void)
+{
+    int x = -1, y = -1;
+    if (gs_rand(100) > 50) {
+        x = gs_rand(W() - 3) + 1;
+        if (gs_rand(100) > 50)
+            y = gs_rand(L() - 3) + 1;
+    } else {
+        y = gs_rand(L() - 2) + 1;
+    }
+    if (x != -1) {
+        x = clear_line(x, true);
+        for (int i = 0; i < L(); ++i)
+            *cell(x * L() + i) = 0;
+    }
+    if (y != -1) {
+        y = clear_line(y, false);
+        for (int i = 0; i < W(); ++i)
+            *cell(i * L() + y) = 1;
+    }
+    if (x != -1 && y != -1)
+        *cell(x * L() + y) = 2;
+}
+
+static void terrain_blocks(int terrain)
+{
+    memset(b->used, 0, sizeof(b->used));
+    switch (terrain) {
+    case 0:
+        fill_free(0, -1, 0);
+        break;
+    case 1: /* each of 1..18 three times at most */
+        for (int i = 0; i < W() * L(); ++i) {
+            if (*cell(i) != 0xff)
+                continue;
+            int k = 0, v;
+            do
+                v = gs_rand(17) + 1;
+            while (b->used[v] >= 3 && ++k < 250);
+            *cell(i) = (uint8_t)v;
+            b->used[v]++;
+        }
+        break;
+    case 2:
+        big_blocks(2, 1, 10);
+        fill_free(2, 7, 2);
+        break;
+    case 5:
+        roads();
+        big_blocks(5, 4, 5);
+        fill_free(5, -1, 0);
+        break;
+    case 6:
+        big_blocks(3, 2, 9);
+        fill_free(6, 8, 0);
+        break;
+    case 7:
+        big_blocks(2, 1, 11);
+        fill_free(7, 7, 3);
+        break;
+    case 8:
+        big_blocks(1, 1, 12);
+        fill_free(8, 11, 0);
+        break;
+    default:
+        break;
+    }
+    gs_put16(b->geo + G_TERRAIN, (unsigned)terrain);
+}
+
+/* ---- the units (0x369d0, 0x37710) ---- */
+
+static uint8_t *new_pos(void) { return b->unipos + b->n_unipos * UNIPOS_SIZE; }
+static uint8_t *new_ref(void) { return b->uniref + b->n_uniref * UNIREF_SIZE; }
+
+static bool mission_places(void)
+{
+    const int type = get16(b->mission + M_TYPE);
+    return type <= 1 || type == 4;
+}
+
+/* a soldier's or a tank's square in the craft (0x67a64) */
+static void start_place(uint8_t *p, int index)
+{
+    if (!mission_places()) {
+        p[0] = 0xff;
+        return;
+    }
+    const uint8_t *t = b->t[T_START] + b->geo[G_ENTRY] * 78 + index * 3;
+    p[0] = (uint8_t)(t[1] + b->geo[G_ENTRY + 1]);
+    p[1] = (uint8_t)(t[0] + b->geo[G_ENTRY + 2]);
+    p[2] = (uint8_t)(t[2] + H() - 3);
+}
+
+static uint8_t ob_ammo(int item)
+{
+    const uint8_t *o = b->obdata + item * OBDATA_SIZE;
+    return o[0x31] ? o[0x26] : 0;
+}
+
+static void ob_record(uint8_t *r, int item)
+{
+    r[8] = ob_ammo(item);
+    r[9] = 0;
+    r[10] = 0;
+    if (r[0] == 0x18)
+        r[8] = r[9] = r[10] = 10;
+}
+
+static void name_of_item(uint8_t *dst, int item)
+{
+    const int s = gs_org_item_name(item);
+    snprintf((char *)dst, 25, "%s", s >= 0 ? gs_str(&gs_text, s) : "");
+}
+
+static void tank(int i, const uint8_t *s0)
+{
+    const uint8_t *t = b->t[i < 3 ? T_HWP_A : T_HWP_B];
+    uint8_t *u = new_ref();
+    u[0x18] = 0;
+    u[0x2a] = i >= 3;
+    u[0x2e] = (uint8_t)i;
+    u[0x78] = (uint8_t)((u[0x78] & 0xfd) | (t[3] & 1) << 1);
+    if (i == 3 || i == 4)
+        u[0x78] |= 2;
+    u[0x78] &= 0x7f;
+    u[0x00] = t[0];
+    u[0x0a] = 0;
+    u[0x0b] = t[2];
+    u[0x0c] = t[4];
+    u[0x0d] = t[5];
+    u[0x0e] = 0;
+    u[0x0f] = t[6];
+    u[0x10] = t[7];
+    u[0x11] = t[8];
+    memcpy(u + 0x12, t + 0x0c, 5);
+    u[0x17] = t[9];
+    u[0x19] = u[0x0c];
+    u[0x1a] = u[0x0d];
+    u[0x1b] = u[0x0f];
+    u[0x1c] = u[0x10];
+    memcpy(u + 0x1d, t + 0x0c, 7);
+    u[0x2d] = 1;
+    u[0x2f] = 0;
+    u[0x24] = t[0x13];
+    u[0x30] = t[0x16];
+    u[0x31] = t[0x18];
+    u[0x32] = t[0x19];
+    u[0x33] = t[0x1a];
+    u[0x35] = 0xff;
+    u[0x36] = 0xff;
+    u[0x34] = t[0x17];
+    u[0x37] = t[0x1b];
+    u[0x38] = t[0x0b];
+    u[0x25] = t[0x1c];
+    u[0x3a] = 0x64;
+    u[0x39] = t[0x1d];
+    u[0x3c] = 0;
+    u[0x3b] = t[0x1e];
+    u[0x3e] = 0;
+    u[0x3d] = t[0x1f];
+    u[0x26] = t[0x22];
+    memset(u + 0x3f, 0, 6);
+    u[0x27] = s0[0x0e]; /* as the original: the first soldier record's */
+    u[0x48] = 0;
+    u[0x2b] = 0;
+    u[0x47] = t[0x20];
+    name_of_item(u + 0x56, i);
+    u[0x6f] = 0;
+    u[0x71] = 1;
+    u[0x29] = 0;
+    u[0x72] = 0;
+    u[0x73] = 0;
+    u[0x74] = 0;
+    u[0x78] &= 0x3a;
+    u[0x75] = (uint8_t)i;
+    u[0x76] = i == 2 || i == 3 ? 0xff : i == 0 ? 0x1e : 8;
+    for (int k = 0; k < 4; ++k) {
+        uint8_t *p = new_pos();
+        start_place(p, b->start++);
+        p[9] = 0;
+        p[8] = 0xff;
+        p[10] = (uint8_t)(((p[10] | 6) & 0xa7) | (k & 3) << 3);
+        b->n_unipos++;
+    }
+    b->n_uniref++;
+}
+
+static void trooper(int index, const uint8_t *s)
+{
+    uint8_t *u = new_ref();
+    const int armour = s[0x3e];
+    const uint8_t *a = b->t[T_ARMOR] + armour * 10;
+    u[0x37] = 0;
+    if (armour == 1)
+        u[0x37] = 1;
+    if (armour >= 1)
+        u[0x37] = 2;
+    u[0x78] &= 0x7d;
+    if (armour > 1)
+        u[0x78] |= 0x80;
+    u[0] = (uint8_t)armour;
+    u[1] = (uint8_t)armour;
+    if (armour == 3) {
+        u[0] = 2;
+        u[0x78] |= 2;
+    }
+    u[0x26] = (uint8_t)(armour == 3 ? 0x21 : armour + 0x1f);
+    u[0x0a] = 0;
+    u[0x0b] = 0;
+    u[0x0c] = (uint8_t)(s[0x2a] + s[0x35]);
+    u[0x0e] = 0;
+    u[0x0d] = (uint8_t)(s[0x2b] + s[0x36]);
+    u[0x0f] = (uint8_t)(s[0x2c] + s[0x37]);
+    u[0x10] = (uint8_t)(s[0x2d] + s[0x38]);
+    u[0x11] = (uint8_t)(s[0x2e] + s[0x39]);
+    for (int i = 0; i < 5; ++i)
+        u[0x12 + i] = a[i * 2];
+    u[0x17] = (uint8_t)(s[0x2f] + s[0x3a]);
+    u[0x22] = 0;
+    u[0x19] = u[0x0c];
+    u[0x1a] = u[0x0d];
+    u[0x1b] = u[0x0f];
+    u[0x1c] = u[0x10];
+    memcpy(u + 0x1d, u + 0x12, 5);
+    u[0x18] = (uint8_t)(s[0x30] + s[0x3b]);
+    u[0x23] = (uint8_t)(s[0x2a] / 3);
+    u[0x24] = 0;
+    u[0x25] = s[0x33];
+    u[0x2d] = 1;
+    u[0x2e] = 0;
+    u[0x2f] = 0;
+    u[0x30] = 3;
+    u[0x31] = 0x16;
+    u[0x32] = 0x0c;
+    u[0x33] = 0;
+    u[0x34] = 6;
+    u[0x35] = 0xff;
+    u[0x36] = 0xff;
+    u[0x2a] = s[0];
+    u[0x37] = 0;
+    u[0x38] = (uint8_t)(s[0x31] + s[0x3c]);
+    u[0x39] = s[0x32];
+    u[0x3a] = 0x64;
+    u[0x3c] = 0;
+    u[0x3d] = 4;
+    u[0x3e] = 0;
+    u[0x2b] = 0;
+    u[0x3b] = (uint8_t)(s[0x34] - s[0x3d]);
+    memset(u + 0x3f, 0, 6);
+    u[0x28] = (uint8_t)index;
+    u[0x47] = 0x10;
+    u[0x48] = 0;
+    u[0x4e] = s[0x0a];
+    u[0x4f] = s[0x0b];
+    memset(u + 0x50, 0, 6);
+    u[0x4c] = s[0x08];
+    u[0x4d] = s[0x09];
+    u[0x27] = s[0x0e];
+    for (int i = 0; i < 25 && s[0x10 + i]; ++i)
+        u[0x56 + i] = s[0x10 + i];
+    u[0x6f] = 0;
+    u[0x71] = 0;
+    u[0x78] &= 0xba;
+    u[0x72] = 0;
+    u[0x73] = s[0x42];
+    u[0x75] = 0xff;
+    u[0x76] = 0;
+    u[0x74] = s[0x43];
+    uint8_t *p = new_pos();
+    start_place(p, b->start++);
+    p[9] = 0;
+    p[8] = 0xff;
+    p[10] = (uint8_t)((p[10] | 2) & 0xbb);
+    b->n_uniref++;
+    b->n_unipos++;
+}
+
+/* the craft's soldiers, tanks and equipment (0x369d0) */
+static void xcom_units(int craft_loc)
+{
+    const uint8_t *c = craft(loc(craft_loc)[1]);
+    const uint8_t *s0 = soldier(0);
+    const int type = get16(b->mission + M_TYPE);
+    uint8_t *bs = NULL;
+    int placed = 0;
+    for (int i = 0; i < UNIREF_MAX; ++i)
+        b->uniref[i * UNIREF_SIZE + 0x28] = 0xff;
+    if (type == 2) { /* a base's defence: its crafts' items back in its stores */
+        bs = base(loc(craft_loc)[1]);
+        for (int l = 0; l < 50; ++l) {
+            const uint8_t *e = loc(l);
+            if (e[0] != 2)
+                continue;
+            const uint8_t *k = craft(e[1]);
+            const int st = get16(k + 0x2a);
+            if (get16(k + 0x1a) != craft_loc || st == 1 || st == -1)
+                continue;
+            for (int i = 0; i < 55; ++i)
+                gs_put16(bs + 0x74 + i * 2, (unsigned)(get16(bs + 0x74 + i * 2) + k[0x2c + i]));
+        }
+    }
+    for (int i = 0; i < 5; ++i) {
+        int n;
+        if (type == 2) {
+            n = get16(bs + 0x74 + i * 2);
+            gs_put16(bs + 0x74 + i * 2, 0);
+        } else {
+            n = c[0x2c + i];
+        }
+        for (int k = 0; k < n; ++k) {
+            if (placed >= MAX_PLACED)
+                continue;
+            placed += 4;
+            tank(i, s0);
+        }
+    }
+    for (int i = 0; i < SOLDIERS; ++i) {
+        const uint8_t *s = soldier(i);
+        if (get16(s) == -1)
+            continue;
+        bool in = false;
+        if (type == 2) {
+            if (get16(s + 2) == craft_loc && get16(s + 0x0c) == 0) {
+                const int at = get16(s + 4);
+                in = at == -1 || (craft(loc(at)[1])[0x64] & 1);
+            }
+            if (placed > 0x27)
+                continue;
+        } else {
+            in = get16(s + 4) == craft_loc;
+        }
+        if (!in)
+            continue;
+        placed++;
+        trooper(i, s);
+    }
+    /* where a base's or an alien base's items are left (0x373b9) */
+    uint8_t spots[64][2];
+    int n_spots = 0;
+    if (type == 2) {
+        const uint8_t *k = base(loc(craft_loc)[1]);
+        for (int x = 0; x < 6; ++x)
+            for (int y = 0; y < 6; ++y) {
+                const uint8_t *f = k + x * 6 + y;
+                if (n_spots < 5 && f[0x16] == 7 && f[0x3a] == 0) {
+                    spots[n_spots][0] = (uint8_t)(x * 10);
+                    spots[n_spots++][1] = (uint8_t)(y * 10);
+                }
+            }
+    }
+    if (type == 3)
+        for (int x = 0; x < 6; ++x)
+            for (int y = 0; y < 6; ++y)
+                if (n_spots < 64 && *cell(x * L() + y) == 4) {
+                    spots[n_spots][0] = (uint8_t)(x * 10);
+                    spots[n_spots++][1] = (uint8_t)(y * 10);
+                }
+    for (int i = 0; i < 0x2f; ++i) {
+        const int n = type == 2 ? get16(bs + 0x7e + i * 2) : c[0x31 + i];
+        for (int k = 0; k < n; ++k) {
+            if (b->n_obpos >= 0x6e)
+                continue;
+            if (type == 2)
+                gs_put16(bs + 0x7e + i * 2, (unsigned)(get16(bs + 0x7e + i * 2) - 1));
+            uint8_t *r = b->obpos + b->n_obpos * OBPOS_SIZE;
+            r[0] = (uint8_t)i;
+            if (!mission_places()) {
+                const int s = n_spots > 0 ? gs_rand(n_spots - 1) : 0;
+                const int d = gs_rand(15);
+                r[1] = (uint8_t)(spots[s][0] + b->t[T_SCATTER][d * 2]);
+                r[2] = (uint8_t)(spots[s][1] + b->t[T_SCATTER][d * 2 + 1]);
+                r[3] = 0;
+            } else {
+                const uint8_t *t = b->t[T_START] + b->geo[G_ENTRY] * 78;
+                r[1] = (uint8_t)(t[1] + b->geo[G_ENTRY + 1]);
+                r[2] = (uint8_t)(t[0] + b->geo[G_ENTRY + 2]);
+                r[3] = (uint8_t)(t[2] + H() - 3);
+            }
+            r[4] = 0xff;
+            r[6] = r[7] = 0xff;
+            ob_record(r, i);
+            r[12] = (uint8_t)((r[12] | 1) & 0xf1);
+            b->n_obpos++;
+        }
+    }
+}
+
+static uint8_t scaled(int add, int v) { return (uint8_t)(add * v / 100 + v); }
+
+/* the next free equipment record, -1 when all are taken */
+static uint8_t *free_obpos(void)
+{
+    while (b->n_obpos < OBPOS_MAX && b->obpos[b->n_obpos * OBPOS_SIZE] != 0xff)
+        b->n_obpos++;
+    return b->n_obpos < OBPOS_MAX ? b->obpos + b->n_obpos * OBPOS_SIZE : NULL;
+}
+
+static void item_at(uint8_t *r, int item, int x, int y, int z)
+{
+    r[0] = (uint8_t)item;
+    r[1] = (uint8_t)x;
+    r[2] = (uint8_t)y;
+    r[3] = (uint8_t)z;
+    r[4] = 0xff;
+    r[5] = 0;
+    r[6] = r[7] = 0xff;
+    ob_record(r, item);
+    r[12] = (uint8_t)((r[12] | 2) & 0xf2);
+    b->n_obpos++;
+}
+
+static void alien(const uint8_t *e, int race, int months)
+{
+    const int d = gs_difficulty();
+    const int div = d == 0 ? 2 : 1;
+    gs_rand(2); /* drawn and not used, as in the original */
+    const int tier = get16(b->t[T_TIER] + (months > 9 ? 9 : months) * 20 + gs_rand(9) * 2);
+    const int kind = get16(b->t[T_RACE] + race * 16 + e[1] * 2);
+    const uint8_t *st = b->t[T_UNITS] + kind * 39;
+    uint8_t *u = new_ref();
+    u[0x2a] = st[1];
+    u[0x78] = (uint8_t)((u[0x78] & 0xfd) | (st[3] & 1) << 1);
+    u[0x78] &= 0x7f;
+    u[0x01] = 0;
+    u[0x0a] = 0;
+    u[0x00] = st[0];
+    u[0x0b] = st[2];
+    u[0x0c] = scaled(d * 4, st[4]);
+    u[0x0d] = st[5];
+    u[0x0e] = 0;
+    u[0x0f] = scaled(d * 4, st[6]);
+    u[0x10] = scaled(d * 6, st[7]);
+    u[0x11] = scaled(d * 2, st[8]);
+    for (int i = 0; i < 5; ++i)
+        u[0x12 + i] = (uint8_t)(st[0x0c + i] / div);
+    u[0x17] = (uint8_t)(scaled(d * 6, st[9]) / div);
+    u[0x18] = st[0x0a];
+    u[0x19] = u[0x0c];
+    u[0x1a] = u[0x0d];
+    u[0x1b] = u[0x0f];
+    u[0x1c] = u[0x10];
+    for (int i = 0; i < 5; ++i)
+        u[0x1d + i] = (uint8_t)(st[0x0c + i] / div);
+    u[0x22] = st[0x11];
+    u[0x23] = st[0x12];
+    u[0x24] = st[0x13];
+    u[0x2f] = 0;
+    u[0x2e] = st[0x15];
+    u[0x30] = st[0x16];
+    u[0x31] = st[0x18];
+    u[0x32] = st[0x19];
+    u[0x33] = st[0x1a];
+    u[0x35] = 0xff;
+    u[0x34] = st[0x17];
+    u[0x36] = 0xff;
+    u[0x37] = st[0x1b];
+    u[0x38] = scaled(d * 4, st[0x0b]);
+    u[0x25] = scaled(d * 4, st[0x1c]);
+    u[0x39] = scaled(d * 4, st[0x1d]);
+    u[0x3a] = 0x64;
+    u[0x3b] = st[0x1e];
+    u[0x3c] = 0;
+    u[0x3e] = 0;
+    u[0x3d] = st[0x1f];
+    u[0x29] = 0;
+    u[0x26] = st[0x22];
+    memset(u + 0x3f, 0, 6);
+    u[0x47] = st[0x20];
+    u[0x48] = 0;
+    u[0x27] = st[0x24];
+    u[0x49] = st[0x26];
+    u[0x4a] = 0;
+    u[0x2b] = 0;
+    u[0x2c] = st[0x25];
+    const int type = get16(b->mission + M_TYPE);
+    if ((type == 0 || type == 4) && gs_rand(99) < e[4])
+        u[0x2b] = 1;
+    char *name = (char *)u + 0x56;
+    snprintf(name, 25, "%s", gs_str(&gs_text, get16(b->t[T_TYPE_STR] + (int8_t)u[0] * 2) - 1));
+    if (e[1] < 7) {
+        const size_t n = strlen(name);
+        snprintf(name + n, 25 - n, " %s", gs_str(&gs_text, get16(b->t[T_RANK_STR] + u[0x2a] * 2) - 1));
+    }
+    u[0x6f] = 0;
+    u[0x71] = 0;
+    u[0x72] = 0;
+    u[0x73] = 0;
+    u[0x74] = 0;
+    u[0x75] = 0xff;
+    u[0x76] = 0;
+    u[0x78] &= 0x3a;
+    if (u[0] == 9 || u[0] == 0x0d || u[0] == 0x0e) {
+        u[0x75] = u[0] == 9 ? 5 : u[0] == 0x0e ? 6 : 7;
+        u[0x76] = 0xff;
+    }
+    uint8_t *p = new_pos();
+    p[0] = 0xff;
+    p[1] = 0;
+    p[2] = 0;
+    p[9] = 1;
+    p[10] = (uint8_t)((((p[10] | 2) & 0xbf) & 0xfb) | (st[0x23] & 1) << 2);
+    if (st[0x23]) {
+        p[10] &= 0xe7;
+        for (int i = 1; i < 4; ++i) {
+            p += UNIPOS_SIZE;
+            p[9] = 1;
+            p[0] = p[1] = p[2] = 0;
+            p[10] = (uint8_t)(((p[10] | 6) & 0xa7) | (i & 3) << 3);
+            b->n_unipos++;
+        }
+    }
+    for (int k = 0; k < 5; ++k) {
+        const int item = e[5 + tier * 5 + k];
+        if (!item)
+            continue;
+        uint8_t *r = free_obpos();
+        if (!r)
+            continue;
+        r[0] = (uint8_t)item;
+        r[4] = (uint8_t)b->n_unipos;
+        r[1] = r[2] = r[3] = 0;
+        r[5] = 2;
+        r[6] = r[7] = 0xff;
+        ob_record(r, item);
+        r[12] = (uint8_t)((r[12] | 2) & 0xf2);
+        b->n_obpos++;
+    }
+    b->n_uniref++;
+    b->n_unipos++;
+}
+
+/* the UFO's crew, their weapons and what lies in the UFO (0x37710) */
+static void alien_units(int ufo_type, int race, int months)
+{
+    const int d = gs_difficulty();
+    b->n_obpos = 0;
+    for (int i = 0; i < 55; ++i) {
+        const uint8_t *e = b->t[T_CREW] + i * 20;
+        if (e[0] != ufo_type)
+            continue;
+        const int n = d < 2 ? e[2] : d < 4 ? (e[2] + e[3]) / 2 : e[3];
+        for (int j = 0; j < n; ++j) {
+            /* as the original: the size looked up with the rank as a unit */
+            const bool big = b->t[T_UNITS][e[1] * 39 + 0x23] != 0;
+            if (big ? b->n_unipos + 4 >= UNIPOS_MAX : b->n_unipos >= UNIPOS_MAX)
+                continue;
+            alien(e, race, months);
+        }
+    }
+    const int type = get16(b->mission + M_TYPE);
+    if (type == 0) {
+        for (int i = 0; i < 17; ++i) {
+            const uint8_t *e = b->t[T_LOOSE] + i * 6;
+            if (e[0] != ufo_type || gs_rand(99) >= e[2])
+                continue;
+            uint8_t *r = free_obpos();
+            if (!r)
+                continue;
+            item_at(r, e[1], b->geo[G_ENTRY + 4] + e[3], b->geo[G_ENTRY + 5] + e[4],
+                    H() - b->t[T_BLOCKS][ufo_type * 59 + 2] + e[5]);
+        }
+    }
+    if (type == 3) {
+        for (int x = 0; x < W(); ++x)
+            for (int y = 0; y < W(); ++y) {
+                if (*cell(x * W() + y) != 3)
+                    continue;
+                uint8_t *r = free_obpos();
+                if (!r)
+                    continue;
+                item_at(r, 0x2d, x * 10 + 0x0e, y * 10 + 2, 0);
+                if (b->n_obpos < OBPOS_MAX)
+                    item_at(b->obpos + b->n_obpos * OBPOS_SIZE, 0x2d, x * 10 + 0x10, y * 10 + 2, 0);
+            }
+    }
+}
+
+/* ---- MISSION.DAT (0x385d0) ---- */
+
+static void alien_items_known(void)
+{
+    const uint8_t *r = gs_state[GS_F_RESEARCH].data;
+    for (int i = 0; i < 96; ++i, r += 22)
+        if (r[6] == 3 && r[7] > 0x21 && r[7] < 0x32 && (r[0x0a] & 1))
+            b->mission[M_KNOWN + r[7]] = 1;
+}
+
+/* the light at the site: 24 under the sun, 0 opposite (0x2c5c0) */
+static int light_at(int lon, const gs_time *t)
+{
+    int sun = 1440 - t->hour * 120 - t->minute * 2 - (t->second > 30);
+    if (sun < 0)
+        sun += 2880;
+    int d = lon >= sun ? lon - sun : sun - lon;
+    if (d > 1440)
+        d = 2880 - d;
+    int light = 24 - d / 60;
+    if (d % 60 > 30)
+        --light;
+    return light;
+}
+
+static bool write_file(const char *path, const void *data, size_t size)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f)
+        return false;
+    const bool ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+
+/* 0x35d50 */
+static bool write_battle(void)
+{
+    return write_file("MISSDAT/GEODATA.DAT", b->geo, GEODATA_SIZE) &&
+           write_file("MISSDAT/UNIPOS.DAT", b->unipos, (size_t)b->n_unipos * UNIPOS_SIZE) &&
+           write_file("MISSDAT/UNIREF.DAT", b->uniref, (size_t)b->n_uniref * UNIREF_SIZE) &&
+           write_file("MISSDAT/OBPOSREF.DAT", b->obpos, (size_t)b->n_obpos * OBPOS_SIZE) &&
+           write_file("MISSDAT/MISSION.DAT", b->mission, MISSION_SIZE);
+}
+
+/* the terrain under a point: its polygon's texture (0x41f00) */
+static int terrain_at(int lon, int lat)
+{
+    const int poly = gs_globe_polygon_at(lon, lat);
+    const int tex = poly >= 0 ? gs_globe_texture(poly) : 0;
+    int terrain = tex >= 0 && tex < 13 ? get16(b->t[T_TEXTURE] + tex * 2) : 0;
+    if (terrain == 2 && lat > -80) /* jungle only from 10 degrees north, as the original */
+        terrain = 0;
+    return terrain;
+}
+
+/* 0x34420: a crash (LOC 5) or landing (LOC 6) site's battle */
+bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    const int ufo = type_of_loc(site_loc);
+    const uint8_t *site = loc(site_loc);
+    const int size = 4 + (ufo >= 7);
+    gs_put16(b->geo + G_H, 4);
+    gs_put16(b->geo + G_TERRAIN, 0);
+    gs_put16(b->mission + M_TYPE, 0);
+    b->geo[G_PLACED] = 0;
+    gs_put16(b->geo + G_W, (unsigned)size);
+    gs_put16(b->geo + G_L, (unsigned)size);
+    for (int i = 0; i < size * size; ++i) {
+        *cell(i) = 0xff;
+        b->geo[G_FLAG + i] = 1;
+    }
+    const int terrain = terrain_at(get16(site + 2), get16(site + 4));
+    place(ufo, terrain);
+    place(type_of_loc(craft_loc), terrain);
+    terrain_blocks(terrain);
+    for (int i = 0; i < UNIPOS_MAX; ++i)
+        b->unipos[i * UNIPOS_SIZE + 0x0a] &= 0xfd;
+    for (int i = 0; i < UNIREF_MAX; ++i)
+        b->uniref[i * UNIREF_SIZE] = 0xff;
+    for (int i = 0; i < OBPOS_MAX; ++i)
+        b->obpos[i * OBPOS_SIZE] = 0xff;
+    xcom_units(craft_loc);
+    alien_units(ufo, get16(craft(site[1]) + 0x24), get16(gs_state[GS_F_UIGLOB].data + 8));
+    gs_put16(b->mission + M_LIGHT, (unsigned)light_at(get16(site + 2), t));
+    b->mission[M_SITE] = (uint8_t)site_loc;
+    b->mission[M_CRAFT] = (uint8_t)craft_loc;
+    b->mission[M_STAGE] = 0;
+    b->mission[M_CRASH] = site[0] == 5;
+    alien_items_known();
+    const bool ok = write_battle();
+    free_tables();
+    return ok;
+}

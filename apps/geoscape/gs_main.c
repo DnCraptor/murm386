@@ -267,6 +267,27 @@ static int run_geoscape(gs_time *now, bool new_game)
                     if (!dogfights)
                         gs_music_play(GS_MUSIC_INTERCEPT);
                     dogfights = gs_dogfight_count();
+                } else if (events[i].kind == GS_CRAFT_EV_SITE) {
+                    /* as the original: asked, the battle written, the craft home */
+                    const bool yes = gs_craft_site(&in, &events[i]);
+                    bool battle = false;
+                    if (yes) {
+                        gs_music_play(GS_MUSIC_BRIEFING);
+                        const int me = gs_loc_of_craft(events[i].craft);
+                        battle = gs_battle_site(me, events[i].item, now);
+                        if (!battle) {
+                            puts("GEOSCAPE: the battle cannot be written to MISSDAT.");
+                            gs_music_play(GS_MUSIC_GEOSCAPE);
+                        }
+                    }
+                    gs_craft_after_site(&events[i], battle);
+                    speed = 0;
+                    if (battle) {
+                        gs_craft_briefing(&in, &events[i]);
+                        if (gs_state_to_battle(now))
+                            return GS_EXIT_TACTICAL;
+                        puts("GEOSCAPE: MISSDAT cannot be written.");
+                    }
                 } else if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
                     if (gs_craft_arrived(&in, &events[i]))
                         targeting = events[i].craft;

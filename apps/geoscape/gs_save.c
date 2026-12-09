@@ -198,6 +198,29 @@ bool gs_state_to_tactical(const char *dir)
     return ok;
 }
 
+/*
+ * A new battle, as the original leaves for it (0x13d40): the state into
+ * MISSDAT, SAVEINFO.DAT with no name, the date and the time, CODE.DAT 1;
+ * then errorlevel 2. The battle's own files are written before
+ * (gs_battle.c).
+ */
+bool gs_state_to_battle(const gs_time *t)
+{
+    static const uint8_t code[2] = {1, 0};
+    gs_state_set_time(t);
+    uint8_t *si = gs_state[GS_F_SAVEINFO].data;
+    memset(si, 0, 0x1c);
+    si[0x26] = 0;
+    si[0x27] = 0;
+    if (!gs_state_save("MISSDAT"))
+        return false;
+    FILE *f = fopen("MISSDAT/CODE.DAT", "wb");
+    bool ok = f && fwrite(code, 1, sizeof(code), f) == sizeof(code);
+    if (f)
+        ok = fclose(f) == 0 && ok;
+    return ok;
+}
+
 void gs_state_quit(void)
 {
     static const uint8_t code[2] = {0, 0};

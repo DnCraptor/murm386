@@ -68,6 +68,15 @@
 #define STR_WEAPONS_CREW 799
 #define STR_LOW_FUEL 802
 #define STR_UFO_N 235
+#define STR_CRAFT_LABEL 236   /* "КОРАБЛЬ>" */
+#define STR_CRASHED_UFO 237
+#define STR_CRASH_BRIEF 238
+#define STR_UFO_LANDED 239
+#define STR_LANDING_BRIEF 240
+#define STR_YES 279
+#define STR_NO 280
+#define STR_READY_FOR 343   /* two lines */
+#define STR_BEGIN_MISSION 344
 #define STR_TARGET 273
 #define STR_STATUS_LOW_DAMAGED 288 /* low fuel: damaged, returning; 289 returning */
 #define STR_STATUS_PATROL 290
@@ -108,6 +117,8 @@ static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
 static uint8_t *craft(int i) { return gs_state[GS_F_CRAFT].data + i * CRAFT_SIZE; }
 
 static int type_speed(int type) { return type < TYPES ? (int16_t)gs_le16(types + type * TYPE_SIZE) : 0; }
+/* the soldiers it carries (the original's 0x62132) */
+static int type_crew(int type) { return type < TYPES ? (int16_t)gs_le16(types + type * TYPE_SIZE + 0x12) : 0; }
 static int type_fuel(int type) { return type < TYPES ? (int16_t)gs_le16(types + type * TYPE_SIZE + 4) : 0; }
 
 bool gs_craft_init(void)
@@ -123,6 +134,11 @@ static int craft_loc(int c)
         if (loc(i)[0] == LOC_CRAFT && loc(i)[1] == c)
             return i;
     return -1;
+}
+
+int gs_loc_of_craft(int c)
+{
+    return craft_loc(c);
 }
 
 static void craft_name(int c, char *out, size_t size)
@@ -313,26 +329,35 @@ static void patrol(int c)
 /* a craft at a site, an alien base, a landed UFO: one without soldiers
  * or vehicles aboard waits over a landed UFO, else goes home (the
  * original's; with them the original asks for the battle: not yet) */
-static void at_site(int c, int kind)
+/* a craft at a site (0x40d97): with soldiers or items aboard and a craft
+ * that carries them, the battle is asked about (crash and landing sites
+ * here); else it hovers over a landing site or goes home */
+static int at_site(int c, int kind, int site, gs_craft_event *ev, int n, int max)
 {
     uint8_t *p = craft(c);
     leave_interception(p);
     bool crew = false;
     const int me = craft_loc(c);
     const uint8_t *sol = gs_state[GS_F_SOLDIER].data;
-    for (int i = 0; i < 250 && !crew; ++i)
-        if (get16(sol + i * 68) != -1 && get16(sol + i * 68 + 4) == me)
-            crew = true;
-    for (int i = 0; i < 55 && !crew; ++i)
-        crew = p[0x2c + i] != 0;
-    if (crew)
-        return;
+    if (type_crew(p[0])) {
+        for (int i = 0; i < 250 && !crew; ++i)
+            if (get16(sol + i * 68) != -1 && get16(sol + i * 68 + 4) == me)
+                crew = true;
+        for (int i = 0; i < 5 && !crew; ++i)
+            crew = p[0x2c + i] != 0;
+    }
+    if (crew) {
+        if (kind == 5 || kind == 6)
+            n = add_event(ev, n, max, GS_CRAFT_EV_SITE, c, site, false);
+        return n;
+    }
     if (kind == 6) {
         gs_put16(p + 0x0c, 1);
         gs_put16(p + 0x0e, (unsigned)(type_speed(p[0]) / 2));
     } else {
         return_to_base(c);
     }
+    return n;
 }
 
 void gs_craft_go_home(int l)
@@ -398,7 +423,7 @@ static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *
                     if (get16(p + 0x0e) > get16(u + 0x0e))
                         gs_put16(p + 0x0e, (unsigned)get16(u + 0x0e));
                 } else if (kind >= 4 && kind <= 8 && kind != LOC_WAYPOINT && e[0] == LOC_CRAFT) {
-                    at_site(e[1], kind);
+                    n = at_site(e[1], kind, dest, ev, n, max);
                 } else if (kind == LOC_XBASE && e[0] == LOC_CRAFT) {
                     land(e[1]);
                 } else if (kind == LOC_WAYPOINT && e[0] == LOC_CRAFT) {
@@ -1076,6 +1101,99 @@ bool gs_craft_to_object(gs_input *in, int c, int l)
         return true;
     }
     return false;
+}
+
+/* the original's text colours here (glyph colour 1 on them) */
+enum { TEXT_YELLOW = 0x8b - 1, TEXT_TEAL = 0x86 - 1 };
+
+/* a craft at a site with its crew (0x40e55): "<craft> ready for landing
+ * near <site>. Begin mission?" over BACK15, Yes / No */
+bool gs_craft_site(gs_input *in, const gs_craft_event *ev)
+{
+    static const box yes = {40, 150, 80, 20}, no = {136, 150, 80, 20};
+    char s[48];
+    gs_ui_back("GEOGRAPH/BACK15.SCR");
+    gs_ui_palette(3); /* the original's 4th: its numbers count from 1 */
+    gs_ui_window(20, 20, 216, 160, 0x88);
+    craft_name(ev->craft, s, sizeof(s));
+    gs_ui_text_center(&gs_big, 20, 216, 40, TEXT_YELLOW, s);
+    text_lines(&gs_big, 20, 216, 56, 16, TEXT_TEAL, gs_str(&gs_text, STR_READY_FOR), true);
+    loc_name(ev->item, s, sizeof(s));
+    gs_ui_text_center(&gs_big, 20, 216, 88, TEXT_YELLOW, s);
+    gs_ui_text_center(&gs_big, 20, 216, 128, TEXT_TEAL, gs_str(&gs_text, STR_BEGIN_MISSION));
+    gs_ui_button(yes.x, yes.y, yes.w, yes.h, gs_str(&gs_text, STR_YES), 0x86);
+    gs_ui_button(no.x, no.y, no.w, no.h, gs_str(&gs_text, STR_NO), 0x86);
+    unsigned prev = ~0u;
+    bool r = false;
+    while (wait_click(in, &prev)) {
+        if (in_box(&yes, in)) {
+            r = true;
+            break;
+        }
+        if (in_box(&no, in))
+            break;
+    }
+    with_back15(false);
+    return r;
+}
+
+/* small text in lines of at most w pixels, broken at spaces */
+static void wrapped(int x, int y, int w, int step, uint8_t color, const char *s)
+{
+    char line[96];
+    while (*s) {
+        size_t n = 0, cut = 0;
+        while (s[n] && s[n] != '\n' && n + 1 < sizeof(line)) {
+            line[n] = s[n];
+            line[n + 1] = 0;
+            if (gs_text_width(&gs_small, line) > w)
+                break;
+            if (s[n] == ' ')
+                cut = n;
+            ++n;
+        }
+        if (s[n] && s[n] != '\n' && cut)
+            n = cut;
+        line[n] = 0;
+        gs_draw_text(&gs_small, x, y, color, line);
+        s += n;
+        while (*s == ' ' || *s == '\n')
+            ++s;
+        y += step;
+    }
+}
+
+/* the battle's briefing (0x3478f): BACK16, the site's UFO, the craft, what
+ * was found and what to do; OK */
+void gs_craft_briefing(gs_input *in, const gs_craft_event *ev)
+{
+    static const box ok = {100, 164, 120, 18};
+    const bool crash = loc(ev->item)[0] == 5;
+    char s[64], name[40];
+    gs_ui_back("GEOGRAPH/BACK16.SCR");
+    gs_ui_palette(0);
+    gs_ui_window(0, 0, 320, 200, 0xf2);
+    gs_draw_text(&gs_big, 16, 24, TEXT_TEAL, gs_str(&gs_text, crash ? STR_CRASHED_UFO : STR_UFO_LANDED));
+    snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, STR_UFO_N), gs_le16u(loc(ev->item) + 0x0a));
+    gs_draw_text(&gs_big, 16, 40, TEXT_TEAL, s);
+    craft_name(ev->craft, name, sizeof(name));
+    snprintf(s, sizeof(s), "%s %s", gs_str(&gs_text, STR_CRAFT_LABEL), name);
+    gs_draw_text(&gs_big, 16, 56, TEXT_TEAL, s);
+    wrapped(16, 72, 288, 8, TEXT_TEAL, gs_str(&gs_text, crash ? STR_CRASH_BRIEF : STR_LANDING_BRIEF));
+    gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 0x86);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev) && !in_box(&ok, in)) {
+    }
+    with_back15(false);
+}
+
+/* after the question, as the original: the craft home (0x3b360), marked
+ * when its crew went into battle */
+void gs_craft_after_site(const gs_craft_event *ev, bool battle)
+{
+    if (battle)
+        craft(ev->craft)[0x64] |= 2;
+    return_to_base(ev->craft);
 }
 
 bool gs_ufo_info(gs_input *in, int l)

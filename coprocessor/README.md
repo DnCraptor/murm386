@@ -789,8 +789,24 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] The interception: its sounds, the radar's rows the original leaves
   over the UFO's picture (redrawn whole here), the hyperwave decoder's
   report in the window.
-- [ ] The crafts: a craft at a site or an alien base (the crew asked about
-  a battle), a crash site's lifetime, the crew and weapons screens; a
+- [ ] To check on the device: a battle at a crash or landing site as the
+  original's code sets it up (gs_battle.c, gs_craft.c): "Начать задание?"
+  when a craft with soldiers or tanks aboard reaches the site, the map's
+  blocks, the soldiers, tanks and equipment, the UFO's crew and their
+  weapons, the light, MISSDAT/GEODATA, UNIPOS, UNIREF, OBPOSREF and
+  MISSION.DAT, the briefing, the craft sent home, then TACTICAL. TACTICAL
+  itself not run on them yet. The briefing's layout is from the code only:
+  the original stops in js-dos after "Да", its screen not seen.
+- [ ] Battles: a terror site, an alien base (and its second stage), a base's
+  defence; MISSION.DAT 0xa8 (the original's 0x6635a, kept from
+  MISSION2.DAT) written 0. The terrain under a site found on WORLD.DAT's
+  polygons here, the original by drawing them: a point on a polygon's
+  edge may fall on the other side.
+- [ ] The other BACK15 windows (UFO seen, lost, the list of objects) use
+  BACKPALS.DAT entry 4: the original counts its palettes from 1, so its
+  entries there are to be read again from its code.
+- [ ] The crafts: a craft at an alien base or a terror site with a crew, a
+  crash site's lifetime, the crew and weapons screens; a
   click on a base or a site on the globe. Not taken from the original:
   the colours and the background (BACK15) of the list of objects and of
   the "lost" window.

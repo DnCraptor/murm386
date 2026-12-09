@@ -239,12 +239,14 @@ void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
     shade(g, t, fb);
 }
 
-/* Whether the point is on land: the polygons projected about the point
- * itself, the point at the projection's centre inside one of them. */
-bool gs_globe_on_land(int lon, int lat)
+/* The polygon under the point, -1 at sea: the polygons projected about the
+ * point itself, the point at the projection's centre inside one of them
+ * (the last one, as the original's drawing finds it). */
+int gs_globe_polygon_at(int lon, int lat)
 {
     const int clat = gs_wrap(lat);
     const int64_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    int found = -1;
     for (int i = 0; i < poly_count; ++i) {
         const polygon *p = &polys[i];
         int64_t px[4], py[4];
@@ -263,13 +265,25 @@ bool gs_globe_on_land(int lon, int lat)
         for (int j = 0; j < p->points; ++j) {
             const int k = j + 1 == p->points ? 0 : j + 1;
             const int64_t c = px[j] * py[k] - py[j] * px[k];
-            if (c > 0) ++pos;
-            else if (c < 0) ++neg;
+            if (c > 0)
+                ++pos;
+            else if (c < 0)
+                ++neg;
         }
         if (!pos || !neg)
-            return true;
+            found = i;
     }
-    return false;
+    return found;
+}
+
+bool gs_globe_on_land(int lon, int lat)
+{
+    return gs_globe_polygon_at(lon, lat) >= 0;
+}
+
+int gs_globe_texture(int polygon_index)
+{
+    return polygon_index >= 0 && polygon_index < poly_count ? polys[polygon_index].texture : -1;
 }
 
 /* The screen point's longitude and latitude; false off the globe. */

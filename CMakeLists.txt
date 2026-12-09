@@ -18,7 +18,7 @@ cmake_minimum_required(VERSION 3.13)
 #option(HOST "Build the M1P2 EXT host" OFF)
 #option(SLAVE "Build the M2P2 EXT video coprocessor" OFF)
 #option(EXT_LINK_TEST "Enable the standalone EXT transport test bench" OFF)
-option(EXT_HOST_BENCH "Build the HOST transport benchmark instead of the emulator" ON)
+option(EXT_HOST_BENCH "Build the HOST transport benchmark instead of the emulator" OFF)
 set(SLAVE OFF)
 #W/A to fast switch between HOST and SLAVE builds without changing the CMake cache.
 if (SLAVE)

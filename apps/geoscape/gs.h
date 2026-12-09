@@ -155,6 +155,7 @@ void gs_state_set_time(const gs_time *t);
 bool gs_state_loaded(void);
 bool gs_state_in_battle(void);
 bool gs_state_to_tactical(const char *dir);
+bool gs_state_to_battle(const gs_time *t);
 /* MISSDAT/CODE.DAT 0, as the original leaves it when it quits to DOS */
 void gs_state_quit(void);
 void gs_state_set_name(const char *name);
@@ -178,6 +179,10 @@ int gs_org_item_name(int item); /* its string, -1 if not known */
 bool gs_org_ufo_tables(uint8_t *plans, uint8_t *zones, uint8_t *regions, uint8_t *countries,
                        uint8_t *waves, uint8_t *races);
 int gs_rand(int n); /* 0..n */
+bool gs_org_read(long linear, void *dst, size_t len); /* the original's data at its address */
+
+/* gs_battle.c: a crash or landing site's battle written to MISSDAT */
+bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t);
 /* the interceptions' tables: the crafts' and UFOs' types (13 x 28 bytes from
  * the name), the weapons (6 x 18), the UFO shapes (9 x 13x13), the shots' (6
  * x 3x6), the shots' speeds and the reloading (27 int16), the messages (14) */
@@ -189,6 +194,7 @@ enum { GS_CRAFT_RETURN, GS_CRAFT_TARGET, GS_CRAFT_PATROL, GS_CRAFT_CANCEL };
 enum {
     GS_CRAFT_EV_ARRIVED = 1, GS_CRAFT_EV_LOW_FUEL, GS_CRAFT_EV_NO_ITEM, GS_CRAFT_EV_UFO_SEEN,
     GS_CRAFT_EV_UFO_LOST, GS_CRAFT_EV_INTERCEPT, /* item: the craft's LOC entry */
+    GS_CRAFT_EV_SITE,                           /* item: the site's LOC entry */
 };
 typedef struct {
     int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
@@ -231,7 +237,11 @@ int gs_pick_one(gs_input *in, const int *found, int n);                /* -1 non
 bool gs_craft_to_object(gs_input *in, int craft, int loc);
 bool gs_ufo_info(gs_input *in, int loc); /* true: centre on it (and 5 secs) */
 int gs_loc_craft(int loc); /* the craft of a LOC entry, -1 if not a craft */
+int gs_loc_of_craft(int c); /* a craft's LOC entry, -1 if none */
 void gs_craft_go_home(int loc); /* the craft of LOC entry loc to its base */
+bool gs_craft_site(gs_input *in, const gs_craft_event *ev);     /* "Начать задание?" */
+void gs_craft_briefing(gs_input *in, const gs_craft_event *ev); /* the battle's briefing */
+void gs_craft_after_site(const gs_craft_event *ev, bool battle); /* then home */
 
 /* interceptions: gs_dogfight.c */
 bool gs_dogfight_init(void);
@@ -279,6 +289,8 @@ typedef struct {
  * what a craft can fly to */
 int gs_pick(const gs_globe *g, int x, int y, bool target, int *found); /* max 8 */
 bool gs_globe_on_land(int lon, int lat);
+int gs_globe_polygon_at(int lon, int lat); /* -1 at sea */
+int gs_globe_texture(int polygon_index);
 
 bool gs_globe_load(void);
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb);
@@ -292,6 +304,7 @@ int gs_globe_radius(int zoom);
 #define GS_MUSIC_MENU 12   /* the start of the game (the original's 8Ch) */
 #define GS_MUSIC_GEOSCAPE 0 /* the geoscape (80h) */
 #define GS_MUSIC_INTERCEPT 2 /* an interception (82h) */
+#define GS_MUSIC_BRIEFING 3  /* a battle's briefing (83h) */
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */

@@ -116,6 +116,18 @@ bool gs_org_craft_types(uint8_t *dst, size_t size)
     return ok;
 }
 
+/* the original's data at its linear address (its data object less 0x6e00) */
+bool gs_org_read(long linear, void *dst, size_t len)
+{
+    const org_layout *l;
+    FILE *f = org_open(&l);
+    if (!f)
+        return false;
+    const bool ok = org_read(f, linear - 0x6e00, dst, len);
+    fclose(f);
+    return ok;
+}
+
 bool gs_org_craft_weapons(uint8_t *dst, size_t size)
 {
     const org_layout *l;
