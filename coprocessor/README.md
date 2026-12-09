@@ -501,6 +501,20 @@ Full OSD frames are published at the UI cadence; dirty runs follow in
   `ext_host_guest_fault()` ("RPC timeout"). Decide on a fallback (local
   text-only display with graphics modes refused) or document that HOST
   firmware is unusable on its own.
+- [ ] A lost SLAVE stops the HOST: `wait_queue()`,
+  `ext_host_wait_background()` and `ext_host_sync()` give up after 10 s in
+  `ext_host_guest_fault()` and halt. Wanted: no timeout, a HOST plaque
+  "no SLAVE, waiting" and the guest carrying on when the link is back. A
+  SLAVE that rebooted (`SESSION_QUERY` r[0]==0, now `fail_mail()`) gets
+  its registers restored by the HOST; the VRAM contents come back as the
+  guest goes on drawing.
+- [ ] Fatal boot errors (no SD card and the others of
+  `show_error_screen()`) are drawn only on the local adapter
+  (`osd_force_local_fault()`): show them on the SLAVE too when it is
+  connected.
+- [ ] SLAVE side: a lost HOST is only a blinking LED. After two missed
+  rounds in a row reset to the boot picture, or a hot restart through the
+  watchdog.
 - [ ] Ctrl+Alt+Del on the HOST PS/2 keyboard is consumed in
   `key_handler()` and calls `watchdog_reboot()`: the guest never receives
   it, so DOS warm reboot (and programs that trap it) no longer work. The
@@ -596,8 +610,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   partly generated (soldiers, funding, the base, the crafts). The tables
   are to be read from the original kept as `UFOEXE\GEOSCAPE.ORG`, not put
   into this repository.
-- [ ] The exit to DOS hangs (reported): GEOSCAPE.LOG logs the steps of
-  leaving; remove the log once the cause is found.
 - [ ] The crafts' and UFOs' flight, their markers moving.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in

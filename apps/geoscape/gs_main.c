@@ -296,7 +296,7 @@ static int leave(int code)
     gs_music_stop();
     if (code == GS_EXIT_QUIT)
         gs_state_quit();
-    plat_shutdown();
+    plat_shutdown(code == GS_EXIT_QUIT);
     return code;
 }
 

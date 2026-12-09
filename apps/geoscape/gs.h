@@ -49,7 +49,7 @@ typedef struct {
 
 /* platform: gs_plat_ez.c (murm386) or gs_host.c */
 bool plat_init(void);
-void plat_shutdown(void);
+void plat_shutdown(bool to_dos); /* to_dos: text mode 3 */
 void plat_set_palette(const uint8_t *rgb6, int first, int count);
 void plat_present(const uint8_t *fb);
 void plat_poll(gs_input *in);

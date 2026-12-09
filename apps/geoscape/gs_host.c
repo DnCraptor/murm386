@@ -40,7 +40,7 @@ static const step script[] = {
 };
 
 bool plat_init(void) { return true; }
-void plat_shutdown(void) {}
+void plat_shutdown(bool to_dos) { (void)to_dos; }
 
 void plat_set_palette(const uint8_t *rgb6, int first, int count)
 {

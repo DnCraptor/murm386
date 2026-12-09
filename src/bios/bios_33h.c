@@ -433,8 +433,23 @@ static void aux_send(CPU* cpu, uint8_t d)
 
 static void mouse_hw_init(CPU* cpu)
 {
-    /* включить aux-порт */
-    kbc_cmd(cpu, 0xA8);
+    /*
+     * The keyboard is held off for the whole exchange and the output buffer
+     * emptied first: the answer to 0x20 is queued behind whatever is already
+     * there.  Read without that, a pending mouse packet byte (a button let go
+     * a moment before the reset, as a program quitting from a menu click) or
+     * a scan code was taken for the command byte and written back with 0x60:
+     * scan code translation off or the keyboard disabled, so the next program
+     * got no usable keys (X-COM's VC + GO.COM after the native GEOSCAPE).
+     * A pending scan code would also keep aux_send() from eating the ACKs.
+     */
+    kbc_cmd(cpu, 0xAD);    /* keyboard off until the end */
+    kbc_cmd(cpu, 0xA8);    /* включить aux-порт */
+    for (int i = 0; i < 64; i++) {
+        if (!(cpu_portin8(KBC_STATUS) & KBC_ST_OBF))
+            break;
+        (void)cpu_portin8(KBC_DATA);    /* stale keyboard or mouse byte */
+    }
 
     /* command byte: разрешить IRQ12 (bit1) и снять disable-aux (bit5) */
     kbc_cmd(cpu, 0x20);
@@ -459,6 +474,7 @@ static void mouse_hw_init(CPU* cpu)
     aux_send(cpu, 0xF4);   /* enable data reporting (stream mode) */
 
     m.pkt_idx = 0;
+    kbc_cmd(cpu, 0xAE);    /* the keyboard back on */
 }
 
 /* Как у драйвера Microsoft: при сбросе вертикаль — по текущему видеорежиму

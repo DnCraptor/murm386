@@ -18,8 +18,6 @@
 #include "sound_hw.h"
 #include "tsr_callback.h"
 
-#include <stdio.h>
-
 const native_ez_process_requirements __native_ez_process_requirements = {
     .native_stack_size = 16 * 1024,
     .dos_stack_size = 4096,
@@ -33,23 +31,8 @@ static volatile uint32_t ticks;
 static unsigned music_phase;
 static tsr_callback_t previous_tsr0;
 static bool tsr_installed;
-static int saved_mode = -1;
+static bool graphics_mode;
 static bool mouse_present;
-
-/*
- * GEOSCAPE.LOG in the game's directory: the steps of leaving, a line each,
- * the file closed after every line (it stays if the machine stops), to find
- * where the exit to DOS hangs.
- */
-static void exit_log(const char *step)
-{
-    FILE *f = fopen("GEOSCAPE.LOG", "a");
-    if (!f)
-        return;
-    fputs(step, f);
-    fputs("\r\n", f);
-    fclose(f);
-}
 
 static void tick(void)
 {
@@ -61,14 +44,6 @@ static void tick(void)
     }
     if (previous_tsr0)
         previous_tsr0();
-}
-
-static int video_mode(void)
-{
-    union REGS r = {0};
-    r.h.ah = 0x0f;
-    int386(0x10, &r, &r);
-    return r.h.al & 0x7f;
 }
 
 static void set_video_mode(int mode)
@@ -83,8 +58,8 @@ bool plat_init(void)
     const dos_video_raw_api *raw = dos_video_raw();
     if (!raw || raw->size() < GS_W * GS_H)
         return false;
-    saved_mode = video_mode();
     set_video_mode(0x13);
+    graphics_mode = true;
 
     union REGS r = {0};
     r.w.ax = 0x0000; /* reset */
@@ -108,13 +83,11 @@ bool plat_init(void)
     return true;
 }
 
-void plat_shutdown(void)
+void plat_shutdown(bool to_dos)
 {
-    exit_log("shutdown: start");
     if (tsr_installed) {
         set_tsr0_callback(previous_tsr0);
         tsr_installed = false;
-        exit_log("shutdown: timer callback restored");
     }
     if (mouse_present) {
         /* the driver back to its defaults, as Doom and WINN leave it */
@@ -122,14 +95,16 @@ void plat_shutdown(void)
         r.w.ax = 0x0000;
         int386(0x33, &r, &r);
         mouse_present = false;
-        exit_log("shutdown: mouse reset");
     }
-    if (saved_mode >= 0) {
-        set_video_mode(saved_mode);
-        saved_mode = -1;
-        exit_log("shutdown: text mode");
-    }
-    exit_log("shutdown: done, returning to DOS");
+    /*
+     * As the original: text mode 3 when it quits to DOS, the screen left as
+     * it is for TACTICAL. Not the mode found at the start: under UFO.BAT
+     * that is INTRO's 13h (GO.COM's CLS keeps it), and a shell coming back
+     * (VC) wrote its panels into a graphics screen, all black.
+     */
+    if (graphics_mode && to_dos)
+        set_video_mode(0x03);
+    graphics_mode = false;
 }
 
 void plat_set_palette(const uint8_t *rgb6, int first, int count)
