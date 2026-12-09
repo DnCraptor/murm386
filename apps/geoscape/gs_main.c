@@ -501,6 +501,7 @@ int gs_main(int argc, char **argv)
                 break;
             }
         }
+        const bool back_from_battle = from_tactical;
         from_tactical = false;
         /* the original's tables (GEOSCAPE.ORG): without them nothing flies */
         gs_craft_init();
@@ -517,6 +518,13 @@ int gs_main(int argc, char **argv)
                 puts("GEOSCAPE: the saved game cannot be read.");
             if (strcmp(dir, "MISSDAT") && gs_state_loaded() && gs_state_in_battle()) {
                 return leave(to_tactical(dir));
+            }
+            if (back_from_battle && gs_state_loaded()) {
+                gs_input in;
+                memset(&in, 0, sizeof(in));
+                in.mouse_x = GS_W / 2;
+                in.mouse_y = GS_H / 2;
+                gs_after_battle(&in, now.month);
             }
         }
         const int r = run_geoscape(&now, new_game);

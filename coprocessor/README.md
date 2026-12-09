@@ -798,10 +798,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   itself not run on them yet. The briefing's layout is from the code only:
   the original stops in js-dos after "Да", its screen not seen.
 - [ ] Battles: a terror site, an alien base (and its second stage), a base's
-  defence; MISSION.DAT 0xa8 (the original's 0x6635a, kept from
-  MISSION2.DAT) written 0. The terrain under a site found on WORLD.DAT's
-  polygons here, the original by drawing them: a point on a polygon's
-  edge may fall on the other side.
+  defence. The terrain under a site found on WORLD.DAT's polygons here, the
+  original by drawing them: a point on a polygon's edge may fall on the
+  other side.
 - [ ] The other BACK15 windows (UFO seen, lost, the list of objects) use
   BACKPALS.DAT entry 4: the original counts its palettes from 1, so its
   entries there are to be read again from its code.
@@ -821,7 +820,21 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] The globe's shading towards its rim differs from the original's.
 - [ ] Bases, research, manufacture, purchase, transfers, soldiers.
 - [ ] The clock's events: funding, the monthly report.
-- [ ] Back from TACTICAL (`geoscape "1"`): MISSDAT's results, the debriefing.
+- [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
+  as the original's code takes a crash or landing site's battle:
+  MISSION2.DAT, UNIPOS, UNIREF and OBPOSREF.DAT read; the soldiers' deaths,
+  wounds, missions, kills and experience, the tanks and their ammunition
+  back in the stores, the craft lost, the site gone, the items and the
+  UFO's parts into the base, live aliens into containment (ASTORE.DAT) or
+  dead without it ("Пришелец умирает..."), the debriefing and its score
+  into XCOM.DAT, the promotions, the craft equipped again ("Не достаточно
+  ..."). Tested here on files made by hand, not by TACTICAL.
+- [ ] Back from TACTICAL: a base's defence and an alien base's battles (their
+  branches: the base lost, its facilities, game over), the Cydonia
+  missions (MISSION.DAT types 4 and 5), IGLOB.DAT's counts of UFOs and
+  crafts. The debriefing's dots are spaced by 2 pixels here, by the
+  original's own kerning there; the promotions' rows are placed from y 40
+  by 8 (the original's list widget not read through).
 - [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the
   OPL2 (gs_music.c) is unchecked on the device, the Roland (`ROLAND.CAT`)
   choice of `SOUND.CFG` is not done.

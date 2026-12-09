@@ -37,7 +37,7 @@ enum {
 /* MISSION.DAT (the original's 0x6d294) */
 enum {
     M_TYPE = 0x14, M_LIGHT = 0x4a, M_SITE = 0x4c, M_CRAFT = 0x4d,
-    M_STAGE = 0x4e, M_CRASH = 0x4f, M_KNOWN = 0x76, M_CYDONIA = 0xa8,
+    M_STAGE = 0x4e, M_CRASH = 0x4f, M_KNOWN = 0x76, M_LANGUAGE = 0xa8, /* 0: ENGLISH.DAT */
 };
 
 /* the original's tables (linear addresses in GEOSCAPE.EXE) */

@@ -183,6 +183,9 @@ bool gs_org_read(long linear, void *dst, size_t len); /* the original's data at 
 
 /* gs_battle.c: a crash or landing site's battle written to MISSDAT */
 bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t);
+
+/* gs_debrief.c: back from TACTICAL, its outcome taken and told */
+bool gs_after_battle(gs_input *in, int month);
 /* the interceptions' tables: the crafts' and UFOs' types (13 x 28 bytes from
  * the name), the weapons (6 x 18), the UFO shapes (9 x 13x13), the shots' (6
  * x 3x6), the shots' speeds and the reloading (27 int16), the messages (14) */
