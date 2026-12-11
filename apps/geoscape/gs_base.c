@@ -23,10 +23,11 @@
  * and long range radars (the hyperwave decoder counted as one, as the
  * original counts it), each with its bar; another base by its plan, OK.
  *
- * Not done here: the other buttons' screens (a new base,
- * soldiers, craft equipment, building, research, manufacture, transfers,
- * purchase, sales), a click on a facility (0x206c0), the information's
- * buttons (transfers, stores, monthly costs) and its renaming of the base.
+ * Its buttons: the information (its lists, monthly costs, the name typed),
+ * building (0x18460), research and manufacture (gs_work.c), transfers,
+ * purchase and sales; a facility clicked is dismantled (0x206c0).
+ *
+ * Not done here: a new base, the soldiers and the craft equipment.
  */
 #include "gs.h"
 
@@ -458,6 +459,17 @@ static void capacities(int idx, int base_loc, const uint8_t *sizes, capacity *c)
             c->making += get16(bp + 0xd2 + i * 2) - get16(bp + 0x118 + i * 2);
 }
 
+int gs_base_free_hangars(int idx)
+{
+    uint8_t sizes[96] = {0};
+    int base_loc = 0;
+    while (base_loc < LOCS && !(loc(base_loc)[0] == 3 && loc(base_loc)[1] == idx))
+        ++base_loc;
+    capacity c;
+    capacities(idx, base_loc, sizes, &c);
+    return c.hangars - (c.crafts + c.coming + c.making);
+}
+
 /* -------------------------------------------------- the information's lists */
 
 typedef struct {
@@ -642,6 +654,8 @@ static void message(gs_input *in, int n, int color)
     gs_ui_button(100, 154, 120, 18, gs_str(&gs_text, 76), color);
     gs_ui_wait_button(in, 100, 154, 120, 18);
 }
+
+void gs_base_message(gs_input *in, int n, int color) { message(in, n, color); }
 
 enum { PURCHASES = 91, PURCHASE_SIZE = 20 };
 
@@ -1492,6 +1506,330 @@ static void transfer(gs_input *in, int idx, int base_loc)
             alien(i)[0xb] = 0;
 }
 
+/* --------------------------------------------------------------- build */
+
+static uint8_t *facil(int t) { return gs_state[GS_F_FACIL].data + t * FACIL_SIZE; }
+
+typedef struct {
+    int idx, base_loc;
+} build_ctx;
+
+/* the name of the facility under the pointer at the top left (0x18460) */
+static void hover_name(int idx, const gs_input *in)
+{
+    for (int y = 0; y < 8; ++y)
+        memset(gs_fb + y * GS_W, 0, 120);
+    if (in->mouse_x >= 192 || in->mouse_y <= 8)
+        return;
+    int t = cell(base(idx), (in->mouse_y - 8) / 32, in->mouse_x / 32);
+    if (t == -1)
+        return;
+    if (t > 16)
+        t = 16;
+    gs_draw_text(&gs_small, 0, 0, ink(0xd6), gs_str(&gs_text, get16(facil(t)) - 1));
+}
+
+static gs_input *build_input;
+
+static void build_header(const gs_list *l)
+{
+    const build_ctx *c = l->ctx;
+    const char *t = gs_str(&gs_text, 77);
+    gs_draw_text(&gs_big, 256 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(0xd1), t);
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 76), l->color);
+    squares(c->idx, c->base_loc);
+    hover_name(c->idx, build_input);
+}
+
+static void build_row(const gs_list *l, int item, int y)
+{
+    gs_draw_text(&gs_small, l->x + 10, y, ink(l->color), gs_str(&gs_text, get16(facil(item)) - 1));
+}
+
+/* a facility's square(s) free and next to a built one (0x18460) */
+static bool place(int idx, int t, int r, int c)
+{
+    uint8_t *b = base(idx);
+    const int d = facil(t)[4];
+    bool ok = false;
+#define BUILT(rr, cc) (cell(b, rr, cc) != -1 && !days(b, rr, cc))
+    if (t == 16) { /* a hangar: 2x2 */
+        if (r >= 5 || c >= 5 || cell(b, r, c) != -1 || cell(b, r, c + 1) != -1 ||
+            cell(b, r + 1, c) != -1 || cell(b, r + 1, c + 1) != -1)
+            return false;
+        ok = (r > 0 && BUILT(r - 1, c)) || (r < 4 && BUILT(r + 2, c)) ||
+             (c > 0 && BUILT(r, c - 1)) || (c < 4 && BUILT(r, c + 2)) ||
+             (r > 0 && BUILT(r - 1, c + 1)) || (r < 4 && BUILT(r + 2, c + 1)) ||
+             (c > 0 && BUILT(r + 1, c - 1)) || (c < 4 && BUILT(r + 1, c + 2));
+        if (!ok)
+            return false;
+        for (int i = 0; i < 4; ++i) {
+            b[0x16 + (r + i / 2) * 6 + c + i % 2] = (uint8_t)(16 + i);
+            b[0x3a + (r + i / 2) * 6 + c + i % 2] = (uint8_t)d;
+        }
+        return true;
+    }
+    if (cell(b, r, c) != -1)
+        return false;
+    ok = (r > 0 && BUILT(r - 1, c)) || (r < 5 && BUILT(r + 1, c)) || (c > 0 && BUILT(r, c - 1)) ||
+         (c < 5 && BUILT(r, c + 1));
+#undef BUILT
+    if (!ok)
+        return false;
+    b[0x16 + r * 6 + c] = (uint8_t)t;
+    b[0x3a + r * 6 + c] = (uint8_t)d;
+    return true;
+}
+
+/* where to build it: true when a click was taken (placed or not) */
+static void placing(gs_input *in, int idx, int base_loc, int t, int month)
+{
+    const uint8_t *f = facil(t);
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(6); /* the original's 7th */
+    gs_ui_window(192, 40, 128, 160, 0xdb + 2);
+    gs_draw_text(&gs_small, 202, 50, ink(0xdb), gs_str(&gs_text, get16(f) - 1));
+    gs_draw_text(&gs_small, 202, 62, ink(0xdb), gs_str(&gs_text, 72));
+    char s[24];
+    snprintf(s, sizeof(s), "$%ld", (long)get16(f + 2) * 1000);
+    gs_draw_text(&gs_big, 202, 70, ink(0xd1), s);
+    gs_draw_text(&gs_small, 202, 90, ink(0xdb), gs_str(&gs_text, 73));
+    number(&gs_big, 202, 98, 0xd1, f[4]);
+    snprintf(s, sizeof(s), "%d", f[4]);
+    gs_draw_text(&gs_big, 202 + gs_text_width(&gs_big, s), 98, ink(0xd1), gs_str(&gs_text, 74));
+    gs_draw_text(&gs_small, 202, 118, ink(0xdb), gs_str(&gs_text, 75));
+    snprintf(s, sizeof(s), "$%ld", (long)f[5] * 1000);
+    gs_draw_text(&gs_big, 202, 126, ink(0xd1), s);
+    gs_ui_button(200, 176, 112, 16, gs_str(&gs_text, 71), 0xdb);
+    unsigned prev = ~0u;
+    bool blink = false;
+    uint32_t blink_ms = plat_ms();
+    while (plat_running()) {
+        plat_poll(in);
+        squares(idx, base_loc);
+        hover_name(idx, in);
+        const int mx = in->mouse_x, my = in->mouse_y;
+        if (plat_ms() - blink_ms >= 28) { /* every other retrace */
+            blink = !blink;
+            blink_ms = plat_ms();
+        }
+        if (mx < 192 && my > 8 && blink) {
+            const int size = t == 16 ? 64 : 32;
+            const int c = mx / 32, r = (my - 8) / 32;
+            if (t != 16 || (r < 5 && c < 5))
+                for (int i = 0; i < size; ++i) {
+                    put_px(c * 32 + i, 8 + r * 32, 0x10);
+                    put_px(c * 32 + i, 8 + r * 32 + size - 1, 0x10);
+                    put_px(c * 32, 8 + r * 32 + i, 0x10);
+                    put_px(c * 32 + size - 1, 8 + r * 32 + i, 0x10);
+                }
+        }
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        for (int i = 0; i < in->pressed_count; ++i)
+            if (in->pressed[i] == GS_KEY_ESC)
+                return;
+        if (!(clicked & GS_MOUSE_LEFT))
+            continue;
+        if (mx >= 200 && mx < 312 && my >= 176 && my < 192)
+            return;
+        if (mx >= 192 || my < 8)
+            continue;
+        uint8_t *lg = gs_state[GS_F_LIGLOB].data;
+        const int32_t cost = get16(f + 2) * 1000;
+        if (cost > gs_le32(lg)) {
+            message(in, 6, 0xf2);
+            return;
+        }
+        if (!place(idx, t, (my - 8) / 32, mx / 32)) {
+            message(in, 3, 0xf2);
+            return;
+        }
+        /* as the original: the month's expenditure by the thousands' number */
+        gs_put32(lg, (uint32_t)(gs_le32(lg) - cost));
+        gs_put32(lg + 4 + month * 4, (uint32_t)(gs_le32(lg + 4 + month * 4) + get16(f + 2)));
+        return;
+    }
+}
+
+/* "Строить модуль" (0x18460): the facilities available, then where */
+static void build(gs_input *in, int idx, int base_loc, int month)
+{
+    static build_ctx c;
+    c.idx = idx;
+    c.base_loc = base_loc;
+    build_input = in;
+    int first = 0;
+    while (plat_running()) {
+        int16_t items[17];
+        int n = 0;
+        for (int t = 1; t < 17; ++t)
+            if (facil(t)[0x0c] & 4)
+                items[n++] = (int16_t)t;
+        gs_ui_back("GEOGRAPH/BACK05.SCR");
+        gs_ui_palette(6); /* the original's 7th */
+        const gs_list l = {.x = 192, .y = 40, .w = 128, .h = 160, .color = 0xd6, .row_h = 8,
+                           .top = 16, .bottom = 136, .count = n, .items = items,
+                           .header = build_header, .row = build_row, .buttons = 1,
+                           .button = {{200, 176, 112, 16}}, .ctx = &c};
+        const gs_list_pick p = gs_ui_list(in, &l, &first);
+        if (p.button || p.item < 0)
+            break;
+        placing(in, idx, base_loc, p.item, month);
+        draw(idx, base_loc, in);
+    }
+    memset(gs_fb, 0, GS_W * GS_H); /* 0x1264c */
+}
+
+/* ------------------------------------------------------------ dismantle */
+
+/* the squares reached from the lift (0x20e30): through built facilities;
+ * a hangar under construction reaches its own quarters only */
+static void reach(const uint8_t *b, bool r[6][6])
+{
+    for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+            r[i][j] = cell(b, i, j) == 0;
+    for (int pass = 0; pass < 36; ++pass)
+        for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j) {
+                if (!r[i][j])
+                    continue;
+                if (!days(b, i, j)) {
+                    if (i + 1 < 6 && cell(b, i + 1, j) != -1)
+                        r[i + 1][j] = true;
+                    if (i > 0 && cell(b, i - 1, j) != -1)
+                        r[i - 1][j] = true;
+                    if (j + 1 < 6 && cell(b, i, j + 1) != -1)
+                        r[i][j + 1] = true;
+                    if (j > 0 && cell(b, i, j - 1) != -1)
+                        r[i][j - 1] = true;
+                    continue;
+                }
+                const int t = cell(b, i, j);
+                if (t < 16)
+                    continue;
+                const int r0 = i - (t >= 18), c0 = j - (t == 17 || t == 19);
+                for (int k = 0; k < 4; ++k)
+                    if (r0 + k / 2 >= 0 && r0 + k / 2 < 6 && c0 + k % 2 >= 0 && c0 + k % 2 < 6)
+                        r[r0 + k / 2][c0 + k % 2] = true;
+            }
+}
+
+/* "Демонтировать" a facility clicked (0x206c0): not when what it holds
+ * would have no room left (the original's message 12) or when the others
+ * would be cut off from the lift (13); the lift only alone, the base gone
+ * with it. True when the base is gone */
+static bool dismantle(gs_input *in, int idx, int base_loc, int r, int c)
+{
+    uint8_t *b = base(idx);
+    const int t = cell(b, r, c);
+    if (t == -1)
+        return false;
+    uint8_t sizes[96] = {0};
+    capacity cp;
+    capacities(idx, base_loc, sizes, &cp);
+    bool blocked = false, full = false;
+    if (t == 0) {
+        for (int i = 0; i < 36; ++i)
+            if ((int8_t)b[0x16 + i] > 0)
+                blocked = full = true;
+    } else if (!days(b, r, c)) {
+        if (t == 1 && cp.quarters - cp.people < 50)
+            full = true;
+        if (t == 2 && cp.labs - cp.sci_busy < 50)
+            full = true;
+        if (t == 3 && cp.works - cp.work_used < 50)
+            full = true;
+        if (t == 7) {
+            if (!gs_org_read(0x65300, sizes, sizeof(sizes)))
+                memset(sizes, 0, sizeof(sizes));
+            capacities(idx, base_loc, sizes, &cp);
+            if ((int16_t)cp.stores - (int16_t)cp.stored < 500)
+                full = true;
+        }
+        if (t == 8)
+            for (int i = 0; i < 50; ++i) {
+                const uint8_t *a = gs_state[GS_F_ASTORE].data + i * 12;
+                if (a[0] && a[2] == base_loc)
+                    full = true;
+            }
+        if (t == 14)
+            for (int i = 0; i < 250; ++i) {
+                const uint8_t *so = gs_state[GS_F_SOLDIER].data + i * 68;
+                if (get16(so) != -1 && get16(so + 2) == base_loc && so[0x40])
+                    full = true;
+            }
+        if (t >= 16 && cp.hangars - (cp.crafts + cp.coming + cp.making) == 0)
+            full = true;
+        blocked = full;
+    }
+    /* the others still reached without it */
+    int cells[4][2] = {{r, c}, {r, c}, {r, c}, {r, c}};
+    int n = 1;
+    if (t >= 16) {
+        const int dc = (t == 16 || t == 18) ? 1 : -1, dr = t < 18 ? 1 : -1;
+        cells[1][1] = c + dc;
+        cells[2][0] = r + dr;
+        cells[3][0] = r + dr;
+        cells[3][1] = c + dc;
+        n = 4;
+    }
+    int8_t saved[4];
+    for (int i = 0; i < n; ++i) {
+        saved[i] = (int8_t)b[0x16 + cells[i][0] * 6 + cells[i][1]];
+        b[0x16 + cells[i][0] * 6 + cells[i][1]] = 0xff;
+    }
+    bool rr[6][6];
+    reach(b, rr);
+    for (int i = 0; i < 6 && !blocked; ++i)
+        for (int j = 0; j < 6; ++j)
+            if (cell(b, i, j) != -1 && !rr[i][j])
+                blocked = true;
+    for (int i = n - 1; i >= 0; --i)
+        b[0x16 + cells[i][0] * 6 + cells[i][1]] = (uint8_t)saved[i];
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(6); /* the original's 7th */
+    if (blocked) {
+        message(in, full ? 12 : 13, 0xf2);
+        return false;
+    }
+    gs_ui_window(20, 60, 152, 80, 0xf2 + 2);
+    const char *q = gs_str(&gs_text, 848);
+    gs_draw_text(&gs_small, 96 - gs_text_width(&gs_small, q) / 2, 75, ink(0xdb), q);
+    const char *name = gs_str(&gs_text, get16(facil(t >= 16 ? 16 : t)) - 1);
+    gs_draw_text(&gs_small, 96 - gs_text_width(&gs_small, name) / 2, 85, ink(0xdb), name);
+    gs_ui_button(36, 115, 44, 16, gs_str(&gs_text, 76), 0xf7);
+    gs_ui_button(112, 115, 44, 16, gs_str(&gs_text, 49), 0xf7);
+    unsigned prev = ~0u;
+    while (plat_running()) {
+        plat_poll(in);
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        for (int i = 0; i < in->pressed_count; ++i)
+            if (in->pressed[i] == GS_KEY_ESC)
+                return false;
+        if (!(clicked & GS_MOUSE_LEFT) || in->mouse_y < 115 || in->mouse_y >= 131)
+            continue;
+        if (in->mouse_x >= 112 && in->mouse_x < 156)
+            return false;
+        if (in->mouse_x < 36 || in->mouse_x >= 80)
+            continue;
+        for (int i = 0; i < n; ++i)
+            b[0x16 + cells[i][0] * 6 + cells[i][1]] = 0xff;
+        if (t != 0)
+            return false;
+        b[0] = 0; /* the lift: the base gone */
+        b[0x120] |= 1;
+        loc(base_loc)[0] = 0;
+        return true;
+    }
+    return false;
+}
+
 /* the base's information (0x1cf00): the base to show next */
 static int information(gs_input *in, int idx, int month)
 {
@@ -1641,7 +1979,14 @@ static int show(gs_input *in, int idx, int month)
         for (int i = 0; i < in->pressed_count; ++i)
             if (in->pressed[i] == GS_KEY_ESC)
                 return -1;
-        if (!(clicked & GS_MOUSE_LEFT) || in->mouse_x < 192)
+        if (!(clicked & GS_MOUSE_LEFT))
+            continue;
+        if (in->mouse_x < 192 && in->mouse_y >= 8) { /* a facility (0x17c41) */
+            if (dismantle(in, idx, base_loc, (in->mouse_y - 8) / 32, in->mouse_x / 32))
+                return -1;
+            return idx;
+        }
+        if (in->mouse_x < 192)
             continue;
         const int x = in->mouse_x, y = in->mouse_y;
         if (y >= 41 && y < 58) { /* another base's plan */
@@ -1654,6 +1999,18 @@ static int show(gs_input *in, int idx, int month)
             return -1; /* the globe */
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 1)
             return information(in, idx, month);
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 4) {
+            build(in, idx, base_loc, month);
+            return idx;
+        }
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 5) {
+            gs_research(in, idx);
+            return idx;
+        }
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 6) {
+            gs_manufacture(in, idx);
+            return idx;
+        }
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 7) {
             transfer(in, idx, base_loc);
             return idx;

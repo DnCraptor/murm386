@@ -935,9 +935,29 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   transfers' list) is not done.
 - [ ] Typing a base's name: the keys give Latin letters only (as for a new
   base), not the Cyrillic ones of the punctuation keys.
-- [ ] The bases' screen: its buttons' screens (a new base, soldiers, craft
-  equipment, building, research, manufacture) and a click on a facility
-  (0x206c0) are not done.
+- [ ] To check on the device: the bases' "Исследование" (gs_work.c,
+  0x19140): the projects, their scientists and progress; "Новый проект"
+  (the topics with their item in the stores or their live alien in
+  containment), "Старт проекта", the project's hours set (half of
+  RESEARCH.DAT's and up to as much again), the alien taken; the
+  scientists' window (arrows within the free scientists and laboratories).
+- [ ] To check on the device: the bases' "Производство" (gs_work.c,
+  0x1a420): the manufacture, its engineers, done, total, cost and days/
+  hours left; "Новая продукция" (the craft's hangar checked), its window
+  (hours, cost, room, materials; the workshop room checked, the original's
+  message 5), the engineers' and units' window (arrows; the hangars, the
+  original's message 0), on OK for a new one the materials and one's cost
+  paid; "Остановить производство".
+- [ ] To check on the device: the bases' "Строить модули" (0x18460): the
+  facilities available beside the base, the one picked's cost, days and
+  maintenance, its square(s) chosen with the blinking frame (a hangar 2x2),
+  next to a built one, the money (the original's messages 3, 6), the month's
+  expenditure by the thousands' number as the original adds it.
+- [ ] To check on the device: a facility clicked (0x206c0): dismantled when
+  what it holds keeps its room (message 12) and the others stay reached
+  from the lift (message 13, 0x20e30); the lift alone takes the base.
+- [ ] The bases' screen: a new base, the soldiers' screens (0x27670,
+  0x27af0) and the craft equipment (0x3d970) are not done.
 - [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:

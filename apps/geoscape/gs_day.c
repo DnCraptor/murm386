@@ -19,9 +19,8 @@
  * The state is changed at once; the windows are shown after the clock's
  * step (GS_CRAFT_EV_DAY), in the original's order.
  *
- * Not done here: the UFOpaedia's articles ("ОТЧЕТ", 0x448b0), the research
- * and manufacture screens of the buttons "Новое исследование" and
- * "Произвести" (0x19140, 0x1a420), the windows' opening animation.
+ * Not done here: the UFOpaedia's articles ("ОТЧЕТ", 0x448b0), the windows'
+ * opening animation.
  */
 #include "gs.h"
 
@@ -392,8 +391,10 @@ static const char *item_name(int cls)
     return s >= 0 ? gs_str(&gs_text, s) : "";
 }
 
+const char *gs_item_name(int cls) { return item_name(cls); }
+
 /* a topic's name (0x19820) */
-static const char *topic_name(int t, char *s, size_t size)
+const char *gs_topic_name(int t, char *s, size_t size)
 {
     const uint8_t *r = topic(t);
     if (r[2])
@@ -468,8 +469,8 @@ bool gs_day_show(gs_input *in)
             break;
         case SHOW_MUST: /* 0x2e690 */
             snprintf(s, sizeof(s), "%s%s%s%s", gs_str(&gs_text, STR_MUST),
-                     topic_name(w->topic + 1, a, sizeof(a)), gs_str(&gs_text, STR_TO),
-                     topic_name(w->topic, b, sizeof(b)));
+                     gs_topic_name(w->topic + 1, a, sizeof(a)), gs_str(&gs_text, STR_TO),
+                     gs_topic_name(w->topic, b, sizeof(b)));
             gs_ui_back("GEOGRAPH/BACK05.SCR");
             gs_ui_palette(0);
             gs_ui_window(16, 10, 288, 180, 0xf0 + 2);
@@ -488,7 +489,7 @@ bool gs_day_show(gs_input *in)
                 for (int k = 0; k < NEW; ++k)
                     if (w->list[k] != 0xff) {
                         gs_ui_text_center(&gs_big, 25, 270, y, ink(0x8b),
-                                          topic_name(w->list[k], a, sizeof(a)));
+                                          gs_topic_name(w->list[k], a, sizeof(a)));
                         y += 16;
                     }
             }

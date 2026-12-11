@@ -263,6 +263,8 @@ bool gs_econ_arrivals(gs_input *in); /* true: OK - 5 secs */
 void gs_econ_production(gs_input *in, int why, int base_idx, int item);
 
 /* gs_day.c: every day, the facilities, the research, the wounds */
+const char *gs_item_name(int cls);                  /* an item's or craft's (0x17540) */
+const char *gs_topic_name(int t, char *s, size_t size); /* a research topic's (0x19820) */
 int gs_day_run(int month, gs_craft_event *ev, int n, int max);
 bool gs_day_show(gs_input *in); /* true: 5 secs */
 
@@ -273,6 +275,11 @@ void gs_funding(gs_input *in, int month); /* the sidebar's Funding */
 
 /* gs_base.c: the sidebar's Bases */
 void gs_bases(gs_input *in, int month);
+void gs_base_message(gs_input *in, int n, int color); /* the original's message n (0x391c0) */
+int gs_base_free_hangars(int idx);                    /* 0x20160 */
+/* gs_work.c: the bases' research (0x19140) and manufacture (0x1a420) */
+void gs_research(gs_input *in, int idx);
+void gs_manufacture(gs_input *in, int idx);
 bool gs_craft_init(void);
 /* the clock and the crafts on by steps of 5 seconds, stopped after the
  * moment that gave events: their number (to the player in that order) */
