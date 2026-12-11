@@ -41,6 +41,11 @@ void usbhid_task(void);
  */
 int usbhid_keyboard_connected(void);
 
+/* Boot polling: a complete keyboard report has arrived, and the latest
+ * report's key state. Call from the same core as usbhid_task(). */
+int usbhid_keyboard_report_seen(void);
+int usbhid_key_held(uint8_t keycode);
+
 /**
  * Get pending key action
  * @param keycode HID keycode of the key (0x04-0x65, 0xE0-0xE7 for modifiers)

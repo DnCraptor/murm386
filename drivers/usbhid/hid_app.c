@@ -49,6 +49,8 @@ static uint32_t hid_rearm_next_ms;
 
 // Previous keyboard report for detecting key changes
 static hid_keyboard_report_t prev_kbd_report = { 0, 0, {0} };
+/* Set only after a complete keyboard report has been processed. */
+static bool keyboard_report_seen;
 
 // Device connection state
 static volatile int keyboard_connected = 0;
@@ -207,6 +209,7 @@ static void process_kbd_report(hid_keyboard_report_t const *report, hid_keyboard
     // Update held keys state
     memcpy(held_keys, report->keycode, 6);
     held_modifiers = report->modifier;
+    keyboard_report_seen = true;
 
     // Start repeat for the newly pressed key (if any)
     if (new_repeat_key) {
@@ -285,6 +288,7 @@ static void process_generic_report(uint8_t dev_addr, uint8_t instance, uint8_t c
 
     if (rpt_info->usage_page == HID_USAGE_PAGE_DESKTOP) {
         if (rpt_info->usage == HID_USAGE_DESKTOP_KEYBOARD) {
+            if (len < sizeof(hid_keyboard_report_t)) return;
             process_kbd_report((hid_keyboard_report_t const *)report, &prev_kbd_report);
             prev_kbd_report = *(hid_keyboard_report_t const *)report;
         } else if (rpt_info->usage == HID_USAGE_DESKTOP_MOUSE) {
@@ -442,8 +446,10 @@ void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t instance, uint8_t cons
 
     switch (itf_protocol) {
         case HID_ITF_PROTOCOL_KEYBOARD:
-            process_kbd_report((hid_keyboard_report_t const *)report, &prev_kbd_report);
-            prev_kbd_report = *(hid_keyboard_report_t const *)report;
+            if (len >= sizeof(hid_keyboard_report_t)) {
+                process_kbd_report((hid_keyboard_report_t const *)report, &prev_kbd_report);
+                prev_kbd_report = *(hid_keyboard_report_t const *)report;
+            }
             break;
 
         case HID_ITF_PROTOCOL_MOUSE:
@@ -477,6 +483,7 @@ void usbhid_init(void) {
     key_action_head = 0;
     key_action_tail = 0;
     keyboard_connected = 0;
+    keyboard_report_seen = false;
 
     // Clear key repeat state
     memset(held_keys, 0, sizeof(held_keys));
@@ -495,6 +502,7 @@ void usbhid_init(void) {
 void usbhid_deinit(void) {
     tuh_deinit(BOARD_TUH_RHPORT);
     keyboard_connected = 0;
+    keyboard_report_seen = false;
     mouse_connected = 0;
     key_action_head = 0;
     key_action_tail = 0;
@@ -513,6 +521,17 @@ void usbhid_task(void) {
 
 int usbhid_keyboard_connected(void) {
     return keyboard_connected;
+}
+
+int usbhid_keyboard_report_seen(void) {
+    return keyboard_report_seen;
+}
+
+int usbhid_key_held(uint8_t keycode) {
+    if (!keyboard_report_seen || keycode == 0) return 0;
+    for (unsigned i = 0; i < sizeof(held_keys); ++i)
+        if (held_keys[i] == keycode) return 1;
+    return 0;
 }
 
 int usbhid_get_key_action(uint8_t *keycode, int *down) {

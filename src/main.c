@@ -1748,7 +1748,8 @@ static void core1_entry(void);
 /*
  * Boot-time physical video override.  Input is already initialized here but
  * video is not: held V / SELECT+B selects VGA, held H / SELECT+A selects HDMI.
- * The short polling window also gives a USB keyboard time to enumerate.
+ * Wait for USB enumeration and the initial keyboard report, including
+ * keyboards behind a hub. Keep the original PS/2-only boot window.
  * VGA wins if conflicting commands are held at the same time.
  */
 static void detect_boot_video_override(void)
@@ -1759,7 +1760,13 @@ static void detect_boot_video_override(void)
     };
     bool force_vga = false;
     bool force_hdmi = false;
+#ifdef USB_HID_ENABLED
+    const uint32_t started_ms = time_us_32() / 1000u;
+    bool usb_report_seen = false;
+    absolute_time_t deadline = make_timeout_time_ms(2500);
+#else
     absolute_time_t deadline = make_timeout_time_ms(500);
+#endif
 
     while (!time_reached(deadline)) {
         int is_down, keycode;
@@ -1792,6 +1799,19 @@ static void detect_boot_video_override(void)
             else if (hid_keycode == USB_HID_KEY_DELETE)
                 config_safe_setup = true;
         }
+        /* The queue contains transitions; also inspect the actual state in
+         * the latest keyboard report (e.g. DEL held before enumeration). */
+        if (usbhid_keyboard_report_seen()) {
+            if (!usb_report_seen) {
+                usb_report_seen = true;
+                DBG_PRINT("Boot USB: first keyboard report at %lu ms, DEL=%d\n",
+                          (unsigned long)(time_us_32() / 1000u - started_ms),
+                          usbhid_key_held(USB_HID_KEY_DELETE));
+            }
+            if (usbhid_key_held(USB_HID_KEY_V)) force_vga = true;
+            if (usbhid_key_held(USB_HID_KEY_H)) force_hdmi = true;
+            if (usbhid_key_held(USB_HID_KEY_DELETE)) config_safe_setup = true;
+        }
 #endif
 
 #ifdef NESPAD_GPIO_CLK
@@ -1807,6 +1827,11 @@ static void detect_boot_video_override(void)
         sleep_ms(1);
     }
 
+#ifdef USB_HID_ENABLED
+    DBG_PRINT("Boot USB: keyboard=%d report=%d safe_setup=%d\n",
+              usbhid_keyboard_connected(), usb_report_seen, config_safe_setup);
+    (void)started_ms;
+#endif
     if (force_vga)
         vga_hw_set_boot_output(true);
     else if (force_hdmi)
