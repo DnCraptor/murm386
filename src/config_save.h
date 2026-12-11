@@ -21,6 +21,12 @@ bool config_ensure_data_dir(void);
 // Returns true on success
 bool config_save_all(void);
 
+/* Boot-only editor. Saved values are not applied until the next reset. */
+extern bool config_safe_setup;
+bool config_safe_load(void);
+bool config_safe_save(void);
+void config_safe_recover(void);
+
 // Save just disk configuration
 bool config_save_disks(void);
 

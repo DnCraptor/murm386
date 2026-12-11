@@ -1755,7 +1755,7 @@ static void detect_boot_video_override(void)
 {
     enum {
         HOST_KEY_H = 35, HOST_KEY_V = 47,
-        USB_HID_KEY_H = 0x0B, USB_HID_KEY_V = 0x19
+        USB_HID_KEY_H = 0x0B, USB_HID_KEY_V = 0x19, USB_HID_KEY_DELETE = 0x4C
     };
     bool force_vga = false;
     bool force_hdmi = false;
@@ -1773,6 +1773,8 @@ static void detect_boot_video_override(void)
                 force_vga = true;
             else if (keycode == HOST_KEY_H)
                 force_hdmi = true;
+            else if (keycode == HOST_KEY_DELETE)
+                config_safe_setup = true;
         }
 #endif
 
@@ -1787,6 +1789,8 @@ static void detect_boot_video_override(void)
                 force_vga = true;
             else if (hid_keycode == USB_HID_KEY_H)
                 force_hdmi = true;
+            else if (hid_keycode == USB_HID_KEY_DELETE)
+                config_safe_setup = true;
         }
 #endif
 
@@ -1820,6 +1824,36 @@ static void wait_for_sd_card_func(void) {
             hard_reboot();
     }
     __unreachable();
+}
+
+/* No guest or saved hardware parameters are applied on this path. */
+static void __attribute__((noreturn)) run_safe_setup(void) {
+    if (!config_ensure_data_dir() || !config_safe_load()) {
+        show_error_screen(" Safe Setup ", "Could not read configuration.",
+                          "Check SD card and restart.", boot_halt_func);
+        hard_reboot();
+    }
+    osd_init();
+    settingsui_init();
+    settingsui_open();
+
+    while (settingsui_is_open()) {
+        int down, key;
+#ifdef BOARD_HAS_PS2
+        ps2kbd_tick();
+        while (settingsui_is_open() && ps2kbd_get_key(&down, &key))
+            settingsui_handle_key(key, down);
+#endif
+#ifdef USB_HID_ENABLED
+        usbkbd_tick();
+        while (settingsui_is_open() && usbkbd_get_key(&down, &key))
+            settingsui_handle_key(key, down);
+#endif
+        if (settingsui_is_open())
+            settingsui_animate();
+        sleep_ms(10);
+    }
+    hard_reboot();
 }
 
 static bool init_hardware(void) {
@@ -1975,6 +2009,9 @@ static bool init_hardware(void) {
     FRESULT res = f_mount(&fatfs, "", 1);
     if (res == FR_OK) {
         f_mkdir("tmp"); // to avoid it on any action
+        config_safe_recover();
+    }
+    if (res == FR_OK && !config_safe_setup) {
         FIL fp;
         // just early stiky mark:
         if (f_open(&fp, CONFIG_BOARD_DIR "/force_vga", FA_READ) == FR_OK) {
@@ -2029,6 +2066,9 @@ static bool init_hardware(void) {
         __dmb();
     }
     __dmb();
+
+    if (config_safe_setup && res == FR_OK)
+        run_safe_setup();
 
 #if defined(NO_PAGING)
     if (psram_missing) {
@@ -2608,24 +2648,26 @@ static void __not_in_flash_func(core1_entry)(void) {
 
     // Audio comes first so fatal PSRAM errors can signal before video starts.
     DBG_PRINT("Initializing runtime audio output...\n");
-    audio_set_enabled(false);
-    audio_init();
-    audio_set_volume(config_get_volume());
-    audio_set_enabled(true);
+    if (!config_safe_setup) {
+        audio_set_enabled(false);
+        audio_init();
+        audio_set_volume(config_get_volume());
+        audio_set_enabled(true);
+    }
     vga_hw_set_stretch_350(config_get_stretch_350());
     vga_hw_set_svga_refresh(config_get_svga_refresh());
     config_clear_changes();
 
     __dmb();
 #if defined(NO_PAGING) && !defined(M2P2_HSTX_AUDIO)
-    if (early_psram_missing)
+    if (!config_safe_setup && early_psram_missing)
         audio_play_tone(300u, 500u);
 #endif
     DBG_PRINT("[Core 1] Initializing video...\n");
     DBG_PRINT("  Base pin: GPIO%d\n", VGA_BASE_PIN);
     vga_hw_init();
 #if defined(NO_PAGING) && defined(M2P2_HSTX_AUDIO)
-    if (early_psram_missing)
+    if (!config_safe_setup && early_psram_missing)
         audio_play_tone(300u, 500u);
 #endif
     sleep_ms(100);

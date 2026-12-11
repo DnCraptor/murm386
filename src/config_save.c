@@ -8,6 +8,7 @@
  */
 
 #include "config_save.h"
+#include "ini.h"
 #include "gameport.h"
 #include "board_config.h"
 #include "disk.h"
@@ -62,6 +63,7 @@ static int cfg_stretch_350 = 0;        /* 350-line modes: 0 = 1:1, 1 = stretched
 static int cfg_svga_refresh = 72;      /* VBE 102h physical 800x600: 72 or 60 Hz */
 static int cfg_video_adapter = VIDEO_ADAPTER_DEFAULT;
 static bool cfg_hw_changed = false;
+bool config_safe_setup = false;
 
 extern PC *pc;
 
@@ -211,7 +213,7 @@ void config_set_bios_file(const char *filename) {
 // Hardware settings
 int config_get_pcspeaker(void) { return cfg_pcspeaker; }
 void config_set_pcspeaker(int enabled) {
-    pc->pcspk_enabled = enabled;
+    if (pc) pc->pcspk_enabled = enabled;
     if (cfg_pcspeaker != enabled) {
         cfg_pcspeaker = enabled;
         cfg_changed = true;
@@ -223,7 +225,7 @@ void config_set_adlib(int enabled) {
     enabled = enabled ? 1 : 0;
     if (enabled && COVOX_IS_SOUND_MASTER(cfg_covox)) {
         cfg_covox = COVOX_DISABLED;
-        csm_deactivate();
+        if (!config_safe_setup) csm_deactivate();
         if (pc) {
             pc->covox_enabled = COVOX_DISABLED;
             pc->covox_sample = 128;
@@ -244,7 +246,7 @@ void config_set_soundblaster(int enabled) {
     enabled = enabled ? 1 : 0;
     if (enabled && COVOX_IS_SOUND_MASTER(cfg_covox)) {
         cfg_covox = COVOX_DISABLED;
-        csm_deactivate();
+        if (!config_safe_setup) csm_deactivate();
         if (pc) {
             pc->covox_enabled = COVOX_DISABLED;
             pc->covox_sample = 128;
@@ -265,7 +267,7 @@ void config_set_soundblaster(int enabled) {
 
 int config_get_tandy(void) { return cfg_tandy; }
 void config_set_tandy(int enabled) {
-    pc->tandy_enabled = enabled;
+    if (pc) pc->tandy_enabled = enabled;
     if (cfg_tandy != enabled) {
         cfg_tandy = enabled;
         cfg_changed = true;
@@ -292,10 +294,12 @@ void config_set_covox(int mode) {
             pc->adlib_enabled = 0;
             pc->sb16_enabled = 0;
         }
-        csm_set_io_base(mode == COVOX_SOUND_MASTER_220 ? 0x0220 : 0x0240);
-        csm_bind_dma();
+        if (!config_safe_setup) {
+            csm_set_io_base(mode == COVOX_SOUND_MASTER_220 ? 0x0220 : 0x0240);
+            csm_bind_dma();
+        }
     } else if (COVOX_IS_SOUND_MASTER(cfg_covox)) {
-        csm_deactivate();
+        if (!config_safe_setup) csm_deactivate();
     }
 
     if (pc && pc->covox_enabled != mode) {
@@ -311,7 +315,7 @@ void config_set_covox(int mode) {
 
 int config_get_mpu401(void) { return cfg_mpu401; }
 void config_set_mpu401(int enabled) {
-    pc->mpu401_enabled = enabled;
+    if (pc) pc->mpu401_enabled = enabled;
     if (cfg_mpu401 != enabled) {
         cfg_mpu401 = enabled;
         cfg_changed = true;
@@ -320,7 +324,7 @@ void config_set_mpu401(int enabled) {
 
 int config_get_dss(void) { return cfg_dss; }
 void config_set_dss(int enabled) {
-    pc->dss_enabled = enabled;
+    if (pc) pc->dss_enabled = enabled;
     if (cfg_dss != enabled) {
         cfg_dss = enabled;
         cfg_changed = true;
@@ -329,7 +333,7 @@ void config_set_dss(int enabled) {
 
 int config_get_mouse(void) { return cfg_mouse; }
 void config_set_mouse(int enabled) {
-    pc->mouse_enabled = enabled || cfg_nes_mouse || cfg_numpad_mouse;
+    if (pc) pc->mouse_enabled = enabled || cfg_nes_mouse || cfg_numpad_mouse;
     if (cfg_mouse != enabled) {
         cfg_mouse = enabled;
         cfg_changed = true;
@@ -338,7 +342,7 @@ void config_set_mouse(int enabled) {
 
 int config_get_usb_joystick(void) { return cfg_usb_joystick; }
 void config_set_usb_joystick(int enabled) {
-    pc->joystick_enabled = enabled || cfg_nes_joystick || cfg_mouse_joystick;
+    if (pc) pc->joystick_enabled = enabled || cfg_nes_joystick || cfg_mouse_joystick;
     if (cfg_usb_joystick != enabled) {
         cfg_usb_joystick = enabled;
         cfg_changed = true;
@@ -349,8 +353,8 @@ int config_get_mouse_joystick(void) { return cfg_mouse_joystick; }
 void config_set_mouse_joystick(int mode) {
     if (mode < MOUSE_JOYSTICK_DISABLED || mode > MOUSE_JOYSTICK_BOTH)
         mode = MOUSE_JOYSTICK_DISABLED;
-    pc->joystick_enabled = (mode != MOUSE_JOYSTICK_DISABLED) ||
-                           cfg_nes_joystick || cfg_usb_joystick;
+    if (pc) pc->joystick_enabled = (mode != MOUSE_JOYSTICK_DISABLED) ||
+                                   cfg_nes_joystick || cfg_usb_joystick;
     if (cfg_mouse_joystick != mode) {
         cfg_mouse_joystick = mode;
         cfg_changed = true;
@@ -360,7 +364,7 @@ void config_set_mouse_joystick(int mode) {
 int config_get_joystick_swap_buttons(void) { return cfg_joystick_swap_buttons; }
 void config_set_joystick_swap_buttons(int enabled) {
     enabled = !!enabled;
-    gameport_set_button_swap(enabled);
+    if (!config_safe_setup) gameport_set_button_swap(enabled);
     if (cfg_joystick_swap_buttons != enabled) {
         cfg_joystick_swap_buttons = enabled;
         cfg_changed = true;
@@ -372,7 +376,7 @@ void config_set_nes_joystick(int enabled) {
     /* Applied live, like the other device toggles: the game port appears
      * or disappears without a restart. With it off, reads of 0x201 fall
      * back to 0xF0, which is what an empty adapter returns. */
-    pc->joystick_enabled = enabled || cfg_usb_joystick || cfg_mouse_joystick;
+    if (pc) pc->joystick_enabled = enabled || cfg_usb_joystick || cfg_mouse_joystick;
     if (cfg_nes_joystick != enabled) {
         cfg_nes_joystick = enabled;
         cfg_changed = true;
@@ -386,7 +390,7 @@ void config_set_nes_mouse(int enabled) {
         cfg_changed = true;
     }
     /* NES mouse still needs the emulated i8042 mouse port active */
-    if (enabled) pc->mouse_enabled = 1;
+    if (enabled && pc) pc->mouse_enabled = 1;
 }
 
 int config_get_numpad_mouse(void) { return cfg_numpad_mouse; }
@@ -398,7 +402,7 @@ void config_set_numpad_mouse(int enabled) {
     }
     /* Like the NES mouse it needs the emulated i8042 mouse port; INT 33h is
      * installed at POST, so a guest booted without any mouse needs a restart. */
-    if (enabled) pc->mouse_enabled = 1;
+    if (enabled && pc) pc->mouse_enabled = 1;
 }
 
 /* A positive finite value is stored in thousandths of a MIPS. */
@@ -493,7 +497,7 @@ void config_set_stretch_350(int enabled) {
         cfg_stretch_350 = enabled;
         cfg_changed = true;
     }
-    vga_hw_set_stretch_350(enabled);  // live, from the next frame
+    if (!config_safe_setup) vga_hw_set_stretch_350(enabled);
 }
 
 int config_get_svga_refresh(void) { return cfg_svga_refresh; }
@@ -503,7 +507,7 @@ void config_set_svga_refresh(int hz) {
         cfg_svga_refresh = hz;
         cfg_changed = true;
     }
-    vga_hw_set_svga_refresh(hz);  // live, from the next frame
+    if (!config_safe_setup) vga_hw_set_svga_refresh(hz);
 }
 
 int config_get_mouse_sensitivity(void) { return cfg_mouse_sensitivity; }
@@ -573,6 +577,156 @@ static bool write_file_key_value(FIL *fp, const char *key, const char *value) {
     int n = snprintf(path, sizeof(path), "/%s/%s", SD_DATA_DIR, value);
     if (n < 0 || (size_t)n >= sizeof(path)) return false;
     return write_key_value(fp, key, path);
+}
+
+/* Safe Setup must not serialize the uninitialized guest disk state.
+ * Preserve the complete original INI; inih processes repeated sections
+ * and keys in order, so the final editable values take precedence. */
+#define SAFE_TMP CONFIG_PATH ".safe.tmp"
+#define SAFE_BAK CONFIG_PATH ".safe.bak"
+
+static bool missing_file(FRESULT res) {
+    return res == FR_NO_FILE || res == FR_NO_PATH;
+}
+
+void config_safe_recover(void) {
+    if (missing_file(f_stat(CONFIG_PATH, NULL)) &&
+        f_stat(SAFE_BAK, NULL) == FR_OK)
+        (void)f_rename(SAFE_BAK, CONFIG_PATH);
+}
+
+static int safe_ini_handler(void *user, const char *section,
+                            const char *name, const char *value) {
+    if (strcmp(section, "cpu") == 0 && strcmp(name, "fpu") == 0)
+        cfg_fpu = atoi(value);
+    return parse_frank_386_ini(user, section, name, value);
+}
+
+bool config_safe_load(void) {
+    FIL fp;
+    FRESULT res = f_open(&fp, CONFIG_PATH, FA_READ);
+    if (missing_file(res))
+        return missing_file(f_stat(SAFE_BAK, NULL));
+    if (res != FR_OK)
+        return false;
+    FSIZE_t size = f_size(&fp);
+    if (size > 65535u) {
+        f_close(&fp);
+        return false;
+    }
+    char *content = malloc((size_t)size + 1u);
+    if (!content) {
+        f_close(&fp);
+        return false;
+    }
+    UINT got = 0;
+    res = f_read(&fp, content, (UINT)size, &got);
+    FRESULT close_res = f_close(&fp);
+    bool ok = res == FR_OK && close_res == FR_OK && got == size;
+    if (ok) {
+        content[got] = '\0';
+        ok = ini_parse_string(content, safe_ini_handler, NULL) == 0;
+    }
+    free(content);
+    config_clear_changes();
+    return ok;
+}
+
+static bool safe_write_values(FIL *fp) {
+    char line[80];
+    static const char *video_values[] = {
+        "MCGA", "EGA128", "EGA256", "VGA128", "VGA256"
+    };
+    int v = cfg_video_adapter;
+    if (v < VIDEO_ADAPTER_MCGA || v > VIDEO_ADAPTER_VGA256)
+        v = VIDEO_ADAPTER_VGA256;
+#define SAVE_NUM(key, val) do { \
+        snprintf(line, sizeof(line), key "=%d\r\n", (int)(val)); \
+        if (!write_line(fp, line)) return false; \
+    } while (0)
+    if (!write_line(fp, "\r\n[cpu]\r\n")) return false;
+    SAVE_NUM("fpu", cfg_fpu);
+    if (!write_line(fp, "\r\n[murm-286]\r\n")) return false;
+    if (!write_key_value(fp, "video=", video_values[v])) return false;
+    SAVE_NUM("pcspeaker", cfg_pcspeaker);
+    SAVE_NUM("adlib", cfg_adlib);
+    SAVE_NUM("soundblaster", cfg_soundblaster);
+    SAVE_NUM("tandy", cfg_tandy);
+    SAVE_NUM("covox", cfg_covox);
+    SAVE_NUM("mpu401", cfg_mpu401);
+    SAVE_NUM("dss", cfg_dss);
+    SAVE_NUM("mouse", cfg_mouse);
+    SAVE_NUM("nes_mouse", cfg_nes_mouse);
+    SAVE_NUM("numpad_mouse", cfg_numpad_mouse);
+    SAVE_NUM("nes_joystick", cfg_nes_joystick);
+    SAVE_NUM("usb_joystick", cfg_usb_joystick);
+    SAVE_NUM("mouse_joystick", cfg_mouse_joystick);
+    SAVE_NUM("joystick_swap_buttons", cfg_joystick_swap_buttons);
+    if (!write_key_value(fp, "usb=", cfg_usb_mode == USB_MODE_DEVICE ? "DEVICE" : "HOST"))
+        return false;
+    if (!write_key_value(fp, "usb_modem=", cfg_usb_modem ? "COM1" : "NONE"))
+        return false;
+    SAVE_NUM("cpu_freq", cfg_cpu_freq);
+    if (config_mips_limit_milli < 0) {
+        if (!write_line(fp, "mips_limit=-\r\n")) return false;
+    } else {
+        snprintf(line, sizeof(line), "mips_limit=%d.%03d\r\n",
+                 config_mips_limit_milli / 1000, config_mips_limit_milli % 1000);
+        if (!write_line(fp, line)) return false;
+    }
+    SAVE_NUM("psram_freq", cfg_psram_freq);
+    if (cfg_hw_changed) SAVE_NUM("psram_test_freq", 0);
+    SAVE_NUM("flash_freq", cfg_flash_freq);
+    SAVE_NUM("volume", cfg_volume);
+    SAVE_NUM("voltage", cfg_voltage);
+    SAVE_NUM("mouse_invert_y", cfg_mouse_invert_y);
+    SAVE_NUM("mouse_sensitivity", cfg_mouse_sensitivity);
+    SAVE_NUM("stretch_350", cfg_stretch_350);
+    SAVE_NUM("svga_refresh", cfg_svga_refresh);
+#undef SAVE_NUM
+    return true;
+}
+
+bool config_safe_save(void) {
+    FIL src, dst;
+    FRESULT res = f_open(&src, CONFIG_PATH, FA_READ);
+    bool have_src = res == FR_OK;
+    if (!have_src && (!missing_file(res) || !missing_file(f_stat(SAFE_BAK, NULL))))
+        return false;
+    if (f_open(&dst, SAFE_TMP, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+        if (have_src) f_close(&src);
+        return false;
+    }
+    bool ok = true;
+    if (have_src) {
+        char buf[256];
+        UINT got, written;
+        do {
+            res = f_read(&src, buf, sizeof(buf), &got);
+            ok = res == FR_OK;
+            if (ok && got)
+                ok = f_write(&dst, buf, got, &written) == FR_OK && written == got;
+        } while (ok && got);
+        if (f_close(&src) != FR_OK) ok = false;
+    }
+    if (ok) ok = safe_write_values(&dst);
+    if (f_close(&dst) != FR_OK) ok = false;
+    if (!ok) {
+        (void)f_unlink(SAFE_TMP);
+        return false;
+    }
+
+    if (have_src) {
+        res = f_unlink(SAFE_BAK);
+        if (res != FR_OK && !missing_file(res)) return false;
+        if (f_rename(CONFIG_PATH, SAFE_BAK) != FR_OK) return false;
+    }
+    if (f_rename(SAFE_TMP, CONFIG_PATH) != FR_OK) {
+        if (have_src) (void)f_rename(SAFE_BAK, CONFIG_PATH);
+        return false;
+    }
+    config_clear_changes();
+    return true;
 }
 
 bool config_save_all(void) {
@@ -744,7 +898,7 @@ int parse_frank_386_ini(void* user, const char* section,
             profile = VIDEO_ADAPTER_VGA256;
 #endif
             cfg_video_adapter = (int)profile;
-            video_profile_set(profile);
+            if (!config_safe_setup) video_profile_set(profile);
         }
     } else if (strcmp(name, "pcspeaker") == 0) {
         cfg_pcspeaker = atoi(value);

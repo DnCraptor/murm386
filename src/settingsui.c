@@ -65,8 +65,16 @@ typedef enum {
     SETTING_FLASH_FREQ,
     SETTING_AUDIO_OUTPUT,
     SETTING_VIDEO_OUTPUT,
+    SETTING_USB_ROLE, /* Safe Setup only; keep ordinary menu unchanged. */
     SETTING_COUNT
 } SettingItem;
+
+static int settings_item_count(void) {
+#ifdef USB_HID_ENABLED
+    if (config_safe_setup) return SETTING_COUNT;
+#endif
+    return SETTING_COUNT - 1;
+}
 
 #ifdef MURM_EXT_HOST
 /* The low byte is the qualified SLAVE capability set, not the local
@@ -167,6 +175,7 @@ typedef enum {
 } VideoOutputSetting;
 
 static VideoOutputSetting video_output_setting = VIDEO_OUTPUT_AUTO;
+static VideoOutputSetting orig_video_output;
 static int audio_output_setting = AUDIO_OUTPUT_AUTO;
 
 #define VIDEO_MARKER_VGA  CONFIG_BOARD_DIR "/force_vga"
@@ -249,6 +258,7 @@ static void save_audio_output_setting(int setting) {
     FIL fp;
 
     audio_output_setting = setting;
+    if (config_safe_setup) return; /* commit only on Save & Reset */
     (void)f_unlink(AUDIO_MARKER_PWM);
     (void)f_unlink(AUDIO_MARKER_I2S);
     (void)f_unlink(AUDIO_MARKER_HWAY);
@@ -281,7 +291,8 @@ static void save_audio_output_setting(int setting) {
 #endif
 
 static bool settingsui_has_changes(void) {
-    return config_has_changes() || audio_output_setting != orig_audio_output;
+    return config_has_changes() || audio_output_setting != orig_audio_output ||
+           (config_safe_setup && video_output_setting != orig_video_output);
 }
 
 static bool audio_output_requires_restart(void) {
@@ -292,6 +303,7 @@ static void save_video_output_setting(VideoOutputSetting setting) {
     FIL fp;
 
     video_output_setting = setting;
+    if (config_safe_setup) return; /* commit only on Save & Reset */
     if (setting == VIDEO_OUTPUT_AUTO) {
         (void)f_unlink(VIDEO_MARKER_VGA);
         (void)f_unlink(VIDEO_MARKER_HDMI);
@@ -311,6 +323,66 @@ static void save_video_output_setting(VideoOutputSetting setting) {
 
     if (f_open(&fp, create_path, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK)
         f_close(&fp);
+}
+
+/* The marker files are boot parameters too. Snapshot the actual original
+ * set, not just the selected output (old cards may contain several markers).
+ * On a failed save, attempt to restore it before letting the user retry. */
+static bool safe_marker_set(const char *path, bool enabled) {
+    FRESULT res = f_stat(path, NULL);
+    if (res != FR_OK && res != FR_NO_FILE && res != FR_NO_PATH)
+        return false;
+    if (!enabled)
+        return res != FR_OK || f_unlink(path) == FR_OK;
+    if (res == FR_OK) return true;
+    FIL fp;
+    if (f_open(&fp, path, FA_WRITE | FA_CREATE_NEW) != FR_OK) return false;
+    return f_close(&fp) == FR_OK;
+}
+
+static bool safe_save_settings(void) {
+    const struct {
+        const char *path;
+        bool changed, wanted;
+    } markers[] = {
+        { VIDEO_MARKER_VGA, video_output_setting != orig_video_output,
+          video_output_setting == VIDEO_OUTPUT_VGA },
+        { VIDEO_MARKER_HDMI, video_output_setting != orig_video_output,
+          video_output_setting == VIDEO_OUTPUT_HDMI },
+        { AUDIO_MARKER_PWM, audio_output_setting != orig_audio_output,
+          audio_output_setting == AUDIO_OUTPUT_PWM },
+        { AUDIO_MARKER_I2S, audio_output_setting != orig_audio_output,
+          audio_output_setting == AUDIO_OUTPUT_I2S },
+        { AUDIO_MARKER_HWAY, audio_output_setting != orig_audio_output,
+          audio_output_setting == AUDIO_OUTPUT_HWAY },
+        { AUDIO_MARKER_HWAY8930, audio_output_setting != orig_audio_output,
+          audio_output_setting == AUDIO_OUTPUT_HWAY8930 },
+#if defined(M2P2_HSTX_AUDIO)
+        { AUDIO_MARKER_HDMI, audio_output_setting != orig_audio_output,
+          audio_output_setting == AUDIO_OUTPUT_HDMI },
+#endif
+    };
+    enum { N = sizeof(markers) / sizeof(markers[0]) };
+    bool existed[N];
+    for (unsigned i = 0; i < N; ++i) {
+        if (!markers[i].changed) continue;
+        FRESULT res = f_stat(markers[i].path, NULL);
+        if (res != FR_OK && res != FR_NO_FILE && res != FR_NO_PATH)
+            return false;
+        existed[i] = res == FR_OK;
+    }
+    for (unsigned i = 0; i < N; ++i)
+        if (markers[i].changed && !safe_marker_set(markers[i].path, markers[i].wanted))
+            goto rollback;
+    if (config_has_changes() && !config_safe_save())
+        goto rollback;
+    return true;
+
+rollback:
+    for (unsigned i = 0; i < N; ++i)
+        if (markers[i].changed)
+            (void)safe_marker_set(markers[i].path, existed[i]);
+    return false;
 }
 
 void settingsui_init(void) {
@@ -338,7 +410,7 @@ void settingsui_open(void) {
     orig_mips_limit = config_get_mips_limit();
     orig_psram_freq = config_get_psram_freq();
     orig_flash_freq = config_get_flash_freq();
-    orig_volume = audio_get_volume();
+    orig_volume = config_safe_setup ? config_get_volume() : audio_get_volume();
     orig_voltage = config_get_voltage();
     orig_mouse_invert_y = config_get_mouse_invert_y();
     orig_mouse_sensitivity = config_get_mouse_sensitivity();
@@ -348,6 +420,7 @@ void settingsui_open(void) {
     audio_output_setting = load_audio_output_setting();
     orig_audio_output = audio_output_setting;
     video_output_setting = load_video_output_setting();
+    orig_video_output = video_output_setting;
 
     settings_state = SETTINGS_MAIN;
     selected_item = 0;
@@ -361,6 +434,10 @@ void settingsui_open(void) {
 }
 
 void settingsui_close(void) {
+    if (config_safe_setup) {
+        settings_state = SETTINGS_CLOSED; /* caller always reboots */
+        return;
+    }
     // Restore original values if not confirmed
     if ((settings_state == SETTINGS_MAIN || settings_state == SETTINGS_CPU_SPEED) && settingsui_has_changes()) {
 #ifndef MURM_EXT_HOST
@@ -443,9 +520,9 @@ static void cycle_option(int direction) {
         case SETTING_VOL:
             options = vol_options;
             count = vol_option_count;
-            idx = find_option_index(options, count, audio_get_volume());
+            idx = find_option_index(options, count, config_safe_setup ? config_get_volume() : audio_get_volume());
             idx = (idx + direction + count) % count;
-            audio_set_volume(options[idx]);
+            if (!config_safe_setup) audio_set_volume(options[idx]);
             config_set_volume(options[idx]);
             break;
 
@@ -552,9 +629,9 @@ static void cycle_option(int direction) {
             break;
 
         case SETTING_CPU_FREQ: {
-            int first = SELECT_VGA ? 0 : find_option_index(cpu_freq_options, cpu_freq_option_count, 504);
+            int first = (config_safe_setup || SELECT_VGA) ? 0 : find_option_index(cpu_freq_options, cpu_freq_option_count, 504);
             int value = config_get_cpu_freq();
-            if (!SELECT_VGA && value < 504) value = 504;
+            if (!config_safe_setup && !SELECT_VGA && value < 504) value = 504;
             idx = find_option_index(cpu_freq_options + first, cpu_freq_option_count - first, value);
             count = cpu_freq_option_count - first;
             idx = (idx + direction + count) % count;
@@ -619,6 +696,10 @@ static void cycle_option(int direction) {
             save_video_output_setting((VideoOutputSetting)value);
             break;
         }
+        case SETTING_USB_ROLE:
+            if (config_safe_setup)
+                config_set_usb_mode(config_get_usb_mode() == USB_MODE_HOST ? USB_MODE_DEVICE : USB_MODE_HOST);
+            break;
     }
 }
 
@@ -631,9 +712,9 @@ static void draw_settings_menu(void) {
     osd_fill(MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, ' ', OSD_ATTR_NORMAL);
     osd_print_center(MENU_Y,
 #ifdef MURM_EXT_HOST
-                     " Settings - EXT HOST ",
+                     config_safe_setup ? " Safe Setup - EXT HOST " : " Settings - EXT HOST ",
 #else
-                     " Settings ",
+                     config_safe_setup ? " Safe Setup " : " Settings ",
 #endif
                      OSD_ATTR(OSD_YELLOW, OSD_BLUE));
 
@@ -676,19 +757,20 @@ static void draw_settings_menu(void) {
         "Flash Freq:",
         "Audio output:",
 #ifdef MURM_EXT_HOST
-        "VGA/HDMI (SLAVE):"
+        "VGA/HDMI (SLAVE):",
 #else
-        "VGA/HDMI:"
+        "VGA/HDMI:",
 #endif
+        "USB role on next boot:"
     };
     char value[24];
 #ifdef MURM_EXT_HOST
     const uint8_t ready_caps = ext_host_ready_capabilities();
 #endif
 
-    for (int i = 0; i < SETTING_COUNT && i < VISIBLE_ITEMS; i++) {
+    for (int i = 0; i < settings_item_count() && i < VISIBLE_ITEMS; i++) {
         int setting_idx = i + scroll_offset;
-        if (setting_idx >= SETTING_COUNT) break;
+        if (setting_idx >= settings_item_count()) break;
 
         int y = MENU_Y + 2 + i;
         uint8_t attr = (setting_idx == selected_item) ? OSD_ATTR_SELECTED : OSD_ATTR_NORMAL;
@@ -722,7 +804,7 @@ static void draw_settings_menu(void) {
                 snprintf(value, sizeof(value), "< %d Hz >", config_get_svga_refresh());
                 break;
             case SETTING_VOL:
-                snprintf(value, sizeof(value), "< %d >", audio_get_volume());
+                snprintf(value, sizeof(value), "< %d >", config_safe_setup ? config_get_volume() : audio_get_volume());
                 break;
             case SETTING_FPU:
                 snprintf(value, sizeof(value), "< %s >", config_get_fpu() ? "Enabled" : "Disabled");
@@ -806,7 +888,7 @@ static void draw_settings_menu(void) {
             }
             case SETTING_CPU_FREQ: {
                 int mhz = config_get_cpu_freq();
-                if (!SELECT_VGA && mhz < 504) mhz = 504;
+                if (!config_safe_setup && !SELECT_VGA && mhz < 504) mhz = 504;
                 snprintf(value, sizeof(value), "< %d MHz >", mhz);
                 break;
             }
@@ -845,6 +927,9 @@ static void draw_settings_menu(void) {
                 snprintf(value, sizeof(value), "< %s >", names[video_output_setting]);
                 break;
             }
+            case SETTING_USB_ROLE:
+                snprintf(value, sizeof(value), "< %s >", config_get_usb_mode() == USB_MODE_HOST ? "HOST" : "DEVICE");
+                break;
         }
         // Right-align value
         int val_len = strlen(value);
@@ -853,11 +938,13 @@ static void draw_settings_menu(void) {
 
     // Show if changes pending
     if (settingsui_has_changes()) {
-        osd_print_center(MENU_Y + MENU_H - 4, "* Changes pending - Enter to apply", OSD_ATTR_HIGHLIGHT);
+        osd_print_center(MENU_Y + MENU_H - 4, config_safe_setup ? "* Changes pending - reboot required" : "* Changes pending - Enter to apply", OSD_ATTR_HIGHLIGHT);
     }
 
     // Help (centered)
-    osd_print_center(MENU_Y + MENU_H - 2, "\x18\x19: Select  \x1b\x1a: Change  Enter: Apply  Esc: Cancel", OSD_ATTR_HIGHLIGHT);
+    osd_print_center(MENU_Y + MENU_H - 2, config_safe_setup ?
+        "\x18\x19\x1b\x1a: Edit  Enter: Save+Reset  Esc: Discard+Reset" :
+        "\x18\x19: Select  \x1b\x1a: Change  Enter: Apply  Esc: Cancel", OSD_ATTR_HIGHLIGHT);
 }
 
 static int cpu_speed_rows(void) {
@@ -913,7 +1000,8 @@ static void draw_confirm_dialog(void) {
     uint8_t dialog_attr = OSD_ATTR(OSD_WHITE, OSD_RED);
     osd_draw_box(dx, dy, dw, dh, dialog_attr);
     osd_fill(dx + 1, dy + 1, dw - 2, dh - 2, ' ', dialog_attr);
-    osd_print(dx + 3, dy + 2, "Save settings and restart? (Y/N)", dialog_attr);
+    osd_print(dx + 3, dy + 2, config_safe_setup ? "Y: Save+Reset  N: Discard+Reset" :
+              "Save settings and restart? (Y/N)", dialog_attr);
 }
 
 static void draw_confirm_dialog2(void) {
@@ -937,8 +1025,8 @@ bool settingsui_handle_key(int keycode, bool is_down) {
                         selected_item--;
                     } else {
                         // Wrap to last item
-                        selected_item = SETTING_COUNT - 1;
-                        scroll_offset = SETTING_COUNT - VISIBLE_ITEMS;
+                        selected_item = settings_item_count() - 1;
+                        scroll_offset = settings_item_count() - VISIBLE_ITEMS;
                         if (scroll_offset < 0) scroll_offset = 0;
                     }
                     // Adjust scroll if needed
@@ -949,7 +1037,7 @@ bool settingsui_handle_key(int keycode, bool is_down) {
                     break;
 
                 case KEY_DOWN:
-                    if (selected_item < SETTING_COUNT - 1) {
+                    if (selected_item < settings_item_count() - 1) {
                         selected_item++;
                     } else {
                         // Wrap to first item
@@ -976,6 +1064,11 @@ bool settingsui_handle_key(int keycode, bool is_down) {
                 case KEY_ENTER:
                     if (selected_item == SETTING_CPU_SPEED) {
                         open_cpu_speed_menu();
+                    } else if (config_safe_setup) {
+                        if (settingsui_has_changes()) {
+                            settings_state = SETTINGS_CONFIRM_SAVE_RESTART;
+                            draw_confirm_dialog();
+                        } else settingsui_close();
                     } else if (settingsui_has_changes()) {
                         if (config_get_mips_limit() != orig_mips_limit &&
                             !config_hw_changed() && !audio_output_requires_restart()) {
@@ -991,7 +1084,9 @@ bool settingsui_handle_key(int keycode, bool is_down) {
                     break;
 
                 case KEY_ESC:
-                    if (audio_output_requires_restart()) {
+                    if (config_safe_setup) {
+                        settingsui_close();
+                    } else if (audio_output_requires_restart()) {
                         settings_state = SETTINGS_CONFIRM_SAVE_RESTART;
                         draw_confirm_dialog();
                     } else if (config_has_changes()) {
@@ -1031,7 +1126,7 @@ bool settingsui_handle_key(int keycode, bool is_down) {
         case SETTINGS_CONFIRM_SAVE_RESTART:
             // Y = 21, N = 49
             if (keycode == 21) {  // Y
-                if (!config_save_all()) {
+                if (!(config_safe_setup ? safe_save_settings() : config_save_all())) {
                     settings_state = SETTINGS_MAIN;
                     draw_settings_menu();
                     osd_print_center(MENU_Y + MENU_H - 4, "Could not save settings", OSD_ATTR_HIGHLIGHT);
@@ -1039,7 +1134,9 @@ bool settingsui_handle_key(int keycode, bool is_down) {
                 }
                 restart_requested = true;
                 settings_state = SETTINGS_CLOSED;
-                osd_hide();
+                if (!config_safe_setup) osd_hide();
+            } else if (config_safe_setup && keycode == 49) {
+                settingsui_close();
             } else if (keycode == 49 || keycode == KEY_ESC) {  // N or Escape
                 settings_state = SETTINGS_MAIN;
                 draw_settings_menu();

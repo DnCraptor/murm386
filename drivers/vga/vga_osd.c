@@ -15,6 +15,7 @@
 #include <pico.h>
 #include <pico/stdlib.h>  // For __time_critical_func
 #include "gfx_scratch.h"
+#include "config_save.h"
 #include "vga_hw.h"
 #ifdef MURM_EXT_HOST
 #include "ext_host_osd.h"
@@ -79,6 +80,10 @@ static bool osd_acquire_buffer(void) {
     // also makes the state saved below consistent
     vga_hw_freeze(true);
 
+    if (config_safe_setup) {
+        osd_buffer_acquired = true;
+        return true; /* no guest VRAM to preserve */
+    }
     uint8_t *scratch = NULL;
 #ifdef MURM_EXT_HOST
     if (local_fault) {

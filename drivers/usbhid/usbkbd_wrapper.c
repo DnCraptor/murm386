@@ -150,13 +150,13 @@ void usbkbd_early_host_deinit(void) {
 }
 
 void usbkbd_tick(void) {
-    if (config_get_usb_mode() == USB_MODE_HOST)
+    if (config_safe_setup || config_get_usb_mode() == USB_MODE_HOST)
         usbhid_task();
 }
 
 int usbkbd_get_key(int *is_down, int *keycode) {
     uint8_t hid_keycode;
-    if (config_get_usb_mode() != USB_MODE_HOST)
+    if (!config_safe_setup && config_get_usb_mode() != USB_MODE_HOST)
         return 0;
     int down;
 
