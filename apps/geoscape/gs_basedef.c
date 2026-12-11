@@ -70,60 +70,10 @@ static void wait_retraces(gs_input *in, int n)
     }
 }
 
-/* a click in the button, or Esc */
-static void wait_button(gs_input *in, int x, int y, int w, int h)
-{
-    unsigned prev = ~0u;
-    while (plat_running()) {
-        plat_poll(in);
-        gs_ui_present(in);
-        const unsigned clicked = in->buttons & ~prev;
-        prev = in->buttons;
-        for (int i = 0; i < in->pressed_count; ++i)
-            if (in->pressed[i] == GS_KEY_ESC)
-                return;
-        if ((clicked & GS_MOUSE_LEFT) && in->mouse_x >= x && in->mouse_x < x + w &&
-            in->mouse_y >= y && in->mouse_y < y + h)
-            return;
-    }
-}
-
 /* the base's name: 16 bytes */
 static void base_name(int idx, char *s, size_t size)
 {
     snprintf(s, size, "%.16s", (const char *)base(idx));
-}
-
-/* text broken at spaces into lines of at most w pixels, each centred on cx,
- * the block centred on cy (the original's 0x6d41a, 0x6d41c, 0x6d418) */
-static void text_block(const gs_font *f, int cx, int w, int cy, int step, uint8_t color,
-                       const char *s)
-{
-    char lines[6][96];
-    int n = 0;
-    while (*s && n < 6) {
-        size_t len = 0, cut = 0;
-        char *line = lines[n];
-        while (s[len] && len + 1 < sizeof(lines[0])) {
-            line[len] = s[len];
-            line[len + 1] = 0;
-            if (gs_text_width(f, line) > w)
-                break;
-            if (s[len] == ' ')
-                cut = len;
-            ++len;
-        }
-        if (s[len] && cut)
-            len = cut;
-        line[len] = 0;
-        ++n;
-        s += len;
-        while (*s == ' ')
-            ++s;
-    }
-    int y = cy - n * step / 2;
-    for (int i = 0; i < n; ++i, y += step)
-        gs_draw_text(f, cx - gs_text_width(f, lines[i]) / 2, y, color, lines[i]);
 }
 
 /* ---- the base's defences (0x322a0): -1 the UFO destroyed ---- */
@@ -216,7 +166,7 @@ static int defences(gs_input *in, int base_loc, int ufo_loc)
     }
     wait_retraces(in, 50);
     gs_ui_button(100, 170, 120, 18, gs_str(&gs_text, STR_OK), 0xdb);
-    wait_button(in, 100, 170, 120, 18);
+    gs_ui_wait_button(in, 100, 170, 120, 18);
     back_to_globe();
     return result == -1 ? -1 : get16(u + 0x0a);
 }
@@ -306,11 +256,11 @@ static void destroyed(gs_input *in, int base_loc)
     gs_ui_back("GEOGRAPH/BACK15.SCR");
     gs_ui_palette(7); /* the original's 8th */
     gs_ui_window(32, 20, 256, 160, 0x86 + 2);
-    text_block(&gs_big, 160, 240, 90, 16, ink(0x86), gs_str(&gs_text, STR_BASE_DESTROYED));
+    gs_ui_text_block(&gs_big, 160, 240, 90, 16, ink(0x86), gs_str(&gs_text, STR_BASE_DESTROYED));
     base_name(loc(base_loc)[1], s, sizeof(s));
     gs_ui_text_center(&gs_big, 0, 320, 112, ink(0x86), s);
     gs_ui_button(100, 154, 120, 18, gs_str(&gs_text, STR_OK), 0x86);
-    wait_button(in, 100, 154, 120, 18);
+    gs_ui_wait_button(in, 100, 154, 120, 18);
     back_to_globe();
 }
 
@@ -351,7 +301,7 @@ static void briefing(gs_input *in, int idx)
         y += 8;
     }
     gs_ui_button(100, 164, 120, 18, gs_str(&gs_text, STR_OK), 0x86);
-    wait_button(in, 100, 164, 120, 18);
+    gs_ui_wait_button(in, 100, 164, 120, 18);
     back_to_globe();
 }
 
@@ -387,7 +337,7 @@ int gs_base_attack(gs_input *in, int ufo_loc)
 /* ---- after a base's defence battle ---- */
 
 /* the radars and the hyperwave decoder (0x205e0) */
-static void radars(int idx)
+void gs_base_radars(int idx)
 {
     uint8_t *b = base(idx);
     int small = 0, large = 0, hyper = 0;
@@ -577,5 +527,5 @@ void gs_base_after_defence(int base_loc, const uint8_t *mission, bool held)
         if (b[0x16 + i] != 0xff && !conn[8 + i])
             b[0x16 + i] = 0xff;
     trim(base_loc, idx);
-    radars(idx);
+    gs_base_radars(idx);
 }

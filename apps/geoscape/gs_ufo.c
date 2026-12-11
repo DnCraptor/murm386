@@ -11,8 +11,9 @@
  * time: the next one in time/2 + 0..time); after its last wave it ends, an
  * alien base mission with the alien base (LOC type 4). A new game starts
  * one; its first base a research mission in its zone (5 half hours); each
- * month two, from the 13th month (less the difficulty) a retaliation in an
- * X-COM base's zone, from the 16th a terror mission. Each day an alien base
+ * month two, from the 13th month (less the difficulty) or once the research
+ * 57 is done a retaliation in an X-COM base's zone, from the 16th a terror
+ * mission. Each day an alien base
  * adds 5 activity and sends a supply ship to itself one time in 17.
  *
  * A UFO (LOC type 1, its CRAFT.DAT record: 0x14/0x16 the place it flies
@@ -430,7 +431,9 @@ void gs_missions_month(int month, int year)
         gs_mission_start();
         gs_mission_start();
     }
-    if (n >= 13 - difficulty) /* a retaliation in the zone of an X-COM base */
+    /* a retaliation in the zone of an X-COM base: in its month, or once the
+       research 57 is done */
+    if (n >= 13 - difficulty || (gs_state[GS_F_RESEARCH].data[57 * 22 + 0x0a] & 1))
         for (int l = 0; l < LOCS; ++l) {
             if (loc(l)[0] != LOC_XBASE)
                 continue;
@@ -611,6 +614,11 @@ void gs_ufo_find_xbases(void)
             }
         }
     }
+}
+
+int gs_ufo_country(int lon, int lat)
+{
+    return loaded ? find(countries, COUNTRIES, lon, lat, -1) : -1;
 }
 
 int gs_ufo_zone(int lon, int lat)

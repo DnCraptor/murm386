@@ -18,6 +18,7 @@ endif()
 add_executable(geoscape
     gs_main.c
     gs_menu.c
+    gs_month.c
     gs_ui.c
     gs_res.c
     gs_save.c
@@ -27,8 +28,10 @@ add_executable(geoscape
     gs_craft.c
     gs_ufo.c
     gs_dogfight.c
+    gs_econ.c
     gs_basedef.c
     gs_battle.c
+    gs_day.c
     gs_debrief.c
     gs_plat_ez.c
     ../api/crt0.c

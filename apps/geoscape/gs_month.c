@@ -1,0 +1,405 @@
+/*
+ * The month's end, as the original GEOSCAPE.EXE's 0x226f0 runs it (after
+ * the alien missions' part, gs_missions_month):
+ *
+ * - the funds: each country's last month's funding (DIPLOM.DAT 0x04 +
+ *   month * 2, in thousands) paid; its new funding changed by 5..20 % when
+ *   the aliens' points there (ALIEN.DAT) plus a 20th of their total, and
+ *   X-COM's (XCOM.DAT) plus a 10th of its total and of the research score
+ *   (UIGLOB.DAT 0x18), differ by more than 30 and a random number below the
+ *   higher one exceeds the lower; a rise held to the country's most (0x22);
+ *   a country that signed a pact with the aliens (0x1e) leaves (0x02: 0);
+ * - the new month's points cleared; the maintenance (facilities built from
+ *   FACIL.DAT 0x05, 1000 each, engineers 25000, scientists 30000, a
+ *   Skyranger 500000, an Interceptor 600000, soldiers 20000) taken from the
+ *   funds, into LIGLOB.DAT's last month's maintenance and spending; the
+ *   new month's balance;
+ * - the monthly report ("Месячный отчет проекта": the month, the rating:
+ *   X-COM's points less the aliens', its word, the council's words, the
+ *   debt's warning, the countries that raised or cut their funding or left,
+ *   the funding's change); two bad months in a row, or a debt over 1000000
+ *   two months in a row, end the game;
+ * - the psionic training (0x242d0): the soldiers training at a base with a
+ *   psionic laboratory (10 places each) gain 16..24, 5..12 or 1..3 of
+ *   psionic strength by what they have;
+ * - one month in five or so, an alien base revealed by secret agents ("Агенты
+ *   Х-команды обнаружили базу пришельцев в ...");
+ * - the pacts' flags cleared, 5 Secs.
+ *
+ * As the original's code reads, a base's empty square (0xFF) passes its
+ * check for a facility (a signed byte against 0xFF) and costs FACIL.DAT's
+ * entry -1's maintenance: the byte before FACIL.DAT, PRODUCT.DAT's last
+ * entry's 0x09; kept so.
+ *
+ * Not done here: the psionic training's screen (0x24446: the bases with
+ * psionic laboratories, their soldiers chosen for training), the end of
+ * the game's screens (0x22450: back to the menu instead); the two months'
+ * flags of a bad rating and of debt are kept for the session, as the
+ * original keeps them.
+ */
+#include "gs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    LOC_SIZE = 20, CRAFT_SIZE = 104, SOLDIER_SIZE = 68, BASE_SIZE = 292, DIPLOM_SIZE = 36,
+    FACIL_SIZE = 16, MONTH_SIZE = 31 * 4,
+    LOCS = 50, SOLDIERS = 250, BASES = 8, COUNTRIES = 16,
+    LOC_CRAFT = 2, LOC_ABASE = 4,
+};
+
+enum {
+    STR_REPORT = 704, STR_MONTH = 705, STR_MONTHS = 626, STR_RATING = 718, STR_RATINGS = 698,
+    STR_COUNCIL = 706, STR_FIRED = 709, STR_DEBT = 720, STR_AND = 712, STR_UP_ONE = 710,
+    STR_UP_MANY = 711, STR_DOWN_ONE = 713, STR_DOWN_MANY = 714, STR_PACT_ONE = 716,
+    STR_PACT_MANY = 717, STR_CHANGE = 719, STR_FOUND = 918, STR_COUNTRY = 601, STR_REGION = 543,
+    STR_OK = 76,
+};
+
+static bool bad_rating, in_debt; /* the last month's (0x6d37e, 0x6d37c) */
+
+static struct {
+    bool due, over, debt;
+    int prev, year, rating, council, change;
+    int up, down, pacts;
+    uint8_t up_list[COUNTRIES], down_list[COUNTRIES], pact_list[COUNTRIES];
+    int base_found; /* an alien base revealed: its LOC entry, -1 */
+} report;
+
+static int get16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+static int32_t get32(const uint8_t *p) { return (int32_t)gs_le32(p); }
+static void add32(uint8_t *p, int32_t v) { gs_put32(p, (uint32_t)(get32(p) + v)); }
+static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
+static uint8_t *diplom(int i) { return gs_state[GS_F_DIPLOM].data + i * DIPLOM_SIZE; }
+
+/* the psionic training (0x242d0) */
+static void psionics(void)
+{
+    int places[BASES], labs = 0;
+    for (int k = 0; k < BASES; ++k) {
+        const uint8_t *b = gs_state[GS_F_BASE].data + k * BASE_SIZE;
+        places[k] = 0;
+        if (b[0x120] & 1)
+            continue;
+        for (int i = 0; i < 36; ++i)
+            if (b[0x16 + i] == 14 && !b[0x3a + i]) {
+                places[k] += 10;
+                ++labs;
+            }
+    }
+    if (!labs)
+        return;
+    for (int i = 0; i < SOLDIERS; ++i) {
+        uint8_t *s = gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE;
+        if (get16(s) == -1)
+            continue;
+        s[0x3f] = 0;
+        if (!s[0x40])
+            continue;
+        const int at = get16(s + 2);
+        if (at < 0 || at >= LOCS || loc(at)[1] >= BASES || !places[loc(at)[1]]) {
+            s[0x40] = 0;
+            continue;
+        }
+        const int gain = s[0x33] > 50 ? gs_rand(2) + 1 : s[0x33] > 16 ? gs_rand(7) + 5 : gs_rand(8) + 16;
+        s[0x3f] = (uint8_t)gain;
+        s[0x33] = (uint8_t)(s[0x33] + gain);
+    }
+}
+
+int gs_month_run(int month, int year, gs_craft_event *ev, int n, int max)
+{
+    if (!gs_state_loaded() || month < 0 || month > 11)
+        return n;
+    const int prev = month ? month - 1 : 11;
+    uint8_t *xcom = gs_state[GS_F_XCOM].data, *alien = gs_state[GS_F_ALIEN].data;
+    uint8_t *lg = gs_state[GS_F_LIGLOB].data, *ui = gs_state[GS_F_UIGLOB].data;
+    int x_total = 0, a_total = 0;
+    for (int r = 16; r < 31; ++r) { /* the regions' sums */
+        x_total += get32(xcom + prev * MONTH_SIZE + r * 4);
+        a_total += get32(alien + prev * MONTH_SIZE + r * 4);
+    }
+    x_total += (uint16_t)get16(ui + 0x18 + prev * 2);
+    const int a_part = a_total / 20, x_part = x_total / 10;
+    memset(&report, 0, sizeof(report));
+    report.base_found = -1;
+    for (int c = 0; c < COUNTRIES; ++c) { /* the funding */
+        uint8_t *d = diplom(c);
+        const int last = get16(d + 4 + prev * 2);
+        add32(lg, last * 1000);
+        if (year == 1999 && month == 0) {
+            gs_put16(d + 4 + month * 2, (unsigned)last);
+            continue;
+        }
+        gs_put16(d + 0x1c, 0);
+        if (!get16(d + 2))
+            continue;
+        if (get16(d + 0x1e)) { /* a pact: it leaves */
+            report.pact_list[report.pacts++] = (uint8_t)c;
+            gs_put16(d + 2, 0);
+            gs_put16(d + 0x1c, (unsigned)-last);
+        } else {
+            int step = (gs_rand(15) + 5) * last / 100;
+            const int a = (int16_t)(get32(alien + prev * MONTH_SIZE + c * 4) + a_part);
+            const int x = (int16_t)(get32(xcom + prev * MONTH_SIZE + c * 4) + x_part);
+            if (a > x + 30) {
+                if ((int)gs_rand((uint16_t)a) > x && step) {
+                    gs_put16(d + 0x1c, (unsigned)-step);
+                    report.down_list[report.down++] = (uint8_t)c;
+                }
+            } else if (x > a + 30 && (int)gs_rand((uint16_t)x) > a) {
+                if (last + step > get16(d + 0x22))
+                    step = get16(d + 0x22) - last;
+                gs_put16(d + 0x1c, (unsigned)step);
+                if (step)
+                    report.up_list[report.up++] = (uint8_t)c;
+            }
+        }
+        gs_put16(d + 4 + month * 2, (unsigned)(last + get16(d + 0x1c)));
+    }
+    memset(xcom + month * MONTH_SIZE, 0, MONTH_SIZE);
+    memset(alien + month * MONTH_SIZE, 0, MONTH_SIZE);
+    gs_put16(ui + 0x18 + month * 2, 0);
+
+    /* the maintenance */
+    uint8_t *spent = lg + 4 + prev * 4, *upkeep = lg + 0x34 + prev * 4;
+    gs_put32(upkeep, 0);
+    const uint8_t *facil = gs_state[GS_F_FACIL].data;
+    const uint8_t *before = gs_state[GS_F_PRODUCT].data + 34 * 18 + 9; /* FACIL.DAT's -1 */
+    for (int k = 0; k < BASES; ++k) {
+        const uint8_t *b = gs_state[GS_F_BASE].data + k * BASE_SIZE;
+        if (b[0x120] & 1)
+            continue;
+        for (int i = 0; i < 36; ++i) {
+            const int t = (int8_t)b[0x16 + i];
+            if (b[0x3a + i] || t >= 0x11)
+                continue;
+            const int cost = (t < 0 ? *before : facil[t * FACIL_SIZE + 5]) * 1000;
+            add32(lg, -cost);
+            add32(upkeep, cost);
+        }
+        add32(upkeep, b[0x5e] * 25000);
+        add32(lg, -b[0x5e] * 25000);
+        add32(upkeep, b[0x5f] * 30000);
+        add32(lg, -b[0x5f] * 30000);
+    }
+    for (int l = 0; l < LOCS; ++l) {
+        const uint8_t *e = loc(l);
+        if (e[0] != LOC_CRAFT)
+            continue;
+        const int type = gs_state[GS_F_CRAFT].data[e[1] * CRAFT_SIZE];
+        const int cost = type == 0 ? 500000 : type == 3 ? 600000 : 0;
+        add32(lg, -cost);
+        add32(upkeep, cost);
+    }
+    int soldiers = 0;
+    for (int i = 0; i < SOLDIERS; ++i)
+        soldiers += get16(gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE) != -1;
+    add32(upkeep, soldiers * 20000);
+    add32(lg, -soldiers * 20000);
+    add32(spent, get32(upkeep));
+    gs_put32(lg + 0x64 + month * 4, (uint32_t)get32(lg));
+    gs_put32(lg + 4 + month * 4, 0);
+    if (year == 1999 && month == 0)
+        goto done;
+
+    /* the report */
+    report.due = true;
+    report.prev = prev;
+    report.year = year;
+    report.rating = x_total - a_total;
+    const int bar = gs_difficulty() * 100 - 900;
+    report.council = report.rating > 500 ? 1 : report.rating > bar ? 0 : 2;
+    if (bad_rating && report.rating <= bar) {
+        report.over = true;
+        report.up = report.down = report.pacts = 0;
+    }
+    bad_rating = report.rating <= bar;
+    if (!report.over) {
+        if (get32(lg) < -1000000) {
+            report.debt = true;
+            if (in_debt) {
+                report.over = true;
+                report.up = report.down = report.pacts = 0;
+            }
+            in_debt = true;
+        } else {
+            in_debt = false;
+        }
+    }
+    for (int c = 0; c < COUNTRIES; ++c)
+        report.change += get16(diplom(c) + 0x1c);
+    report.change *= 1000;
+    if (!report.over)
+        psionics();
+    if (gs_rand(100) <= 20 && !report.over)
+        for (int l = 0; l < LOCS; ++l) {
+            uint8_t *e = loc(l);
+            if (e[0] != LOC_ABASE || !(e[0x10] & 1))
+                continue;
+            e[0x10] &= (uint8_t)~1;
+            report.base_found = l;
+            break;
+        }
+done:
+    for (int c = 0; c < COUNTRIES; ++c)
+        gs_put16(diplom(c) + 0x1e, 0);
+    if (n < max)
+        ev[n++] = (gs_craft_event){GS_CRAFT_EV_MONTH, -1, -1, false, 0, 0, 0};
+    return n;
+}
+
+/* ------------------------------------------------------------- windows */
+
+static uint8_t ink(int c) { return (uint8_t)(c - 1); }
+
+static const char *str_id(int id) { return gs_str(&gs_text, id > 0 ? id - 1 : 0); }
+
+/* small text from x 16 in lines of at most 310 pixels; the next y */
+static int para(int y, const char *s)
+{
+    char line[128];
+    while (*s) {
+        size_t len = 0, cut = 0;
+        while (s[len] && len + 1 < sizeof(line)) {
+            line[len] = s[len];
+            line[len + 1] = 0;
+            if (gs_text_width(&gs_small, line) > 310)
+                break;
+            if (s[len] == ' ')
+                cut = len;
+            ++len;
+        }
+        if (s[len] && cut)
+            len = cut;
+        line[len] = 0;
+        gs_draw_text(&gs_small, 16, y, ink(0x8b), line);
+        y += 8;
+        s += len;
+        while (*s == ' ')
+            ++s;
+    }
+    return y;
+}
+
+/* big text from y in lines of at most 300 pixels, centred on 160 */
+static void centred(int y, const char *s, uint8_t color)
+{
+    char line[128];
+    while (*s) {
+        size_t len = 0, cut = 0;
+        while (s[len] && len + 1 < sizeof(line)) {
+            line[len] = s[len];
+            line[len + 1] = 0;
+            if (gs_text_width(&gs_big, line) > 300)
+                break;
+            if (s[len] == ' ')
+                cut = len;
+            ++len;
+        }
+        if (s[len] && cut)
+            len = cut;
+        line[len] = 0;
+        gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, line) / 2, y, color, line);
+        y += 16;
+        s += len;
+        while (*s == ' ')
+            ++s;
+    }
+}
+
+/* "A, B и C" and the words after them */
+static void countries(char *s, size_t size, const uint8_t *list, int n, int one, int many)
+{
+    s[0] = 0;
+    for (int i = 0; i < n; ++i) {
+        size_t len = strlen(s);
+        snprintf(s + len, size - len, "%s%s", str_id(get16(diplom(list[i]))),
+                 i + 1 < n - 1 ? ", " : i + 1 == n - 1 ? gs_str(&gs_text, STR_AND) : "");
+    }
+    const size_t len = strlen(s);
+    snprintf(s + len, size - len, "%s", gs_str(&gs_text, n > 1 ? many : one));
+}
+
+bool gs_month_show(gs_input *in)
+{
+    if (!report.due)
+        return false;
+    report.due = false;
+    char s[512];
+    const uint8_t hi = ink(0xf0), lo = ink(0x8b);
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(3); /* the original's 4th */
+    gs_ui_window(0, 0, 320, 200, 0xf0 + 2);
+    gs_draw_text(&gs_big, 16, 8, hi, gs_str(&gs_text, STR_REPORT));
+    const char *label = gs_str(&gs_text, STR_MONTH);
+    gs_draw_text(&gs_small, 16, 24, hi, label);
+    int x = 16 + gs_text_width(&gs_small, label);
+    const char *name = gs_str(&gs_text, STR_MONTHS + report.prev);
+    gs_draw_text(&gs_small, x, 24, lo, name);
+    x += gs_text_width(&gs_small, name) + 6;
+    snprintf(s, sizeof(s), "%d", report.year);
+    gs_draw_text(&gs_small, x, 24, lo, s);
+    label = gs_str(&gs_text, STR_RATING);
+    gs_draw_text(&gs_small, 125, 24, hi, label);
+    x = 125 + gs_text_width(&gs_small, label);
+    snprintf(s, sizeof(s), "%d", report.rating);
+    gs_draw_text(&gs_small, x, 24, lo, s);
+    x += gs_text_width(&gs_small, s) + 4;
+    const int bar = gs_difficulty() * 100 - 900, r = report.rating;
+    const int word = r > 500 ? 4 : r > 0 ? 3 : r > bar ? 2 : r > bar - 300 ? 1 : 0;
+    gs_draw_text(&gs_small, x, 24, hi, gs_str(&gs_text, STR_RATINGS + word));
+    label = gs_str(&gs_text, STR_CHANGE);
+    gs_draw_text(&gs_small, 16, 32, hi, label);
+    snprintf(s, sizeof(s), "%s%d", report.change > 0 ? "+" : "", report.change);
+    gs_draw_text(&gs_small, 16 + gs_text_width(&gs_small, label), 32, lo, s);
+
+    int y = para(40, gs_str(&gs_text, report.over && !report.debt ? STR_FIRED
+                                                                  : STR_COUNCIL + report.council));
+    if (report.debt) {
+        y += 2;
+        y = para(y, gs_str(&gs_text, report.over ? STR_FIRED : STR_DEBT));
+    }
+    y += 2;
+    if (report.up) {
+        countries(s, sizeof(s), report.up_list, report.up, STR_UP_ONE, STR_UP_MANY);
+        y = para(y, s);
+    }
+    y += 2;
+    if (report.down) {
+        countries(s, sizeof(s), report.down_list, report.down, STR_DOWN_ONE, STR_DOWN_MANY);
+        y = para(y, s);
+    }
+    y += 2;
+    if (report.pacts) {
+        countries(s, sizeof(s), report.pact_list, report.pacts, STR_PACT_ONE, STR_PACT_MANY);
+        para(y, s);
+    }
+    gs_ui_button(135, 180, 50, 12, gs_str(&gs_text, STR_OK), 0x8b);
+    gs_ui_wait_button(in, 135, 180, 50, 12);
+    if (report.over) {
+        gs_ui_back("GEOGRAPH/BACK01.SCR");
+        gs_ui_palette(0);
+        return true;
+    }
+
+    if (report.base_found >= 0) { /* 0x23729 */
+        const uint8_t *e = loc(report.base_found);
+        const int lon = get16(e + 2), lat = get16(e + 4);
+        const int c = gs_ufo_country(lon, lat), z = gs_ufo_zone(lon, lat);
+        if (c >= 0)
+            snprintf(s, sizeof(s), "%s%s,%s", gs_str(&gs_text, STR_FOUND),
+                     gs_str(&gs_text, STR_COUNTRY + c), gs_str(&gs_text, STR_REGION + z));
+        else
+            snprintf(s, sizeof(s), "%s%s", gs_str(&gs_text, STR_FOUND),
+                     gs_str(&gs_text, STR_REGION + z));
+        gs_ui_window(0, 0, 320, 200, 0xf0 + 2);
+        centred(60, s, hi);
+        gs_ui_button(135, 180, 50, 12, gs_str(&gs_text, STR_OK), 0x8b);
+        gs_ui_wait_button(in, 135, 180, 50, 12);
+    }
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0);
+    return false;
+}

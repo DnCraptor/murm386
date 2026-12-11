@@ -715,11 +715,17 @@ int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved
             repair_pass();
             n = rearm_pass(ev, n, max);
             sites_hour(t->month);
+            n = gs_econ_hour(t->month, ev, n, max);
         }
-        if (t->day != day)
-            gs_missions_day(t->month);
-        if (t->month != month)
+        /* as the original: the month's end, then the day's */
+        if (t->month != month) {
             gs_missions_month(t->month, t->year);
+            n = gs_month_run(t->month, t->year, ev, n, max);
+        }
+        if (t->day != day) {
+            n = gs_day_run(t->month, ev, n, max);
+            gs_missions_day(t->month);
+        }
     }
     return n;
 }

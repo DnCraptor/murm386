@@ -301,6 +301,19 @@ static int run_geoscape(gs_time *now, bool new_game)
                         gs_loc_pos(events[i].item, &globe.cen_lon, &globe.cen_lat);
                         speed = 0;
                     }
+                } else if (events[i].kind == GS_CRAFT_EV_MONTH) {
+                    speed = 0;
+                    if (gs_month_show(&in))
+                        return GS_RUN_ABANDON; /* the council's end: to the menu */
+                } else if (events[i].kind == GS_CRAFT_EV_DAY) {
+                    if (gs_day_show(&in))
+                        speed = 0;
+                } else if (events[i].kind == GS_CRAFT_EV_TRANSFERS) {
+                    if (gs_econ_arrivals(&in))
+                        speed = 0;
+                } else if (events[i].kind == GS_CRAFT_EV_PRODUCTION) {
+                    gs_econ_production(&in, events[i].id, events[i].craft, events[i].item);
+                    speed = 0;
                 } else if (events[i].kind == GS_CRAFT_EV_BASE_ATTACK) {
                     /* as the original: then 5 secs */
                     speed = 0;

@@ -104,6 +104,12 @@ void gs_ui_cursor_draw(int x, int y);
 void gs_ui_cursor_hide(void);
 void gs_ui_present(const gs_input *in);
 bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in);
+/* text in lines of at most w pixels (broken at spaces and at '\n'), each
+ * centred on cx, the block centred on cy (the original's 0x6d41a, 0x6d41c,
+ * 0x6d418) */
+void gs_ui_text_block(const gs_font *f, int cx, int w, int cy, int step, uint8_t color,
+                      const char *s);
+void gs_ui_wait_button(gs_input *in, int x, int y, int w, int h); /* or Esc */
 const char *gs_ui_day_suffix(int day);
 
 
@@ -192,6 +198,7 @@ bool gs_battle_base_defence(int base_idx, int ufo_loc);
 enum { GS_BASE_HELD, GS_BASE_BATTLE, GS_BASE_LOST };
 int gs_base_attack(gs_input *in, int ufo_loc);
 void gs_base_lost(int base_loc);
+void gs_base_radars(int idx); /* its radars and hyperwave decoder counted */
 /* after a base's defence battle: MISSION2.DAT's facilities kept, or all lost */
 void gs_base_after_defence(int base_loc, const uint8_t *mission, bool held);
 bool gs_game_lost(void); /* the last base lost */
@@ -212,6 +219,10 @@ enum {
     GS_CRAFT_EV_SITE,                           /* item: the site's LOC entry */
     GS_CRAFT_EV_TERROR,                         /* item: the new terror site's LOC entry */
     GS_CRAFT_EV_BASE_ATTACK,                    /* item: the UFO's LOC entry */
+    GS_CRAFT_EV_TRANSFERS,                      /* gs_econ_arrivals() */
+    GS_CRAFT_EV_PRODUCTION,                     /* craft: the base, item: the product, id: why */
+    GS_CRAFT_EV_DAY,                            /* gs_day_show() */
+    GS_CRAFT_EV_MONTH,                          /* gs_month_show() */
 };
 typedef struct {
     int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
@@ -219,6 +230,19 @@ typedef struct {
     bool refuel;           /* missing to refuel, else to rearm */
     int id, lon, lat;      /* the lost UFO's number and last place */
 } gs_craft_event;
+
+/* gs_econ.c: every hour, the transfers' arrivals and the manufacture */
+int gs_econ_hour(int month, gs_craft_event *ev, int n, int max);
+bool gs_econ_arrivals(gs_input *in); /* true: OK - 5 secs */
+void gs_econ_production(gs_input *in, int why, int base_idx, int item);
+
+/* gs_day.c: every day, the facilities, the research, the wounds */
+int gs_day_run(int month, gs_craft_event *ev, int n, int max);
+bool gs_day_show(gs_input *in); /* true: 5 secs */
+
+/* gs_month.c: the month's end: funding, maintenance, the report */
+int gs_month_run(int month, int year, gs_craft_event *ev, int n, int max);
+bool gs_month_show(gs_input *in); /* true: the game is over */
 bool gs_craft_init(void);
 /* the clock and the crafts on by steps of 5 seconds, stopped after the
  * moment that gave events: their number (to the player in that order) */
@@ -242,6 +266,7 @@ int gs_ufo_detect(int month, int *seen, int max, int *lost, int *nlost);
 void gs_ufo_find_bases(void);                     /* each 10 minutes */
 void gs_ufo_find_xbases(void);                    /* each 10 minutes */
 int gs_ufo_zone(int lon, int lat);                /* the mission zone there */
+int gs_ufo_country(int lon, int lat);             /* the country there, -1 */
 int gs_ufo_heading(int loc);                      /* 0 north .. 7 north-west */
 void gs_loc_pos(int loc, int *lon, int *lat);
 bool gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan: true when

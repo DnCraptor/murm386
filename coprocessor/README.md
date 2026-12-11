@@ -823,9 +823,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   blocks, the soldiers placed by TACTICAL and their equipment in the supply
   rooms, the base's crew (the crew table's "UFO" 13, the base's race),
   Elerium-115 in its rooms, the briefing over BACK01.
-- [ ] Battles: Cydonia (its two stages). The
-  hourly countdown's other half (transfers' arrivals, 0x29c7f) is not
-  done. The terrain under a site found on WORLD.DAT's polygons here, the
+- [ ] Battles: Cydonia (its two stages). The terrain under a site found on WORLD.DAT's polygons here, the
   original by drawing them: a point on a polygon's edge may fall on the
   other side.
 - [ ] The other BACK15 windows (UFO seen, lost, the list of objects) use
@@ -844,8 +842,47 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   from one screen of the original; check other values against it.
 - [ ] The markers' blink: 200 ms by turns here; the original's timing.
 - [ ] The globe's shading towards its rim differs from the original's.
-- [ ] Bases, research, manufacture, purchase, transfers, soldiers.
-- [ ] The clock's events: funding, the monthly report.
+- [ ] To check on the device: the hour's transfers and manufacture as the
+  original's code runs them (gs_econ.c): "Прибытие" listing what arrives
+  (OK / OK - 5 сек), the items, crafts (moved or bought), soldiers,
+  scientists, engineers and aliens into their bases; the manufacture's
+  hours, the units made (a craft at the base), the next unit's materials
+  and cost (the funds, the month's spending), "Завершено производство:" /
+  "Не хватает специальных материалов (денег) для производства". Tested
+  here on files made by hand.
+- [ ] "Прибытие": the list's scrolling past 13 rows (its arrows) and the
+  windows' opening animation (0x24ae0) are not done; more than 8 messages
+  in one hour are dropped (the events' array), their changes still made.
+- [ ] To check on the device: the day's facilities, research and wounds as
+  the original's code runs them (gs_day.c): "Производство <facility> в
+  <base> завершено", the radars counted again; "Исследование завершено"
+  once a day, the project's points, its UFOpaedia entries (an
+  interrogation's at random), the original's tree of new research,
+  manufacture and facilities, "Вы должны исследовать ...", "Мы можем
+  исследовать" (shown even empty, as the original does), "Мы можем
+  производить"; the soldiers' days of recovery. Tested here on files made
+  by hand.
+- [ ] The research windows' buttons: "ОТЧЕТ" (the UFOpaedia's articles,
+  0x448b0), "Новое исследование" and "Произвести" (the bases' research
+  and manufacture screens, 0x19140, 0x1a420) only close their windows
+  here.
+- [ ] To check on the device: the month's end as the original's code runs
+  it (gs_month.c): the countries' funding paid and changed by the points,
+  pacts, the maintenance (LIGLOB.DAT), the monthly report and its lists,
+  the end of the game after two bad months or two months of debt, the
+  psionic training's gains, an alien base revealed. Also the retaliation
+  once the research 57 is done (gs_ufo.c), and the month's end now taken
+  before the day's, as the original does. Tested here on files made by
+  hand.
+- [ ] The month's maintenance: by the original's code a base's empty square
+  passes the facility check (a signed byte against 0xFF) and costs the
+  byte before FACIL.DAT (PRODUCT.DAT's last entry, 0x09: 80, i.e. 80000);
+  kept so here, to be compared with the original's funds in DOSBox.
+- [ ] The month's end: the psionic training's screen (0x24446) and the
+  end of the game's screens (0x22450, back to the menu here) are not done;
+  the bad months' flags are kept for the session, as the original keeps
+  them.
+- [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:
   MISSION2.DAT, UNIPOS, UNIREF and OBPOSREF.DAT read; the soldiers' deaths,

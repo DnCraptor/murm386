@@ -149,3 +149,53 @@ const char *gs_ui_day_suffix(int day)
     const bool teen = day / 10 == 1;
     return gs_str(&gs_text, STR_SUFFIX_ST + (teen || d < 1 || d > 3 ? 3 : d - 1));
 }
+
+void gs_ui_text_block(const gs_font *f, int cx, int w, int cy, int step, uint8_t color,
+                      const char *s)
+{
+    char lines[8][96];
+    int n = 0;
+    while (*s && n < 8) {
+        size_t len = 0, cut = 0;
+        char *line = lines[n];
+        while (s[len] && s[len] != '\n' && len + 1 < sizeof(lines[0])) {
+            line[len] = s[len];
+            line[len + 1] = 0;
+            if (gs_text_width(f, line) > w)
+                break;
+            if (s[len] == ' ')
+                cut = len;
+            ++len;
+        }
+        if (s[len] && s[len] != '\n' && cut)
+            len = cut;
+        line[len] = 0;
+        ++n;
+        s += len;
+        if (*s == '\n')
+            ++s;
+        else
+            while (*s == ' ')
+                ++s;
+    }
+    int y = cy - n * step / 2;
+    for (int i = 0; i < n; ++i, y += step)
+        gs_draw_text(f, cx - gs_text_width(f, lines[i]) / 2, y, color, lines[i]);
+}
+
+void gs_ui_wait_button(gs_input *in, int x, int y, int w, int h)
+{
+    unsigned prev = ~0u;
+    while (plat_running()) {
+        plat_poll(in);
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        for (int i = 0; i < in->pressed_count; ++i)
+            if (in->pressed[i] == GS_KEY_ESC)
+                return;
+        if ((clicked & GS_MOUSE_LEFT) && in->mouse_x >= x && in->mouse_x < x + w &&
+            in->mouse_y >= y && in->mouse_y < y + h)
+            return;
+    }
+}
