@@ -19,8 +19,11 @@
  * The state is changed at once; the windows are shown after the clock's
  * step (GS_CRAFT_EV_DAY), in the original's order.
  *
- * Not done here: the UFOpaedia's articles ("ОТЧЕТ", 0x448b0), the windows'
- * opening animation.
+ * "ОТЧЕТ" shows the UFOpaedia's articles of the day's projects (0x448b0);
+ * "Новое исследование" and "Производить" open the base's research and
+ * manufacture.
+ *
+ * Not done here: the windows' opening animation.
  */
 #include "gs.h"
 
@@ -40,7 +43,7 @@ enum {
     STR_NEW_RESEARCH = 726, STR_MAKE = 727, STR_OK = 76,
 };
 
-enum { SHOW_FACILITY, SHOW_RESEARCHED, SHOW_MUST, SHOW_RESEARCH, SHOW_MAKE };
+enum { SHOW_FACILITY, SHOW_RESEARCHED, SHOW_ARTICLE, SHOW_MUST, SHOW_RESEARCH, SHOW_MAKE };
 
 typedef struct {
     uint8_t kind, base, topic, facility;
@@ -116,8 +119,8 @@ static void random_entry(int kind, int month)
     up(found[gs_rand(n - 1)])[8] |= 2;
 }
 
-/* a project done (0x2dc10) */
-static void completed(int t, int month)
+/* a project done at base k (0x2dc10); its UFOpaedia entries for the report */
+static void completed(int t, int k, int month)
 {
     uint8_t *r = topic(t);
     int fac = 0xff;
@@ -144,8 +147,12 @@ static void completed(int t, int month)
         const int link = (r[7] - 1) * 2; /* the race's entry */
         for (int i = 0; i < UPS; ++i)
             if (up(i)[0] == 5 && get16(up(i) + 2) == link) {
-                if (!(up(i)[8] & 2))
+                if (!(up(i)[8] & 2)) {
                     score(month, 50);
+                    show *a = add_show(SHOW_ARTICLE); /* 0x2dd78: when new */
+                    if (a)
+                        a->topic = (uint8_t)i;
+                }
                 up(i)[8] |= 2;
                 break;
             }
@@ -153,6 +160,9 @@ static void completed(int t, int month)
     for (int i = 0; i < UPS; ++i) /* the topic's own entry */
         if (up(i)[0] == r[6] && get16(up(i) + 2) == r[7] && (!r[3] || up(i)[4] == r[4])) {
             up(i)[8] |= 2;
+            show *a = add_show(SHOW_ARTICLE); /* 0x2ddf0 */
+            if (a)
+                a->topic = (uint8_t)i;
             break;
         }
     if ((t == 0x0f || t == 0x11 || t == 0x12 || t == 0x19) && researched(15) &&
@@ -285,8 +295,10 @@ static void completed(int t, int month)
             s->topic = (uint8_t)t;
     }
     show *s = add_show(SHOW_RESEARCH);
-    if (s)
+    if (s) {
         memcpy(s->list, new_research, NEW);
+        s->base = (uint8_t)k;
+    }
     for (int i = 0; i < NEW; ++i) /* told of: open */
         if (new_research[i] != 0xff)
             topic(new_research[i])[0x12] |= 1;
@@ -295,6 +307,7 @@ static void completed(int t, int month)
         if (s) {
             memcpy(s->list, new_make, NEW);
             s->facility = (uint8_t)fac;
+            s->base = (uint8_t)k;
         }
         for (int i = 0; i < NEW; ++i)
             for (int j = 0; new_make[i] != 0xff && j < PRODUCTS; ++j)
@@ -356,7 +369,7 @@ int gs_day_run(int month, gs_craft_event *ev, int n, int max)
                 add_show(SHOW_RESEARCHED);
                 told = true;
             }
-            completed(t, month);
+            completed(t, k, month);
         }
     }
     for (int i = 0; i < SOLDIERS; ++i) { /* the wounds */
@@ -438,9 +451,19 @@ static void base_name(int idx, char *s, size_t size)
     snprintf(s, size, "%.16s", (const char *)base(idx));
 }
 
+/* a base's screen from a window, in the bases' palette (0x2e371) */
+static void base_screen(gs_input *in, void (*screen)(gs_input *, int), int idx)
+{
+    gs_load_palette(1, gs_palette);
+    plat_set_palette(gs_palette, 0, 256);
+    screen(in, idx);
+    gs_load_palette(0, gs_palette);
+    plat_set_palette(gs_palette, 0, 256);
+}
+
 bool gs_day_show(gs_input *in)
 {
-    bool five = false;
+    bool five = false, report = false;
     char s[256], a[64], b[64];
     for (int i = 0; i < n_shows && plat_running(); ++i) {
         const show *w = &shows[i];
@@ -465,7 +488,11 @@ bool gs_day_show(gs_input *in)
             gs_ui_text_center(&gs_big, 0, 320, 88, ink(0xf0), gs_str(&gs_text, STR_RESEARCHED));
             gs_ui_button(64, 146, 80, 14, gs_str(&gs_text, STR_OK), 0x86);
             gs_ui_button(176, 146, 80, 14, gs_str(&gs_text, STR_REPORT), 0x86);
-            wait_two(in, 64, 146, 176, 146, 80, 14, true); /* the report: not yet */
+            report = wait_two(in, 64, 146, 176, 146, 80, 14, true) == 2;
+            break;
+        case SHOW_ARTICLE: /* 0x2dd78, 0x2ddf0: with the report asked */
+            if (report)
+                gs_ufopaedia_article(in, w->topic);
             break;
         case SHOW_MUST: /* 0x2e690 */
             snprintf(s, sizeof(s), "%s%s%s%s", gs_str(&gs_text, STR_MUST),
@@ -495,7 +522,8 @@ bool gs_day_show(gs_input *in)
             }
             gs_ui_button(80, 148, 160, 14, gs_str(&gs_text, STR_OK), 0x86);
             gs_ui_button(80, 164, 160, 14, gs_str(&gs_text, STR_NEW_RESEARCH), 0x86);
-            wait_two(in, 80, 148, 80, 164, 160, 14, true); /* the research screen: not yet */
+            if (wait_two(in, 80, 148, 80, 164, 160, 14, true) == 2)
+                base_screen(in, gs_research, w->base);
             break;
         }
         case SHOW_MAKE: { /* 0x2e3ae */
@@ -517,7 +545,8 @@ bool gs_day_show(gs_input *in)
             gs_ui_button(80, 148, 160, 14, gs_str(&gs_text, STR_OK), 0x86);
             if (items)
                 gs_ui_button(80, 164, 160, 14, gs_str(&gs_text, STR_MAKE), 0x86);
-            wait_two(in, 80, 148, 80, 164, 160, 14, items); /* manufacture: not yet */
+            if (wait_two(in, 80, 148, 80, 164, 160, 14, items) == 2)
+                base_screen(in, gs_manufacture, w->base);
             break;
         }
         }

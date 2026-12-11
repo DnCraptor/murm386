@@ -862,10 +862,12 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   исследовать" (shown even empty, as the original does), "Мы можем
   производить"; the soldiers' days of recovery. Tested here on files made
   by hand.
-- [ ] The research windows' buttons: "ОТЧЕТ" (the UFOpaedia's articles,
-  0x448b0), "Новое исследование" and "Произвести" (the bases' research
-  and manufacture screens, 0x19140, 0x1a420) only close their windows
-  here.
+- [ ] To check on the device: the research windows' buttons: "ОТЧЕТ"
+  shows the articles of the day's projects (an interrogation's race when
+  new, then the topic's entry, 0x2dd78/0x2ddf0) and ends on a black
+  screen; "Новое исследование" and "Произвести" open the base's research
+  and manufacture in the bases' palette. Tested here with a project made
+  to end by hand.
 - [ ] To check on the device: the month's end as the original's code runs
   it (gs_month.c): the countries' funding paid and changed by the points,
   pacts, the maintenance (LIGLOB.DAT), the monthly report and its lists,
@@ -973,7 +975,17 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   name, its lift, then its bases' screen.
 - [ ] A craft weapon fitted counts the original's rearming crafts
   (0x6d39e) only in its status; that counter is not kept.
-- [ ] Bases, research, purchase, transfers' screens, soldiers.
+- [ ] To check on the device: the sidebar's UFOpaedia (gs_ufoped.c,
+  0x44250): the nine sections of UP.DAT's entries seen, each article as
+  its kind's code draws it (crafts by the table 0x68832, craft weapons,
+  HWPs, equipment with BIGOBS and its ammunition, facilities with
+  BASEBITS, alien life forms, research, UFO components, UFOs with
+  INTERWIN's picture), "<<"/">>" round the entries seen, each kind's
+  PALETTES entry. Pictures are read from the files a piece at a time: no
+  heap taken.
+- [ ] The UFOpaedia: entry 16 (kind 2, link 100) lists as an empty row when
+  seen, as the name table gives it; the original's name for it unchecked.
+- [ ] The sidebar's Graphs (0x23ab0) is not done.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:
   MISSION2.DAT, UNIPOS, UNIREF and OBPOSREF.DAT read; the soldiers' deaths,

@@ -274,6 +274,8 @@ bool gs_day_show(gs_input *in); /* true: 5 secs */
 int gs_month_run(int month, int year, gs_craft_event *ev, int n, int max);
 bool gs_month_show(gs_input *in); /* true: the game is over */
 void gs_funding(gs_input *in, int month); /* the sidebar's Funding */
+void gs_ufopaedia(gs_input *in);                /* the sidebar's UFOpaedia (0x44250) */
+void gs_ufopaedia_article(gs_input *in, int up); /* UP.DAT's entry up (0x448b0) */
 
 /* gs_base.c: the sidebar's Bases */
 bool gs_bases(gs_input *in, int month); /* true for a new base's place */

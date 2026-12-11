@@ -32,6 +32,7 @@ add_executable(geoscape
     gs_base.c
     gs_work.c
     gs_crew.c
+    gs_ufoped.c
     gs_basedef.c
     gs_battle.c
     gs_day.c
