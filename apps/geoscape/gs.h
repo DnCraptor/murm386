@@ -99,6 +99,8 @@ void gs_ui_palette(int backpal);
 void gs_ui_back(const char *path);
 void gs_ui_spk(const char *path); /* an SPK picture onto the screen (0x1278d) */
 void gs_ui_window(int x, int y, int w, int h, int border);
+void gs_ui_window_open(int x0, int y0, int w0, int h0, int x, int y, int w, int h, int steps,
+                       int border); /* growing from x0..h0 (0x24ae0) */
 void gs_ui_button(int x, int y, int w, int h, const char *label, int base);
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
 void gs_ui_cursor_draw(int x, int y);
@@ -128,6 +130,8 @@ typedef struct gs_list {
     int icons;
     int icon_x[2], icon_type[2];
     const void *ctx;
+    int open_steps; /* > 0: the window opened from open_* in steps (0x24cad) */
+    int open_x, open_y, open_w, open_h;
 } gs_list;
 typedef struct {
     int item;   /* the row's item clicked, -1 */
@@ -231,6 +235,9 @@ void gs_base_radars(int idx); /* its radars and hyperwave decoder counted */
 /* after a base's defence battle: MISSION2.DAT's facilities kept, or all lost */
 void gs_base_after_defence(int base_loc, const uint8_t *mission, bool held);
 bool gs_game_lost(void); /* the last base lost */
+/* the game's end (0x22450): 1 the council's, 2 lost, 3 won */
+void gs_end_game(gs_input *in, int kind);
+bool gs_game_ended(void); /* gs_end_game() shown since asked last */
 
 /* gs_debrief.c: back from TACTICAL, its outcome taken and told */
 bool gs_after_battle(gs_input *in, int month);

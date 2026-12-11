@@ -102,6 +102,19 @@ void gs_ui_window(int x, int y, int w, int h, int border)
     }
 }
 
+/* a window opened from a small one in steps (0x24ae0): each between drawn
+ * and shown, the last the window itself */
+void gs_ui_window_open(int x0, int y0, int w0, int h0, int x, int y, int w, int h, int steps,
+                       int border)
+{
+    for (int k = 0; k <= steps; ++k) {
+        gs_ui_window(x0 + (x - x0) * k / steps, y0 + (y - y0) * k / steps,
+                     w0 + (w - w0) * k / steps, h0 + (h - h0) * k / steps, border);
+        if (k < steps)
+            plat_present(gs_fb);
+    }
+}
+
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s)
 {
     gs_draw_text(f, x + (w - gs_text_width(f, s) + 1) / 2, y, color, s);
@@ -273,6 +286,7 @@ gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first)
     uint32_t next_ms = 0;
     unsigned prev = ~0u;
     gs_list_pick pick = {-1, 0, 0};
+    bool opening = l->open_steps > 0;
     if (*first > l->count - shown)
         *first = l->count - shown;
     if (*first < 0)
@@ -280,7 +294,13 @@ gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first)
     while (plat_running()) {
         plat_poll(in);
         const int mx = in->mouse_x, my = in->mouse_y;
-        gs_ui_window(l->x, l->y, l->w, l->h, l->color + 2);
+        if (opening) {
+            gs_ui_window_open(l->open_x, l->open_y, l->open_w, l->open_h, l->x, l->y, l->w, l->h,
+                              l->open_steps, l->color + 2);
+            opening = false;
+        } else {
+            gs_ui_window(l->x, l->y, l->w, l->h, l->color + 2);
+        }
         l->header(l);
         for (int r = *first, y = rows_y; r < l->count && r < *first + shown; ++r, y += l->row_h) {
             l->row(l, l->items[r], y);

@@ -106,6 +106,8 @@
 #define STR_DETECTED 378
 #define STR_SIZE 379      /* altitude, heading, speed follow */
 #define STR_CENTRE_ON_UFO 383
+#define STR_DECODED 721    /* the hyperwave decoder's report */
+#define STR_CRAFT_TYPE 722 /* race, mission, zone follow */
 
 enum {
     CRAFT_SIZE = 104, LOC_SIZE = 20, LOCS = 50, CRAFTS = 50, SOLDIER_SIZE = 68,
@@ -176,6 +178,7 @@ static void drop_waypoint(int c)
 }
 
 static int16_t get16(const uint8_t *p) { return (int16_t)gs_le16(p); }
+static uint8_t ink(int c) { return (uint8_t)(c - 1); }
 
 /* the craft's place in INTER.DAT (an interception) given up */
 static void leave_interception(uint8_t *p)
@@ -801,7 +804,7 @@ int gs_craft_intercept(gs_input *in)
             rows[n++] = c;
 
     with_back12(true);
-    gs_ui_window(0, 30, 320, 140, 242);
+    gs_ui_window_open(150, 30, 20, 140, 0, 30, 320, 140, 20, 242); /* 0x39e17 */
     gs_ui_text_center(&gs_big, 10, 300, 46, 239, gs_str(&gs_text, STR_LAUNCH));
     gs_draw_text(&gs_small, 14, 70, 133, gs_str(&gs_text, STR_CRAFT));
     gs_draw_text(&gs_small, 100, 70, 133, gs_str(&gs_text, STR_STATUS));
@@ -1436,35 +1439,70 @@ static bool two_buttons(gs_input *in, const box *ok, const box *five)
     return slow;
 }
 
-/* a UFO seen, as the original's window: 24,48,208,120 on BACK15, its
- * number, size, altitude, heading and speed; Centre on UFO - 5 secs,
- * Cancel (48,128 and 48,144, 160x12) */
+/* the original's dots from x up to `to` (0x275e0) */
+static int dots_to(int x, int to, int y, uint8_t color)
+{
+    const int step = gs_text_width(&gs_small, ".") + 2;
+    for (; x < to; x += step)
+        gs_draw_text(&gs_small, x, y, color, ".");
+    return x;
+}
+
+/* a label, dots up to the value's column and the value (0x43301) */
+static void seen_row(int x, int to, int y, const char *label, const char *value)
+{
+    dots_to(x + gs_text_width(&gs_small, label), to, y, ink(0x86));
+    gs_draw_text(&gs_small, x, y, ink(0x86), label);
+    gs_draw_text(&gs_small, to, y, ink(0x8b), value);
+}
+
+/* a UFO seen, as the original's window (0x431d0) on BACK15, opened from
+ * 112,90 (32x20) in 20 steps: its number, size, altitude, heading and
+ * speed; with a hyperwave decoder's report (the UFO's 0x64 bit 0x40) a
+ * longer one with its type, race, mission and zone. Centre on UFO - 5
+ * secs, Cancel */
 static bool ufo_seen(gs_input *in, int l, bool detected)
 {
-    static const box centre = {48, 128, 160, 12}, cancel = {48, 144, 160, 12};
     const uint8_t *e = loc(l), *p = craft(e[1]);
+    const bool decoded = p[0x64] & 0x40;
     const int alt = get16(p + 0x0c);
+    const int x = decoded ? 28 : 48, to = decoded ? 115 : 130, top = decoded ? 60 : 82;
+    const box centre = {48, decoded ? 144 : 128, 160, 12}, cancel = {48, decoded ? 160 : 144, 160, 12};
     char s[48];
-    with_back15(true);
-    gs_ui_window(24, 48, 208, 120, 242);
+    gs_ui_back("GEOGRAPH/BACK15.SCR");
+    gs_ui_palette(decoded ? 2 : 7); /* the original's 3rd and 8th */
+    if (decoded)
+        gs_ui_window_open(112, 90, 32, 20, 16, 10, 224, 180, 20, 0x86 + 2);
+    else
+        gs_ui_window_open(112, 90, 32, 20, 24, 48, 208, 120, 20, 0x86 + 2);
     snprintf(s, sizeof(s), "%s%u", gs_str(&gs_text, STR_UFO_N), gs_le16u(e + 0x0a));
-    gs_draw_text(&gs_big, 48, 56, 239, s);
+    gs_draw_text(&gs_big, x, decoded ? 20 : 56, ink(0x86), s);
     if (detected)
-        gs_draw_text(&gs_small, 48, 72, 239, gs_str(&gs_text, STR_DETECTED));
+        gs_draw_text(&gs_small, x, decoded ? 36 : 72, ink(0x86), gs_str(&gs_text, STR_DETECTED));
+    if (decoded) /* the report decoded, centred on 128 */
+        gs_ui_text_center(&gs_small, 28, 200, 44, ink(0x86), gs_str(&gs_text, STR_DECODED));
     const int size = p[0] < TYPES ? get16(types + p[0] * TYPE_SIZE + 8) : 0;
     snprintf(s, sizeof(s), "%d", alt ? get16(p + 0x0e) : 0);
     const char *values[4] = {gs_str(&gs_text, STR_SIZE_0 + size),
                              gs_str(&gs_text, STR_ALTITUDE_0 + alt),
                              gs_str(&gs_text, STR_HEADING_0 + gs_ufo_heading(l)), s};
-    for (int i = 0; i < 4; ++i) {
-        const char *label = gs_str(&gs_text, STR_SIZE + i);
-        const int y = 82 + i * 8;
-        gs_draw_text(&gs_small, 48, y, 239, label);
-        gs_draw_text(&gs_small, 48 + gs_text_width(&gs_small, label) + gs_small.space, y, 138,
-                     values[i]);
+    for (int i = 0; i < 4; ++i)
+        seen_row(x, to, top + i * 8, gs_str(&gs_text, STR_SIZE + i), values[i]);
+    if (decoded) {
+        uint8_t ids[2];
+        const char *more[4];
+        char type[40] = "";
+        if (p[0] < TYPES && gs_org_read(0x6211a + p[0] * TYPE_SIZE, ids, 2))
+            snprintf(type, sizeof(type), "%s", gs_str(&gs_text, get16(ids) - 1));
+        more[0] = type;
+        more[1] = gs_org_read(0x66164 + get16(p + 0x24) * 2, ids, 2) ? gs_str(&gs_text, get16(ids) - 1) : "";
+        more[2] = gs_org_read(0x66226 + get16(p + 0x1c) * 2, ids, 2) ? gs_str(&gs_text, get16(ids) - 1) : "";
+        more[3] = gs_org_read(0x66208 + get16(p + 0x1e) * 2, ids, 2) ? gs_str(&gs_text, get16(ids) - 1) : "";
+        for (int i = 0; i < 4; ++i)
+            seen_row(x, to, 96 + i * 8, gs_str(&gs_text, STR_CRAFT_TYPE + i), more[i]);
     }
-    gs_ui_button(centre.x, centre.y, centre.w, centre.h, gs_str(&gs_text, STR_CENTRE_ON_UFO), 134);
-    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL), 134);
+    gs_ui_button(centre.x, centre.y, centre.w, centre.h, gs_str(&gs_text, STR_CENTRE_ON_UFO), 0x86);
+    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL), 0x86);
     unsigned prev = ~0u;
     bool go = false;
     while (wait_click(in, &prev)) {

@@ -34,6 +34,7 @@ add_executable(geoscape
     gs_crew.c
     gs_ufoped.c
     gs_graphs.c
+    gs_end.c
     gs_basedef.c
     gs_battle.c
     gs_day.c

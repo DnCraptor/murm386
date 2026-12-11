@@ -537,6 +537,7 @@ bool gs_month_show(gs_input *in)
     gs_ui_button(135, 180, 50, 12, gs_str(&gs_text, STR_OK), 0x8b);
     gs_ui_wait_button(in, 135, 180, 50, 12);
     if (report.over) {
+        gs_end_game(in, 1); /* 0x236c2 */
         gs_ui_back("GEOGRAPH/BACK01.SCR");
         gs_ui_palette(0);
         return true;

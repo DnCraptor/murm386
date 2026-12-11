@@ -761,13 +761,20 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   their months, the waves' UFOs every half hour, the alien base at an
   alien base mission's end, the alien bases' supply ships and activity.
 - [ ] To check on the device: the UFOs' detection as the original's code
-  does it (gs_ufo.c: radars, crafts, hyperwave decoders), the "UFO seen"
-  window (centre on it / cancel), the UFO markers, alien bases found by
-  patrolling crafts. Not taken from the original: the window's colours,
-  its background (BACK15 with palette 4 here), the gap between a label
-  and its value.
-- [ ] The UFOs: the hyperwave decoder's longer window (type, race,
-  mission, zone), the end of an infiltration (a
+  does it (gs_ufo.c: radars, crafts, hyperwave decoders), the UFO markers,
+  alien bases found by patrolling crafts.
+- [ ] To check on the device: the "UFO seen" window as the original's
+  0x431d0 (gs_craft.c): BACK15 with BACKPALS 8 (with a hyperwave
+  decoder's report BACKPALS 3 and the longer window: the report's line,
+  the craft's type, race, mission, zone), opened in 20 steps from 112,90
+  (gs_ui_window_open, 0x24ae0), labels in 0x86 with dots to the values in
+  0x8b. Tested here with a UFO made by hand.
+- [ ] The window opening in steps (0x24ae0) is done for the "UFO seen"
+  window, "Запустите перехватчик" (0x39e17) and the facilities' list of
+  "Строить модули" (0x18ef9, its first time); the original opens other
+  windows so too (its 0x24ae0 callers and the lists whose 0x6d3dc is
+  set), still drawn at once here.
+- [ ] The UFOs: the end of an infiltration (a
   country's pact), the start of a retaliation after an X-COM success (a flag the
   original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
   for the original's own loading of a saved game.
@@ -880,9 +887,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   passes the facility check (a signed byte against 0xFF) and costs the
   byte before FACIL.DAT (PRODUCT.DAT's last entry, 0x09: 80, i.e. 80000);
   kept so here, to be compared with the original's funds in DOSBox.
-- [ ] The month's end: the end of the game's screens (0x22450, back to the
-  menu here) are not done; the bad months' flags are kept for the
-  session, as the original keeps them.
+- [ ] The month's end: the bad months' flags are kept for the session, as
+  the original keeps them.
+- [ ] To check on the device: the game's end (gs_end.c, 0x22450): the
+  council's window and the loss's pictures (a bad month, the last base
+  lost, Cydonia lost), the win's pictures (Cydonia's second stage won):
+  UFOINTRO/PICTn.LBM with their palettes and words, 2000 frames or a
+  click each, the loss's and the win's music (8Ah, 8Bh); then the menu.
+  Tested here with a MISSION2.DAT made by hand.
+- [ ] Cydonia's second stage after its first is won (0x35490: its map's
+  blocks, MISSION.DAT for TACTICAL) is not done: back to the geoscape.
 - [ ] To check on the device: the psionic training's screen after the
   monthly report (gs_month.c, 0x24446): the bases with laboratories, a
   base's soldiers (strength once known, skill/+gain, "ДА"/"НЕТ"), a click
@@ -937,8 +951,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   counted as the original, by craft -2, never), its confirmation, then
   each on its way for the distance * 5 / 1000 + 6 hours; the list again
   for more.
-- [ ] The list window's opening animation (0x24ae0, for the incoming
-  transfers' list) is not done.
 - [ ] Typing a base's name: the keys give Latin letters only (as for a new
   base), not the Cyrillic ones of the punctuation keys.
 - [ ] To check on the device: the bases' "Исследование" (gs_work.c,
@@ -1012,8 +1024,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   stopped without a psionic laboratory, the radars counted again; the
   aliens' knowledge of the base forgotten. Tested here on files made by
   hand, not by TACTICAL.
-- [ ] Back from TACTICAL: the Cydonia missions (MISSION.DAT types 4 and
-  5), IGLOB.DAT's counts of UFOs and crafts. The debriefing's dots are spaced by 2 pixels here, by the
+- [ ] Back from TACTICAL: IGLOB.DAT's counts of UFOs and crafts. The debriefing's dots are spaced by 2 pixels here, by the
   original's own kerning there; the promotions' rows are placed from y 40
   by 8 (the original's list widget not read through).
 - [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the

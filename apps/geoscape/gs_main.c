@@ -355,8 +355,10 @@ static int run_geoscape(gs_time *now, bool new_game)
                     }
                 } else if (events[i].kind == GS_CRAFT_EV_MONTH) {
                     speed = 0;
-                    if (gs_month_show(&in))
+                    if (gs_month_show(&in)) {
+                        gs_game_ended();
                         return GS_RUN_ABANDON; /* the council's end: to the menu */
+                    }
                 } else if (events[i].kind == GS_CRAFT_EV_DAY) {
                     if (gs_day_show(&in))
                         speed = 0;
@@ -374,8 +376,11 @@ static int run_geoscape(gs_time *now, bool new_game)
                             return GS_EXIT_TACTICAL;
                         puts("GEOSCAPE: MISSDAT cannot be written.");
                     }
-                    if (gs_game_lost())
+                    if (gs_game_lost()) {
+                        gs_end_game(&in, 2); /* 0x17326 */
+                        gs_game_ended();
                         return GS_RUN_ABANDON;
+                    }
                 } else if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
                     if (gs_craft_arrived(&in, &events[i]))
                         targeting = events[i].craft;
@@ -636,8 +641,13 @@ int gs_main(int argc, char **argv)
                 in.mouse_x = GS_W / 2;
                 in.mouse_y = GS_H / 2;
                 gs_after_battle(&in, now.month);
-                if (gs_game_lost())
+                if (gs_game_ended())
+                    continue; /* Cydonia's end: to the menu */
+                if (gs_game_lost()) {
+                    gs_end_game(&in, 2); /* 0x17326 */
+                    gs_game_ended();
                     continue; /* the last base lost: to the menu */
+                }
             }
         }
         const int r = run_geoscape(&now, new_game);

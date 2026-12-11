@@ -1635,6 +1635,7 @@ static void build(gs_input *in, int idx, int base_loc, int month)
     c.base_loc = base_loc;
     build_input = in;
     int first = 0;
+    bool again = false; /* opened in steps the first time only (0x18ef9) */
     while (plat_running()) {
         int16_t items[17];
         int n = 0;
@@ -1646,7 +1647,10 @@ static void build(gs_input *in, int idx, int base_loc, int month)
         const gs_list l = {.x = 192, .y = 40, .w = 128, .h = 160, .color = 0xd6, .row_h = 8,
                            .top = 16, .bottom = 136, .count = n, .items = items,
                            .header = build_header, .row = build_row, .buttons = 1,
-                           .button = {{200, 176, 112, 16}}, .ctx = &c};
+                           .button = {{200, 176, 112, 16}}, .ctx = &c,
+                           .open_steps = again ? 0 : 15, .open_x = 192, .open_y = 104,
+                           .open_w = 128, .open_h = 16};
+        again = true;
         const gs_list_pick p = gs_ui_list(in, &l, &first);
         if (p.button || p.item < 0)
             break;

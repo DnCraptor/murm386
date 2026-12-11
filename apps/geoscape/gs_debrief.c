@@ -10,7 +10,11 @@
  *
  * A base's defence: the base lost or what it lost (gs_basedef.c).
  *
- * Not done here: the Cydonia missions, IGLOB.DAT's counts.
+ * Cydonia: its second stage lost, or its first stage lost, end the game
+ * (gs_end.c); its second stage won is the game won.
+ *
+ * Not done here: Cydonia's second stage after its first won (0x35490: its
+ * map's blocks laid out, MISSION.DAT for TACTICAL), IGLOB.DAT's counts.
  * Not as in the original: the random numbers.
  */
 #include "gs.h"
@@ -636,7 +640,11 @@ bool gs_after_battle(gs_input *in, int month)
     if (!read_into("MISSDAT/MISSION2.DAT", mission, sizeof(mission)))
         return false;
     const int type = get16(mission + M_TYPE);
-    if (type > 3) /* the Cydonia missions: not done */
+    if (type == 5 || (type == 4 && mission[M_STAGE] > 1)) { /* Cydonia's end (0x14a84) */
+        gs_end_game(in, type == 5 && mission[M_STAGE] == 1 ? 3 : 2);
+        return true;
+    }
+    if (type > 3) /* Cydonia's first stage won: its second (0x35490) not done */
         return false;
     size_t size = 0;
     obdata = gs_load_file("GEODATA/OBDATA.DAT", &size);

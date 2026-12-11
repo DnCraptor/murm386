@@ -39,7 +39,7 @@
  * retaliation UFO, a battleship, flies straight at it).
  *
  * Not yet: the end of an infiltration (a country's pact), IGLOB.DAT's
- * counts of UFOs, the hyperwave decoder's longer message.
+ * counts of UFOs. (The hyperwave decoder's longer window: gs_craft.c.)
  */
 #include "gs.h"
 

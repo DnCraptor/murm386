@@ -63,10 +63,11 @@ static void centred_at(const gs_font *f, int cx, int y, int color, const char *s
     gs_draw_text(f, cx - gs_text_width(f, s) / 2, y, ink(color), s);
 }
 
-/* the original's text (0x38680) within a width: words to the next line;
+/* the original's text (0x38680) up to a right edge (0x6d41c, the edge
+ * itself and not a width when the text is not centred): words to the next line;
  * '\n' breaks it, 1 and 2 too and go on in the big or the small font; a line
  * steps 16 big, 8 small; the y after the last (0x6d442) */
-static int wrapped(const gs_font *f, int x, int y, int width, int color, const char *s)
+static int wrapped(const gs_font *f, int x, int y, int right, int color, const char *s)
 {
     char line[160];
     while (*s) {
@@ -74,7 +75,7 @@ static int wrapped(const gs_font *f, int x, int y, int width, int color, const c
         while (s[n] && s[n] != '\n' && s[n] != 1 && s[n] != 2 && n + 1 < sizeof(line)) {
             line[n] = s[n];
             line[n + 1] = 0;
-            if (gs_text_width(f, line) > width - 2 && cut)
+            if (x + gs_text_width(f, line) - 2 >= right && cut)
                 break;
             if (s[n] == ' ')
                 cut = n;
@@ -210,12 +211,12 @@ static void craft_article(int i)
     const uint8_t *e = up(i);
     const uint32_t row = 0x68832 + i * 14;
     const int text_y = org16(row + 2) & 0xff, stats_y = org16(row + 4); /* +0: not used */
-    const int text_x = org16(row + 6), stats_x = org16(row + 8), width = org16(row + 10);
+    const int text_x = org16(row + 6), stats_x = org16(row + 8), right = org16(row + 10);
     uint8_t t[28];
     if (!gs_org_read(0x6211a + get16(e + 2) * 28, t, sizeof(t)))
         memset(t, 0, sizeof(t));
     gs_draw_text(&gs_big, 5, 24, ink(0xf0), str_id(get16(t)));
-    wrapped(&gs_small, text_x, text_y, width, 0xf0, str_id(get16(e + 6)));
+    wrapped(&gs_small, text_x, text_y, right, 0xf0, str_id(get16(e + 6)));
     static const int labels[7] = {413, 414, 415, 416, 417, 418, 419};
     static const int at[7] = {6, 8, 0x0a, 4, 0x0c, 0x18, 0x1a};
     for (int k = 0; k < 7; ++k) {
@@ -361,9 +362,9 @@ static void alien_article(int i)
 static void component_article(int i)
 {
     const uint8_t *e = up(i);
-    const int link = get16(e + 2), width = org16(0x68876 + link * 2);
-    const int y = wrapped(&gs_big, 5, 24, width, 0xf5, str_id(org16(0x66188 + link * 2)));
-    wrapped(&gs_small, 5, y, width, 0xf0, str_id(get16(e + 6)));
+    const int link = get16(e + 2), right = org16(0x68876 + link * 2);
+    const int y = wrapped(&gs_big, 5, 24, right, 0xf5, str_id(org16(0x66188 + link * 2)));
+    wrapped(&gs_small, 5, y, right, 0xf0, str_id(get16(e + 6)));
 }
 
 /* a UFO (0x45f00) */
