@@ -886,6 +886,28 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   отношения", gs_funding): each country's funding this month and its last
   change, the dots, the total, as the original's code draws them (its
   opening animation not done).
+- [ ] To check on the device: the sidebar's Bases as the original's code
+  draws it (gs_base.c): the 6x6 squares from BASEBITS.PCK (frames by
+  shape, corridors, pictures, days left, hangars and their crafts), the
+  name, zone and funds, the 8 small plans and the frame of the one shown,
+  the 11 buttons, a facility's name under the mouse; another base by its
+  plan, "ГЛОБУС" back.
+- [ ] To check on the device: the base's information ("ИНФОРМАЦИЯ ПО
+  БАЗЕ", gs_base.c, 0x1cf00): over BACK07 the name, the plans, soldiers,
+  engineers and scientists free and all, quarters, stores, laboratories,
+  workshops and hangars used and all, the defence and the radars, each
+  number with its bar as the original's code draws them; another base by
+  its plan, OK back.
+- [ ] To check on the device: the information's "Месячные затраты"
+  (gs_base.c, 0x284b0): over BACK13 with the 7th back palette, the
+  crafts' rent (Skyrangers, Interceptors), the salaries (soldiers,
+  engineers, scientists), the facilities' maintenance, the total and this
+  month's income, as the original's code draws them; OK back.
+- [ ] The base's information: its transfers' and stores' lists (0x24c00)
+  and renaming the base by its name (0x3dfb0) are not done.
+- [ ] The bases' screen: its buttons' screens (a new base, soldiers, craft
+  equipment, building, research, manufacture, transfers, purchase, sales)
+  and a click on a facility (0x206c0) are not done.
 - [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:
