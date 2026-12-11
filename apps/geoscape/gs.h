@@ -97,6 +97,7 @@ extern uint8_t gs_palette[768];
 bool gs_ui_load(void);
 void gs_ui_palette(int backpal);
 void gs_ui_back(const char *path);
+void gs_ui_spk(const char *path); /* an SPK picture onto the screen (0x1278d) */
 void gs_ui_window(int x, int y, int w, int h, int border);
 void gs_ui_button(int x, int y, int w, int h, const char *label, int base);
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
@@ -275,6 +276,7 @@ int gs_month_run(int month, int year, gs_craft_event *ev, int n, int max);
 bool gs_month_show(gs_input *in); /* true: the game is over */
 void gs_funding(gs_input *in, int month); /* the sidebar's Funding */
 void gs_ufopaedia(gs_input *in);                /* the sidebar's UFOpaedia (0x44250) */
+void gs_graphs(gs_input *in, int month, int year); /* the sidebar's Graphs (0x23ab0) */
 void gs_ufopaedia_article(gs_input *in, int up); /* UP.DAT's entry up (0x448b0) */
 
 /* gs_base.c: the sidebar's Bases */

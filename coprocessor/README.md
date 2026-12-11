@@ -880,10 +880,14 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   passes the facility check (a signed byte against 0xFF) and costs the
   byte before FACIL.DAT (PRODUCT.DAT's last entry, 0x09: 80, i.e. 80000);
   kept so here, to be compared with the original's funds in DOSBox.
-- [ ] The month's end: the psionic training's screen (0x24446) and the
-  end of the game's screens (0x22450, back to the menu here) are not done;
-  the bad months' flags are kept for the session, as the original keeps
-  them.
+- [ ] The month's end: the end of the game's screens (0x22450, back to the
+  menu here) are not done; the bad months' flags are kept for the
+  session, as the original keeps them.
+- [ ] To check on the device: the psionic training's screen after the
+  monthly report (gs_month.c, 0x24446): the bases with laboratories, a
+  base's soldiers (strength once known, skill/+gain, "ДА"/"НЕТ"), a click
+  putting one in or out up to the base's places. Tested here on a save
+  with a laboratory put in by hand.
 - [ ] To check on the device: the sidebar's Funding ("Международные
   отношения", gs_funding): each country's funding this month and its last
   change, the dots, the total, as the original's code draws them (its
@@ -985,7 +989,12 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   heap taken.
 - [ ] The UFOpaedia: entry 16 (kind 2, link 100) lists as an empty row when
   seen, as the name table gives it; the original's name for it unchecked.
-- [ ] The sidebar's Graphs (0x23ab0) is not done.
+- [ ] To check on the device: the sidebar's Graphs (gs_graphs.c, 0x23ab0,
+  0x25db0): GRAPHS.SPK's icons, the six graphs (ALIEN.DAT, XCOM.DAT,
+  DIPLOM.DAT, LIGLOB.DAT and the score), the series turned on and off,
+  the scale doubled to fit, the grid, the months and the year(s), the
+  lines clipped as the original's. The series chosen and the graph are
+  kept for the session, as the original keeps them.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:
   MISSION2.DAT, UNIPOS, UNIREF and OBPOSREF.DAT read; the soldiers' deaths,

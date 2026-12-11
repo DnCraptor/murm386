@@ -48,6 +48,7 @@ static const rect btn_options = {257, 48, 63, 11};
 static const rect btn_funding = {257, 60, 63, 11};
 static const rect btn_bases = {257, 12, 63, 11};
 static const rect btn_ufopaedia = {257, 36, 63, 11};
+static const rect btn_graphs = {257, 24, 63, 11};
 
 /* run_geoscape's and options' outcomes besides GS_EXIT_* */
 enum { GS_RUN_ON = -1, GS_RUN_ABANDON = -2, GS_RUN_LOADED = -3 };
@@ -229,6 +230,18 @@ static int run_geoscape(gs_time *now, bool new_game)
             clock_at = plat_ms();
             globe_dirty = true;
             speed = 0; /* as the original: 5 Secs after */
+            continue;
+        }
+
+        /* Graphs */
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_graphs, in.mouse_x, in.mouse_y)) {
+            press_button(&btn_graphs);
+            gs_graphs(&in, now->month, now->year);
+            gs_ui_palette(0);
+            memcpy(gs_fb, geobord, GS_W * GS_H);
+            prev_buttons = ~0u;
+            clock_at = plat_ms();
+            globe_dirty = true;
             continue;
         }
 

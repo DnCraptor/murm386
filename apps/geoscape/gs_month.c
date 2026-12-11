@@ -31,9 +31,12 @@
  * entry -1's maintenance: the byte before FACIL.DAT, PRODUCT.DAT's last
  * entry's 0x09; kept so.
  *
- * Not done here: the psionic training's screen (0x24446: the bases with
- * psionic laboratories, their soldiers chosen for training), the end of
- * the game's screens (0x22450: back to the menu instead); the two months'
+ * After the report, when there are psionic laboratories, their screen
+ * (0x24446): the bases that have them; a base's soldiers (0x24650) with
+ * their psionic strength (once known), skill and the month's gain, a click
+ * putting one into training or out of it, up to the base's places.
+ *
+ * Not done here: the end of the game's screens (0x22450: back to the menu instead); the two months'
  * flags of a bad rating and of debt are kept for the session, as the
  * original keeps them.
  */
@@ -60,7 +63,7 @@ enum {
 static bool bad_rating, in_debt; /* the last month's (0x6d37e, 0x6d37c) */
 
 static struct {
-    bool due, over, debt;
+    bool due, over, debt, psi;
     int prev, year, rating, council, change;
     int up, down, pacts;
     uint8_t up_list[COUNTRIES], down_list[COUNTRIES], pact_list[COUNTRIES];
@@ -73,23 +76,30 @@ static void add32(uint8_t *p, int32_t v) { gs_put32(p, (uint32_t)(get32(p) + v))
 static uint8_t *loc(int i) { return gs_state[GS_F_LOC].data + i * LOC_SIZE; }
 static uint8_t *diplom(int i) { return gs_state[GS_F_DIPLOM].data + i * DIPLOM_SIZE; }
 
+/* a base's places of psionic training: 10 a laboratory built (0x242f1) */
+static int psi_places(int k)
+{
+    const uint8_t *b = gs_state[GS_F_BASE].data + k * BASE_SIZE;
+    int n = 0;
+    if (k < 0 || k >= BASES || (b[0x120] & 1))
+        return 0;
+    for (int i = 0; i < 36; ++i)
+        if (b[0x16 + i] == 14 && !b[0x3a + i])
+            n += 10;
+    return n;
+}
+
 /* the psionic training (0x242d0) */
 static void psionics(void)
 {
     int places[BASES], labs = 0;
     for (int k = 0; k < BASES; ++k) {
-        const uint8_t *b = gs_state[GS_F_BASE].data + k * BASE_SIZE;
-        places[k] = 0;
-        if (b[0x120] & 1)
-            continue;
-        for (int i = 0; i < 36; ++i)
-            if (b[0x16 + i] == 14 && !b[0x3a + i]) {
-                places[k] += 10;
-                ++labs;
-            }
+        places[k] = psi_places(k);
+        labs += places[k];
     }
     if (!labs)
         return;
+    report.psi = true;
     for (int i = 0; i < SOLDIERS; ++i) {
         uint8_t *s = gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE;
         if (get16(s) == -1)
@@ -322,6 +332,154 @@ static void countries(char *s, size_t size, const uint8_t *list, int n, int one,
     snprintf(s + len, size - len, "%s", gs_str(&gs_text, n > 1 ? many : one));
 }
 
+/* ------------------------------------------------- the psionic training */
+
+enum { STR_UNKNOWN = 51, STR_NAME = 68, STR_YES = 279, STR_NO = 280, STR_PSI = 792 };
+
+typedef struct {
+    int loc, places, trained;
+} psi_ctx;
+
+static uint8_t *soldier(int i) { return gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE; }
+
+/* lines one under another, 8 apart */
+static void lines(int x, int y, uint8_t color, const char *s)
+{
+    char line[64];
+    while (*s) {
+        size_t n = 0;
+        while (s[n] && s[n] != '\n' && n + 1 < sizeof(line)) {
+            line[n] = s[n];
+            ++n;
+        }
+        line[n] = 0;
+        gs_draw_text(&gs_small, x, y, color, line);
+        y += 8;
+        s += n;
+        if (*s == '\n')
+            ++s;
+    }
+}
+
+static void psi_header(const gs_list *l) /* 0x2475e */
+{
+    const psi_ctx *c = l->ctx;
+    char s[16];
+    const char *t = gs_str(&gs_text, STR_PSI);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(0xdb), t);
+    t = gs_str(&gs_text, STR_PSI + 1);
+    gs_draw_text(&gs_small, 10, l->y + 24, ink(0xdb), t);
+    snprintf(s, sizeof(s), "%d", c->places - c->trained);
+    gs_draw_text(&gs_small, 10 + gs_text_width(&gs_small, t), l->y + 24, ink(0xd1), s);
+    gs_draw_text(&gs_small, 10, l->y + 40, ink(0xdb), gs_str(&gs_text, STR_NAME));
+    lines(124, l->y + 32, ink(0xdb), gs_str(&gs_text, STR_PSI + 2));
+    lines(188, l->y + 32, ink(0xdb), gs_str(&gs_text, STR_PSI + 3));
+    lines(270, l->y + 32, ink(0xdb), gs_str(&gs_text, STR_PSI + 5));
+    gs_ui_button(80, 174, 160, 14, gs_str(&gs_text, STR_OK), 0xdb);
+}
+
+static void psi_row(const gs_list *l, int item, int y) /* 0x2491e */
+{
+    (void)l;
+    const uint8_t *so = soldier(item);
+    const uint8_t c = ink(so[0x40] ? 0xd6 : 0xf7);
+    char s[32];
+    snprintf(s, sizeof(s), "%.25s", (const char *)so + 0x10);
+    gs_draw_text(&gs_small, 10, y, c, s);
+    if (so[0x33]) {
+        snprintf(s, sizeof(s), "%d", so[0x32]);
+        gs_draw_text(&gs_small, 140, y, c, s);
+    } else {
+        gs_draw_text(&gs_small, 124, y, c, gs_str(&gs_text, STR_UNKNOWN));
+    }
+    snprintf(s, sizeof(s), "%d/+%d", so[0x33], so[0x3f]); /* "/+" (0x606d0) */
+    gs_draw_text(&gs_small, 204, y, c, s);
+    gs_draw_text(&gs_small, 276, y, c, gs_str(&gs_text, so[0x40] ? STR_YES : STR_NO));
+}
+
+/* a base's soldiers in training or out (0x24650) */
+static void psi_base(gs_input *in, int at)
+{
+    psi_ctx c = {at, psi_places(loc(at)[1]), 0};
+    int first = 0;
+    while (plat_running()) {
+        int16_t items[SOLDIERS];
+        int n = 0;
+        c.trained = 0;
+        for (int i = 0; i < SOLDIERS; ++i) {
+            const uint8_t *so = soldier(i);
+            if (get16(so) == -1 || get16(so + 2) != at || so[0x29] == 1)
+                continue;
+            items[n++] = (int16_t)i;
+            c.trained += so[0x40] != 0;
+        }
+        gs_ui_back("GEOGRAPH/BACK01.SCR");
+        gs_ui_palette(7); /* the original's 8th */
+        const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xdb, .row_h = 8,
+                           .top = 44, .bottom = 172, .count = n, .items = items,
+                           .header = psi_header, .row = psi_row, .buttons = 1,
+                           .button = {{80, 174, 160, 14}}, .ctx = &c};
+        const gs_list_pick p = gs_ui_list(in, &l, &first);
+        if (p.button || p.item < 0)
+            return;
+        uint8_t *so = soldier(p.item);
+        if (so[0x40])
+            so[0x40] = 0;
+        else if (c.trained < c.places)
+            so[0x40] = 1;
+    }
+}
+
+/* the bases with psionic laboratories (0x24429) */
+static void psi_screen(gs_input *in)
+{
+    while (plat_running()) {
+        gs_load_palette(1, gs_palette); /* the original's 2nd */
+        plat_set_palette(gs_palette, 0, 256);
+        gs_ui_back("GEOGRAPH/BACK01.SCR");
+        memcpy(gs_fb, gs_back, GS_W * GS_H);
+        gs_ui_palette(7);
+        gs_ui_window(0, 0, 320, 200, 0xf7 + 2);
+        const char *t = gs_str(&gs_text, STR_PSI);
+        gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, 16, ink(0xdb), t);
+        gs_ui_button(80, 174, 160, 14, gs_str(&gs_text, STR_OK), 0xdb);
+        int list[LOCS], n = 0;
+        for (int l = 0; l < LOCS && n < 8; ++l) {
+            const uint8_t *e = loc(l);
+            if (e[0] != 3 || !psi_places(e[1]))
+                continue;
+            char s[20];
+            snprintf(s, sizeof(s), "%.16s", (const char *)gs_state[GS_F_BASE].data + e[1] * BASE_SIZE);
+            gs_ui_button(80, 40 + 16 * n, 160, 14, s, 0xf7);
+            list[n++] = l;
+        }
+        unsigned prev = ~0u;
+        int pick = -2;
+        while (pick == -2 && plat_running()) {
+            plat_poll(in);
+            gs_ui_present(in);
+            const unsigned clicked = in->buttons & ~prev;
+            prev = in->buttons;
+            for (int i = 0; i < in->pressed_count; ++i)
+                if (in->pressed[i] == GS_KEY_ESC)
+                    pick = -1;
+            if (!(clicked & GS_MOUSE_LEFT) || in->mouse_x < 80 || in->mouse_x >= 240)
+                continue;
+            if (in->mouse_y >= 174 && in->mouse_y < 188)
+                pick = -1;
+            for (int k = 0; k < n; ++k)
+                if (in->mouse_y >= 40 + 16 * k && in->mouse_y < 54 + 16 * k)
+                    pick = list[k];
+        }
+        if (pick < 0)
+            break;
+        psi_base(in, pick);
+    }
+    memset(gs_fb, 0, GS_W * GS_H);
+    gs_load_palette(0, gs_palette); /* 0x2462b */
+    plat_set_palette(gs_palette, 0, 256);
+}
+
 bool gs_month_show(gs_input *in)
 {
     if (!report.due)
@@ -383,6 +541,8 @@ bool gs_month_show(gs_input *in)
         gs_ui_palette(0);
         return true;
     }
+    if (report.psi) /* 0x236d1 */
+        psi_screen(in);
 
     if (report.base_found >= 0) { /* 0x23729 */
         const uint8_t *e = loc(report.base_found);

@@ -106,30 +106,12 @@ static int dots_to(int x, int to, int y, int color)
     return to;
 }
 
-/* GEOGRAPH/UPnnn.SPK onto the screen (0x1278d): words to copy and to skip;
- * read in pieces, none of it kept */
+/* GEOGRAPH/UPnnn.SPK onto the screen */
 static void spk(int n)
 {
     char path[32];
     snprintf(path, sizeof(path), "GEOGRAPH/UP%03d.SPK", n);
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return;
-    uint8_t w[4];
-    size_t at = 0;
-    while (fread(w, 1, 4, f) == 4) {
-        const unsigned op = gs_le16u(w), c = gs_le16u(w + 2) * 2u;
-        if (op == 0xffff) {
-            at += c;
-        } else if (op == 0xfffe && at + c <= GS_W * GS_H) {
-            if (fread(gs_fb + at, 1, c, f) != c)
-                break;
-            at += c;
-        } else {
-            break;
-        }
-    }
-    fclose(f);
+    gs_ui_spk(path);
 }
 
 static void back(const char *path)
