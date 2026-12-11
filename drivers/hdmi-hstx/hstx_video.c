@@ -69,6 +69,7 @@ static hstx_video_packet_t compact_packets[2];
  * next one, which has the other packet. */
 static hstx_video_packet_t spare_packets[2];
 static uint spare_slot;
+static bool hdmi_output; // Boot-only link selection, latched before scanout.
 
 static hstx_video_packet_t *__time_critical_func(spare_packet)(bool active, bool vsync) {
     spare_slot ^= 1u;
@@ -284,7 +285,10 @@ static bool __time_critical_func(hstx_start_pipeline)(void) {
 #elif defined(HDMI_SOUND)
             packet = &spare_packets[slot];
             hstx_packet_init(packet, timing, false, vsync);
-            hstx_packet_set_island(packet, hstx_audio_island(slot, timing));
+            if (hdmi_output)
+                hstx_packet_set_island(packet, hstx_audio_island(slot, timing));
+            else
+                hstx_packet_set_dvi(packet, timing, vsync);
 #else
             packet = BLANK_PACKET(vsync);
 #endif
@@ -367,8 +371,12 @@ static void __time_critical_func(hstx_queue_next_transfer)(uint slot) {
         }
     }
 #if defined(HDMI_SOUND)
-    if (!vga_output)
-        hstx_packet_set_island(packet, hstx_audio_island(next_vline, timing));
+    if (!vga_output) {
+        if (hdmi_output)
+            hstx_packet_set_island(packet, hstx_audio_island(next_vline, timing));
+        else
+            hstx_packet_set_dvi(packet, timing, vsync);
+    }
 #endif
     hstx_arm_transfer(slot, packet, vsync);
     if (++next_vline == active_start + timing->height) next_vline = 0;
@@ -523,7 +531,9 @@ bool hstx_video_init(void) {
     }
 #if defined(HDMI_SOUND)
     else {
-        hstx_audio_init();
+        hdmi_output = hstx_audio_is_enabled();
+        if (hdmi_output)
+            hstx_audio_init();
     }
 #endif
     owner_core = get_core_num();

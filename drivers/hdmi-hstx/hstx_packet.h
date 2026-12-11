@@ -163,6 +163,24 @@ static inline void hstx_packet_set_island(hstx_video_packet_t *packet, const uin
         packet->commands[HSTX_PACKET_ISLAND + i] = island[i];
     }
 }
+
+/* Keep the HDMI-sized DMA layout and RAW_N_SHIFTS=1, but emit only DVI
+ * control symbols throughout blanking. No preambles, TERC4 or guard bands.
+ * The active TMDS pixel payload and every command count stay unchanged. */
+static inline __attribute__((always_inline)) void hstx_packet_set_dvi(
+        hstx_video_packet_t *packet, const hstx_timing_t *timing, bool vsync) {
+    const bool h = timing->positive_sync;
+    const bool v = vsync == timing->positive_sync;
+    const uint32_t idle = hstx_sync_symbol(!h, v);
+    const uint32_t sync = hstx_sync_symbol(h, v);
+    // Data-island preamble operand, followed by its 36 RAW symbols.
+    packet->commands[HSTX_PACKET_ISLAND - 3] = sync;
+    for (unsigned i = 0; i < HSTX_DI_WORDS; ++i)
+        packet->commands[HSTX_PACKET_ISLAND + i] = sync;
+    // Video preamble and video guard-band operands (also safe in vblank).
+    packet->commands[HSTX_PACKET_HEADER_WORDS - 5] = idle;
+    packet->commands[HSTX_PACKET_HEADER_WORDS - 2] = idle;
+}
 #else
 static inline __attribute__((always_inline)) void hstx_packet_init(hstx_video_packet_t *packet,
                                     const hstx_timing_t *timing, bool active, bool vsync) {
