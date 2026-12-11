@@ -11,6 +11,7 @@
  */
 #include "gs.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -339,4 +340,49 @@ gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first)
     }
     pick.button = l->buttons;
     return pick;
+}
+
+/* ------------------------------------------------------- a name typed */
+
+#define KEY_BACKSPACE 14
+#define KEY_ENTER 28
+#define KEY_KP_ENTER 96
+
+void gs_ui_edit(gs_input *in, char *name, int max, int x, int y, bool big, int color)
+{
+    const gs_font *f = big ? &gs_big : &gs_small;
+    const int cw = big ? 9 : 6, w = max * cw, h = big ? 16 : 8;
+    name[max] = 0;
+    size_t len = strlen(name);
+    const uint32_t start = plat_ms();
+    for (bool done = false; !done && plat_running();) {
+        plat_poll(in);
+        const bool shift = in->keys[42] || in->keys[54];
+        for (int i = 0; i < in->pressed_count && !done; ++i) {
+            const int k = in->pressed[i];
+            if (k == KEY_ENTER || k == KEY_KP_ENTER) {
+                done = true;
+                break;
+            }
+            if (k == KEY_BACKSPACE && len)
+                name[--len] = 0;
+            const char ch = gs_key_char(k, shift);
+            if (ch && (int)len < max - 1) {
+                name[len++] = ch;
+                name[len] = 0;
+            }
+            if (gs_text_width(f, name) > (max - 1) * cw && len)
+                name[--len] = 0;
+        }
+        for (int j = y; j < y + h && j < GS_H; ++j)
+            memcpy(gs_fb + j * GS_W + x, gs_back + j * GS_W + x,
+                   (size_t)(x + w <= GS_W ? w : GS_W - x));
+        /* on 10 frames of 3 retraces, then 6 off and 6 on */
+        const uint32_t t = (plat_ms() - start) * 70 / 3000;
+        const bool cursor = t < 10 || ((t - 10) / 6) % 2 == 1;
+        char shown[40];
+        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
+        gs_draw_text(f, x, y, (uint8_t)(color - 1), shown);
+        gs_ui_present(in);
+    }
 }

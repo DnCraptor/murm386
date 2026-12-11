@@ -956,8 +956,23 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] To check on the device: a facility clicked (0x206c0): dismantled when
   what it holds keeps its room (message 12) and the others stay reached
   from the lift (message 13, 0x20e30); the lift alone takes the base.
-- [ ] The bases' screen: a new base, the soldiers' screens (0x27670,
-  0x27af0) and the craft equipment (0x3d970) are not done.
+- [ ] To check on the device: the bases' "Солдаты" (gs_crew.c, 0x27670):
+  the list, a soldier's details (0x27af0: badge, missions, kills, craft,
+  recovery, psionic training, the ability bars), "<<"/">>", the armour
+  window (0x3fea0) and the name typed by a click on it.
+- [ ] To check on the device: the bases' "Снаряжать корабль" (0x3d970):
+  the crafts, a craft's window (0x3e250: damage, fuel, pictures), its
+  weapon pods (0x3f8c0: the old weapon and its ammunition, cannon rounds
+  by 50, back), crew (0x3eac0), equipment (0x3f160: 80 items, HWPs within
+  the room and their ammunition, the original's messages 9, 11, 16-18; an
+  item off checks the room by the list's index as the original does) and
+  the soldiers' armour (0x3fe50).
+- [ ] To check on the device: a new base (0x17810, 0x1e0b0): 25000 and a
+  free base needed, the banner with Cancel, a place on land, its cost by
+  the zone (0x66718) and OK, the money and the month's expenditure, its
+  name, its lift, then its bases' screen.
+- [ ] A craft weapon fitted counts the original's rearming crafts
+  (0x6d39e) only in its status; that counter is not kept.
 - [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:

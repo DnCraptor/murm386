@@ -133,6 +133,8 @@ typedef struct {
     int button; /* 1.. the button clicked (Esc: the last), 0 */
     int icon;   /* 1.. the row's icon pressed (item set), 0 */
 } gs_list_pick;
+/* a name typed over itself (0x3dfb0): max bytes with the 0, Enter ends */
+void gs_ui_edit(gs_input *in, char *name, int max, int x, int y, bool big, int color);
 /* until a button, a row or an icon; *first: the first row shown */
 gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first);
 const char *gs_ui_day_suffix(int day);
@@ -274,9 +276,14 @@ bool gs_month_show(gs_input *in); /* true: the game is over */
 void gs_funding(gs_input *in, int month); /* the sidebar's Funding */
 
 /* gs_base.c: the sidebar's Bases */
-void gs_bases(gs_input *in, int month);
+bool gs_bases(gs_input *in, int month); /* true for a new base's place */
+bool gs_base_new(gs_input *in, int lon, int lat, int month); /* placed (0x1e0b0) */
 void gs_base_message(gs_input *in, int n, int color); /* the original's message n (0x391c0) */
 int gs_base_free_hangars(int idx);                    /* 0x20160 */
+void gs_base_sprite(int n, int x, int y);             /* BASEBITS.PCK's n */
+/* gs_crew.c: the bases' soldiers (0x27670) and crafts (0x3d970) */
+void gs_soldiers(gs_input *in, int idx, int base_loc);
+void gs_crafts(gs_input *in, int idx, int base_loc);
 /* gs_work.c: the bases' research (0x19140) and manufacture (0x1a420) */
 void gs_research(gs_input *in, int idx);
 void gs_manufacture(gs_input *in, int idx);

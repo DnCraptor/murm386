@@ -183,6 +183,7 @@ static int run_geoscape(gs_time *now, bool new_game)
     bool globe_dirty = true;
     unsigned blink = 0;
     int targeting = -1; /* the craft whose target is being chosen */
+    bool placing_base = false; /* a new base's place being chosen (0x6d40c 2) */
     int saved_zoom = -1; /* the zoom before an interception */
     int dogfights = gs_dogfight_count();
     if (dogfights)
@@ -221,7 +222,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         /* Bases */
         if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_bases, in.mouse_x, in.mouse_y)) {
             press_button(&btn_bases);
-            gs_bases(&in, now->month);
+            placing_base = gs_bases(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
             clock_at = plat_ms();
@@ -427,6 +428,25 @@ static int run_geoscape(gs_time *now, bool new_game)
             }
         }
 
+        /* a new base's place: a click on the globe, or Cancel on the banner */
+        if (placing_base && (clicked & GS_MOUSE_LEFT)) {
+            int lon, lat;
+            if (in.mouse_x >= 186 && in.mouse_x < 240 && in.mouse_y >= 8 && in.mouse_y < 20) {
+                placing_base = false;
+            } else if (in.mouse_x < GS_GLOBE_W && in.mouse_y >= 28 &&
+                       gs_globe_point(&globe, in.mouse_x, in.mouse_y, &lon, &lat)) {
+                if (gs_base_new(&in, lon, lat, now->month)) {
+                    placing_base = false;
+                    globe.cen_lon = lon; /* 0x239b0 */
+                    globe.cen_lat = lat;
+                }
+                memcpy(gs_fb, geobord, GS_W * GS_H);
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
+            }
+            globe_dirty = true;
+        }
+
         /* a craft's target: a click on the globe, or Cancel on the banner */
         if (targeting >= 0 && (clicked & GS_MOUSE_LEFT)) {
             int lon, lat;
@@ -483,8 +503,12 @@ static int run_geoscape(gs_time *now, bool new_game)
                 memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
             gs_globe_draw(&globe, now, gs_fb);
             gs_globe_markers(&globe, gs_fb, blink);
-            if (new_game)
+            if (new_game) {
                 draw_new_base_banner();
+            } else if (placing_base) { /* 0x3ab5b: with Cancel */
+                draw_new_base_banner();
+                gs_ui_button(186, 8, 54, 12, gs_str(&gs_text, 49), 0xf0);
+            }
             else if (targeting >= 0)
                 gs_craft_target_banner();
             globe_dirty = false;

@@ -27,7 +27,8 @@
  * building (0x18460), research and manufacture (gs_work.c), transfers,
  * purchase and sales; a facility clicked is dismantled (0x206c0).
  *
- * Not done here: a new base, the soldiers and the craft equipment.
+ * A new base: its place on the globe, its cost, name and lift
+ * (gs_base_new); the soldiers and the crafts in gs_crew.c.
  */
 #include "gs.h"
 
@@ -83,6 +84,14 @@ static void put_px(int x, int y, uint8_t c)
 {
     if ((unsigned)x < GS_W && (unsigned)y < GS_H)
         gs_fb[y * GS_W + x] = c;
+}
+
+static void sprite(int n, int x, int y);
+
+void gs_base_sprite(int n, int x, int y)
+{
+    if (load())
+        sprite(n, x, y);
 }
 
 /* a picture of BASEBITS, 32 wide (the original's 0x12913) */
@@ -600,45 +609,9 @@ static void stores(gs_input *in, int idx)
 /* the base's name typed over itself (0x3dfb0, the big font, 15 bytes):
  * the characters while it is narrower than 14 of them, backspace, a
  * blinking '*', Enter to end */
-#define KEY_BACKSPACE 14
-#define KEY_ENTER 28
-#define KEY_KP_ENTER 96
 static void rename_base(gs_input *in, int idx)
 {
-    char *name = (char *)base(idx);
-    const int x = 8, y = 8, w = 15 * 9, h = 16, max = 15;
-    name[max] = 0;
-    size_t len = strlen(name);
-    const uint32_t start = plat_ms();
-    for (bool done = false; !done && plat_running();) {
-        plat_poll(in);
-        const bool shift = in->keys[42] || in->keys[54];
-        for (int i = 0; i < in->pressed_count && !done; ++i) {
-            const int k = in->pressed[i];
-            if (k == KEY_ENTER || k == KEY_KP_ENTER) {
-                done = true;
-                break;
-            }
-            if (k == KEY_BACKSPACE && len)
-                name[--len] = 0;
-            const char ch = gs_key_char(k, shift);
-            if (ch && (int)len < max - 1) {
-                name[len++] = ch;
-                name[len] = 0;
-            }
-            if (gs_text_width(&gs_big, name) > (max - 1) * 9 && len)
-                name[--len] = 0;
-        }
-        for (int j = y; j < y + h; ++j)
-            memcpy(gs_fb + j * GS_W + x, gs_back + j * GS_W + x, (size_t)w);
-        /* on 10 frames of 3 retraces, then 6 off and 6 on */
-        const uint32_t t = (plat_ms() - start) * 70 / 3000;
-        const bool cursor = t < 10 || ((t - 10) / 6) % 2 == 1;
-        char shown[20];
-        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
-        gs_draw_text(&gs_big, x, y, ink(0xf2), shown);
-        gs_ui_present(in);
-    }
+    gs_ui_edit(in, (char *)base(idx), 15, 8, 8, true, 0xf2);
 }
 
 /* ------------------------------------------------------------ purchase */
@@ -1997,8 +1970,25 @@ static int show(gs_input *in, int idx, int month)
         }
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 10)
             return -1; /* the globe */
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 0) {
+            /* a new base (0x17810): the money and a free one, then the globe */
+            if (gs_le32(gs_state[GS_F_LIGLOB].data) < 25000)
+                continue;
+            for (int i = 0; i < BASES; ++i)
+                if (base(i)[0x120] & 1)
+                    return -2;
+            continue;
+        }
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 1)
             return information(in, idx, month);
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 2) {
+            gs_soldiers(in, idx, base_loc);
+            return idx;
+        }
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 3) {
+            gs_crafts(in, idx, base_loc);
+            return idx;
+        }
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 4) {
             build(in, idx, base_loc, month);
             return idx;
@@ -2027,25 +2017,145 @@ static int show(gs_input *in, int idx, int month)
     return -1;
 }
 
-void gs_bases(gs_input *in, int month)
+static bool bases_from(gs_input *in, int month)
 {
-    if (!gs_state_loaded() || !load())
-        return;
-    if (current < 0 || current >= BASES || (base(current)[0x120] & 1)) {
-        current = 0;
-        while (current < BASES && (base(current)[0x120] & 1))
-            ++current;
-        if (current == BASES)
-            return;
-    }
-    for (int next = current; next != -1;) {
+    bool new_base = false;
+    for (int next = current; next >= 0;) {
         current = next;
         /* PALETTES.DAT's 2nd (0x44bf0(2)), again after each screen (0x175c0) */
         gs_load_palette(1, gs_palette);
         plat_set_palette(gs_palette, 0, 256);
         next = show(in, current, month);
+        new_base = next == -2;
     }
     gs_load_palette(0, gs_palette);
     gs_ui_back("GEOGRAPH/BACK01.SCR");
     gs_ui_palette(0);
+    return new_base;
+}
+
+bool gs_bases(gs_input *in, int month)
+{
+    if (!gs_state_loaded() || !load())
+        return false;
+    if (current < 0 || current >= BASES || (base(current)[0x120] & 1)) {
+        current = 0;
+        while (current < BASES && (base(current)[0x120] & 1))
+            ++current;
+        if (current == BASES)
+            return false;
+    }
+    return bases_from(in, month);
+}
+
+/* a new base's place clicked on the globe (0x1e0b0): its cost by the zone,
+ * OK paid, the base made empty, its name typed, its lift placed; then the
+ * bases' screen for it. False when not taken there (the place still to
+ * choose) */
+bool gs_base_new(gs_input *in, int lon, int lat, int month)
+{
+    if (!gs_state_loaded() || !load() || !gs_globe_on_land(lon, lat))
+        return false;
+    const int zone = gs_ufo_zone(lon, lat);
+    uint8_t c4[4] = {0};
+    gs_org_read(0x66718 + zone * 4, c4, 4);
+    const int32_t cost = gs_le32(c4);
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0); /* the original's 1st */
+    gs_ui_window(16, 64, 224, 72, 0xf0 + 2);
+    char s[24];
+    int x = 68 + gs_text_width(&gs_small, gs_str(&gs_text, 143));
+    gs_draw_text(&gs_small, 68, 80, ink(0xf0), gs_str(&gs_text, 143));
+    snprintf(s, sizeof(s), "%ld", (long)cost);
+    gs_draw_text(&gs_small, x, 80, ink(0x8b), s);
+    x = 68 + gs_text_width(&gs_small, gs_str(&gs_text, 144));
+    gs_draw_text(&gs_small, 68, 90, ink(0xf0), gs_str(&gs_text, 144));
+    uint8_t id[2] = {0, 0};
+    gs_org_read(0x66208 + zone * 2, id, 2);
+    gs_draw_text(&gs_small, x, 90, ink(0x8b), gs_str(&gs_text, get16(id) - 1));
+    gs_ui_button(68, 104, 50, 12, gs_str(&gs_text, 76), 0xf0);
+    gs_ui_button(138, 104, 50, 12, gs_str(&gs_text, 49), 0xf0);
+    unsigned prev = ~0u;
+    for (;;) {
+        if (!plat_running())
+            return false;
+        plat_poll(in);
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        bool esc = false;
+        for (int i = 0; i < in->pressed_count; ++i)
+            esc |= in->pressed[i] == GS_KEY_ESC;
+        if (esc)
+            return false;
+        if (!(clicked & GS_MOUSE_LEFT) || in->mouse_y < 104 || in->mouse_y >= 116)
+            continue;
+        if (in->mouse_x >= 138 && in->mouse_x < 188)
+            return false;
+        if (in->mouse_x >= 68 && in->mouse_x < 118)
+            break;
+    }
+    uint8_t *lg = gs_state[GS_F_LIGLOB].data;
+    if (gs_le32(lg) < cost) {
+        message(in, 6, 0x8b);
+        return false;
+    }
+    int idx = -1, l = -1;
+    for (int i = 0; i < BASES && idx < 0; ++i)
+        if (base(i)[0x120] & 1)
+            idx = i;
+    for (int k = 0; k < LOCS && l < 0; ++k) /* 0x16330 */
+        if (!loc(k)[0])
+            l = k;
+    if (idx < 0 || l < 0)
+        return false;
+    uint8_t *e = loc(l), *b = base(idx);
+    e[0] = 3;
+    e[1] = (uint8_t)idx;
+    gs_put16(e + 2, (unsigned)lon);
+    gs_put16(e + 4, (unsigned)lat);
+    e[0x10] &= 0xfc;
+    gs_put16(b + 0x10, 0);
+    gs_put16(b + 0x12, 0);
+    gs_put16(b + 0x14, 0);
+    b[0x5e] = b[0x5f] = 0;
+    b[0x120] &= 0xfe;
+    memset(b + 0x16, 0xff, 36);
+    memset(b + 0x3a, 0xff, 36);
+    memset(b + 0x60, 0, 96 * 2);
+    memset(gs_state[GS_F_PROJECT].data + idx * 288, 0, 288);
+    memset(gs_state[GS_F_BPROD].data + idx * 350, 0, 350);
+    gs_put32(lg, (uint32_t)(gs_le32(lg) - cost));
+    gs_put32(lg + 4 + month * 4, (uint32_t)(gs_le32(lg + 4 + month * 4) + cost));
+    /* its name */
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0);
+    gs_ui_window(32, 60, 192, 80, 0x86 + 2);
+    const char *q = gs_str(&gs_text, 145);
+    gs_draw_text(&gs_big, 128 - gs_text_width(&gs_big, q) / 2, 76, ink(0x86), q);
+    b[0] = 0;
+    gs_ui_edit(in, (char *)b, 15, 54, 108, true, 0x86);
+    /* its lift */
+    gs_load_palette(1, gs_palette);
+    plat_set_palette(gs_palette, 0, 256);
+    prev = ~0u;
+    while (plat_running()) {
+        plat_poll(in);
+        squares(idx, l);
+        for (int y = 0; y < 8; ++y)
+            memset(gs_fb + y * GS_W, 0, 192);
+        gs_draw_text(&gs_small, 10, 0, ink(0xdb), gs_str(&gs_text, 146));
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        if ((clicked & GS_MOUSE_LEFT) && in->mouse_y > 8 && in->mouse_x < 192) {
+            const int r = (in->mouse_y - 8) / 32, c = in->mouse_x / 32;
+            b[0x16 + r * 6 + c] = 0;
+            b[0x3a + r * 6 + c] = 0;
+            break;
+        }
+    }
+    current = idx;
+    bases_from(in, month);
+    return true;
 }
