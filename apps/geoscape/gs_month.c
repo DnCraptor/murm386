@@ -403,3 +403,65 @@ bool gs_month_show(gs_input *in)
     gs_ui_palette(0);
     return false;
 }
+
+/* ------------------------------------------------------------- funding */
+
+static int text_at(const gs_font *f, int x, int y, int color, const char *s)
+{
+    gs_draw_text(f, x, y, ink(color), s);
+    return x + gs_text_width(f, s);
+}
+
+/* the original's dots up to x (0x275e0) */
+static int dots_to(int x, int to, int y, int color)
+{
+    const int step = gs_text_width(&gs_small, ".") + 2;
+    while (x < to) {
+        gs_draw_text(&gs_small, x, y, ink(color), ".");
+        x += step;
+    }
+    return x;
+}
+
+/* "Международные отношения": the countries' funding this month and its last
+ * change (the original's 0x3b490; its opening animation not done) */
+void gs_funding(gs_input *in, int month)
+{
+    char s[24];
+    if (!gs_state_loaded() || month < 0 || month > 11)
+        return;
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(0); /* the original's 1st */
+    gs_ui_window(0, 0, 320, 200, 0xf0 + 2);
+    gs_draw_text(&gs_big, 32, 8, ink(0xf0), gs_str(&gs_text, 638));
+    gs_draw_text(&gs_big, 32, 24, ink(0xf0), gs_str(&gs_text, 639));
+    gs_draw_text(&gs_big, 140, 24, ink(0xf0), gs_str(&gs_text, 640));
+    gs_draw_text(&gs_big, 200, 24, ink(0xf0), gs_str(&gs_text, 641));
+    int total = 0, y = 40;
+    for (int c = 0; c < COUNTRIES; ++c, y += 8) {
+        const uint8_t *d = diplom(c);
+        int x = text_at(&gs_small, 32, y, 0xf0, str_id(get16(d)));
+        x = text_at(&gs_small, dots_to(x, 140, y, 0xf0), y, 0xf0, "$");
+        const int funds = get16(d + 4 + month * 2) * 1000;
+        total += funds;
+        snprintf(s, sizeof(s), "%d", funds);
+        x = text_at(&gs_small, x, y, 0x8b, s);
+        x = dots_to(x, 240, y, 0xf0);
+        const int change = get16(d + 0x1c);
+        if (change > 0) {
+            snprintf(s, sizeof(s), "+%d", change * 1000);
+            text_at(&gs_small, 240, y, 0x8b, s);
+        } else {
+            snprintf(s, sizeof(s), "%d", change * 1000);
+            text_at(&gs_small, 240, y, change ? 0x8b : 0xf0, s);
+        }
+    }
+    gs_ui_button(135, 180, 50, 12, gs_str(&gs_text, STR_OK), 0xf0);
+    int x = text_at(&gs_small, 32, y, 0x86, gs_str(&gs_text, 160));
+    x = text_at(&gs_small, dots_to(x, 140, y, 0x86), y, 0x86, "$");
+    snprintf(s, sizeof(s), "%d", total);
+    text_at(&gs_small, x, y, 0x86, s);
+    gs_ui_wait_button(in, 135, 180, 50, 12);
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0);
+}

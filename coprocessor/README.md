@@ -882,6 +882,10 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   end of the game's screens (0x22450, back to the menu here) are not done;
   the bad months' flags are kept for the session, as the original keeps
   them.
+- [ ] To check on the device: the sidebar's Funding ("Международные
+  отношения", gs_funding): each country's funding this month and its last
+  change, the dots, the total, as the original's code draws them (its
+  opening animation not done).
 - [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:

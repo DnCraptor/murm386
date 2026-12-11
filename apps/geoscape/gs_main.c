@@ -45,6 +45,7 @@ static const rect btn_up = {271, 162, 13, 12}, btn_down = {271, 187, 13, 12};
 static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13, 17};
 static const rect btn_intercept = {257, 0, 63, 11};
 static const rect btn_options = {257, 48, 63, 11};
+static const rect btn_funding = {257, 60, 63, 11};
 
 /* run_geoscape's and options' outcomes besides GS_EXIT_* */
 enum { GS_RUN_ON = -1, GS_RUN_ABANDON = -2, GS_RUN_LOADED = -3 };
@@ -209,6 +210,17 @@ static int run_geoscape(gs_time *now, bool new_game)
                 return r;
             }
             gs_ui_palette(0);
+            memcpy(gs_fb, geobord, GS_W * GS_H);
+            prev_buttons = ~0u;
+            clock_at = plat_ms();
+            globe_dirty = true;
+            continue;
+        }
+
+        /* Funding */
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_funding, in.mouse_x, in.mouse_y)) {
+            press_button(&btn_funding);
+            gs_funding(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
             clock_at = plat_ms();

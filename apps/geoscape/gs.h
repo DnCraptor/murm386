@@ -243,6 +243,7 @@ bool gs_day_show(gs_input *in); /* true: 5 secs */
 /* gs_month.c: the month's end: funding, maintenance, the report */
 int gs_month_run(int month, int year, gs_craft_event *ev, int n, int max);
 bool gs_month_show(gs_input *in); /* true: the game is over */
+void gs_funding(gs_input *in, int month); /* the sidebar's Funding */
 bool gs_craft_init(void);
 /* the clock and the crafts on by steps of 5 seconds, stopped after the
  * moment that gave events: their number (to the player in that order) */
