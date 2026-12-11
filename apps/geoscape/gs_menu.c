@@ -166,7 +166,7 @@ static void restore(int x, int y, int w, int h)
 }
 
 /* Linux key codes to the characters the original takes for a name */
-static char key_char(int key, bool shift)
+char gs_key_char(int key, bool shift)
 {
     static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
     char c = 0;
@@ -221,7 +221,7 @@ static bool edit_name(gs_input *in, int ty, const gs_time *now, char *name)
                 return true;
             if (k == KEY_BACKSPACE && len)
                 name[--len] = 0;
-            const char c = key_char(k, shift);
+            const char c = gs_key_char(k, shift);
             if (c && len < NAME_MAX && gs_text_width(&gs_small, name) < 140) {
                 name[len++] = c;
                 name[len] = 0;
@@ -259,7 +259,7 @@ bool gs_menu_base_name(gs_input *in, char *name)
                 return true;
             if (k == KEY_BACKSPACE && len)
                 name[--len] = 0;
-            const char c = key_char(k, shift);
+            const char c = gs_key_char(k, shift);
             if (c && len < GS_BASE_NAME_MAX && gs_text_width(&gs_big, name) < 150) {
                 name[len++] = c;
                 name[len] = 0;

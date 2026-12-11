@@ -308,8 +308,8 @@ static bool name_taken(const char *name)
     return false;
 }
 
-static void add_soldier(const char *first_names, const char *surnames, int base_loc,
-                        int craft_loc)
+static int add_soldier(const char *first_names, const char *surnames, int base_loc,
+                       int craft_loc)
 {
     for (int i = 0; i < SOLDIERS; ++i) {
         uint8_t *s = file(GS_F_SOLDIER) + i * SOLDIER_SIZE;
@@ -344,8 +344,25 @@ static void add_soldier(const char *first_names, const char *surnames, int base_
         s[0x34] = (uint8_t)(5 + gs_rand(5));
         s[0x42] = first >= WOMEN_FROM;
         s[0x43] = (uint8_t)gs_rand(3);
-        return;
+        return i;
     }
+    return -1;
+}
+
+/* a soldier hired (0x1cc20): its name and abilities as for the first
+ * base's, on its way (no base, no craft); its index, -1 when all are used */
+int gs_new_soldier(void)
+{
+    char *names = malloc((size_t)NATIONS * NAMES * (FIRST_NAME + SURNAME));
+    if (!names)
+        return -1;
+    char *first_names = names, *surnames = names + NATIONS * NAMES * FIRST_NAME;
+    int i = -1;
+    if (gs_org_read(0x66d04, first_names, (size_t)NATIONS * NAMES * FIRST_NAME) &&
+        gs_org_read(0x66764, surnames, (size_t)NATIONS * NAMES * SURNAME))
+        i = add_soldier(first_names, surnames, 0xffff, 0xffff);
+    free(names);
+    return i;
 }
 
 /* each country's funding for its first month, as the original makes it:

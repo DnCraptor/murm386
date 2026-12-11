@@ -110,6 +110,31 @@ bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in);
 void gs_ui_text_block(const gs_font *f, int cx, int w, int cy, int step, uint8_t color,
                       const char *s);
 void gs_ui_wait_button(gs_input *in, int x, int y, int w, int h); /* or Esc */
+
+/* the original's list window (0x24c00): a window, its header and buttons
+ * (drawn by header), the rows from y + top + 8 by row_h up to y + bottom - 16
+ * (drawn by row) with up to 2 icons each (from the original's 11x8 ones),
+ * the arrows to scroll it, the row under the pointer lit */
+typedef struct gs_list {
+    int x, y, w, h, color;
+    int row_h, top, bottom;
+    int count;
+    const int16_t *items;
+    void (*header)(const struct gs_list *l);
+    void (*row)(const struct gs_list *l, int item, int y);
+    int buttons;
+    struct { int x, y, w, h; } button[2];
+    int icons;
+    int icon_x[2], icon_type[2];
+    const void *ctx;
+} gs_list;
+typedef struct {
+    int item;   /* the row's item clicked, -1 */
+    int button; /* 1.. the button clicked (Esc: the last), 0 */
+    int icon;   /* 1.. the row's icon pressed (item set), 0 */
+} gs_list_pick;
+/* until a button, a row or an icon; *first: the first row shown */
+gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first);
 const char *gs_ui_day_suffix(int day);
 
 
@@ -168,6 +193,7 @@ void gs_state_set_name(const char *name);
 
 /* a new game: gs_new.c */
 bool gs_new_game(void);
+int gs_new_soldier(void); /* hired, on its way: its index, -1 */
 bool gs_new_base(int lon, int lat, const char *name);
 /* the original's craft and UFO types: 13 records of 28 bytes (speed first) */
 bool gs_org_craft_types(uint8_t *dst, size_t size);
@@ -315,6 +341,7 @@ int gs_menu_options(void);
 int gs_menu_saves(bool save, const gs_time *now, char *name); /* the slot, or -1 */
 #define GS_BASE_NAME_MAX 15
 bool gs_menu_base_name(gs_input *in, char *name); /* true with a name, false on Esc */
+char gs_key_char(int key, bool shift); /* a key's character for a name, 0 if none */
 
 
 static inline int gs_le16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }

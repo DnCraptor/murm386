@@ -903,11 +903,41 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   crafts' rent (Skyrangers, Interceptors), the salaries (soldiers,
   engineers, scientists), the facilities' maintenance, the total and this
   month's income, as the original's code draws them; OK back.
-- [ ] The base's information: its transfers' and stores' lists (0x24c00)
-  and renaming the base by its name (0x3dfb0) are not done.
+- [ ] To check on the device: the original's list window (gs_ui_list,
+  0x24c00) as its code draws it: the rows from the list's top, the row
+  under the pointer lit (the window's colours 0xe0..0xef 10 down), the
+  arrows (0x61e2c, 0x61ee2) scrolling one row and then on while held, the
+  rows' +/- icons (0x61f98) pressed and repeating while held.
+- [ ] To check on the device: the information's "Транспортировка" (incoming
+  transfers, 0x1dbe0) and "Запасы" (the stores and their room, 0x211b0)
+  lists, and the base's name typed over itself (0x3dfb0: big font, 14
+  characters, blinking '*', Enter).
+- [ ] To check on the device: the bases' "Закупка/Наём" (0x1c110):
+  PURCHASE.DAT's available entries, their cost and the orders' total; the
+  hangars, stores and quarters left and the money checked (the original's
+  messages 1, 6, 9, 10); on OK the money and this month's expenditure,
+  the crafts' rents (LEASE.DAT), each soldier hired (0x1cc20) and the
+  orders on their way.
+- [ ] To check on the device: the bases' "Продажа/Увольнение" (0x32830):
+  free soldiers, crafts, stores, free scientists and engineers marked; on
+  OK the money in, soldiers gone, crafts gone (their soldiers off, their
+  load into the stores), the rest out of the base.
+- [ ] To check on the device: the bases' "Транспортировка" (0x1e820): the
+  base to send to (0x1fae0), then soldiers, crafts at the base with their
+  soldiers, stores, free scientists and engineers and live aliens (with
+  containment there) marked within the room there (the original's messages
+  2, 4, 9, 14, 15); the cost (0x1ffe0: the distance's chord times 5 per 100
+  of 25 a craft, 5 a person, 20 an item of class 6, 1 an item; soldiers
+  counted as the original, by craft -2, never), its confirmation, then
+  each on its way for the distance * 5 / 1000 + 6 hours; the list again
+  for more.
+- [ ] The list window's opening animation (0x24ae0, for the incoming
+  transfers' list) is not done.
+- [ ] Typing a base's name: the keys give Latin letters only (as for a new
+  base), not the Cyrillic ones of the punctuation keys.
 - [ ] The bases' screen: its buttons' screens (a new base, soldiers, craft
-  equipment, building, research, manufacture, transfers, purchase, sales)
-  and a click on a facility (0x206c0) are not done.
+  equipment, building, research, manufacture) and a click on a facility
+  (0x206c0) are not done.
 - [ ] Bases, research, purchase, transfers' screens, soldiers.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:

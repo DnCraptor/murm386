@@ -199,3 +199,144 @@ void gs_ui_wait_button(gs_input *in, int x, int y, int w, int h)
             return;
     }
 }
+
+/* ------------------------------------------------------------- the list */
+
+/* an arrow (0x1c070): 13x14 from the original's data, pressed inverted */
+static void list_arrow(const uint8_t *d, int x, int y, int color, bool pressed)
+{
+    for (int j = 0; j < 14; ++j)
+        for (int i = 0; i < 13; ++i)
+            gs_fb[(y + j) * GS_W + x + i] =
+                (uint8_t)(pressed ? color + 4 - d[j * 13 + i] : color + d[j * 13 + i]);
+}
+
+/* an icon of a row (0x24c00 with 0x61f98): 11x8 */
+static void list_icon(const uint8_t *d, int x, int y, int color, bool pressed)
+{
+    for (int j = 0; j < 8; ++j)
+        for (int i = 0; i < 11; ++i)
+            gs_fb[(y + j) * GS_W + x + i] =
+                (uint8_t)(pressed ? color + 4 - d[j * 11 + i] : color + d[j * 11 + i]);
+}
+
+/* waits ms, or less when the button is let go */
+static void list_hold(gs_input *in, uint32_t ms, bool while_held)
+{
+    const uint32_t end = plat_ms() + ms;
+    while (plat_running() && plat_ms() < end) {
+        if (while_held) {
+            plat_poll(in);
+            if (!(in->buttons & GS_MOUSE_LEFT))
+                return;
+        }
+    }
+}
+
+gs_list_pick gs_ui_list(gs_input *in, const gs_list *l, int *first)
+{
+    static uint8_t arrows[2][182], icons[4][88];
+    static bool data_read, icon_repeat;
+    if (!data_read)
+        data_read = gs_org_read(0x61e2c, arrows[0], 182) && gs_org_read(0x61ee2, arrows[1], 182) &&
+                    gs_org_read(0x61f98, icons, sizeof(icons));
+    const int shown = (l->bottom - l->top - 16) / l->row_h;
+    const bool scroll = shown < l->count;
+    const int rows_y = l->y + l->top + 8;
+    const int ax = l->x + l->w - 20;
+    bool up = false, down = false, repeating = false;
+    uint32_t next_ms = 0;
+    unsigned prev = ~0u;
+    gs_list_pick pick = {-1, 0, 0};
+    if (*first > l->count - shown)
+        *first = l->count - shown;
+    if (*first < 0)
+        *first = 0;
+    while (plat_running()) {
+        plat_poll(in);
+        const int mx = in->mouse_x, my = in->mouse_y;
+        gs_ui_window(l->x, l->y, l->w, l->h, l->color + 2);
+        l->header(l);
+        for (int r = *first, y = rows_y; r < l->count && r < *first + shown; ++r, y += l->row_h) {
+            l->row(l, l->items[r], y);
+            if (data_read)
+                for (int i = 0; i < l->icons; ++i)
+                    list_icon(icons[l->icon_type[i] & 3], l->icon_x[i], y, l->color, false);
+        }
+        if (scroll && data_read) {
+            if (*first > 0)
+                list_arrow(arrows[0], ax, l->y + l->top + 9, l->color, up);
+            if (*first + shown < l->count)
+                list_arrow(arrows[1], ax, l->y + l->bottom - 19, l->color, down);
+        }
+        /* the row under the pointer (0x25460): the window's colours lit */
+        int hit = -1;
+        if (mx > l->x && mx < l->x + l->w - 24 && my > rows_y && my < rows_y + shown * l->row_h &&
+            my < rows_y + (l->count - *first) * l->row_h) {
+            hit = (my - rows_y) / l->row_h + *first;
+            const int y0 = rows_y + (hit - *first) * l->row_h;
+            for (int j = 0; j < l->row_h; ++j) {
+                uint8_t *p = gs_fb + (y0 + j) * GS_W + l->x + 8;
+                for (int i = 0; i < l->w - 32; ++i)
+                    if (p[i] >= 0xe0 && p[i] < 0xf0)
+                        p[i] = p[i] - 10 < 0xe0 ? 0xe0 : (uint8_t)(p[i] - 10);
+            }
+        }
+        /* an icon pressed: shown pressed, then at once again while held
+         * (25 retraces the first time, 1 after) */
+        if (hit >= 0 && (in->buttons & GS_MOUSE_LEFT)) {
+            for (int i = 0; i < l->icons; ++i) {
+                if (mx < l->icon_x[i] || mx >= l->icon_x[i] + 11)
+                    continue;
+                if (data_read)
+                    list_icon(icons[l->icon_type[i] & 3], l->icon_x[i],
+                              rows_y + (hit - *first) * l->row_h, l->color, true);
+                gs_ui_present(in);
+                list_hold(in, icon_repeat ? 14 : 357, !icon_repeat);
+                icon_repeat = true;
+                pick.item = l->items[hit];
+                pick.icon = i + 1;
+                return pick;
+            }
+        }
+        icon_repeat = false;
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        for (int i = 0; i < in->pressed_count; ++i)
+            if (in->pressed[i] == GS_KEY_ESC) {
+                pick.button = l->buttons;
+                return pick;
+            }
+        if (clicked & GS_MOUSE_LEFT)
+            for (int i = 0; i < l->buttons; ++i)
+                if (mx >= l->button[i].x && mx < l->button[i].x + l->button[i].w &&
+                    my >= l->button[i].y && my < l->button[i].y + l->button[i].h) {
+                    pick.button = i + 1;
+                    return pick;
+                }
+        /* the arrows: one row at once, then on while held */
+        up = down = false;
+        if (scroll && (in->buttons & GS_MOUSE_LEFT) && mx > l->x + l->w - 20 &&
+            mx < l->x + l->w - 4) {
+            if (my > rows_y && my < rows_y + 16 && *first > 0)
+                up = true;
+            else if (my > l->y + l->bottom - 20 && my < l->y + l->bottom - 4 &&
+                     *first + shown < l->count)
+                down = true;
+        }
+        if (!up && !down) {
+            repeating = false;
+        } else if (plat_ms() >= next_ms || !repeating) {
+            *first += up ? -1 : 1;
+            next_ms = plat_ms() + (repeating ? 14 : 357); /* 1 and 25 retraces */
+            repeating = true;
+        }
+        if ((clicked & GS_MOUSE_LEFT) && hit >= 0 && mx < l->x + l->w - 8) {
+            pick.item = l->items[hit];
+            return pick;
+        }
+    }
+    pick.button = l->buttons;
+    return pick;
+}

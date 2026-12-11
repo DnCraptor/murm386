@@ -391,6 +391,1107 @@ static void monthly_costs(gs_input *in, int idx, int base_loc, int month)
     gs_ui_wait_button(in, 10, 170, 300, 20);
 }
 
+/* a base's people and room (0x1a200, 0x1b0b0, 0x20160, 0x20300, 0x204a0) */
+typedef struct {
+    int sci_busy, eng_busy, work_used, labs, works, hangars, quarters, stores;
+    int crafts, coming, making, soldiers, free_soldiers, sci, eng, people, stored;
+} capacity;
+
+static void capacities(int idx, int base_loc, const uint8_t *sizes, capacity *c)
+{
+    const uint8_t *b = base(idx);
+    const uint8_t *pj = gs_state[GS_F_PROJECT].data + idx * 288;
+    const uint8_t *bp = gs_state[GS_F_BPROD].data + idx * 350;
+    memset(c, 0, sizeof(*c));
+    for (int i = 0; i < 96; ++i)
+        c->sci_busy += pj[0xc0 + i];
+    for (int i = 0; i < 35; ++i) {
+        const int n = get16(bp + 0x8c + i * 2);
+        if (n) {
+            c->eng_busy += n;
+            c->work_used += n + get16(gs_state[GS_F_PRODUCT].data + i * 18 + 6);
+        }
+    }
+    c->labs = count_built(b, 2) * 50;
+    c->works = count_built(b, 3) * 50;
+    c->hangars = count_built(b, 16);
+    c->quarters = count_built(b, 1) * 50;
+    c->stores = count_built(b, 7) * 500;
+    for (int l = 0; l < LOCS; ++l)
+        if (loc(l)[0] == 2 &&
+            get16(gs_state[GS_F_CRAFT].data + loc(l)[1] * CRAFT_SIZE + 0x1a) == base_loc)
+            ++c->crafts;
+    c->sci = b[0x5f];
+    c->eng = b[0x5e];
+    c->people = c->sci + c->eng;
+    for (int i = 0; i < 250; ++i) {
+        const uint8_t *so = gs_state[GS_F_SOLDIER].data + i * 68;
+        if (get16(so) == -1 || get16(so + 2) != base_loc)
+            continue;
+        ++c->people;
+        ++c->soldiers;
+        if (get16(so + 4) == -1)
+            ++c->free_soldiers;
+    }
+    for (int i = 0; i < 96; ++i)
+        c->stored += sizes[i] * (uint16_t)get16(b + 0x60 + i * 2);
+    for (int i = 0; i < 100; ++i) {
+        const uint8_t *t = gs_state[GS_F_TRANSFER].data + i * 8;
+        const int n = get16(t + 6);
+        if (n && t[3] == 1 && t[1] == base_loc)
+            ++c->coming;
+        if (n && t[3] >= 2 && t[1] == base_loc) {
+            c->people += n;
+            if (t[3] == 2)
+                ++c->soldiers;
+            if (t[3] == 3)
+                c->sci += n;
+            if (t[3] == 4)
+                c->eng += n;
+        }
+        if (n && t[3] == 0 && t[1] == base_loc && get16(t + 4) >= 0 && get16(t + 4) < 96)
+            c->stored += sizes[get16(t + 4)] * n;
+    }
+    for (int i = 0; i < 35; ++i)
+        if ((bp[i * 4] | bp[i * 4 + 1] | bp[i * 4 + 2] | bp[i * 4 + 3]) &&
+            gs_state[GS_F_PRODUCT].data[i * 18 + 0x0e] >= 0xc8)
+            c->making += get16(bp + 0xd2 + i * 2) - get16(bp + 0x118 + i * 2);
+}
+
+/* -------------------------------------------------- the information's lists */
+
+typedef struct {
+    int idx;
+    uint8_t sizes[96];
+} stores_ctx;
+
+/* "Транспортировка" (0x1dbe0): what is on its way to the base */
+static void transfers_header(const gs_list *l)
+{
+    const char *t = gs_str(&gs_text, 141);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    gs_draw_text(&gs_small, l->x + 10, l->y + 24, ink(l->color), gs_str(&gs_text, 97));
+    gs_draw_text(&gs_small, l->x + 125, l->y + 24, ink(l->color), gs_str(&gs_text, 127));
+    gs_draw_text(&gs_small, l->x + 170, l->y + 24, ink(l->color), gs_str(&gs_text, 142));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 76), l->color);
+}
+
+static const char *craft_type_name(int type)
+{
+    uint8_t id[2] = {0, 0};
+    gs_org_read(0x6211a + type * 28, id, 2);
+    return gs_str(&gs_text, get16(id) > 0 ? get16(id) - 1 : 0);
+}
+
+static void transfers_row(const gs_list *l, int item, int y)
+{
+    char s[40];
+    const uint8_t *t = gs_state[GS_F_TRANSFER].data + item * 8;
+    const int what = get16(t + 4), x = l->x + 10;
+    if (t[3] == 0) {
+        const int n = gs_org_item_name(what);
+        gs_draw_text(&gs_small, x, y, ink(0xdb), n >= 0 ? gs_str(&gs_text, n) : "");
+    }
+    if (t[3] == 1) {
+        int type = what;
+        if (t[0] != 0xff)
+            type = (int8_t)gs_state[GS_F_CRAFT].data[loc(what)[1] * CRAFT_SIZE];
+        const char *name = craft_type_name(type);
+        gs_draw_text(&gs_small, x, y, ink(0xdb), name);
+        if (t[0] != 0xff) {
+            snprintf(s, sizeof(s), "-%d", get16(loc(what) + 0xa));
+            gs_draw_text(&gs_small, x + gs_text_width(&gs_small, name), y, ink(0xdb), s);
+        }
+    }
+    if (t[3] == 2) {
+        snprintf(s, sizeof(s), "%.25s", (const char *)gs_state[GS_F_SOLDIER].data + what * 68 + 0x10);
+        gs_draw_text(&gs_small, x, y, ink(0xdb), s);
+    }
+    if (t[3] == 3)
+        gs_draw_text(&gs_small, x, y, ink(0xdb), gs_str(&gs_text, 131));
+    if (t[3] == 4)
+        gs_draw_text(&gs_small, x, y, ink(0xdb), gs_str(&gs_text, 130));
+    snprintf(s, sizeof(s), "%d", get16(t + 6));
+    gs_draw_text(&gs_small, l->x + 0xa5, y, ink(0xdb), s);
+    snprintf(s, sizeof(s), "%d", t[2]);
+    gs_draw_text(&gs_small, l->x + 0xdc, y, ink(0xdb), s);
+}
+
+static void transfers(gs_input *in, int base_loc)
+{
+    int16_t items[100];
+    int n = 0;
+    for (int i = 0; i < 100; ++i) {
+        const uint8_t *t = gs_state[GS_F_TRANSFER].data + i * 8;
+        if (get16(t + 6) && t[1] == base_loc)
+            items[n++] = (int16_t)i;
+    }
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(6); /* the original's 7th */
+    const gs_list l = {.x = 16, .y = 10, .w = 288, .h = 180, .color = 0xf7, .row_h = 8,
+                       .top = 32, .bottom = 156, .count = n, .items = items,
+                       .header = transfers_header, .row = transfers_row,
+                       .buttons = 1, .button = {{24, 166, 272, 16}}};
+    int first = 0;
+    gs_ui_list(in, &l, &first);
+}
+
+/* "Запасы" (0x211b0): the base's stores and the room they take */
+static void stores_header(const gs_list *l)
+{
+    const char *t = gs_str(&gs_text, 134);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    gs_draw_text(&gs_small, l->x + 10, l->y + 32, ink(l->color), gs_str(&gs_text, 97));
+    gs_draw_text(&gs_small, l->x + l->w / 2 - 8, l->y + 32, ink(l->color), gs_str(&gs_text, 127));
+    gs_draw_text(&gs_small, l->x + l->w * 3 / 4, l->y + 32, ink(l->color), gs_str(&gs_text, 335));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 76), l->color);
+}
+
+static void stores_row(const gs_list *l, int item, int y)
+{
+    char s[16];
+    const stores_ctx *c = l->ctx;
+    const int name = gs_org_item_name(item);
+    gs_draw_text(&gs_small, l->x + 10, y, ink(0xdb), name >= 0 ? gs_str(&gs_text, name) : "");
+    const unsigned n = (uint16_t)get16(base(c->idx) + 0x60 + item * 2);
+    snprintf(s, sizeof(s), "%u", n);
+    gs_draw_text(&gs_small, l->x + l->w / 2 + 12, y, ink(0xdb), s);
+    unsigned room = (uint16_t)(c->sizes[item] * n);
+    room = room >= 10 ? room / 10 : room != 0;
+    snprintf(s, sizeof(s), "%u", room);
+    gs_draw_text(&gs_small, l->x + l->w * 3 / 4 + 24, y, ink(0xdb), s);
+}
+
+static void stores(gs_input *in, int idx)
+{
+    static stores_ctx c;
+    int16_t items[96];
+    int n = 0;
+    c.idx = idx;
+    if (!gs_org_read(0x65300, c.sizes, sizeof(c.sizes)))
+        memset(c.sizes, 0, sizeof(c.sizes));
+    for (int i = 0; i < 96; ++i)
+        if (get16(base(idx) + 0x60 + i * 2))
+            items[n++] = (int16_t)i;
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(0); /* the original's 1st */
+    const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xdb, .row_h = 8,
+                       .top = 32, .bottom = 176, .count = n, .items = items,
+                       .header = stores_header, .row = stores_row, .buttons = 1,
+                       .button = {{10, 176, 300, 16}}, .ctx = &c};
+    int first = 0;
+    gs_ui_list(in, &l, &first);
+}
+
+/* the base's name typed over itself (0x3dfb0, the big font, 15 bytes):
+ * the characters while it is narrower than 14 of them, backspace, a
+ * blinking '*', Enter to end */
+#define KEY_BACKSPACE 14
+#define KEY_ENTER 28
+#define KEY_KP_ENTER 96
+static void rename_base(gs_input *in, int idx)
+{
+    char *name = (char *)base(idx);
+    const int x = 8, y = 8, w = 15 * 9, h = 16, max = 15;
+    name[max] = 0;
+    size_t len = strlen(name);
+    const uint32_t start = plat_ms();
+    for (bool done = false; !done && plat_running();) {
+        plat_poll(in);
+        const bool shift = in->keys[42] || in->keys[54];
+        for (int i = 0; i < in->pressed_count && !done; ++i) {
+            const int k = in->pressed[i];
+            if (k == KEY_ENTER || k == KEY_KP_ENTER) {
+                done = true;
+                break;
+            }
+            if (k == KEY_BACKSPACE && len)
+                name[--len] = 0;
+            const char ch = gs_key_char(k, shift);
+            if (ch && (int)len < max - 1) {
+                name[len++] = ch;
+                name[len] = 0;
+            }
+            if (gs_text_width(&gs_big, name) > (max - 1) * 9 && len)
+                name[--len] = 0;
+        }
+        for (int j = y; j < y + h; ++j)
+            memcpy(gs_fb + j * GS_W + x, gs_back + j * GS_W + x, (size_t)w);
+        /* on 10 frames of 3 retraces, then 6 off and 6 on */
+        const uint32_t t = (plat_ms() - start) * 70 / 3000;
+        const bool cursor = t < 10 || ((t - 10) / 6) % 2 == 1;
+        char shown[20];
+        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
+        gs_draw_text(&gs_big, x, y, ink(0xf2), shown);
+        gs_ui_present(in);
+    }
+}
+
+/* ------------------------------------------------------------ purchase */
+
+/* the original's message window (0x391c0): one of its messages (0x680e4)
+ * over the screen, OK */
+static void message(gs_input *in, int n, int color)
+{
+    uint8_t id[2] = {0, 0};
+    gs_org_read(0x680e4 + n * 2, id, 2);
+    gs_ui_window(32, 20, 256, 160, color + 2);
+    gs_ui_text_block(&gs_big, 160, 240, 90, 16, ink(color), gs_str(&gs_text, get16(id) - 1));
+    gs_ui_button(100, 154, 120, 18, gs_str(&gs_text, 76), color);
+    gs_ui_wait_button(in, 100, 154, 120, 18);
+}
+
+enum { PURCHASES = 91, PURCHASE_SIZE = 20 };
+
+static uint8_t *purchase_entry(int i) { return gs_state[GS_F_PURCHASE].data + i * PURCHASE_SIZE; }
+
+static int32_t get32(const uint8_t *p) { return gs_le32(p); }
+
+/* what the orders cost (0x1cb40) */
+static int32_t orders_cost(void)
+{
+    int32_t total = 0;
+    for (int i = 0; i < PURCHASES; ++i)
+        total += get32(purchase_entry(i) + 6) * (int32_t)gs_le16u(purchase_entry(i) + 0x10);
+    return total;
+}
+
+static void purchase_header(const gs_list *l)
+{
+    char s[24];
+    const char *t = gs_str(&gs_text, 123);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    int x = text_at(&gs_small, l->x + 10, l->y + 24, l->color, gs_str(&gs_text, 124));
+    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
+    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    x = text_at(&gs_small, l->x + l->w / 2, l->y + 24, l->color, gs_str(&gs_text, 125));
+    snprintf(s, sizeof(s), "$%ld", (long)orders_cost());
+    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    gs_draw_text(&gs_small, l->x + 10, l->y + 32, ink(l->color), gs_str(&gs_text, 97));
+    gs_draw_text(&gs_small, l->x + l->w / 2 - 8, l->y + 32, ink(l->color), gs_str(&gs_text, 126));
+    gs_draw_text(&gs_small, l->x + l->w * 3 / 4 + 16, l->y + 32, ink(l->color), gs_str(&gs_text, 127));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 76), l->color);
+    gs_ui_button(l->button[1].x, l->button[1].y, l->button[1].w, l->button[1].h,
+                 gs_str(&gs_text, 71), l->color);
+}
+
+static void purchase_row(const gs_list *l, int item, int y)
+{
+    char s[16];
+    const uint8_t *e = purchase_entry(item);
+    const char *name = "";
+    if (e[0] == 0) {
+        const int n = gs_org_item_name(e[1]);
+        name = n >= 0 ? gs_str(&gs_text, n) : "";
+    } else if (e[0] == 1) {
+        name = craft_type_name(e[1]);
+    } else {
+        uint8_t id[2] = {0, 0};
+        gs_org_read(0x661fe + e[0] * 2, id, 2);
+        name = gs_str(&gs_text, get16(id) - 1);
+    }
+    gs_draw_text(&gs_small, l->x + 10, y, ink(0xdb), name);
+    snprintf(s, sizeof(s), "%ld", (long)get32(e + 6));
+    gs_draw_text(&gs_small, l->x + l->w / 2 + 12, y, ink(0xdb), s);
+    snprintf(s, sizeof(s), "%u", gs_le16u(e + 0x10));
+    gs_draw_text(&gs_small, l->x + l->w * 3 / 4 + 24, y, ink(0xdb), s);
+}
+
+/* a free transfer (0x1cbe0) */
+static uint8_t *free_transfer(void)
+{
+    for (int i = 0; i < 100; ++i) {
+        uint8_t *t = gs_state[GS_F_TRANSFER].data + i * 8;
+        if (!get16(t + 6))
+            return t;
+    }
+    return NULL;
+}
+
+static void order(uint8_t *t, int base_loc, const uint8_t *e, int what, int count)
+{
+    t[0] = 0xff;
+    t[1] = (uint8_t)base_loc;
+    t[2] = e[0x0e];
+    t[3] = e[0];
+    gs_put16(t + 4, (unsigned)what);
+    gs_put16(t + 6, (unsigned)count);
+}
+
+/* "Закупка/Наём" (0x1c110): items, crafts and people ordered for the base,
+ * paid on OK and on their way; each kind limited by the room left for it */
+static void purchase(gs_input *in, int idx, int base_loc, int month)
+{
+    uint8_t sizes[96];
+    if (!gs_org_read(0x65300, sizes, sizeof(sizes)))
+        memset(sizes, 0, sizeof(sizes));
+    capacity c;
+    capacities(idx, base_loc, sizes, &c);
+    const int hangars_free = c.hangars - (c.crafts + c.coming + c.making);
+    const int stores_free = (int16_t)c.stores - (int16_t)c.stored;
+    const int quarters_free = c.quarters - c.people;
+    int crafts = 0, stored = 0, people = 0;
+    for (int i = 0; i < PURCHASES; ++i)
+        gs_put16(purchase_entry(i) + 0x10, 0);
+    int16_t items[PURCHASES];
+    int n = 0, first = 0;
+    for (int i = 0; i < PURCHASES; ++i)
+        if (purchase_entry(i)[0x12])
+            items[n++] = (int16_t)i;
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(0); /* the original's 1st */
+    const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xdb, .row_h = 8,
+                       .top = 32, .bottom = 176, .count = n, .items = items,
+                       .header = purchase_header, .row = purchase_row, .buttons = 2,
+                       .button = {{8, 176, 148, 16}, {164, 176, 148, 16}}, .icons = 2,
+                       .icon_x = {234, 246}, .icon_type = {2, 3}};
+    while (plat_running()) {
+        const gs_list_pick p = gs_ui_list(in, &l, &first);
+        if (p.button == 2)
+            break;
+        if (p.button == 1) {
+            const int32_t total = orders_cost();
+            uint8_t *lg = gs_state[GS_F_LIGLOB].data;
+            if (total > get32(lg)) {
+                message(in, 6, 0xf2);
+                continue;
+            }
+            gs_put32(lg, (uint32_t)(get32(lg) - total));
+            gs_put32(lg + 4 + month * 4, (uint32_t)(get32(lg + 4 + month * 4) + total));
+            for (int i = 0; i < PURCHASES; ++i) {
+                const uint8_t *e = purchase_entry(i);
+                const int count = gs_le16u(e + 0x10);
+                if (!count)
+                    continue;
+                if (e[0] == 1) /* the crafts' rents */
+                    for (int k = 0; k < count; ++k)
+                        for (int j = 0; j < 30; ++j) {
+                            uint8_t *r = gs_state[GS_F_LEASE].data + j * 6;
+                            if (get16(r))
+                                continue;
+                            gs_put16(r, 0x24);
+                            memcpy(r + 2, e + 6, 4);
+                            break;
+                        }
+                if (e[0] == 2) { /* each soldier its own */
+                    for (int k = 0; k < count; ++k) {
+                        uint8_t *t = free_transfer();
+                        if (!t) {
+                            message(in, 7, 0xf2);
+                            break;
+                        }
+                        const int s = gs_new_soldier();
+                        if (s < 0) {
+                            message(in, 8, 0xf2);
+                            continue;
+                        }
+                        order(t, base_loc, e, s, 1);
+                    }
+                    continue;
+                }
+                uint8_t *t = free_transfer();
+                if (t)
+                    order(t, base_loc, e, e[1], count);
+            }
+            break;
+        }
+        if (!p.icon || p.item < 0)
+            continue;
+        uint8_t *e = purchase_entry(p.item);
+        const int count = gs_le16u(e + 0x10);
+        if (p.icon == 1) {
+            bool ok = true;
+            if (e[0] == 1 && crafts >= hangars_free) {
+                message(in, 1, 0xf2);
+                ok = false;
+            }
+            if (e[0] == 0 && stored >= stores_free) {
+                message(in, 9, 0xf2);
+                ok = false;
+            }
+            if (e[0] > 1 && e[0] < 5 && people >= quarters_free) {
+                message(in, 10, 0xf2);
+                ok = false;
+            }
+            if (count == 0xff || !ok)
+                continue;
+            gs_put16(e + 0x10, (unsigned)count + 1);
+            if (orders_cost() > get32(gs_state[GS_F_LIGLOB].data)) {
+                message(in, 6, 0xf2);
+                gs_put16(e + 0x10, (unsigned)count);
+                continue;
+            }
+            crafts += e[0] == 1;
+            if (e[0] == 0)
+                stored += sizes[e[1] % 96];
+            people += e[0] > 1;
+        } else if (count) {
+            gs_put16(e + 0x10, (unsigned)count - 1);
+            crafts -= e[0] == 1;
+            if (e[0] == 0)
+                stored -= sizes[e[1] % 96];
+            people -= e[0] > 1;
+        }
+    }
+}
+
+/* --------------------------------------------------------------- sales */
+
+/* how many of a purchase entry the base has to sell (0x1fe00): its stores,
+ * its scientists and engineers not at work */
+static int for_sale(int entry, int idx)
+{
+    const uint8_t *e = purchase_entry(entry), *b = base(idx);
+    if (e[0] == 0)
+        return get16(b + 0x60 + e[1] * 2);
+    if (e[0] == 3) {
+        int n = b[0x5f];
+        for (int i = 0; i < 96; ++i)
+            n -= gs_state[GS_F_PROJECT].data[idx * 288 + 0xc0 + i];
+        return (int16_t)n;
+    }
+    if (e[0] == 4) {
+        int n = b[0x5e];
+        for (int i = 0; i < 35; ++i)
+            n -= get16(gs_state[GS_F_BPROD].data + idx * 350 + 0x8c + i * 2);
+        return (int16_t)n;
+    }
+    return 0;
+}
+
+typedef struct {
+    int idx;
+    int32_t total;
+} sales_ctx;
+
+static uint8_t *soldier(int i) { return gs_state[GS_F_SOLDIER].data + i * 68; }
+
+static void sales_header(const gs_list *l)
+{
+    char s[24];
+    const sales_ctx *c = l->ctx;
+    const char *t = gs_str(&gs_text, 230);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    int x = text_at(&gs_small, 10, l->y + 24, l->color, gs_str(&gs_text, 231));
+    snprintf(s, sizeof(s), "$%ld", (long)c->total);
+    text_at(&gs_small, x, l->y + 24, l->color, s);
+    x = text_at(&gs_small, 200, l->y + 24, l->color, gs_str(&gs_text, 232));
+    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
+    text_at(&gs_small, x, l->y + 24, l->color, s);
+    gs_draw_text(&gs_small, 10, l->y + 32, ink(l->color), gs_str(&gs_text, 97));
+    gs_draw_text(&gs_small, 140, l->y + 32, ink(l->color), gs_str(&gs_text, 127));
+    gs_draw_text(&gs_small, 184, l->y + 32, ink(l->color), gs_str(&gs_text, 233));
+    gs_draw_text(&gs_small, 280, l->y + 32, ink(l->color), gs_str(&gs_text, 234));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 233), l->color);
+    gs_ui_button(l->button[1].x, l->button[1].y, l->button[1].w, l->button[1].h,
+                 gs_str(&gs_text, 71), l->color);
+}
+
+static void sales_row(const gs_list *l, int item, int y)
+{
+    char s[40];
+    const sales_ctx *c = l->ctx;
+    int have, sold;
+    const char *price = "$0";
+    char money[16];
+    if (item < 250) {
+        snprintf(s, sizeof(s), "%.25s", (const char *)soldier(item) + 0x10);
+        gs_draw_text(&gs_small, 10, y, ink(0xdb), s);
+        sold = soldier(item)[0x29] != 0;
+        have = 1 - sold;
+    } else if (item < 300) {
+        const uint8_t *e = loc(item - 250);
+        const int type = (int8_t)gs_state[GS_F_CRAFT].data[e[1] * CRAFT_SIZE];
+        snprintf(s, sizeof(s), "%s-%d", craft_type_name(type), get16(e + 0xa));
+        gs_draw_text(&gs_small, 10, y, ink(0xdb), s);
+        sold = e[0xe] != 0;
+        have = 1 - sold;
+    } else {
+        const uint8_t *e = purchase_entry(item - 300);
+        const char *name = "";
+        if (e[0] == 0) {
+            const int n = gs_org_item_name(e[1]);
+            name = n >= 0 ? gs_str(&gs_text, n) : "";
+        } else if (e[0] == 1) {
+            name = craft_type_name(e[1]);
+        } else {
+            uint8_t id[2] = {0, 0};
+            gs_org_read(0x661fe + e[0] * 2, id, 2);
+            name = gs_str(&gs_text, get16(id) - 1);
+        }
+        gs_draw_text(&gs_small, 10, y, ink(0xdb), name);
+        sold = gs_le16u(e + 0x10);
+        have = for_sale(item - 300, c->idx) - sold;
+        snprintf(money, sizeof(money), "$%ld", (long)get32(e + 0xa));
+        price = money;
+    }
+    snprintf(s, sizeof(s), "%d", have);
+    gs_draw_text(&gs_small, 166, y, ink(0xdb), s);
+    snprintf(s, sizeof(s), "%d", sold);
+    gs_draw_text(&gs_small, 228, y, ink(0xdb), s);
+    gs_draw_text(&gs_small, 256, y, ink(0xdb), price);
+}
+
+/* "Продажа/Увольнение" (0x32830): the base's free soldiers, its crafts,
+ * stores and free scientists and engineers marked to go; on OK the money
+ * in, the crafts gone (their soldiers off, their load into the stores) */
+static void sales(gs_input *in, int idx, int base_loc)
+{
+    static sales_ctx c;
+    c.idx = idx;
+    c.total = 0;
+    for (int i = 0; i < PURCHASES; ++i)
+        gs_put16(purchase_entry(i) + 0x10, 0);
+    int first = 0;
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(0); /* the original's 1st */
+    while (plat_running()) {
+        int16_t items[250];
+        int n = 0;
+        for (int i = 0; i < 250 && n < 250; ++i) {
+            const uint8_t *so = soldier(i);
+            if (get16(so) != -1 && get16(so + 4) == -1 && so[0x29] != 1 &&
+                get16(so + 2) == base_loc)
+                items[n++] = (int16_t)i;
+        }
+        for (int l = 0; l < LOCS && n < 250; ++l)
+            if (loc(l)[0] == 2 && loc(l)[0xe] != 1 &&
+                get16(gs_state[GS_F_CRAFT].data + loc(l)[1] * CRAFT_SIZE + 0x1a) == base_loc)
+                items[n++] = (int16_t)(250 + l);
+        for (int i = 0; i < PURCHASES && n < 250; ++i)
+            if (for_sale(i, idx))
+                items[n++] = (int16_t)(300 + i);
+        const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xdb, .row_h = 8,
+                           .top = 36, .bottom = 176, .count = n, .items = items,
+                           .header = sales_header, .row = sales_row, .buttons = 2,
+                           .button = {{8, 176, 148, 16}, {164, 176, 148, 16}}, .icons = 2,
+                           .icon_x = {196, 208}, .icon_type = {2, 3}, .ctx = &c};
+        const gs_list_pick p = gs_ui_list(in, &l, &first);
+        if (p.button == 2)
+            break;
+        if (p.button == 1) {
+            uint8_t *lg = gs_state[GS_F_LIGLOB].data;
+            gs_put32(lg, (uint32_t)(get32(lg) + c.total));
+            uint8_t *b = base(idx);
+            for (int k = 0; k < LOCS; ++k) {
+                uint8_t *e = loc(k);
+                if (e[0] != 2 || e[0xe] != 2)
+                    continue;
+                e[0] = 0;
+                uint8_t *cr = gs_state[GS_F_CRAFT].data + e[1] * CRAFT_SIZE;
+                cr[0] = 0xff;
+                for (int i = 0; i < 250; ++i)
+                    if (get16(soldier(i)) != -1 && get16(soldier(i) + 4) == k)
+                        gs_put16(soldier(i) + 4, 0xffff);
+                for (int i = 0; i < 55; ++i)
+                    gs_put16(b + 0x74 + i * 2, (unsigned)(get16(b + 0x74 + i * 2) + cr[0x2c + i]));
+            }
+            for (int i = 0; i < 250; ++i)
+                if (get16(soldier(i)) != -1 && soldier(i)[0x29] == 2)
+                    gs_put16(soldier(i), 0xffff);
+            b[0x5f] = (uint8_t)(b[0x5f] - gs_le16u(purchase_entry(1) + 0x10));
+            b[0x5e] = (uint8_t)(b[0x5e] - gs_le16u(purchase_entry(2) + 0x10));
+            for (int i = 0; i < PURCHASES; ++i) {
+                const uint8_t *e = purchase_entry(i);
+                if (e[0] == 0 && gs_le16u(e + 0x10))
+                    gs_put16(b + 0x60 + e[1] * 2,
+                             (unsigned)(get16(b + 0x60 + e[1] * 2) - gs_le16u(e + 0x10)));
+            }
+            break;
+        }
+        if (!p.icon || p.item < 0)
+            continue;
+        const int item = p.item;
+        if (item < 250) {
+            soldier(item)[0x29] = p.icon == 1 ? 2 : 0;
+        } else if (item < 300) {
+            loc(item - 250)[0xe] = p.icon == 1 ? 2 : 0;
+        } else {
+            uint8_t *e = purchase_entry(item - 300);
+            const int count = gs_le16u(e + 0x10);
+            if (p.icon == 1 && count < for_sale(item - 300, idx)) {
+                gs_put16(e + 0x10, (unsigned)count + 1);
+                c.total += get32(e + 0xa);
+            } else if (p.icon == 2 && count) {
+                gs_put16(e + 0x10, (unsigned)count - 1);
+                c.total -= get32(e + 0xa);
+            }
+        }
+    }
+    /* what was not sold no longer marked */
+    for (int i = 0; i < 250; ++i)
+        if (soldier(i)[0x29] == 2)
+            soldier(i)[0x29] = 0;
+    for (int k = 0; k < LOCS; ++k)
+        if (loc(k)[0xe] == 2)
+            loc(k)[0xe] = 0;
+}
+
+/* ------------------------------------------------------------ transfer */
+
+/* small text with '\n' as a new line 8 below */
+static void text_lines(int x, int y, int color, const char *s)
+{
+    char line[64];
+    while (*s) {
+        size_t n = 0;
+        while (s[n] && s[n] != '\n' && n + 1 < sizeof(line)) {
+            line[n] = s[n];
+            ++n;
+        }
+        line[n] = 0;
+        gs_draw_text(&gs_small, x, y, ink(color), line);
+        s += n;
+        if (*s == '\n')
+            ++s;
+        y += 8;
+    }
+}
+
+/* the distance between two places (0x42fe0): the chord in SINE.DAT's
+ * units, rounded down */
+static int distance(int lon1, int lat1, int lon2, int lat2)
+{
+    int p[2][3];
+    const int lon[2] = {lon1, lon2}, lat[2] = {lat1, lat2};
+    for (int i = 0; i < 2; ++i) { /* 0x43060 */
+        int a, c;
+        if (lat[i] >= 0) {
+            a = gs_cos[lat[i]];
+            c = gs_sin[lat[i]];
+        } else {
+            a = gs_sin[720 + lat[i]];
+            c = -gs_sin[-lat[i]];
+        }
+        p[i][0] = (int16_t)(a * gs_sin[lon[i]] >> 10);
+        p[i][1] = c;
+        p[i][2] = (int16_t)(a * gs_cos[lon[i]] >> 10);
+    }
+    const int dx = p[0][0] - p[1][0], dy = p[0][1] - p[1][1], dz = p[0][2] - p[1][2];
+    return gs_isqrt((uint32_t)(dx * dx + dy * dy + dz * dz));
+}
+
+static uint8_t *alien(int i) { return gs_state[GS_F_ASTORE].data + i * 12; }
+
+typedef struct {
+    int idx, dest;
+} transfer_ctx;
+
+/* the bases to send to (0x1fae0) */
+static void dest_header(const gs_list *l)
+{
+    char s[24];
+    const char *t = gs_str(&gs_text, 149);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    const int x = text_at(&gs_small, l->x + 10, l->y + 24, l->color, gs_str(&gs_text, 150));
+    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
+    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    gs_draw_text(&gs_big, l->x + 8, l->y + 34, ink(l->color), gs_str(&gs_text, 68));
+    gs_draw_text(&gs_big, l->x + l->w / 2, l->y + 34, ink(l->color), gs_str(&gs_text, 69));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 71), l->color);
+}
+
+static void dest_row(const gs_list *l, int item, int y)
+{
+    char s[20];
+    const uint8_t *e = loc(item);
+    snprintf(s, sizeof(s), "%.16s", (const char *)base(e[1]));
+    gs_draw_text(&gs_small, l->x + 10, y, ink(0xf2), s);
+    uint8_t id[2] = {0, 0};
+    gs_org_read(0x66208 + gs_ufo_zone(get16(e + 2), get16(e + 4)) * 2, id, 2);
+    gs_draw_text(&gs_small, l->x + l->w / 2, y, ink(l->color), gs_str(&gs_text, get16(id) - 1));
+}
+
+static void transfer_header(const gs_list *l)
+{
+    const char *t = gs_str(&gs_text, 147);
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
+    gs_draw_text(&gs_small, l->x + 10, l->y + 22, ink(l->color), gs_str(&gs_text, 97));
+    gs_draw_text(&gs_small, l->x + l->w / 2 - 10, l->y + 22, ink(l->color), gs_str(&gs_text, 127));
+    text_lines(200, l->y + 22, l->color, gs_str(&gs_text, 148));
+    text_lines(260, l->y + 22, l->color, gs_str(&gs_text, 853));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, 147), 0xf7);
+    gs_ui_button(l->button[1].x, l->button[1].y, l->button[1].w, l->button[1].h,
+                 gs_str(&gs_text, 71), 0xf7);
+}
+
+static const char *entry_name(const uint8_t *e)
+{
+    if (e[0] == 0) {
+        const int n = gs_org_item_name(e[1]);
+        return n >= 0 ? gs_str(&gs_text, n) : "";
+    }
+    if (e[0] == 1)
+        return craft_type_name(e[1]);
+    uint8_t id[2] = {0, 0};
+    gs_org_read(0x661fe + e[0] * 2, id, 2);
+    return gs_str(&gs_text, get16(id) - 1);
+}
+
+static void transfer_row(const gs_list *l, int item, int y)
+{
+    char s[48];
+    const transfer_ctx *c = l->ctx;
+    int have, sent, there = 0;
+    if (item < 250) {
+        snprintf(s, sizeof(s), "%.25s", (const char *)soldier(item) + 0x10);
+        sent = soldier(item)[0x29] != 0;
+        have = 1 - sent;
+    } else if (item < 300) {
+        const uint8_t *e = loc(item - 250);
+        const int type = (int8_t)gs_state[GS_F_CRAFT].data[e[1] * CRAFT_SIZE];
+        snprintf(s, sizeof(s), "%s-%d", craft_type_name(type), get16(e + 0xa));
+        sent = e[0xe] != 0;
+        have = 1 - sent;
+    } else if (item < 391) {
+        const uint8_t *e = purchase_entry(item - 300);
+        snprintf(s, sizeof(s), "%s", entry_name(e));
+        sent = gs_le16u(e + 0x10);
+        have = for_sale(item - 300, c->idx) - sent;
+        there = for_sale(item - 300, c->dest);
+    } else {
+        const uint8_t *a = alien(item - 391);
+        snprintf(s, sizeof(s), "%s%s", gs_str(&gs_text, 465 + a[0]), gs_str(&gs_text, 476 + a[1]));
+        sent = a[0xb] != 0;
+        have = 1 - sent;
+    }
+    gs_draw_text(&gs_small, 10, y, ink(0xf2), s);
+    snprintf(s, sizeof(s), "%d", have);
+    gs_draw_text(&gs_small, 172, y, ink(0xf2), s);
+    snprintf(s, sizeof(s), "%d", sent);
+    gs_draw_text(&gs_small, 230, y, ink(0xf2), s);
+    snprintf(s, sizeof(s), "%d", there);
+    gs_draw_text(&gs_small, 285, y, ink(0xf2), s);
+}
+
+static void send(uint8_t *t, int from, int to, int hours, int kind, int what, int count)
+{
+    t[0] = (uint8_t)from;
+    t[1] = (uint8_t)to;
+    t[2] = (uint8_t)hours;
+    t[3] = (uint8_t)kind;
+    gs_put16(t + 4, (unsigned)what);
+    gs_put16(t + 6, (unsigned)count);
+}
+
+/* what the transfer costs (0x1ffe0): the distance times 5 per 100 of 5 a
+ * soldier (as the original: those with craft -2, none), 25 a craft, 5 a
+ * person, 20 an alien corpse... (its class 6), 1 an item */
+static int32_t transfer_cost(int idx, int dest_loc, const uint8_t *classes)
+{
+    int from = 0;
+    while (from < LOCS && !(loc(from)[0] == 3 && loc(from)[1] == idx))
+        ++from;
+    const uint8_t *d = loc(dest_loc), *f = loc(from < LOCS ? from : 0);
+    const int units = distance(get16(d + 2), get16(d + 4), get16(f + 2), get16(f + 4)) * 5;
+    int32_t sum = 0;
+    for (int i = 0; i < 250; ++i)
+        if (get16(soldier(i)) != -1 && get16(soldier(i) + 4) == -2)
+            sum += 5;
+    for (int k = 0; k < LOCS; ++k)
+        if (loc(k)[0] && loc(k)[0xe])
+            sum += 25;
+    for (int i = 0; i < PURCHASES; ++i) {
+        const uint8_t *e = purchase_entry(i);
+        const int n = gs_le16u(e + 0x10);
+        if (!n)
+            continue;
+        if (e[0])
+            sum += n * 5;
+        else
+            sum += classes[e[1] % 96] == 6 ? n * 20 : n;
+    }
+    return (int32_t)units * sum / 100;
+}
+
+/* the confirmation: true on OK */
+static bool transfer_confirm(gs_input *in, int dest, int32_t cost)
+{
+    char s[64];
+    gs_ui_back("GEOGRAPH/BACK13.SCR");
+    gs_ui_palette(6); /* the original's 7th */
+    gs_ui_window(0, 60, 320, 80, 0xd6 + 2);
+    snprintf(s, sizeof(s), "%s%.16s", gs_str(&gs_text, 851), (const char *)base(dest));
+    gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, s) / 2, 75, ink(0xdb), s);
+    int x = text_at(&gs_big, 110, 95, 0xdb, gs_str(&gs_text, 151));
+    snprintf(s, sizeof(s), "$%ld", (long)cost);
+    text_at(&gs_big, x, 95, 0xf2, s);
+    gs_ui_button(16, 115, 128, 16, gs_str(&gs_text, 76), 0xf7);
+    gs_ui_button(176, 115, 128, 16, gs_str(&gs_text, 49), 0xf7);
+    unsigned prev = ~0u;
+    while (plat_running()) {
+        plat_poll(in);
+        gs_ui_present(in);
+        const unsigned clicked = in->buttons & ~prev;
+        prev = in->buttons;
+        for (int i = 0; i < in->pressed_count; ++i)
+            if (in->pressed[i] == GS_KEY_ESC)
+                return false;
+        if (!(clicked & GS_MOUSE_LEFT) || in->mouse_y < 115 || in->mouse_y >= 131)
+            continue;
+        if (in->mouse_x >= 16 && in->mouse_x < 144)
+            return true;
+        if (in->mouse_x >= 176 && in->mouse_x < 304)
+            return false;
+    }
+    return false;
+}
+
+/* "Транспортировка" (0x1e820): another base chosen, then soldiers, crafts
+ * (their soldiers with them), stores, free scientists and engineers and
+ * live aliens marked within the room there; on OK and its cost paid,
+ * each on its way for 6 hours and a 200th of the distance */
+static void transfer(gs_input *in, int idx, int base_loc)
+{
+    static transfer_ctx c;
+    uint8_t sizes[96], classes[96];
+    if (!gs_org_read(0x65300, sizes, sizeof(sizes)))
+        memset(sizes, 0, sizeof(sizes));
+    if (!gs_org_read(0x652a0, classes, sizeof(classes)))
+        memset(classes, 0, sizeof(classes));
+    c.idx = idx;
+    for (int i = 0; i < PURCHASES; ++i)
+        gs_put16(purchase_entry(i) + 0x10, 0);
+    int first = 0;
+    while (plat_running()) {
+        /* the base to send to */
+        int16_t bases[LOCS];
+        int nb = 0, dfirst = 0;
+        for (int k = 0; k < LOCS; ++k)
+            if (loc(k)[0] == 3 && loc(k)[1] != idx)
+                bases[nb++] = (int16_t)k;
+        gs_ui_back("GEOGRAPH/BACK13.SCR");
+        gs_ui_palette(4); /* the original's 5th */
+        const gs_list dl = {.x = 20, .y = 30, .w = 280, .h = 140, .color = 0xd6, .row_h = 8,
+                            .top = 42, .bottom = 116, .count = nb, .items = bases,
+                            .header = dest_header, .row = dest_row, .buttons = 1,
+                            .button = {{28, 146, 264, 16}}};
+        const gs_list_pick d = gs_ui_list(in, &dl, &dfirst);
+        if (d.button || d.item < 0)
+            break;
+        const int dest_loc = d.item;
+        c.dest = loc(dest_loc)[1];
+        capacity dc;
+        capacities(c.dest, dest_loc, sizes, &dc);
+        int hangars = dc.hangars - (dc.crafts + dc.coming + dc.making);
+        int quarters = dc.quarters - dc.people;
+        int stores = (int16_t)dc.stores - (int16_t)dc.stored;
+        const bool containment = count_built(base(c.dest), 8) > 0;
+        bool done = false;
+        while (!done && plat_running()) {
+            int16_t items[250];
+            int n = 0;
+            for (int i = 0; i < 250 && n < 250; ++i) {
+                const uint8_t *so = soldier(i);
+                if (get16(so) != -1 && get16(so + 4) == -1 && so[0x29] != 1 &&
+                    get16(so + 2) == base_loc)
+                    items[n++] = (int16_t)i;
+            }
+            for (int k = 0; k < LOCS && n < 250; ++k) {
+                const uint8_t *cr = gs_state[GS_F_CRAFT].data + loc(k)[1] * CRAFT_SIZE;
+                if (loc(k)[0] == 2 && loc(k)[0xe] != 1 && get16(cr + 0x1a) == base_loc &&
+                    (cr[0x64] & 1))
+                    items[n++] = (int16_t)(250 + k);
+            }
+            for (int i = 0; i < PURCHASES && n < 250; ++i)
+                if (for_sale(i, idx))
+                    items[n++] = (int16_t)(300 + i);
+            for (int i = 0; i < 50 && n < 250; ++i)
+                if (alien(i)[0] && alien(i)[2] == base_loc)
+                    items[n++] = (int16_t)(391 + i);
+            gs_ui_back("GEOGRAPH/BACK13.SCR");
+            gs_ui_palette(0); /* the original's 1st */
+            const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xdb, .row_h = 8,
+                               .top = 32, .bottom = 176, .count = n, .items = items,
+                               .header = transfer_header, .row = transfer_row, .buttons = 2,
+                               .button = {{8, 176, 148, 16}, {164, 176, 148, 16}}, .icons = 2,
+                               .icon_x = {200, 212}, .icon_type = {2, 3}, .ctx = &c};
+            const gs_list_pick p = gs_ui_list(in, &l, &first);
+            if (p.button == 2) {
+                done = true;
+                break;
+            }
+            if (p.button == 1) {
+                const int32_t cost = transfer_cost(idx, dest_loc, classes);
+                if (!transfer_confirm(in, c.dest, cost))
+                    continue;
+                uint8_t *lg = gs_state[GS_F_LIGLOB].data;
+                if (cost > get32(lg)) {
+                    message(in, 6, 0xf2);
+                    continue;
+                }
+                gs_put32(lg, (uint32_t)(get32(lg) - cost));
+                const uint8_t *f = loc(base_loc), *t = loc(dest_loc);
+                const int hours =
+                    (int16_t)distance(get16(t + 2), get16(t + 4), get16(f + 2), get16(f + 4)) * 5 /
+                        1000 + 6;
+                for (int i = 0; i < 250; ++i) {
+                    uint8_t *so = soldier(i);
+                    if (get16(so) == -1 || so[0x29] != 2)
+                        continue;
+                    so[0x29] = 1;
+                    uint8_t *tr = free_transfer();
+                    if (!tr) {
+                        so[0x29] = 0;
+                        continue;
+                    }
+                    send(tr, base_loc, dest_loc, hours, 2, i, 1);
+                    so[0x40] = 0;
+                    gs_put16(so + 2, 0xffff);
+                }
+                for (int k = 0; k < LOCS; ++k) {
+                    uint8_t *e = loc(k);
+                    if (e[0xe] != 2 || !e[0])
+                        continue;
+                    e[0xe] = 1;
+                    uint8_t *tr = free_transfer();
+                    if (!tr) {
+                        e[0xe] = 0;
+                        continue;
+                    }
+                    send(tr, base_loc, dest_loc, hours, 1, k, 1);
+                    gs_put16(gs_state[GS_F_CRAFT].data + e[1] * CRAFT_SIZE + 0x1a, 0xffff);
+                    for (int i = 0; i < 250; ++i) { /* its soldiers with it */
+                        uint8_t *so = soldier(i);
+                        if (get16(so) == -1 || get16(so + 4) != k)
+                            continue;
+                        so[0x29] = 1;
+                        uint8_t *ts = free_transfer();
+                        if (!ts) {
+                            so[0x29] = 0;
+                            gs_put16(so + 4, 0xffff);
+                            continue;
+                        }
+                        send(ts, base_loc, dest_loc, hours, 2, i, 1);
+                        so[0x40] = 0;
+                        gs_put16(so + 2, 0xffff);
+                    }
+                }
+                for (int i = 0; i < PURCHASES; ++i) {
+                    const uint8_t *e = purchase_entry(i);
+                    const int count = gs_le16u(e + 0x10);
+                    uint8_t *tr = count ? free_transfer() : NULL;
+                    if (!tr)
+                        continue;
+                    send(tr, base_loc, dest_loc, hours, e[0], e[1], count);
+                    uint8_t *b = base(idx); /* 0x1ff40 */
+                    if (e[0] == 0)
+                        gs_put16(b + 0x60 + e[1] * 2, (unsigned)(get16(b + 0x60 + e[1] * 2) - count));
+                    if (e[0] == 3)
+                        b[0x5f] = (uint8_t)(b[0x5f] - count);
+                    if (e[0] == 4)
+                        b[0x5e] = (uint8_t)(b[0x5e] - count);
+                }
+                for (int i = 0; i < 50; ++i) {
+                    uint8_t *a = alien(i);
+                    if (a[0xb] != 2 || !a[0])
+                        continue;
+                    a[0xb] = 1;
+                    uint8_t *tr = free_transfer();
+                    if (!tr) {
+                        a[0xb] = 0;
+                        continue;
+                    }
+                    send(tr, base_loc, dest_loc, hours, 5, i, 1);
+                    a[2] = 0xff;
+                }
+                for (int i = 0; i < PURCHASES; ++i)
+                    gs_put16(purchase_entry(i) + 0x10, 0);
+                continue;
+            }
+            if (!p.icon || p.item < 0)
+                continue;
+            const int item = p.item;
+            if (p.icon == 1) {
+                if (item < 250) {
+                    if (quarters) {
+                        soldier(item)[0x29] = 2;
+                        --quarters;
+                    } else {
+                        message(in, 4, 0xf2);
+                    }
+                } else if (item < 300) {
+                    int aboard = 0;
+                    for (int i = 0; i < 250; ++i) /* 0x21170 */
+                        aboard += get16(soldier(i)) != -1 && get16(soldier(i) + 4) == item - 250;
+                    if (!hangars) {
+                        message(in, 2, 0xf2);
+                    } else if (aboard > quarters) {
+                        message(in, 15, 0xf2);
+                    } else {
+                        loc(item - 250)[0xe] = 2;
+                        --hangars;
+                        quarters -= aboard;
+                    }
+                } else if (item < 391) {
+                    uint8_t *e = purchase_entry(item - 300);
+                    const int count = gs_le16u(e + 0x10);
+                    if (count >= for_sale(item - 300, idx))
+                        continue;
+                    if (item - 300 == 1 || item - 300 == 2) {
+                        if (quarters) {
+                            gs_put16(e + 0x10, (unsigned)count + 1);
+                            --quarters;
+                        } else {
+                            message(in, 4, 0xf2);
+                        }
+                    } else if (sizes[e[1] % 96] <= stores) {
+                        gs_put16(e + 0x10, (unsigned)count + 1);
+                        stores -= sizes[e[1] % 96];
+                    } else {
+                        message(in, 9, 0xf2);
+                    }
+                } else if (containment) {
+                    alien(item - 391)[0xb] = 2;
+                } else {
+                    message(in, 14, 0xf2);
+                }
+            } else {
+                if (item < 250) {
+                    soldier(item)[0x29] = 0;
+                    ++quarters; /* as the original, marked or not */
+                } else if (item < 300) {
+                    int aboard = 0;
+                    for (int i = 0; i < 250; ++i)
+                        aboard += get16(soldier(i)) != -1 && get16(soldier(i) + 4) == item - 250;
+                    loc(item - 250)[0xe] = 0;
+                    ++hangars;
+                    quarters += aboard;
+                } else if (item < 391) {
+                    uint8_t *e = purchase_entry(item - 300);
+                    const int count = gs_le16u(e + 0x10);
+                    if (!count)
+                        continue;
+                    if (item - 300 == 1 || item - 300 == 2)
+                        ++quarters;
+                    else
+                        stores += sizes[e[1] % 96];
+                    gs_put16(e + 0x10, (unsigned)count - 1);
+                } else {
+                    alien(item - 391)[0xb] = 0;
+                }
+            }
+        }
+        break;
+    }
+    /* what was not sent no longer marked */
+    for (int i = 0; i < 250; ++i)
+        if (soldier(i)[0x29] == 2)
+            soldier(i)[0x29] = 0;
+    for (int k = 0; k < LOCS; ++k)
+        if (loc(k)[0xe] == 2)
+            loc(k)[0xe] = 0;
+    for (int i = 0; i < 50; ++i)
+        if (alien(i)[0xb] == 2)
+            alien(i)[0xb] = 0;
+}
+
 /* the base's information (0x1cf00): the base to show next */
 static int information(gs_input *in, int idx, int month)
 {
@@ -404,62 +1505,15 @@ static int information(gs_input *in, int idx, int month)
         while (base_loc < LOCS && !(loc(base_loc)[0] == 3 && loc(base_loc)[1] == idx))
             ++base_loc;
         const uint8_t *b = base(idx);
-        /* the counts (0x1a200, 0x1b0b0, 0x20160, 0x20300, 0x204a0) */
-        const uint8_t *pj = gs_state[GS_F_PROJECT].data + idx * 288;
-        const uint8_t *bp = gs_state[GS_F_BPROD].data + idx * 350;
-        int sci_busy = 0, eng_busy = 0, work_used = 0;
-        for (int i = 0; i < 96; ++i)
-            sci_busy += pj[0xc0 + i];
-        for (int i = 0; i < 35; ++i) {
-            const int n = get16(bp + 0x8c + i * 2);
-            if (n) {
-                eng_busy += n;
-                work_used += n + get16(gs_state[GS_F_PRODUCT].data + i * 18 + 6);
-            }
-        }
-        const int labs = count_built(b, 2) * 50, works = count_built(b, 3) * 50;
-        const int hangars = count_built(b, 16), quarters = count_built(b, 1) * 50;
-        int crafts = 0, coming = 0, making = 0;
-        for (int l = 0; l < LOCS; ++l)
-            if (loc(l)[0] == 2 &&
-                get16(gs_state[GS_F_CRAFT].data + loc(l)[1] * CRAFT_SIZE + 0x1a) == base_loc)
-                ++crafts;
-        int soldiers = 0, free_soldiers = 0, sci = b[0x5f], eng = b[0x5e], people = sci + eng;
-        for (int i = 0; i < 250; ++i) {
-            const uint8_t *so = gs_state[GS_F_SOLDIER].data + i * 68;
-            if (get16(so) == -1 || get16(so + 2) != base_loc)
-                continue;
-            ++people;
-            ++soldiers;
-            if (get16(so + 4) == -1)
-                ++free_soldiers;
-        }
-        int stored = 0;
-        for (int i = 0; i < 96; ++i)
-            stored += sizes[i] * (uint16_t)get16(b + 0x60 + i * 2);
-        for (int i = 0; i < 100; ++i) {
-            const uint8_t *t = gs_state[GS_F_TRANSFER].data + i * 8;
-            const int n = get16(t + 6);
-            if (n && t[3] == 1 && t[1] == base_loc)
-                ++coming;
-            if (n && t[3] >= 2 && t[1] == base_loc) {
-                people += n;
-                if (t[3] == 2)
-                    ++soldiers;
-                if (t[3] == 3)
-                    sci += n;
-                if (t[3] == 4)
-                    eng += n;
-            }
-            if (n && t[3] == 0 && t[1] == base_loc && get16(t + 4) >= 0 && get16(t + 4) < 96)
-                stored += sizes[get16(t + 4)] * n;
-        }
-        for (int i = 0; i < 35; ++i)
-            if ((bp[i * 4] | bp[i * 4 + 1] | bp[i * 4 + 2] | bp[i * 4 + 3]) &&
-                gs_state[GS_F_PRODUCT].data[i * 18 + 0x0e] >= 0xc8)
-                making += get16(bp + 0xd2 + i * 2) - get16(bp + 0x118 + i * 2);
+        capacity c;
+        capacities(idx, base_loc, sizes, &c);
+        const int sci_busy = c.sci_busy, eng_busy = c.eng_busy, work_used = c.work_used;
+        const int labs = c.labs, works = c.works, hangars = c.hangars, quarters = c.quarters;
+        const int crafts = c.crafts, coming = c.coming, making = c.making;
+        const int soldiers = c.soldiers, free_soldiers = c.free_soldiers, sci = c.sci, eng = c.eng;
+        const int people = c.people, stored = c.stored;
         const int hangars_used = crafts + coming + making;
-        const int store_room = (int16_t)(count_built(b, 7) * 500) / 10;
+        const int store_room = (int16_t)c.stores / 10;
         int store_used = (int16_t)stored / 10;
         if (store_used > store_room)
             store_used = store_room;
@@ -550,8 +1604,17 @@ static int information(gs_input *in, int idx, int month)
                 }
             } else if (y >= 180 && y < 194 && x >= 10 && x < 40) {
                 return idx; /* OK */
+            } else if (y >= 180 && y < 194 && x >= 46 && x < 126) {
+                transfers(in, base_loc);
+                next = idx;
+            } else if (y >= 180 && y < 194 && x >= 132 && x < 212) {
+                stores(in, idx);
+                next = idx;
             } else if (y >= 180 && y < 194 && x >= 218 && x < 310) {
                 monthly_costs(in, idx, base_loc, month);
+                next = idx;
+            } else if (x < 172 && y < 32) {
+                rename_base(in, idx);
                 next = idx;
             }
         }
@@ -591,6 +1654,18 @@ static int show(gs_input *in, int idx, int month)
             return -1; /* the globe */
         if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 1)
             return information(in, idx, month);
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 7) {
+            transfer(in, idx, base_loc);
+            return idx;
+        }
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 8) {
+            purchase(in, idx, base_loc, month);
+            return idx;
+        }
+        if (y >= 58 && (y - 58) % 13 < 12 && (y - 58) / 13 == 9) {
+            sales(in, idx, base_loc);
+            return idx;
+        }
     }
     return -1;
 }
@@ -606,10 +1681,11 @@ void gs_bases(gs_input *in, int month)
         if (current == BASES)
             return;
     }
-    gs_load_palette(1, gs_palette); /* PALETTES.DAT's 2nd (0x44bf0(2)) */
-    plat_set_palette(gs_palette, 0, 256);
     for (int next = current; next != -1;) {
         current = next;
+        /* PALETTES.DAT's 2nd (0x44bf0(2)), again after each screen (0x175c0) */
+        gs_load_palette(1, gs_palette);
+        plat_set_palette(gs_palette, 0, 256);
         next = show(in, current, month);
     }
     gs_load_palette(0, gs_palette);
