@@ -435,6 +435,8 @@ static int move_all(const gs_time *t, gs_craft_event *ev, int n, int max, bool *
                     n = at_site(e[1], kind, dest, ev, n, max);
                 } else if (kind == LOC_XBASE && e[0] == LOC_CRAFT) {
                     land(e[1]);
+                } else if (kind == LOC_XBASE && e[0] == LOC_UFO) {
+                    n = add_event(ev, n, max, GS_CRAFT_EV_BASE_ATTACK, -1, l, false);
                 } else if (kind == LOC_WAYPOINT && e[0] == LOC_CRAFT) {
                     const unsigned id = gs_le16u(loc(dest) + 0x0a);
                     patrol(e[1]);
@@ -703,6 +705,7 @@ int gs_craft_run(gs_time *t, int steps, gs_craft_event *ev, int max, bool *moved
         }
         if (t->minute % 10 == 0) {
             n = fuel_pass(ev, n, max);
+            gs_ufo_find_xbases();
             gs_ufo_find_bases();
         }
         if (t->hour != hour) {

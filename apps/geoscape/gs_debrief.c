@@ -8,8 +8,9 @@
  * with its score (0x31c90), the promotions (0x333c0) and the craft equipped
  * again from the stores (0x33de0).
  *
- * Not done here: a base's defence and an alien base's battles (their
- * branches of 0x30ce0), the Cydonia missions, IGLOB.DAT's counts.
+ * A base's defence: the base lost or what it lost (gs_basedef.c).
+ *
+ * Not done here: the Cydonia missions, IGLOB.DAT's counts.
  * Not as in the original: the random numbers.
  */
 #include "gs.h"
@@ -243,9 +244,11 @@ static void outcome(void)
             trooper_back(p, u);
         }
     }
-    if (stage >= 2) { /* all lost */
+    if (type == 2) { /* the base lost, or what it lost */
+        gs_base_after_defence(base_loc, mission, stage < 2);
+    } else if (stage >= 2) { /* all lost */
         loc(craft_loc)[0] = 0;
-        if (type != 2 && c >= 0) {
+        if (c >= 0) {
             uint8_t v[2] = {0, 0};
             gs_put16(mission + M_CRAFT_LOST, 1);
             if (gs_org_read(0x6211c + (int8_t)craft(c)[0] * 28, v, 2))

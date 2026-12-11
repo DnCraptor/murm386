@@ -1060,3 +1060,45 @@ bool gs_battle_alien_base(int craft_loc, int site_loc)
     alien_units(13, loc(site_loc)[1], get16(gs_state[GS_F_UIGLOB].data + 8));
     return finish(craft_loc, site_loc, NULL);
 }
+
+/* 0x34910: a base's defence: its own 6x6 facilities (terrain 3, 2 levels,
+ * one under construction as block 20), its soldiers, tanks and stores (the
+ * crafts' too), the attacking UFO's crew; no light, no site */
+bool gs_battle_base_defence(int base_idx, int ufo_loc)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    gs_put16(b->mission + M_TYPE, 2);
+    gs_put16(b->geo + G_W, 6);
+    gs_put16(b->geo + G_L, 6);
+    gs_put16(b->geo + G_H, 2);
+    gs_put16(b->geo + G_TERRAIN, 3);
+    b->geo[G_PLACED] = 0;
+    const uint8_t *k = base(base_idx);
+    for (int i = 0; i < 36; ++i) {
+        *cell(i) = k[0x3a + i] ? 20 : k[0x16 + i];
+        b->geo[G_FLAG + i] = 1;
+    }
+    empty_records();
+    int l = 0;
+    while (l < LOCS && !(loc(l)[0] == 3 && loc(l)[1] == base_idx))
+        ++l;
+    if (l == LOCS) {
+        free_tables();
+        return false;
+    }
+    xcom_units(l);
+    const uint8_t *u = craft(loc(ufo_loc)[1]);
+    alien_units((int8_t)u[0], get16(u + 0x24), get16(gs_state[GS_F_UIGLOB].data + 8));
+    gs_put16(b->mission + M_LIGHT, 0);
+    b->mission[M_SITE] = 0xff;
+    b->mission[M_CRAFT] = (uint8_t)l;
+    b->mission[M_STAGE] = 0;
+    b->mission[M_CRASH] = 0;
+    alien_items_known();
+    const bool ok = write_battle();
+    free_tables();
+    return ok;
+}

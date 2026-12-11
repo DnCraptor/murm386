@@ -102,11 +102,12 @@
     #endif
 #endif
 
-// PSRAM pin for RP2350B variants. GPIO47 everywhere except the PC layout:
-// the Olimex RP2350pc (RP2350B, same pinout as the PICO-PC carrier) has
-// its PSRAM on GPIO8 like a Pico 2 in the carrier does (frank-386 #10).
-// main.c tries the other candidate if detection fails on this one.
-#ifdef BOARD_PC
+// PSRAM pin for RP2350B variants. C0 (WeAct bring-up) uses GPIO0.
+// Olimex RP2350pc uses GPIO8; M1/M2/Z2/C2 use GPIO47.
+// main.c tries the other candidate if detection fails on the PC layout.
+#if defined(BOARD_C0)
+#define PSRAM_PIN_RP2350B 0
+#elif defined(BOARD_PC)
 #define PSRAM_PIN_RP2350B 8
 #else
 #define PSRAM_PIN_RP2350B 47

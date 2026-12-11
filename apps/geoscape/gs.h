@@ -185,6 +185,16 @@ bool gs_org_read(long linear, void *dst, size_t len); /* the original's data at 
 bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t);
 bool gs_battle_terror(int craft_loc, int site_loc, const gs_time *t);
 bool gs_battle_alien_base(int craft_loc, int site_loc);
+bool gs_battle_base_defence(int base_idx, int ufo_loc);
+
+/* gs_basedef.c: a UFO at an X-COM base (its LOC entry): fired at, then the
+ * base defended (the battle written) or destroyed; the UFO gone */
+enum { GS_BASE_HELD, GS_BASE_BATTLE, GS_BASE_LOST };
+int gs_base_attack(gs_input *in, int ufo_loc);
+void gs_base_lost(int base_loc);
+/* after a base's defence battle: MISSION2.DAT's facilities kept, or all lost */
+void gs_base_after_defence(int base_loc, const uint8_t *mission, bool held);
+bool gs_game_lost(void); /* the last base lost */
 
 /* gs_debrief.c: back from TACTICAL, its outcome taken and told */
 bool gs_after_battle(gs_input *in, int month);
@@ -201,6 +211,7 @@ enum {
     GS_CRAFT_EV_UFO_LOST, GS_CRAFT_EV_INTERCEPT, /* item: the craft's LOC entry */
     GS_CRAFT_EV_SITE,                           /* item: the site's LOC entry */
     GS_CRAFT_EV_TERROR,                         /* item: the new terror site's LOC entry */
+    GS_CRAFT_EV_BASE_ATTACK,                    /* item: the UFO's LOC entry */
 };
 typedef struct {
     int kind, craft, item; /* the item missing (NO_ITEM), the waypoint (ARRIVED),
@@ -229,6 +240,8 @@ void gs_missions_month(int month, int year); /* the new month's */
 /* each half hour: the UFOs newly seen, the UFOs lost */
 int gs_ufo_detect(int month, int *seen, int max, int *lost, int *nlost);
 void gs_ufo_find_bases(void);                     /* each 10 minutes */
+void gs_ufo_find_xbases(void);                    /* each 10 minutes */
+int gs_ufo_zone(int lon, int lat);                /* the mission zone there */
 int gs_ufo_heading(int loc);                      /* 0 north .. 7 north-west */
 void gs_loc_pos(int loc, int *lon, int *lat);
 bool gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan: true when
@@ -317,6 +330,7 @@ int gs_globe_radius(int zoom);
 #define GS_MUSIC_BRIEFING 3  /* a battle's briefing (83h) */
 #define GS_MUSIC_TERROR 7    /* a terror site's briefing (87h) */
 #define GS_MUSIC_ALIEN_BASE 4 /* an alien base's briefing (84h) */
+#define GS_MUSIC_BASE_DEFENCE 6 /* a base's defence (86h) */
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */

@@ -768,10 +768,21 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   and its value.
 - [ ] The UFOs: the hyperwave decoder's longer window (type, race,
   mission, zone), the end of an infiltration (a
-  country's pact), the retaliation UFOs' search for X-COM bases and their
-  attack, the start of a retaliation after an X-COM success (a flag the
+  country's pact), the start of a retaliation after an X-COM success (a flag the
   original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
   for the original's own loading of a saved game.
+- [ ] To check on the device: a base's defence as the original's code
+  runs it (gs_ufo.c, gs_basedef.c, gs_battle.c): retaliation UFOs finding
+  an X-COM base within 80 (XBASES.DAT), the next one flying at it; at the
+  base its defences firing (BACK04, PALETTES.DAT's 2nd palette, "Выстрел",
+  "Попадание!" / "Промах!", the gravity shield's second round, the UFO
+  destroyed); then the base's defence battle (6x6 of its facilities, its
+  soldiers, tanks and stores, the UFO's crew) and its briefing, or, with
+  no soldier fit at home, "Пришельцы разрушили незащищенную базу" and the
+  base lost (its crafts, soldiers, research, manufacture, transfers and
+  aliens with it). The waits are timed as the original's retrace waits
+  (70 a second). Not done: the sounds; the last base lost ends the game
+  without the original's closing screens (0x22450), back to the menu.
 - [ ] To check on the device: as the original's code does them
   (gs_craft.c): a click on the globe (the objects about it, a list when
   several), a UFO's window, a craft's window (status, base, speeds,
@@ -812,7 +823,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   blocks, the soldiers placed by TACTICAL and their equipment in the supply
   rooms, the base's crew (the crew table's "UFO" 13, the base's race),
   Elerium-115 in its rooms, the briefing over BACK01.
-- [ ] Battles: Cydonia (its two stages), a base's defence. The
+- [ ] Battles: Cydonia (its two stages). The
   hourly countdown's other half (transfers' arrivals, 0x29c7f) is not
   done. The terrain under a site found on WORLD.DAT's polygons here, the
   original by drawing them: a point on a polygon's edge may fall on the
@@ -844,10 +855,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   dead without it ("Пришелец умирает..."), the debriefing and its score
   into XCOM.DAT, the promotions, the craft equipped again ("Не достаточно
   ..."). Tested here on files made by hand, not by TACTICAL.
-- [ ] Back from TACTICAL: a base's defence and an alien base's battles (their
-  branches: the base lost, its facilities, game over), the Cydonia
-  missions (MISSION.DAT types 4 and 5), IGLOB.DAT's counts of UFOs and
-  crafts. The debriefing's dots are spaced by 2 pixels here, by the
+- [ ] To check on the device: back from a base's defence as the
+  original's code takes it (gs_basedef.c): the base lost ("База
+  потеряна"), or held with the facilities TACTICAL marked destroyed gone,
+  those cut off from the access lifts gone, the crafts, research and
+  manufacture the base can no longer hold gone, the psionic training
+  stopped without a psionic laboratory, the radars counted again; the
+  aliens' knowledge of the base forgotten. Tested here on files made by
+  hand, not by TACTICAL.
+- [ ] Back from TACTICAL: the Cydonia missions (MISSION.DAT types 4 and
+  5), IGLOB.DAT's counts of UFOs and crafts. The debriefing's dots are spaced by 2 pixels here, by the
   original's own kerning there; the promotions' rows are placed from y 40
   by 8 (the original's list widget not read through).
 - [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the

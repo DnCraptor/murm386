@@ -40,6 +40,11 @@ endif()
 target_include_directories(${BUILD_NAME} PRIVATE
     src drivers/hdmi-hstx drivers/psram coprocessor
 )
+# C0 temporarily inherits every M2 GPIO/PIO path except QMI CS1 and its
+# conflicting EXT10 input. Keep BOARD_M2 for the existing M2 transport.
+if(BOARD STREQUAL "C0")
+    target_compile_definitions(${BUILD_NAME} PRIVATE BOARD_C0=1)
+endif()
 target_compile_definitions(${BUILD_NAME} PRIVATE
     BOARD_M2=1 RP2350_BUILD=1 MURM_EXT_SLAVE=1 HSTX_COMPACT_SCANOUT=1
     CPU_CLOCK_MHZ=${CPU_SPEED} CPU_VOLTAGE=${CPU_VOLTAGE}

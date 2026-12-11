@@ -32,13 +32,13 @@
  * stays seen while some radar has it. Newly seen it gets its number and the
  * player is told. Each UFO adds 1 to the activity there (2 landed). Every
  * 10 minutes a craft patrolling finds an alien base, 50 - 2 (distance / 20)
- * in %.
+ * in %, and a retaliation UFO past its second stage, not landing, finds an
+ * X-COM base within 80: (its facilities built / 6 + 15) in %, divided by
+ * the mind shields + 1 (XBASES.DAT: the zone's base known, the next
+ * retaliation UFO, a battleship, flies straight at it).
  *
- * Not yet: a craft following a UFO told it is lost (the original asks for
- * its orders), the terror ship's terror site on landing, the end of an
- * infiltration (a country's pact), the retaliation UFOs' search for X-COM
- * bases and their attack, IGLOB.DAT's counts of UFOs, the hyperwave
- * decoder's longer message.
+ * Not yet: the end of an infiltration (a country's pact), IGLOB.DAT's
+ * counts of UFOs, the hyperwave decoder's longer message.
  */
 #include "gs.h"
 
@@ -570,6 +570,52 @@ int gs_ufo_detect(int month, int *seen, int max, int *lost, int *nlost)
         gs_ufo_activity(get16(e + 2), get16(e + 4), alt ? 1 : 2, month);
     }
     return n;
+}
+
+/* every 10 minutes, a retaliation UFO's search for an X-COM base (0x42cf0) */
+void gs_ufo_find_xbases(void)
+{
+    if (!loaded)
+        return;
+    for (int l = 0; l < LOCS; ++l) {
+        const uint8_t *e = loc(l);
+        if (e[0] != LOC_UFO || e[1] >= CRAFTS)
+            continue;
+        const uint8_t *p = craft(e[1]);
+        const int stage = get16(p + 0x20), plan = get16(p + 0x22);
+        if (get16(p + 0x1c) != RETALIATION || stage <= 1 || plan < 0 || plan >= PLANS ||
+            get16(plans + plan * PLAN_SIZE + 2 + stage * 2) == 5)
+            continue;
+        for (int x = 0; x < LOCS; ++x) {
+            const uint8_t *k = loc(x);
+            if (k[0] != LOC_XBASE || k[1] >= 8 || dist(e, k) >= 80)
+                continue;
+            const uint8_t *b = gs_state[GS_F_BASE].data + k[1] * 292;
+            int built = 0, shields = 0;
+            for (int i = 0; i < 36; ++i)
+                if (b[0x16 + i] != 0xff && !b[0x3a + i]) {
+                    ++built;
+                    shields += b[0x16 + i] == 13;
+                }
+            int chance = built / 6 + 15;
+            if (shields)
+                chance /= shields + 1;
+            if (gs_rand(100) < chance) {
+                const int z = get16(p + 0x1e);
+                if (z >= 0 && z < ZONES) {
+                    uint8_t *xb = gs_state[GS_F_XBASES].data + z * 4;
+                    gs_put16(xb, 1);
+                    gs_put16(xb + 2, (unsigned)x);
+                }
+                break;
+            }
+        }
+    }
+}
+
+int gs_ufo_zone(int lon, int lat)
+{
+    return loaded ? region_of(lon, lat) : -1;
 }
 
 void gs_ufo_find_bases(void)

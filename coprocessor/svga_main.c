@@ -56,6 +56,75 @@ static void fail(unsigned count) {
 
 static uint32_t test_word(uint32_t off) { return 0x5a23c9f1u ^ (off * 0x9e3779b9u); }
 
+#if SLAVE_PSRAM
+/* Boot-only destructive test: no guest data exists yet. Test the entire
+ * detected device, not just the 11 KiB VRAM tail. The uncached alias and
+ * separate write/read sweeps expose data and address aliasing faults. */
+static bool psram_boot_test(size_t size) {
+    volatile uint32_t *const ram = (volatile uint32_t *)0x15000000u;
+    const size_t words = size / sizeof(*ram);
+    if (size < SVGA_VRAM_TAIL_BYTES || (size & 3u)) return false;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const uint32_t invert = pass ? UINT32_MAX : 0;
+        for (size_t i = 0; i < words; ++i)
+            ram[i] = test_word((uint32_t)(i * sizeof(*ram))) ^ invert;
+        __dmb();
+        for (size_t i = 0; i < words; ++i)
+            if (ram[i] != (test_word((uint32_t)(i * sizeof(*ram))) ^ invert))
+                return false;
+    }
+    return true;
+}
+
+#ifdef BOARD_C0
+/* Distinguish a failed size probe from a failed full-device POST. A valid
+ * KGD is expected for APS6404-compatible parts, not a universal PSRAM ID.
+ * Try the normal clock first, then cap QMI at 33 MHz and reset again.
+ * No guest data exists yet; both reset and test may be destructive. */
+static bool c0_psram_retry(uint cs, size_t *size, unsigned *detail) {
+    const bool was_detected = *size >= SVGA_VRAM_TAIL_BYTES;
+    psram_set_freq_cap(33);
+    psram_reset_init(cs);
+    uint8_t mfid, kgd;
+    psram_get_id(&mfid, &kgd);
+    *size = psram_detect_size();
+    if (psram_boot_test(*size)) {
+        *detail = 1; /* success at reduced clock */
+        return true;
+    }
+    *detail = was_detected || *size >= SVGA_VRAM_TAIL_BYTES ? 3u :
+              kgd == 0x5du ? 2u : 1u;
+    return false;
+}
+#endif
+
+/* Once per boot, before HSTX/EXT can use the LED. Not the fatal blink loop. */
+static void psram_boot_signal(bool ok, unsigned detail) {
+    if (ok) {
+        for (unsigned i = 0; i < 6; ++i) {
+            gpio_put(PICO_DEFAULT_LED_PIN, 1); sleep_ms(80);
+            gpio_put(PICO_DEFAULT_LED_PIN, 0); sleep_ms(80);
+        }
+    } else {
+        gpio_put(PICO_DEFAULT_LED_PIN, 1); sleep_ms(3000);
+        gpio_put(PICO_DEFAULT_LED_PIN, 0);
+    }
+    sleep_ms(400); /* Separate POST from normal EXT LED signalling. */
+#ifdef BOARD_C0
+    if (detail) {
+        sleep_ms(600);
+        for (unsigned i = 0; i < detail; ++i) {
+            gpio_put(PICO_DEFAULT_LED_PIN, 1); sleep_ms(250);
+            gpio_put(PICO_DEFAULT_LED_PIN, 0); sleep_ms(250);
+        }
+        sleep_ms(1000);
+    }
+#else
+    (void)detail;
+#endif
+}
+#endif
+
 static bool vram_test(void) {
     const bool tail = svga_vram_has_tail();
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -925,7 +994,12 @@ int main(void) {
         psram_reset_init(cs);
         size = psram_detect_size();
     }
-    if (size >= SVGA_VRAM_TAIL_BYTES) tail = (void *)0x15000000u;
+    unsigned psram_detail = 0;
+    bool psram_ok = psram_boot_test(size);
+#ifdef BOARD_C0
+    if (!psram_ok) psram_ok = c0_psram_retry(cs, &size, &psram_detail);
+#endif
+    if (psram_ok) tail = (void *)0x15000000u;
 #endif
     svga_vram_init(__svga_vram_start, tail);
     if (!vram_test()) {
@@ -933,6 +1007,15 @@ int main(void) {
         svga_vram_init(__svga_vram_start, NULL);
         if (!vram_test()) fail(2);
     }
+#if SLAVE_PSRAM
+    if (!svga_vram_has_tail()) {
+        psram_set_detected_size(0);
+#ifdef BOARD_C0
+        if (psram_ok) psram_detail = 4; /* VRAM tail integration test failed */
+#endif
+    }
+    psram_boot_signal(svga_vram_has_tail(), psram_detail);
+#endif
     svga_vram_fill(0, 0, SVGA_VRAM_BYTES);
     vga_state = vga_init((char *)__svga_vram_start, SVGA_VRAM_BYTES,
                          NULL, HSTX_VIDEO_WIDTH, HSTX_VIDEO_HEIGHT);

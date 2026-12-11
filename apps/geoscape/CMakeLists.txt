@@ -27,6 +27,7 @@ add_executable(geoscape
     gs_craft.c
     gs_ufo.c
     gs_dogfight.c
+    gs_basedef.c
     gs_battle.c
     gs_debrief.c
     gs_plat_ez.c

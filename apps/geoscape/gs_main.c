@@ -301,6 +301,16 @@ static int run_geoscape(gs_time *now, bool new_game)
                         gs_loc_pos(events[i].item, &globe.cen_lon, &globe.cen_lat);
                         speed = 0;
                     }
+                } else if (events[i].kind == GS_CRAFT_EV_BASE_ATTACK) {
+                    /* as the original: then 5 secs */
+                    speed = 0;
+                    if (gs_base_attack(&in, events[i].item) == GS_BASE_BATTLE) {
+                        if (gs_state_to_battle(now))
+                            return GS_EXIT_TACTICAL;
+                        puts("GEOSCAPE: MISSDAT cannot be written.");
+                    }
+                    if (gs_game_lost())
+                        return GS_RUN_ABANDON;
                 } else if (events[i].kind == GS_CRAFT_EV_ARRIVED) {
                     if (gs_craft_arrived(&in, &events[i]))
                         targeting = events[i].craft;
@@ -538,6 +548,8 @@ int gs_main(int argc, char **argv)
                 in.mouse_x = GS_W / 2;
                 in.mouse_y = GS_H / 2;
                 gs_after_battle(&in, now.month);
+                if (gs_game_lost())
+                    continue; /* the last base lost: to the menu */
             }
         }
         const int r = run_geoscape(&now, new_game);

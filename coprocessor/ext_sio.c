@@ -170,6 +170,11 @@ bool ext_sio_init(void) {
 #else
     const enum ext_fwd_role role = EXT_FWD_M2_TEST_SLAVE;
     fwd_pool = ext_fwd_mapped(role,package_b);
+#if defined(BOARD_C0)
+    /* GP0 is QMI CS1 on C0, not the temporary M2 EXT10 input.
+     * Reserve it even when PSRAM is absent or the probe failed. */
+    fwd_pool &= ~EXT_FWD_BIT(EXT_FWD_10);
+#endif
 #endif
     for(unsigned i=0;i<EXT_FWD_COUNT;++i)
         if(fwd_pool & EXT_FWD_BIT(i)) mux_input((unsigned)ext_fwd_gpio(role,package_b,i));
