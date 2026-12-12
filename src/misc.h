@@ -21,6 +21,14 @@ uint8_t cmos_set(void *cmos, int addr, uint8_t val);
 void cmos_update_checksum(void *cmos);
 void cmos_set_floppy_types(CMOS *c, uint8_t type_a, uint8_t type_b);
 
+/* Native applications share the guest's virtual RTC. Core0 only. */
+typedef struct {
+    int year, mon, day, hour, min, sec;
+} CmosRtcDate;
+uint32_t cmos_rtc_snapshot(uint32_t *usec);
+int cmos_rtc_get_date(CmosRtcDate *date);
+int cmos_rtc_set_date(const CmosRtcDate *date);
+
 /* EMULINK removed - disk operations use INT 13h disk handler instead */
 
 #endif /* MISC_H */

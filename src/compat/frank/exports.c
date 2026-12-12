@@ -13,6 +13,7 @@
 
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <pico/time.h>
+#include "../../misc.h"
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -78,6 +79,31 @@ static int frank_usleep(unsigned long us)
     return 0;
 }
 static unsigned long frank_clock(void) { return (unsigned long)(time_us_64() / 1000u); }
+
+/* Frank time_t is signed 64-bit, even on ARM32. Do not expose newlib's
+ * timeval layout or its independent wall-clock state. */
+typedef struct {
+    int64_t tv_sec;
+    int32_t tv_usec;
+} FrankTimeval;
+_Static_assert(sizeof(CmosRtcDate) == 24, "Frank RTC date ABI");
+_Static_assert(offsetof(FrankTimeval, tv_usec) == 8, "Frank timeval ABI");
+static int64_t frank_time(int64_t *out)
+{
+    const int64_t now = cmos_rtc_snapshot(NULL);
+    if (out) *out = now;
+    return now;
+}
+static int frank_gettimeofday(FrankTimeval *out, void *tz)
+{
+    (void)tz;
+    if (out) {
+        uint32_t usec;
+        out->tv_sec = cmos_rtc_snapshot(&usec);
+        out->tv_usec = (int32_t)usec;
+    }
+    return 0;
+}
 static int frank_isatty(int fd) { return fd >= 0 && fd <= 2; }
 static char *frank_getenv(const char *name)
 {
@@ -242,6 +268,8 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("fk_yield", frank_yield), X("fk_time_us", frank_time_us),
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
     X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
+    X("time", frank_time), X("gettimeofday", frank_gettimeofday),
+    X("fk_rtc_get", cmos_rtc_get_date), X("fk_rtc_set", cmos_rtc_set_date),
     X("isatty", frank_isatty), X("getenv", frank_getenv), X("system", frank_system),
     X("abort", frank_abort), X("__fk_assert_fail", frank_assert_fail),
     X("__aeabi_memcpy", frank_aeabi_memcpy),

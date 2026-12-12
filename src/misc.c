@@ -211,6 +211,46 @@ static uint32_t rtc_now_sec(void)
 	return rtc_anchor_sec + (uint32_t)el;
 }
 
+/* One monotonic sample for both seconds and fractional seconds. */
+uint32_t cmos_rtc_snapshot(uint32_t *usec)
+{
+    const uint64_t elapsed = time_us_64() - rtc_anchor_us;
+    if (usec) *usec = (uint32_t)(elapsed % 1000000u);
+    return rtc_anchor_sec + (uint32_t)(elapsed / 1000000u);
+}
+
+int cmos_rtc_get_date(CmosRtcDate *date)
+{
+    if (date) {
+        const uint32_t now = rtc_now_sec();
+        const uint32_t tod = now % 86400u;
+        int32_t y; uint32_t m, d;
+        rtc_civil_from_days((int32_t)(now / 86400u), &y, &m, &d);
+        *date = (CmosRtcDate){y, (int)m, (int)d, (int)(tod / 3600u),
+                             (int)((tod / 60u) % 60u), (int)(tod % 60u)};
+    }
+    return 0;
+}
+
+int cmos_rtc_set_date(const CmosRtcDate *date)
+{
+    if (!date || date->year < 2000 || date->year > 2099 ||
+        date->mon < 1 || date->mon > 12 || date->day < 1 || date->day > 31 ||
+        date->hour < 0 || date->hour > 23 || date->min < 0 || date->min > 59 ||
+        date->sec < 0 || date->sec > 59) return -1;
+    const int32_t days = rtc_days_from_civil(date->year, (uint32_t)date->mon,
+                                             (uint32_t)date->day);
+    int32_t y; uint32_t m, d;
+    rtc_civil_from_days(days, &y, &m, &d);
+    if (y != date->year || m != (uint32_t)date->mon || d != (uint32_t)date->day)
+        return -1;
+    rtc_anchor_sec = (uint32_t)days * 86400u +
+                     (uint32_t)(date->hour * 3600 + date->min * 60 + date->sec);
+    rtc_anchor_us = time_us_64();
+    rtc_cache_valid = 0;
+    return 0;
+}
+
 static void rtc_fields_from_sec(CMOS *s, uint32_t secs)
 {
 	uint32_t days = secs / 86400u;
