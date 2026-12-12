@@ -5,6 +5,9 @@
 #include <malloc.h>
 #include <stdalign.h>
 #include <hardware/dma.h>
+#if defined(PICO_RP2350) && PICO_RP2350
+#include <hardware/structs/dma_debug.h>
+#endif
 #include <hardware/pio.h>
 #include <pico/time.h>
 #include <pico/multicore.h>
@@ -180,10 +183,11 @@ static uint32_t irq_inx = 0;
 #define HDMI_CTRL_2 (254)
 #define HDMI_CTRL_3 (255)
 
-//программа конвертации адреса
+// Four consecutive pair indices per TX FIFO word. Autopull refills
+// OSR after 32 bits; OUT Y consumes one little-endian byte at a time.
 uint16_t pio_program_instructions_conv_HDMI[] = {
-    0x80a0, //  0: pull   block
-    0x40e8, //  1: in     osr, 8
+    0x6048, //  0: out    y, 8
+    0x4048, //  1: in     y, 8
     0x4034, //  2: in     x, 20
     0x8020, //  3: push   block
 };
@@ -1032,20 +1036,80 @@ static void __not_in_flash_func(hdmi_render_vbe4_800)(uint32_t line, uint8_t *ou
     }
 }
 
-static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t) {
+/* The old and new scanline layouts overlap in video_lines. The control
+ * DMA IRQ fires after it has already chained to the next data transfer.
+ * Stop both chains before changing counts, pointers or the PIO divider. */
+static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t, uint *line_640) {
+    const uint32_t mask = (1u << dma_chan) | (1u << dma_chan_ctrl) |
+                          (1u << dma_chan_pal_conv) | (1u << dma_chan_pal_conv_ctrl);
+    /* Clear EN on every chained channel before abort (RP2350-E5). */
+    hw_clear_bits(&dma_hw->ch[dma_chan].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_clear_bits(&dma_hw->ch[dma_chan_ctrl].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_clear_bits(&dma_hw->ch[dma_chan_pal_conv].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_clear_bits(&dma_hw->ch[dma_chan_pal_conv_ctrl].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    dma_channel_abort(dma_chan);
+    dma_channel_abort(dma_chan_ctrl);
+    dma_channel_abort(dma_chan_pal_conv);
+    dma_channel_abort(dma_chan_pal_conv_ctrl);
+    dma_hw->ints0 = mask;
+    dma_hw->ints1 = mask;
+
+    pio_sm_set_enabled(PIO_VIDEO, SM_video, false);
+    pio_sm_set_enabled(PIO_VIDEO_ADDR, SM_conv, false);
+    pio_sm_clear_fifos(PIO_VIDEO, SM_video);
+    pio_sm_clear_fifos(PIO_VIDEO_ADDR, SM_conv);
+    pio_sm_restart(PIO_VIDEO, SM_video);
+    pio_sm_restart(PIO_VIDEO_ADDR, SM_conv);
+    /* SM_conv's X holds the palette base and is preserved by SM_RESTART. */
+    pio_sm_exec(PIO_VIDEO, SM_video, pio_encode_jmp(offs_prg0));
+    pio_sm_exec(PIO_VIDEO_ADDR, SM_conv, pio_encode_jmp(offs_prg1));
     PIO_VIDEO->sm[SM_video].clkdiv = video_phys_div;
+    pio_sm_clkdiv_restart(PIO_VIDEO, SM_video);
+    pio_sm_clkdiv_restart(PIO_VIDEO_ADDR, SM_conv);
+
     if (t) {
         DMA_BUF_ADDR[0] = video_lines;
         DMA_BUF_ADDR[1] = video_lines + HDMI_SVGA_BUF_WORDS;
-        hdmi_svga_role[0] = hdmi_svga_role[1] = 0xFF;
-        hdmi_svga_line = 0;
-        dma_channel_set_trans_count(dma_chan, svga_line_px >> 1, false);
+        for (unsigned i = 0; i < 2; ++i) {
+            hdmi_svga_template((uint8_t *)DMA_BUF_ADDR[i], SVGA_ROLE_BLANK);
+            hdmi_svga_role[i] = SVGA_ROLE_BLANK;
+        }
+        /* Buffer 0 starts line 600 (blank). Its control completion queues
+         * line 601 in buffer 1, never overwriting the in-flight buffer. */
+        hdmi_svga_line = 601;
+        dma_channel_set_trans_count(dma_chan, svga_line_px >> 3, false);
     } else {
-        for (int i = 0; i < 4; i++)
+        for (unsigned i = 0; i < 4; ++i) {
             DMA_BUF_ADDR[i] = dma_lines[i];
-        dma_channel_set_trans_count(dma_chan, 400, false);
+            uint8_t *buf = (uint8_t *)dma_lines[i];
+            nf_memset(buf, HDMI_CTRL_0, 400);
+            nf_memset(buf, HDMI_CTRL_1, 48);
+        }
+        /* 640x480 ISR increments the line before selecting read_buf. */
+        *line_640 = 480;
+        dma_channel_set_trans_count(dma_chan, HDMI_LINE_WORDS, false);
     }
+    dma_channel_set_read_addr(dma_chan, DMA_BUF_ADDR[0], false);
+    dma_channel_set_read_addr(dma_chan_ctrl, &DMA_BUF_ADDR[0], false);
+    dma_channel_set_trans_count(dma_chan_ctrl, 1, false);
+    dma_channel_set_read_addr(dma_chan_pal_conv, conv_color, false);
+    dma_channel_set_trans_count(dma_chan_pal_conv, 4, false);
+    dma_channel_set_trans_count(dma_chan_pal_conv_ctrl, 1, false);
+#if defined(PICO_RP2350) && PICO_RP2350
+    /* A FIFO reset invalidates the previous DREQ credits. */
+    dma_debug_hw->ch[dma_chan].dbg_ctdreq = 0;
+    dma_debug_hw->ch[dma_chan_pal_conv].dbg_ctdreq = 0;
+    dma_debug_hw->ch[dma_chan_pal_conv_ctrl].dbg_ctdreq = 0;
+#endif
     video_phys_cur = t;
+    __dmb();
+    hw_set_bits(&dma_hw->ch[dma_chan].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_set_bits(&dma_hw->ch[dma_chan_ctrl].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_set_bits(&dma_hw->ch[dma_chan_pal_conv].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    hw_set_bits(&dma_hw->ch[dma_chan_pal_conv_ctrl].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    dma_start_channel_mask((1u << dma_chan_ctrl) | (1u << dma_chan_pal_conv_ctrl));
+    pio_sm_set_enabled(PIO_VIDEO_ADDR, SM_conv, true);
+    pio_sm_set_enabled(PIO_VIDEO, SM_video, true);
 }
 
 /*
@@ -1094,8 +1158,10 @@ static void __time_critical_func(dma_handler_HDMI)() {
     irq_inx++;
 
     dma_hw->ints0 = 1u << dma_chan_ctrl;
-    if (video_phys_target != video_phys_cur)
-        hdmi_phys_switch(video_phys_target);
+    if (video_phys_target != video_phys_cur) {
+        hdmi_phys_switch(video_phys_target, &line);
+        return; // the restarted control DMA will raise the next IRQ
+    }
     if (video_phys_cur) {
         hdmi_isr_800();
         return;
@@ -1307,6 +1373,7 @@ static inline bool hdmi_init() {
     pio_sm_config c_c = pio_get_default_sm_config();
     sm_config_set_wrap(&c_c, offs_prg1, offs_prg1 + (pio_program_conv_addr_HDMI.length - 1));
     sm_config_set_in_shift(&c_c, true, false, 32);
+    sm_config_set_out_shift(&c_c, true, true, 32);
 
     pio_sm_init(PIO_VIDEO_ADDR, SM_conv, offs_prg1, &c_c);
     pio_sm_set_enabled(PIO_VIDEO_ADDR, SM_conv, true);
@@ -1364,7 +1431,7 @@ static inline bool hdmi_init() {
 
     //основной рабочий канал
     dma_channel_config cfg_dma = dma_channel_get_default_config(dma_chan);
-    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_8);
+    channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_32);
     channel_config_set_chain_to(&cfg_dma, dma_chan_ctrl);
     channel_config_set_high_priority(&cfg_dma, true);
 
@@ -1382,7 +1449,7 @@ static inline bool hdmi_init() {
         &cfg_dma,
         &PIO_VIDEO_ADDR->txf[SM_conv], // Write address
         &dma_lines[0][0], // read address
-        400, //
+        HDMI_LINE_WORDS, // four pair indices per transfer
         false // Don't start yet
     );
 
@@ -1437,7 +1504,10 @@ static inline bool hdmi_init() {
 
     cfg_dma = dma_channel_get_default_config(dma_chan_pal_conv_ctrl);
     channel_config_set_transfer_data_size(&cfg_dma, DMA_SIZE_32);
-    channel_config_set_chain_to(&cfg_dma, dma_chan_pal_conv); // chain to other channel
+    // The address write itself triggers the palette data DMA. Do not
+    // trigger it a second time via CHAIN_TO at control completion.
+    channel_config_set_chain_to(&cfg_dma, dma_chan_pal_conv_ctrl);
+    channel_config_set_high_priority(&cfg_dma, true);
 
     channel_config_set_read_increment(&cfg_dma, false);
     channel_config_set_write_increment(&cfg_dma, false);
@@ -1450,7 +1520,7 @@ static inline bool hdmi_init() {
     dma_channel_configure(
         dma_chan_pal_conv_ctrl,
         &cfg_dma,
-        &dma_hw->ch[dma_chan_pal_conv].read_addr, // Write address
+        &dma_hw->ch[dma_chan_pal_conv].al3_read_addr_trig, // Write address + trigger
         &PIO_VIDEO_ADDR->rxf[SM_conv], // read address
         1, //
         true // start yet

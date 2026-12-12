@@ -1108,14 +1108,23 @@ static void vga_hw_new_frame_deferred(void) {
 
         // Restore the full DAC LUT on transitions out of CGA, even if
         // only the graphics geometry changed (no DAC write).
-        if (refresh_palette)
-            vga_hw_set_palette(vga_get_palette(vga_state));
+        if (refresh_palette) {
+#if !defined(M2P2_HSTX_AUDIO)
+            if (SELECT_VGA || (gfx_submode != 2 && gfx_submode != 9))
+#endif
+                vga_hw_set_palette(vga_get_palette(vga_state));
+        }
 
-        // For EGA mode (and VBE 102h), also update the 16-color palette
+        // AC and DAC writes set palette_dirty. Do not rebuild 256 TMDS
+        // pairs every frame, especially during the shorter SVGA scanlines.
         if (gfx_submode == 2 || gfx_submode == 6 || gfx_submode == 9) {
+            static uint8_t last_ega_pal[48];
             uint8_t ega_pal[48];
             vga_get_palette16(vga_state, ega_pal);
-            vga_hw_set_palette16(ega_pal);
+            if (refresh_palette || memcmp(ega_pal, last_ega_pal, sizeof ega_pal)) {
+                vga_hw_set_palette16(ega_pal);
+                memcpy(last_ega_pal, ega_pal, sizeof ega_pal);
+            }
             return;
         }
         // Mode 11h keeps its existing black/white rendering, independent
