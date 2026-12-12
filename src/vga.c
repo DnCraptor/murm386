@@ -1796,8 +1796,9 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
-            /* clear the screen */
-            if (!(val & VBE_DISPI_NOCLEARMEM)) {
+            /* Only a mode enable may clear display memory. A disable must
+             * preserve the guest bytes, including the native mode backup. */
+            if ((val & VBE_DISPI_ENABLED) && !(val & VBE_DISPI_NOCLEARMEM)) {
                 const uint64_t bytes =
                     (uint64_t)s->vbe_regs[VBE_DISPI_INDEX_YRES] * s->vbe_line_offset;
                 const size_t vram_size = (size_t)s->vga_ram_size;

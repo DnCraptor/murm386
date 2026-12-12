@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include "../../src/compat/frank/gfx.c"
 static uint8_t ram[256*1024+32], original[sizeof ram];
+static const uint8_t *tail;
+void frank_bios_gfx_set_tail(const uint8_t *p){tail=p;}
 static unsigned pal[256], page, allocs, frees, fail_alloc, entered, left;
 static size_t capacity=2*FRANK_GFX_BYTES;
 static bool stopped, allow_enter=true, stuck;
@@ -76,12 +78,12 @@ static void raster_test(void)
 static int body(void *p){
     (void)p;FrankGfxInfo i;
     assert(!fk_gfx_info(&i) && !i.fb && !fk_gfx_buffer());
-    assert(!fk_gfx_open(640,480,8) && !fk_gfx_open(320,240,16));
+    assert(!fk_gfx_open(640,480,16) && !fk_gfx_open(320,200,16));
     fail_alloc=1;assert(!fk_gfx_open(320,240,8));fail_alloc=0;
     allow_enter=false;assert(!fk_gfx_open(320,240,8));allow_enter=true;
     uint8_t *a=fk_gfx_open(320,240,8);assert(a==ram+16 && frank_gfx_active());
     assert(fk_gfx_info(&i) && i.fb==a && i.w==320 && i.h==240 && i.bpp==8 && i.pitch==320 && !i.psram && !i.doubled);
-    assert(!fk_gfx_open(320,240,16) && fk_gfx_buffer()==a);
+    assert(!fk_gfx_open(320,240,32) && fk_gfx_buffer()==a);
     fk_gfx_clear(1);assert(a[76799]==1);
     fk_gfx_pixel(319,239,7);assert(fk_gfx_get(319,239)==7);assert(fk_gfx_get(320,239)==-1);
     fk_gfx_fill(-2,-2,4,4,3);assert(fk_gfx_get(0,0)==3 && fk_gfx_get(1,1)==3 && fk_gfx_get(2,1)==1);
@@ -165,6 +167,22 @@ static int packed_body(void *opaque){
     assert(fk_gfx_open(w,h,4));return 42;
 }
 
+static int full_body(void *opaque){
+    (void)opaque; capacity=256*1024; FrankGfxInfo i;
+    uint8_t *a=fk_gfx_open(320,240,16);assert(a==ram+16 && fk_gfx_info(&i) && i.pitch==640 && i.bpp==16 && !i.psram);
+    fk_gfx_clear(0x7c00);assert(fk_gfx_get(319,239)==0x7c00 && a[153599]==0x7c);
+    fk_gfx_fill(1,2,3,4,0x03e0);assert(fk_gfx_get(3,5)==0x03e0);
+    const uint8_t pixels[]={0x1f,0,0xe0,3,0,0x7c};
+    fk_gfx_blit(2,10,3,1,pixels,6,-1);assert(fk_gfx_get(4,10)==0x7c00);
+    fk_gfx_blit(2,10,3,1,pixels,6,0x1f);assert(fk_gfx_get(2,10)==0x1f);
+    int m[]={65536,0,0,0,65536,0};fk_gfx_affine(pixels,3,1,6,m,-1,0);assert(fk_gfx_get(1,0)==0x03e0);
+    assert(!fk_gfx_double());fk_gfx_close();assert(!memcmp(ram,original,sizeof ram));
+    a=fk_gfx_open(640,480,8);assert(a && fk_gfx_info(&i)&&i.psram&&i.pitch==640&&tail);
+    a[0]=42;a[399*640+639]=43;a[400*640]=44;a[479*640+639]=45;
+    fk_gfx_vsync();assert(ram[16]==42&&ram[16+399*640+639]==43&&tail[0]==44&&tail[80*640-1]==45);
+    assert(!fk_gfx_double());fk_gfx_close();assert(!tail && !memcmp(ram,original,sizeof ram));
+    return 42;
+}
 int main(void){
     for(size_t i=0;i<sizeof ram;++i)ram[i]=(uint8_t)(i*17u+i/256u);
     memcpy(original,ram,sizeof ram);
@@ -176,5 +194,6 @@ int main(void){
     assert(!memcmp(ram,original,sizeof ram) && entered==left && allocs==frees);
     assert(frank_gfx_run(packed_body,ram)==42 && !frank_gfx_active());
     assert(!memcmp(ram,original,sizeof ram) && entered==left && allocs==frees);
-    puts("Frank gfx host test OK (including 640/800 packed modes)");
+    assert(frank_gfx_run(full_body,NULL)==42 && allocs==frees && entered==left);
+    puts("Frank gfx host test OK (all local modes)");
 }

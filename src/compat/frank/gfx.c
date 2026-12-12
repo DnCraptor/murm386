@@ -24,7 +24,7 @@ _Static_assert(sizeof(FrankGfxInfo)==28 && offsetof(FrankGfxInfo,doubled)==24,"F
 typedef struct {
     FrankGfxVideo video;
     uint8_t *vram, *backup[2];
-    size_t capacity;
+    size_t capacity, physical;
     int w,h,bpp,pitch;
 #ifndef MURM_EXT_HOST
     uint8_t *packed, *packed_sent;
@@ -85,6 +85,7 @@ static uint8_t *buffer(void)
  * left-to-right bit order in each of the four individual plane bytes. */
 static unsigned packed_get(const uint8_t *row,unsigned x,unsigned bpp)
 {
+    if(bpp==16)return (unsigned)row[2u*x] | ((unsigned)row[2u*x+1u]<<8);
     if(bpp==8)return row[x];
     if(bpp==4)return (row[x>>1]>>(4u-4u*(x&1u)))&15u;
     if(bpp==2)return (row[x>>2]>>(6u-2u*(x&3u)))&3u;
@@ -92,13 +93,13 @@ static unsigned packed_get(const uint8_t *row,unsigned x,unsigned bpp)
 }
 static void packed_put(uint8_t *row,unsigned x,unsigned bpp,unsigned c)
 {
+    if(bpp==16){row[2u*x]=(uint8_t)c;row[2u*x+1u]=(uint8_t)(c>>8);return;}
     if(bpp==8){row[x]=(uint8_t)c;return;}
     unsigned log=bpp==4?1u:bpp==2?2u:3u;
     unsigned shift=8u-bpp-(x&((1u<<log)-1u))*bpp,mask=((1u<<bpp)-1u)<<shift;
     uint8_t *p=row+(x>>log);
     *p=(uint8_t)((*p&~mask)|((c<<shift)&mask));
 }
-#ifndef MURM_EXT_HOST
 /* Convert eight pixels to four interleaved plane bytes. Each byte of
  * source at 4bpp contains two pixels: spread its nibbles into plane pairs. */
 static uint32_t pair_planes(unsigned v)
@@ -120,6 +121,7 @@ static uint32_t plane_word(const uint8_t *p,unsigned bpp)
     }
     return v;
 }
+#ifndef MURM_EXT_HOST
 static void packed_publish(FrankGfx *g)
 {
     if(!g->packed)return;
@@ -128,8 +130,13 @@ static void packed_publish(FrankGfx *g)
         const uint8_t *row=g->packed+off;
         uint8_t *old=g->packed_sent+off;
         if(!memcmp(row,old,(size_t)g->pitch))continue;
-        uint32_t *dst=(uint32_t *)(g->vram+(size_t)y*g->w/2u);
-        for(int x=0;x<g->w/8;++x)dst[x]=plane_word(row+x*g->bpp,(unsigned)g->bpp);
+        if(g->bpp==8){
+            if(y<(int)FRANK_GFX_INDEXED_ROWS)memcpy(g->vram+off,row,(size_t)g->pitch);
+            /* Core 1 prefetches the remaining rows from packed_sent. */
+        }else{
+            uint32_t *dst=(uint32_t *)(g->vram+(size_t)y*g->w/2u);
+            for(int x=0;x<g->w/8;++x)dst[x]=plane_word(row+x*g->bpp,(unsigned)g->bpp);
+        }
         memcpy(old,row,(size_t)g->pitch);
     }
     g->last_packed_publish=time_us_32();
@@ -154,12 +161,14 @@ static void free_page(FrankGfx *g,unsigned i)
 }
 static bool alloc_page(FrankGfx *g,unsigned i)
 {
-    g->stage[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
-    g->sent[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
-    g->backup[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
+    size_t bytes=(size_t)g->pitch*g->h;
+    g->stage[i]=frank_gfx_psram_alloc(bytes);
+    g->sent[i]=frank_gfx_psram_alloc(bytes);
+    g->backup[i]=frank_gfx_psram_alloc(g->physical);
     if(!g->stage[i] || !g->sent[i] || !g->backup[i] ||
-       !frank_bios_gfx_remote_read(i,g->backup[i])) {free_page(g,i);return false;}
-    memcpy(g->sent[i],g->backup[i],FRANK_GFX_BYTES);
+       !frank_bios_gfx_remote_read(i*g->physical,g->backup[i],g->physical)) {free_page(g,i);return false;}
+    if(g->bpp!=8)memset(g->sent[i],255,bytes); /* initial zero frame must be sent */
+    else memcpy(g->sent[i],g->backup[i],bytes);
     return true;
 }
 static bool publish(FrankGfx *g,unsigned i)
@@ -167,11 +176,35 @@ static bool publish(FrankGfx *g,unsigned i)
     /* Coalesce consecutive changed rows. No transfer for an unchanged
      * frame, even when the app wrote directly to its framebuffer. */
     uint8_t *p=g->stage[i],*old=g->sent[i];
-    for(size_t off=0;off<FRANK_GFX_BYTES;) {
-        if(!memcmp(p+off,old+off,FRANK_GFX_W)){off+=FRANK_GFX_W;continue;}
-        size_t end=off+FRANK_GFX_W;
-        while(end<FRANK_GFX_BYTES && memcmp(p+end,old+end,FRANK_GFX_W))end+=FRANK_GFX_W;
-        if(!frank_bios_gfx_remote_write(i,off,p+off,end-off))return false;
+    size_t bytes=(size_t)g->pitch*g->h, pitch=(size_t)g->pitch;
+    if(g->bpp<8){
+        uint32_t planes[100];
+        for(int y=0;y<g->h;++y){
+            size_t off=(size_t)y*pitch;
+            if(!memcmp(p+off,old+off,pitch))continue;
+            for(int x=0;x<g->w/8;++x)planes[x]=plane_word(p+off+x*g->bpp,(unsigned)g->bpp);
+            if(!frank_bios_gfx_remote_write(i*g->physical+(size_t)y*g->w/2u,planes,(size_t)g->w/2u))return false;
+            memcpy(old+off,p+off,pitch);
+        }
+    }else if(g->bpp==16){
+        /* Standard VBE RGB565 on SLAVE, Frank BGR555 in the app.
+         * Replicate the green MSB into bit 0; this preserves all 15 bits. */
+        uint16_t rgb[320];
+        for(int y=0;y<g->h;++y){
+            size_t off=(size_t)y*pitch;
+            if(!memcmp(p+off,old+off,pitch))continue;
+            for(int x=0;x<g->w;++x){
+                unsigned c=packed_get(p+off,x,16),green=(c>>5)&31u;
+                rgb[x]=(uint16_t)(((c&31u)<<11)|(green<<6)|((green>>4)<<5)|((c>>10)&31u));
+            }
+            if(!frank_bios_gfx_remote_write(i*g->physical+off,rgb,pitch))return false;
+            memcpy(old+off,p+off,pitch);
+        }
+    }else for(size_t off=0;off<bytes;) {
+        if(!memcmp(p+off,old+off,pitch)){off+=pitch;continue;}
+        size_t end=off+pitch;
+        while(end<bytes && memcmp(p+end,old+end,pitch))end+=pitch;
+        if(!frank_bios_gfx_remote_write(i*g->physical+off,p+off,end-off))return false;
         memcpy(old+off,p+off,end-off);off=end;
     }
     g->last_publish=time_us_32();
@@ -189,13 +222,16 @@ static void fk_gfx_close(void)
 {
     FrankGfx *g=active;
     if(!g || visible!=g)return;
+#ifndef MURM_EXT_HOST
+    if(g->packed && g->bpp==8)frank_bios_gfx_set_tail(NULL);
+#endif
     /* Video memory is owned by the existing VGA device, not by the app.
        Restore every byte touched, including plane-2 font data. */
     for(unsigned i=0;i<2;++i)if(g->backup[i]) {
 #ifdef MURM_EXT_HOST
-        (void)frank_bios_gfx_remote_write(i,0,g->backup[i],FRANK_GFX_BYTES);
+        (void)frank_bios_gfx_remote_write(i*g->physical,g->backup[i],g->physical);
 #else
-        memcpy(g->vram+i*FRANK_GFX_BYTES,g->backup[i],g->packed?PLANAR_BYTES(g):FRANK_GFX_BYTES);
+        memcpy(g->vram+i*g->physical,g->backup[i],g->physical);
 #endif
     }
     frank_bios_gfx_leave(&g->video);
@@ -220,34 +256,35 @@ static void *fk_gfx_open(int w,int h,int bpp)
 {
     FrankGfx *g=active;
     if(!g || (visible && visible!=g))return NULL;
-    bool direct=w==FRANK_GFX_W && h==FRANK_GFX_H && bpp==8;
-#ifdef MURM_EXT_HOST
-    if(!direct)return NULL;
-#else
+    bool direct=w==FRANK_GFX_W && h==FRANK_GFX_H && (bpp==8 || bpp==16);
     bool planar=((w==640 && h==480) || (w==800 && h==600)) &&
                 (bpp==1 || bpp==2 || bpp==4);
-    if(!direct && !planar)return NULL;
-#endif
+    bool indexed=w==640 && h==480 && bpp==8;
+    if(!direct && !planar && !indexed)return NULL;
     if(visible==g)fk_gfx_close();
     g->w=w;g->h=h;g->bpp=bpp;g->pitch=w*bpp/8;
     size_t capacity=0;
     uint8_t *vram=frank_bios_gfx_buffer(&capacity);
+    size_t bytes=(size_t)g->pitch*h;
+    g->physical=planar?PLANAR_BYTES(g):bytes;
+#ifndef MURM_EXT_HOST
+    if(indexed)g->physical=FRANK_GFX_INDEXED_SRAM;
+#endif
 #ifdef MURM_EXT_HOST
     (void)vram;
-    if(capacity<FRANK_GFX_BYTES || !alloc_page(g,0))return NULL;
+    if(capacity<g->physical || !alloc_page(g,0))return NULL;
     if(!frank_bios_gfx_enter(&g->video,w,h,bpp)){free_page(g,0);return NULL;}
     g->capacity=capacity;g->draw=0;g->busy=true;visible=g;
-    memset(g->stage[0],0,FRANK_GFX_BYTES);
+    memset(g->stage[0],0,bytes);
     if(!publish(g,0) || !wait_frame()){fk_gfx_close();return NULL;}
     g->busy=false;
     return buffer();
 #else
-    if(planar){
-        if(!vram || capacity<PLANAR_BYTES(g))return NULL;
-        size_t bytes=(size_t)g->pitch*h;
+    if(planar || indexed){
+        if(!vram || capacity<g->physical)return NULL;
         uint8_t *stage=frank_gfx_psram_alloc(bytes),*sent=frank_gfx_psram_alloc(bytes);
-        uint8_t *backup=frank_gfx_psram_alloc(PLANAR_BYTES(g));
-        if(stage && sent && backup)memcpy(backup,vram,PLANAR_BYTES(g));
+        uint8_t *backup=frank_gfx_psram_alloc(g->physical);
+        if(stage && sent && backup)memcpy(backup,vram,g->physical);
         if(!stage || !sent || !backup || !frank_bios_gfx_enter(&g->video,w,h,bpp)){
             if(stage)arm_native_app_free(stage);
             if(sent)arm_native_app_free(sent);
@@ -256,18 +293,19 @@ static void *fk_gfx_open(int w,int h,int bpp)
         }
         g->vram=vram;g->capacity=capacity;g->backup[0]=backup;
         g->packed=stage;g->packed_sent=sent;g->draw=0;visible=g;
-        memset(stage,0,bytes);memset(sent,0,bytes);memset(vram,0,PLANAR_BYTES(g));
+        memset(stage,0,bytes);memset(sent,0,bytes);memset(vram,0,g->physical);
+        if(indexed)frank_bios_gfx_set_tail(sent+FRANK_GFX_INDEXED_ROWS*640u);
         g->last_packed_publish=time_us_32();
         if(!wait_frame()){fk_gfx_close();return NULL;}
         return stage;
     }
-    if(!vram || capacity<FRANK_GFX_BYTES)return NULL;
-    uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
+    if(!vram || capacity<bytes)return NULL;
+    uint8_t *backup=arm_native_app_malloc(bytes);
     if(!backup)return NULL;
-    memcpy(backup,vram,FRANK_GFX_BYTES);
+    memcpy(backup,vram,bytes);
     if(!frank_bios_gfx_enter(&g->video,w,h,bpp)) {arm_native_app_free(backup);return NULL;}
     g->vram=vram;g->capacity=capacity;g->backup[0]=backup;g->draw=0;visible=g;
-    memset(vram,0,FRANK_GFX_BYTES);
+    memset(vram,0,bytes);
     /* Let the existing scanout latch the geometry before returning. */
     if(!wait_frame()) {fk_gfx_close();return NULL;}
     return vram;
@@ -291,7 +329,7 @@ static void *fk_gfx_double(void)
     uint8_t *p=buffer();if(!p)return NULL;
     FrankGfx *g=active;
     if(g->doubled)return p;
-    if(BPP!=8)return NULL; /* two planar pages exceed local VRAM */
+    if(BPP!=8 || GW!=320 || GH!=240)return NULL; /* existing page-flip geometry */
     if(g->capacity<2u*FRANK_GFX_BYTES)return NULL;
 #ifdef MURM_EXT_HOST
     if(!alloc_page(g,1))return NULL;
@@ -352,13 +390,13 @@ static unsigned char *fk_gfx_mode(int w,int h)
 }
 static void fk_gfx_palette(int index,unsigned rgb)
 {
-    if(buffer())frank_bios_gfx_palette((unsigned)index&255u,rgb&0xffffffu);
+    if(buffer() && BPP!=16)frank_bios_gfx_palette((unsigned)index&255u,rgb&0xffffffu);
 }
 static unsigned fk_gfx_palette_get(int index)
 {
     /* Store/return RGB555 precision, as upstream vid_gfx_palette_get().
        Reading the real DAC also reflects the default palette. */
-    return buffer()?frank_bios_gfx_palette_get((unsigned)index&255u):0;
+    return buffer() && BPP!=16?frank_bios_gfx_palette_get((unsigned)index&255u):0;
 }
 static bool inside(int64_t x,int64_t y){return x>=0 && x<GW && y>=0 && y<GH;}
 static void pixel(uint8_t *p,int64_t x,int64_t y,int c){if(inside(x,y))packed_put(p+(size_t)y*PITCH,(unsigned)x,BPP,(unsigned)c);}
@@ -371,7 +409,13 @@ static unsigned byte_pattern(unsigned c)
     if(BPP==2)return (c&3u)*0x55u;
     return (c&1u)?255u:0u;
 }
-static void fk_gfx_clear(int c){uint8_t *p=buffer();if(p)memset(p,(int)byte_pattern(c),(size_t)PITCH*GH);}
+static void fk_gfx_clear(int c)
+{
+    uint8_t *p=buffer();if(!p)return;
+    if(BPP==16){
+        for(size_t x=0;x<(size_t)GW*GH;++x)packed_put(p,(unsigned)x,16,(unsigned)c);
+    }else memset(p,(int)byte_pattern(c),(size_t)PITCH*GH);
+}
 static void hline(uint8_t *p,int64_t a,int64_t b,int64_t y,int c)
 {
     if(y<0 || y>=GH)return;
@@ -380,6 +424,7 @@ static void hline(uint8_t *p,int64_t a,int64_t b,int64_t y,int c)
     if(b>=GW)b=GW-1;
     if(a>b)return;
     uint8_t *row=p+y*PITCH;
+    if(BPP==16){for(;a<=b;++a)packed_put(row,(unsigned)a,16,(unsigned)c);return;}
     if(BPP==8){memset(row+a,c,(size_t)(b-a+1));return;}
     unsigned ppb=8u/BPP;
     while(a<=b && (a&(ppb-1u)))packed_put(row,(unsigned)a++,BPP,(unsigned)c);
@@ -465,19 +510,24 @@ static void fk_gfx_circle(int x,int y,int r,int c){circle(x,y,r,c,false);}
 static void fk_gfx_disc(int x,int y,int r,int c){circle(x,y,r,c,true);}
 static void fk_gfx_blit(int x,int y,int w,int h,const void *src,int pitch,int key)
 {
-    uint8_t *p=buffer();if(!p || !src || w<=0 || h<=0 || pitch<w)return;
-    if((uint64_t)(h-1)*(unsigned)pitch+(unsigned)w>SIZE_MAX)return;
+    uint8_t *p=buffer();if(!p || !src || w<=0 || h<=0 || pitch<=0)return;
+    unsigned step=BPP==16?2u:1u;
+    uint64_t rowbytes=(uint64_t)(unsigned)w*step;
+    if(rowbytes>(unsigned)pitch || (uint64_t)(h-1)*(unsigned)pitch+rowbytes>SIZE_MAX)return;
     int64_t i0=x<0?-(int64_t)x:0,j0=y<0?-(int64_t)y:0,i1=w,j1=h;
     if((int64_t)x+i1>GW)i1=(int64_t)GW-x;
     if((int64_t)y+j1>GH)j1=(int64_t)GH-y;
     if(i0>=i1 || j0>=j1)return;
     for(int64_t j=j0;j<j1;++j){
-        const uint8_t *s=(const uint8_t *)src+(size_t)j*(size_t)pitch+(size_t)i0;
+        const uint8_t *s=(const uint8_t *)src+(size_t)j*(size_t)pitch+(size_t)i0*step;
         uint8_t *d=p+((int64_t)y+j)*PITCH;
         size_t n=(size_t)(i1-i0);
         unsigned dx=(unsigned)(x+i0);
-        if(BPP==8 && key<0)memmove(d+dx,s,n);
-        else for(size_t i=0;i<n;++i)if(s[i]!=key)packed_put(d,dx+(unsigned)i,BPP,s[i]);
+        if((BPP==8 || BPP==16) && key<0)memmove(d+(size_t)dx*step,s,n*step);
+        else for(size_t i=0;i<n;++i){
+            unsigned c=packed_get(s,(unsigned)i,step*8u);
+            if((int)c!=key)packed_put(d,dx+(unsigned)i,BPP,c);
+        }
     }
 }
 static int fk_gfx_text(int x,int y,const char *s,int fg,int bg)

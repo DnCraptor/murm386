@@ -11,6 +11,7 @@
 #pragma GCC optimize("Ofast")
 
 #include "../../src/video_profile.h"
+#include "../../src/compat/frank/scanout.h"
 #include "vga_hw.h"
 #include "vga_text_attr.h"
 #include "vga_osd.h"
@@ -927,6 +928,39 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
         osd_render_line_vga(line, output_buffer);
         return;
     }
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
+    if (current_mode == 2) {
+        const unsigned format = frank_scanout_mode();
+        uint8_t *out = (uint8_t *)output_buffer + SHIFT_PICTURE;
+        if (format == 16u) {
+            if (line >= 480u) { nf_memset(out, TMPL_LINE, 640); return; }
+            const uint16_t *src = (const uint16_t *)gfx_buffer + (line >> 1) * 320u;
+            uint16_t *dst = (uint16_t *)out;
+            for (unsigned x = 0; x < 320u; ++x) {
+                unsigned c = frank_rgb222(src[x]) | TMPL_LINE;
+                dst[x] = (uint16_t)(c | (c << 8));
+            }
+            return;
+        }
+        if (format == 8u) {
+            const uint8_t *src = frank_indexed_row(gfx_buffer, line);
+            if (src) {
+                const bool phase = (line & 1u) != 0;
+                uint32_t *dst = (uint32_t *)out;
+                for (unsigned x = 0; x < 160u; ++x) {
+                    uint16_t a = vga_palette_phase(src[x*4u], phase);
+                    uint16_t b = vga_palette_phase(src[x*4u+1u], phase);
+                    uint16_t c = vga_palette_phase(src[x*4u+2u], phase);
+                    uint16_t d = vga_palette_phase(src[x*4u+3u], phase);
+                    dst[x] = (a & 255u) | ((uint32_t)(b >> 8) << 8) |
+                             ((uint32_t)(c & 255u) << 16) | ((uint32_t)(d >> 8) << 24);
+                }
+            } else nf_memset(out, TMPL_LINE, 640);
+            frank_indexed_row_done(line);
+            return;
+        }
+    }
+#endif
     if (current_mode == 1) {
         // Text mode now rendered from linear framebuffer
         render_text_line(line, output_buffer);

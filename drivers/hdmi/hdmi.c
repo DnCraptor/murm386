@@ -1,4 +1,5 @@
 #include "../../src/video_profile.h"
+#include "../../src/compat/frank/scanout.h"
 #include <stdio.h>
 #include <string.h>
 #include <malloc.h>
@@ -910,6 +911,25 @@ static void __time_critical_func(render_line)(uint32_t line, uint8_t *output_buf
     }
     pre_render_line();
     int mode = current_mode;
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
+    if (mode == 2) {
+        const unsigned format = frank_scanout_mode();
+        if (format == 16u && line < 480u) {
+            const uint16_t *src = (const uint16_t *)gfx_buffer + (line >> 1) * 320u;
+            for (unsigned x = 0; x < SCREEN_WIDTH; ++x) ob(frank_rgb332(src[x]));
+            return;
+        }
+        if (format == 8u) {
+            /* The PIO DMA stream carries one byte for a two-pixel pair.
+             * Exactly the same horizontal sampling as existing VBE8. */
+            const uint8_t *src = frank_indexed_row(gfx_buffer, line);
+            if (src) { for (unsigned x = 0; x < SCREEN_WIDTH; ++x) ob(src[x*2u]); }
+            else nf_memset(output_buffer, 0, SCREEN_WIDTH);
+            frank_indexed_row_done(line);
+            return;
+        }
+    }
+#endif
     if (mode == 1) {
         // Text mode now rendered from linear framebuffer
         return render_text_line(line, output_buffer);
@@ -1488,6 +1508,9 @@ static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
 #if DIAG
     return true; // The diagnostic border uses paired text colors.
 #else
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
+    if (current_mode == 2 && frank_scanout_mode() == 8u) return true;
+#endif
     return osd_is_visible() || current_mode == 1 ||
         (current_mode == 2 && (gfx_submode == 2 || gfx_submode == 4 || gfx_submode == 8));
 #endif
@@ -1527,6 +1550,49 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
 
     hstx_video_packet_t *packet = &hstx_lines[line & 3u];
     const bool vga_output = hstx_video_is_vga();
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
+    if (vga_state && current_mode == 2 && !osd_is_visible() && line < 480u) {
+        const unsigned format = frank_scanout_mode();
+        if (format == 16u) {
+            pre_render_line();
+            const uint16_t *src = (const uint16_t *)gfx_buffer + (line >> 1) * 320u;
+            if (vga_output) {
+                uint32_t *out = packet->payload.vga;
+                const bool wide = hstx_video_vga_is_wide();
+                for (unsigned x = 0; x < 320u; ++x) {
+                    unsigned c = src[x], r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
+                    uint32_t rgb = ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
+                    uint32_t v = hstx_rgb888_to_vga(rgb);
+                    *out++ = v;
+                    if (wide) *out++ = v;
+                }
+            } else {
+                uint32_t *out = packet->payload.pairs;
+                for (unsigned x = 0; x < 320u; ++x) {
+                    unsigned c = src[x] & 0x7fffu;
+                    out[x] = c | (c << 16);
+                }
+            }
+            return packet;
+        }
+        if (format == 8u) {
+            pre_render_line();
+            if (vga_output && !hstx_video_vga_is_wide()) return NULL;
+            const uint8_t *src = frank_indexed_row(gfx_buffer, line);
+            if (!src) { frank_indexed_row_done(line); return NULL; }
+            if (vga_output) {
+                for (unsigned x = 0; x < 640u; ++x)
+                    packet->payload.vga[x] = hstx_single_palette[src[x]];
+            } else {
+                for (unsigned x = 0; x < 320u; ++x)
+                    packet->payload.pairs[x] = (hstx_single_palette[src[2*x]] & 0xffffu) |
+                                               (hstx_single_palette[src[2*x+1]] & 0xffff0000u);
+            }
+            frank_indexed_row_done(line);
+            return packet;
+        }
+    }
+#endif
     if (vga_state && current_mode == 1 && !osd_is_visible() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         if (vga_output && !hstx_video_vga_is_wide())

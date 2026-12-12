@@ -261,7 +261,7 @@ static bool analog_output __scratch_x("svga_analog");
  * the requested mode; high 24 bits change on each publication. No mailbox,
  * lock, acknowledgement or wait for the consumer. A changed or busy
  * revision keeps the previous stable snapshot until a later vblank. */
-enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY,
+enum { SCAN_BLANK, SCAN_RGB565, SCAN_INDEXED, SCAN_TEXT, SCAN_LEGACY, SCAN_RGB565_320,
        SCAN_UPDATING = 0x80 };
 static volatile uint32_t scan_request;
 static uint32_t active_request;
@@ -320,13 +320,13 @@ static void __time_critical_func(publish_scan_mode)(void) {
     if (request != active_request || scan_mode == SCAN_BLANK) {
         __dmb();
         const unsigned phys = video_phys_target;
-        if (mode != SCAN_RGB565) {
+        if (mode != SCAN_RGB565 && mode != SCAN_RGB565_320) {
             if (!svga_scanout_latch_if(&scan_request, request)) return;
         } else {
             __dmb();
             if (request != scan_request) return;
         }
-        overlay_requested = mode == SCAN_RGB565 ? SVGA_OVL_RGB565 : svga_scanout_overlay_kind();
+        overlay_requested = (mode == SCAN_RGB565 || mode == SCAN_RGB565_320) ? SVGA_OVL_RGB565 : svga_scanout_overlay_kind();
         if (overlay_requested != overlay_loaded || video_phys_cur != phys) {
             scan_mode = SCAN_BLANK;
             return;
@@ -343,6 +343,23 @@ bool __time_critical_func(hdmi_hstx_overlay_pending)(void) {
 }
 static void __attribute__((noinline, aligned(4), section(".svga_ovl.rgb565")))
 render_rgb565(uint32_t line, hstx_video_packet_t *packet) {
+    if (scan_mode == SCAN_RGB565_320) {
+        const uint16_t *src = (const uint16_t *)__svga_vram_start + (line >> 1) * 320u;
+        if (analog_output) {
+            uint32_t *out = packet->payload.vga;
+            for (unsigned x = 0; x < 320u; ++x) {
+                unsigned p = src[x];
+                uint32_t c = vga5[p & 31u] | (vga6[(p >> 5) & 63u] << 2) | (vga5[p >> 11] << 4);
+                *out++ = c; *out++ = c;
+            }
+        } else {
+            for (unsigned x = 0; x < 320u; ++x) {
+                uint32_t c = bgr555_pair(src[x]);
+                packet->payload.pairs[x] = c | (c << 16);
+            }
+        }
+        return;
+    }
     const uint32_t offset = (line - TOP) * WIDTH * 2u;
     // This mode starts at zero and fits entirely in the reserved SRAM.
     // Never use guest addresses as raw SRAM pointers outside this range.
@@ -365,6 +382,10 @@ render_line(uint32_t line, hstx_video_packet_t *packet) {
     if (mode == SCAN_INDEXED || mode == SCAN_TEXT || mode == SCAN_LEGACY) {
         svga_scanout_render(line, packet, analog_output,
                             (hstx_video_frame_count & 32u) == 0);
+        return;
+    }
+    if (mode == SCAN_RGB565_320 && line < 480u) {
+        render_rgb565(line, packet);
         return;
     }
     if (mode != SCAN_RGB565 || line < TOP || line >= TOP + HEIGHT) {
@@ -696,6 +717,9 @@ static bool prepare_register_scanout(void) {
         if (bpp == 16 && w == WIDTH && h == HEIGHT && stride == WIDTH * 2u &&
             !r[VBE_DISPI_INDEX_X_OFFSET] && !r[VBE_DISPI_INDEX_Y_OFFSET]) {
             next = SCAN_RGB565;
+        } else if (bpp == 16 && w == 320u && h == 240u && stride == 640u &&
+                   !r[VBE_DISPI_INDEX_X_OFFSET] && !r[VBE_DISPI_INDEX_Y_OFFSET]) {
+            next = SCAN_RGB565_320;
         } else if (bpp == 8) {
             uint64_t start = (uint64_t)r[VBE_DISPI_INDEX_Y_OFFSET] * stride +
                              r[VBE_DISPI_INDEX_X_OFFSET];

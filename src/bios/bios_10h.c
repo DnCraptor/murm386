@@ -4439,16 +4439,43 @@ void frank_bios_text_restore_color(uint32_t saved)
 #if defined(PICO_RP2350) && PICO_RP2350
 #include "../compat/frank/frank_gfx.h"
 #include <string.h>
+#include "../compat/frank/scanout.h"
+
+#ifndef MURM_EXT_HOST
+volatile uint32_t frank_scanout_format;
+const uint8_t *frank_scanout_tail;
+uint32_t frank_scanout_reader;
+uint32_t frank_scanout_next;
+uint32_t frank_scanout_tags[FRANK_GFX_INDEXED_CACHE_ROWS];
+void frank_bios_gfx_set_tail(const uint8_t *tail)
+{
+    __atomic_store_n(&frank_scanout_tail, NULL, __ATOMIC_SEQ_CST);
+    /* Producer is ordinary core 1 code; wait only from core 0. */
+    while (__atomic_load_n(&frank_scanout_reader, __ATOMIC_SEQ_CST))
+        tight_loop_contents();
+    for (unsigned i=0;i<FRANK_GFX_INDEXED_CACHE_ROWS;++i)
+        __atomic_store_n(&frank_scanout_tags[i],0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&frank_scanout_next,FRANK_GFX_INDEXED_ROWS,__ATOMIC_RELEASE);
+    __atomic_store_n(&frank_scanout_tail, tail, __ATOMIC_SEQ_CST);
+}
+/* At most one line copy per core1 main-loop iteration. IRQ never waits
+ * for PSRAM or a cache miss. A miss displays a black line, not stale data. */
+void frank_bios_gfx_prefetch(void)
+{
+    if (frank_scanout_mode()!=8u) return;
+    frank_indexed_prefetch((uint8_t *)pc->vga_mem);
+}
+#endif
 
 uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 {
     *capacity = 0;
 #ifdef MURM_EXT_HOST
-    /* Never return the local text mirror. Legacy Mode X addresses only
-     * the first 256 KiB of the SLAVE's physical VRAM. */
+    /* Never return the local text mirror. All supported modes fit in
+     * the SLAVE's 500 KiB of SRAM VRAM. */
     if (pc && pc->cpu && pc->vga && !video_profile_is_ega() &&
         !video_profile_is_mcga() && (ext_host_ready_capabilities() & EXT_CAP_SVGA))
-        *capacity = 256u * 1024u;
+        *capacity = 500u * 1024u; /* all supported modes fit in SLAVE SRAM */
     return NULL;
 #else
     if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
@@ -4462,24 +4489,33 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
 {
     const bool direct = w == FRANK_GFX_W && h == FRANK_GFX_H && bpp == 8;
+    const bool rgb = w == FRANK_GFX_W && h == FRANK_GFX_H && bpp == 16;
+    const bool indexed = w == 640 && h == 480 && bpp == 8;
     const bool svga = w == 800 && h == 600;
     const bool planar = (svga || (w == 640 && h == 480)) &&
                         (bpp == 1 || bpp == 2 || bpp == 4);
-    if (!direct && !planar) return false;
-#ifdef MURM_EXT_HOST
-    if (!direct) return false;
-#else
+    if (!direct && !planar && !rgb && !indexed) return false;
     if (svga && !bios10_vbe_mode_available(BIOS10_VBE_MODE_800x600x4)) return false;
-#endif
     size_t capacity;
     (void)frank_bios_gfx_buffer(&capacity);
-    if (!saved || capacity < (direct ? FRANK_GFX_BYTES : (size_t)w * h / 2u)) return false;
+    size_t required = planar ? (size_t)w * h / 2u : (size_t)w * h * bpp / 8u;
+#ifndef MURM_EXT_HOST
+    if (indexed) required = FRANK_GFX_INDEXED_SRAM;
+#endif
+    if (!saved || capacity < required) return false;
     VGAState *s = pc->vga;
     /* Only borrow a standard VGA text surface. Do not try to reconstruct
      * arbitrary guest VGA/VBE graphics, legacy 6845 or 8-bit DAC state. */
     if (!bios_10h_is_text_mode(read86(0x449)) || vga_get_mode(s) != 1 ||
         s->cga_text_cols || s->dac_8bit ||
         (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)) return false;
+#ifdef MURM_EXT_HOST
+    saved->dispi_used = rgb || indexed || svga;
+    if (saved->dispi_used) {
+        memcpy(saved->dispi, s->vbe_regs, sizeof saved->dispi);
+        saved->dispi_index = s->vbe_index;
+    }
+#endif
     saved->misc = s->msr;
     memcpy(saved->seq, s->sr, sizeof saved->seq);
     memcpy(saved->crtc, s->cr, sizeof saved->crtc);
@@ -4496,7 +4532,7 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
      * scanlines with two scanlines per row. Four adjacent pixels in each
      * plane word are already the ABI's linear byte layout. */
     VgaRegs r;
-    if (bpp == 8) {
+    if (direct || rgb || indexed) {
         r = vga_320x200x256;
         r.misc = 0xe3;
         r.seq[4] = 0x06;
@@ -4522,8 +4558,19 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
         for (unsigned i = 0; i < 16; ++i) r.ac[i] = (uint8_t)i;
     }
     vga_program_regs(pc->cpu, &r, 0x3d4);
+#ifdef MURM_EXT_HOST
+    if (saved->dispi_used) {
+        CPU *cpu = pc->cpu;
+        /* All of these layouts are standard VBE. Do not clear VRAM. */
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_XRES, w);
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_YRES, h);
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BPP, svga ? 4 : rgb ? 16 : 8);
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BANK, 0);
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_NOCLEARMEM);
+    }
+#endif
     /* The native text layer must not mistake this surface for VGA text. */
-    write86(0x449, bpp == 8 ? 0x13 : 0x12);
+    write86(0x449, planar ? 0x12 : 0x13);
     s->pel_mask = 0xff;
     memcpy(s->palette, text_palette, sizeof text_palette);
     for (unsigned i = 16; i < 256; ++i) {
@@ -4531,6 +4578,19 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
         uint8_t q = (uint8_t)((v << 1) | (v >> 4));
         s->palette[i*3] = s->palette[i*3+1] = s->palette[i*3+2] = q;
     }
+#ifndef MURM_EXT_HOST
+    if (rgb) {
+        /* PIO HDMI has a 252-entry TMDS palette, not a direct RGB shifter.
+         * Use a fixed RGB332 cube, with the usual control-index remap. */
+        for (unsigned i = 0; i < 256; ++i) {
+            unsigned r3 = i >> 5, g3 = (i >> 2) & 7u, b2 = i & 3u;
+            s->palette[i*3] = (r3 << 3) | r3;
+            s->palette[i*3+1] = (g3 << 3) | g3;
+            s->palette[i*3+2] = b2 * 21u;
+        }
+    }
+    __atomic_store_n(&frank_scanout_format, rgb ? 16u : indexed ? 8u : 0u, __ATOMIC_RELEASE);
+#endif
     s->palette_dirty = 1;
 #ifdef MURM_EXT_HOST
     /* Publish the initial palette via ordered VGA RPC, not only the mirror. */
@@ -4547,6 +4607,19 @@ void frank_bios_gfx_leave(const FrankGfxVideo *saved)
 {
     if (!pc || !pc->cpu || !pc->vga || !saved) return;
     VGAState *s = pc->vga;
+#ifdef MURM_EXT_HOST
+    if (saved->dispi_used) {
+        CPU *cpu = pc->cpu;
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_NOCLEARMEM);
+        for (unsigned i = 1; i < sizeof saved->dispi / sizeof saved->dispi[0]; ++i)
+            if (i != VBE_DISPI_INDEX_ENABLE) bios10_vbe_reg_write(cpu, i, saved->dispi[i]);
+        /* Disabled ENABLE writes never clear display memory. */
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, saved->dispi[VBE_DISPI_INDEX_ENABLE]);
+        cpu_portout16(0x1CE, saved->dispi_index);
+    }
+#else
+    __atomic_store_n(&frank_scanout_format, 0u, __ATOMIC_RELEASE);
+#endif
     VgaRegs r;
     r.misc = saved->misc;
     memcpy(r.seq, saved->seq, sizeof r.seq);
@@ -4609,15 +4682,14 @@ unsigned frank_bios_gfx_palette_get(unsigned index)
 }
 
 #ifdef MURM_EXT_HOST
-bool frank_bios_gfx_remote_read(unsigned page, void *dst)
+bool frank_bios_gfx_remote_read(size_t offset, void *dst, size_t n)
 {
-    return page < 2 && ext_host_vram_read(page * FRANK_GFX_BYTES, dst, FRANK_GFX_BYTES);
+    return ext_host_vram_read((uint32_t)offset, dst, n);
 }
 
-bool frank_bios_gfx_remote_write(unsigned page, size_t offset, const void *src, size_t n)
+bool frank_bios_gfx_remote_write(size_t offset, const void *src, size_t n)
 {
-    return page < 2 && offset < FRANK_GFX_BYTES && n && n <= FRANK_GFX_BYTES - offset &&
-           ext_host_vram_write(page * FRANK_GFX_BYTES + offset, src, n);
+    return ext_host_vram_write((uint32_t)offset, src, n);
 }
 
 unsigned frank_bios_gfx_remote_status(void)

@@ -2720,6 +2720,11 @@ static void __not_in_flash_func(core1_entry)(void) {
         repeat_me_often();
 #ifdef MURM_EXT_HOST
         ext_host_service();
+#elif defined(PICO_RP2350) && PICO_RP2350
+        extern void frank_bios_gfx_prefetch(void);
+        extern volatile uint32_t frank_scanout_format;
+        if (__atomic_load_n(&frank_scanout_format,__ATOMIC_ACQUIRE)==8u)
+            frank_bios_gfx_prefetch();
 #endif
 #ifdef DIAG_ENABLED
         diag_core1_poll();  /* reports if core0's heartbeat stopped */
