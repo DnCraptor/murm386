@@ -1061,6 +1061,18 @@ void *arm_native_app_malloc(size_t size)
   return ptr != NULL ? ptr : arm_app_dos_malloc(size);
 }
 
+#ifdef MURM_EXT_HOST
+/* Frank's temporary scanout staging must never consume SRAM or a DOS MCB. */
+void *frank_gfx_psram_alloc(size_t size)
+{
+#ifndef NO_PAGING
+  if (ega128_paging_active()) return NULL;
+#endif
+  if (!arm_native_runtime_available()) return NULL;
+  return arm_app_psram_malloc_for(arm_app_heap_owner, size);
+}
+#endif
+
 void arm_native_app_free(void *ptr)
 {
   UWORD segment;
@@ -5325,6 +5337,9 @@ uint32_t arm_elf_yield(void)
       break;
   }
 
+#ifdef MURM_EXT_HOST
+  frank_gfx_service();
+#endif
   return get_uticks();
 }
 

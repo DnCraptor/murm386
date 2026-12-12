@@ -27,12 +27,34 @@ typedef struct {
     size_t capacity;
     unsigned draw;
     bool doubled;
+#ifdef MURM_EXT_HOST
+    uint8_t *stage[2], *sent[2];
+    uint32_t last_publish;
+    bool busy;
+#endif
 } FrankGfx;
 static FrankGfx *active, *visible;
 bool frank_gfx_active(void) { return visible!=NULL; }
 
 static bool wait_frame(void)
 {
+#ifdef MURM_EXT_HOST
+    /* Observe a complete new SLAVE blanking interval. The scanout latches
+     * the requested page during blank; don't reuse the old page too early. */
+    if(active && active==visible) {
+        FrankGfx *g=active;
+        bool was_busy=g->busy;g->busy=true;
+        uint32_t start=time_us_32();
+        unsigned phase=(frank_bios_gfx_remote_status()&1u)?0u:1u;
+        while(phase<3 && !terminate_requested() && (uint32_t)(time_us_32()-start)<=100000u) {
+            bool blank=(frank_bios_gfx_remote_status()&1u)!=0;
+            if(blank==(phase==1))++phase;
+            (void)arm_elf_yield();
+        }
+        g->busy=was_busy;
+        return phase==3 && !terminate_requested();
+    }
+#endif
     const uint32_t frame=frank_video_frame_count, start=time_us_32();
     while(frank_video_frame_count==frame) {
         if(terminate_requested() || (uint32_t)(time_us_32()-start)>100000u)return false;
@@ -42,8 +64,57 @@ static bool wait_frame(void)
 }
 static uint8_t *buffer(void)
 {
-    return active && active==visible ? active->vram+active->draw*FRANK_GFX_BYTES:NULL;
+    if(!active || active!=visible)return NULL;
+#ifdef MURM_EXT_HOST
+    return active->stage[active->draw];
+#else
+    return active->vram+active->draw*FRANK_GFX_BYTES;
+#endif
 }
+#ifdef MURM_EXT_HOST
+/* All buffers have process lifetime and are allocated only on demand.
+ * sent[] is the last queued image, not the original VRAM backup. The
+ * ordered FIFO copies source bytes before returning to the application. */
+static void free_page(FrankGfx *g,unsigned i)
+{
+    if(g->stage[i])arm_native_app_free(g->stage[i]);
+    if(g->sent[i])arm_native_app_free(g->sent[i]);
+    if(g->backup[i])arm_native_app_free(g->backup[i]);
+    g->stage[i]=g->sent[i]=g->backup[i]=NULL;
+}
+static bool alloc_page(FrankGfx *g,unsigned i)
+{
+    g->stage[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
+    g->sent[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
+    g->backup[i]=frank_gfx_psram_alloc(FRANK_GFX_BYTES);
+    if(!g->stage[i] || !g->sent[i] || !g->backup[i] ||
+       !frank_bios_gfx_remote_read(i,g->backup[i])) {free_page(g,i);return false;}
+    memcpy(g->sent[i],g->backup[i],FRANK_GFX_BYTES);
+    return true;
+}
+static bool publish(FrankGfx *g,unsigned i)
+{
+    /* Coalesce consecutive changed rows. No transfer for an unchanged
+     * frame, even when the app wrote directly to its framebuffer. */
+    uint8_t *p=g->stage[i],*old=g->sent[i];
+    for(size_t off=0;off<FRANK_GFX_BYTES;) {
+        if(!memcmp(p+off,old+off,FRANK_GFX_W)){off+=FRANK_GFX_W;continue;}
+        size_t end=off+FRANK_GFX_W;
+        while(end<FRANK_GFX_BYTES && memcmp(p+end,old+end,FRANK_GFX_W))end+=FRANK_GFX_W;
+        if(!frank_bios_gfx_remote_write(i,off,p+off,end-off))return false;
+        memcpy(old+off,p+off,end-off);off=end;
+    }
+    g->last_publish=time_us_32();
+    return true;
+}
+void frank_gfx_service(void)
+{
+    FrankGfx *g=active;
+    if(!g || visible!=g || g->busy || g->doubled || terminate_requested())return;
+    if((uint32_t)(time_us_32()-g->last_publish)<16667u)return;
+    g->busy=true;(void)publish(g,0);g->busy=false;
+}
+#endif
 static void fk_gfx_close(void)
 {
     FrankGfx *g=active;
@@ -51,13 +122,24 @@ static void fk_gfx_close(void)
     /* Video memory is owned by the existing VGA device, not by the app.
        Restore every byte touched, including plane-2 font data. */
     for(unsigned i=0;i<2;++i)if(g->backup[i]) {
+#ifdef MURM_EXT_HOST
+        (void)frank_bios_gfx_remote_write(i,0,g->backup[i],FRANK_GFX_BYTES);
+#else
         memcpy(g->vram+i*FRANK_GFX_BYTES,g->backup[i],FRANK_GFX_BYTES);
+#endif
     }
     frank_bios_gfx_leave(&g->video);
     visible=NULL;
-    for(unsigned i=0;i<2;++i)if(g->backup[i]) {
-        arm_native_app_free(g->backup[i]);g->backup[i]=NULL;
+    for(unsigned i=0;i<2;++i) {
+#ifdef MURM_EXT_HOST
+        free_page(g,i);
+#else
+        if(g->backup[i]){arm_native_app_free(g->backup[i]);g->backup[i]=NULL;}
+#endif
     }
+#ifdef MURM_EXT_HOST
+    g->busy=false;
+#endif
     g->vram=NULL;g->capacity=0;g->draw=0;g->doubled=false;
 }
 static void *fk_gfx_open(int w,int h,int bpp)
@@ -67,6 +149,16 @@ static void *fk_gfx_open(int w,int h,int bpp)
     if(visible==g)fk_gfx_close();
     size_t capacity=0;
     uint8_t *vram=frank_bios_gfx_buffer(&capacity);
+#ifdef MURM_EXT_HOST
+    (void)vram;
+    if(capacity<FRANK_GFX_BYTES || !alloc_page(g,0))return NULL;
+    if(!frank_bios_gfx_enter(&g->video)){free_page(g,0);return NULL;}
+    g->capacity=capacity;g->draw=0;g->busy=true;visible=g;
+    memset(g->stage[0],0,FRANK_GFX_BYTES);
+    if(!publish(g,0) || !wait_frame()){fk_gfx_close();return NULL;}
+    g->busy=false;
+    return buffer();
+#else
     if(!vram || capacity<FRANK_GFX_BYTES)return NULL;
     uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
     if(!backup)return NULL;
@@ -77,11 +169,18 @@ static void *fk_gfx_open(int w,int h,int bpp)
     /* Let the existing scanout latch the geometry before returning. */
     if(!wait_frame()) {fk_gfx_close();return NULL;}
     return vram;
+#endif
 }
 static int fk_gfx_info(FrankGfxInfo *i)
 {
     uint8_t *p=buffer();
-    if(i) *i=p?(FrankGfxInfo){p,FRANK_GFX_W,FRANK_GFX_H,8,FRANK_GFX_W,0,active->doubled}:(FrankGfxInfo){0};
+    if(i) *i=p?(FrankGfxInfo){p,FRANK_GFX_W,FRANK_GFX_H,8,FRANK_GFX_W,
+#ifdef MURM_EXT_HOST
+                             1,
+#else
+                             0,
+#endif
+                             active->doubled}:(FrankGfxInfo){0};
     return p!=NULL;
 }
 static void *fk_gfx_buffer(void){return buffer();}
@@ -91,6 +190,14 @@ static void *fk_gfx_double(void)
     FrankGfx *g=active;
     if(g->doubled)return p;
     if(g->capacity<2u*FRANK_GFX_BYTES)return NULL;
+#ifdef MURM_EXT_HOST
+    if(!alloc_page(g,1))return NULL;
+    /* Finish publishing the original drawing page before hiding it. */
+    if(!publish(g,0)){free_page(g,1);return NULL;}
+    memcpy(g->stage[1],p,FRANK_GFX_BYTES);
+    g->doubled=true;g->draw=1;
+    return buffer();
+#else
     uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
     if(!backup)return NULL;
     uint8_t *other=g->vram+FRANK_GFX_BYTES;
@@ -98,21 +205,42 @@ static void *fk_gfx_double(void)
     memcpy(other,p,FRANK_GFX_BYTES);
     g->backup[1]=backup;g->doubled=true;g->draw=1;
     return other;
+#endif
 }
 static void *fk_gfx_flip(void)
 {
     uint8_t *p=buffer();if(!p)return NULL;
     FrankGfx *g=active;
+#ifdef MURM_EXT_HOST
+    g->busy=true;
+    if(!publish(g,g->draw)){fk_gfx_close();return NULL;}
+#endif
     if(g->doubled)frank_bios_gfx_page(g->draw);
     /* The counter advances AFTER the CRTC address is latched. Taking the
        snapshot after the write also handles a write racing the latch. */
     if(!wait_frame()){fk_gfx_close();return NULL;}
     if(g->doubled)g->draw^=1u;
+#ifdef MURM_EXT_HOST
+    g->busy=false;
+#endif
     return buffer();
 }
-static void fk_gfx_vsync(void){(void)wait_frame();}
+static void fk_gfx_vsync(void)
+{
+#ifdef MURM_EXT_HOST
+    FrankGfx *g=active;
+    if(g && visible==g && !g->doubled){g->busy=true;(void)publish(g,0);g->busy=false;}
+#endif
+    (void)wait_frame();
+}
 static unsigned fk_frame_count(void){return frank_video_frame_count;}
-static void fk_gfx_pace(void){/* Direct SRAM scanout: no PSRAM row cache. */}
+static void fk_gfx_pace(void)
+{
+#ifdef MURM_EXT_HOST
+    frank_gfx_service();
+#endif
+    /* Local direct SRAM scanout needs no PSRAM row cache. */
+}
 static unsigned char *fk_gfx_mode(int w,int h)
 {
     if(!w && !h){fk_gfx_close();return NULL;}
@@ -382,4 +510,7 @@ uintptr_t frank_gfx_lookup(const char *name)
 uintptr_t frank_gfx_lookup(const char *name){(void)name;return 0;}
 int frank_gfx_run(int (*body)(void *),void *opaque){return body(opaque);}
 bool frank_gfx_active(void){return false;}
+#ifdef MURM_EXT_HOST
+void frank_gfx_service(void){}
+#endif
 #endif

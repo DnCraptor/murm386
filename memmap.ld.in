@@ -103,6 +103,8 @@ SECTIONS
         *bios_10h.c.o(.text.frank_bios_gfx_* .rodata.frank_bios_gfx_*)
         *usbgamepad.c.obj(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
         *usbgamepad.c.o(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
+        *task.c.obj(.text.frank_gfx_psram_alloc* .rodata.frank_gfx_psram_alloc*)
+        *task.c.o(.text.frank_gfx_psram_alloc* .rodata.frank_gfx_psram_alloc*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 

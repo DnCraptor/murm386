@@ -23,5 +23,12 @@ void frank_bios_gfx_leave(const FrankGfxVideo *saved);
 void frank_bios_gfx_page(unsigned page);
 void frank_bios_gfx_palette(unsigned index, unsigned rgb);
 unsigned frank_bios_gfx_palette_get(unsigned index);
+#ifdef MURM_EXT_HOST
+void *frank_gfx_psram_alloc(size_t size);
+void frank_gfx_service(void);
+bool frank_bios_gfx_remote_read(unsigned page, void *dst);
+bool frank_bios_gfx_remote_write(unsigned page, size_t offset, const void *src, size_t n);
+unsigned frank_bios_gfx_remote_status(void);
+#endif
 extern volatile uint32_t frank_video_frame_count;
 #endif

@@ -4444,8 +4444,11 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 {
     *capacity = 0;
 #ifdef MURM_EXT_HOST
-    /* No physical graphics buffer on HOST. The remote staging/publish
-     * backend is deliberately separate; never expose its local text RAM. */
+    /* Never return the local text mirror. Legacy Mode X addresses only
+     * the first 256 KiB of the SLAVE's physical VRAM. */
+    if (pc && pc->cpu && pc->vga && !video_profile_is_ega() &&
+        !video_profile_is_mcga() && (ext_host_ready_capabilities() & EXT_CAP_SVGA))
+        *capacity = 256u * 1024u;
     return NULL;
 #else
     if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
@@ -4458,12 +4461,9 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 
 bool frank_bios_gfx_enter(FrankGfxVideo *saved)
 {
-#ifdef MURM_EXT_HOST
-    (void)saved;
-    return false;
-#else
     size_t capacity;
-    if (!saved || !frank_bios_gfx_buffer(&capacity)) return false;
+    (void)frank_bios_gfx_buffer(&capacity);
+    if (!saved || capacity < FRANK_GFX_BYTES) return false;
     VGAState *s = pc->vga;
     /* Only borrow a standard VGA text surface. Do not try to reconstruct
      * arbitrary guest VGA/VBE graphics, legacy 6845 or 8-bit DAC state. */
@@ -4505,15 +4505,19 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved)
         s->palette[i*3] = s->palette[i*3+1] = s->palette[i*3+2] = q;
     }
     s->palette_dirty = 1;
-    return true;
+#ifdef MURM_EXT_HOST
+    /* Publish the initial palette via ordered VGA RPC, not only the mirror. */
+    CPU *cpu = pc->cpu;
+    cpu_portout8(VGA_PEL_MASK_PORT, 0xff);
+    cpu_portout8(VGA_DAC_WRITE_INDEX_PORT, 0);
+    for (unsigned i = 0; i < sizeof s->palette; ++i)
+        cpu_portout8(VGA_DAC_DATA_PORT, s->palette[i]);
 #endif
+    return true;
 }
 
 void frank_bios_gfx_leave(const FrankGfxVideo *saved)
 {
-#ifdef MURM_EXT_HOST
-    (void)saved;
-#else
     if (!pc || !pc->cpu || !pc->vga || !saved) return;
     VGAState *s = pc->vga;
     VgaRegs r;
@@ -4528,14 +4532,19 @@ void frank_bios_gfx_leave(const FrankGfxVideo *saved)
     s->palette_dirty = 1;
     for (unsigned i = 0; i < sizeof saved->bda; ++i)
         write86(0x449u + i, saved->bda[i]);
+#ifdef MURM_EXT_HOST
+    CPU *cpu = pc->cpu;
+    cpu_portout8(VGA_PEL_MASK_PORT, saved->pel_mask);
+    cpu_portout8(VGA_DAC_WRITE_INDEX_PORT, 0);
+    for (unsigned i = 0; i < sizeof saved->palette; ++i)
+        cpu_portout8(VGA_DAC_DATA_PORT, saved->palette[i]);
+    /* Synchronous existing I/O read drains raw restoration and DAC writes. */
+    (void)frank_bios_gfx_remote_status();
 #endif
 }
 
 void frank_bios_gfx_page(unsigned page)
 {
-#ifdef MURM_EXT_HOST
-    (void)page;
-#else
     if (!pc || !pc->cpu || !pc->vga || page > 1) return;
     /* 76800 bytes = 19200 plane words = 0x4b00. Both pages have a
      * zero low byte; changing only CR0C cannot produce a torn address. */
@@ -4543,17 +4552,20 @@ void frank_bios_gfx_page(unsigned page)
     CPU *cpu = pc->cpu;
     cpu_portout8(0x3d4, 0x0c);
     cpu_portout8(0x3d5, page ? 0x4b : 0);
-#endif
 }
 
 void frank_bios_gfx_palette(unsigned index, unsigned rgb)
 {
-#ifdef MURM_EXT_HOST
-    (void)index; (void)rgb;
-#else
-    if (!pc || !pc->vga || index >= 256) return;
-    VGAState *s = pc->vga;
+    if (!pc || !pc->cpu || !pc->vga || index >= 256) return;
     unsigned r = (rgb >> 19) & 31u, g = (rgb >> 11) & 31u, b = (rgb >> 3) & 31u;
+#ifdef MURM_EXT_HOST
+    CPU *cpu = pc->cpu;
+    cpu_portout8(VGA_DAC_WRITE_INDEX_PORT, index);
+    cpu_portout8(VGA_DAC_DATA_PORT, (r << 1) | (r >> 4));
+    cpu_portout8(VGA_DAC_DATA_PORT, (g << 1) | (g >> 4));
+    cpu_portout8(VGA_DAC_DATA_PORT, (b << 1) | (b >> 4));
+#else
+    VGAState *s = pc->vga;
     s->palette[index*3] = (r << 1) | (r >> 4);
     s->palette[index*3+1] = (g << 1) | (g >> 4);
     s->palette[index*3+2] = (b << 1) | (b >> 4);
@@ -4563,14 +4575,33 @@ void frank_bios_gfx_palette(unsigned index, unsigned rgb)
 
 unsigned frank_bios_gfx_palette_get(unsigned index)
 {
-#ifdef MURM_EXT_HOST
-    (void)index;
-    return 0;
-#else
     if (!pc || !pc->vga || index >= 256) return 0;
     const uint8_t *p = pc->vga->palette + index*3;
     unsigned r = (p[0] >> 1) & 31u, g = (p[1] >> 1) & 31u, b = (p[2] >> 1) & 31u;
     return ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
-#endif
 }
+
+#ifdef MURM_EXT_HOST
+bool frank_bios_gfx_remote_read(unsigned page, void *dst)
+{
+    return page < 2 && ext_host_vram_read(page * FRANK_GFX_BYTES, dst, FRANK_GFX_BYTES);
+}
+
+bool frank_bios_gfx_remote_write(unsigned page, size_t offset, const void *src, size_t n)
+{
+    return page < 2 && offset < FRANK_GFX_BYTES && n && n <= FRANK_GFX_BYTES - offset &&
+           ext_host_vram_write(page * FRANK_GFX_BYTES + offset, src, n);
+}
+
+unsigned frank_bios_gfx_remote_status(void)
+{
+    /* Ordinary guest IN 3DAh deliberately reads HOST timing. Frank page
+     * flips need the actual SLAVE blanking interval instead. Reuse the
+     * existing synchronous IO_READ8 command; no new wire protocol. */
+    uint8_t port = 0x3da - EXT_VGA_PORT_BASE, status;
+    ext_host_sync(EXT_FN_VGA_IO_READ8, &port, 1, &status, 1);
+    (void)vga_ioport_read(pc->vga, 0x3da);
+    return status;
+}
+#endif
 #endif
