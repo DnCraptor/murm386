@@ -3,6 +3,8 @@
 #include "hdrs.h"
 #include "../mem.h"
 #include "../compat/frank/frank_stdio.h"
+#include "../compat/frank/frank_text.h"
+#include "kernel_guest_proxy.h"
 #if defined(PICO_RP2350) && PICO_RP2350
 extern uint32_t arm_native_dos_guest_linear(const void *ptr);
 /* These two adapters live beside FDOS's private path resolver and SDA. */
@@ -49,6 +51,38 @@ int frank_fd_open(void *scratch, const char *path, int mode, int plus)
     long result = DosLfnOpen(scratch_far(scratch, 0), flags, 0);
     /* Extended DOS open returns action in the high word, handle in low. */
     return result < 0 ? (int)result : (int)(result & 0xffffu);
+}
+/* Do not redirect ordinary files, NUL, AUX, or raw devices into VRAM.
+ * Require the standard cooked console device and a valid SFT. */
+bool frank_fd_is_console(int handle)
+{
+    if (handle != 1 && handle != 2) return false;
+    int idx = get_sft_idx((UCOUNT)handle);
+    if (idx < 0) return false;
+    dos_far_ptr p = idx_to_sft(idx);
+    if (far_is_null(p) || far_is_end(p)) return false;
+    UWORD flags = fdos_sft_flags_raw(p);
+    return (flags & (SFT_FDEVICE | SFT_FCONOUT | SFT_FBINARY | SFT_FSHARED)) ==
+           (SFT_FDEVICE | SFT_FCONOUT) &&
+           EFFECTIVE(fdos_sft_dev_raw(p)) == EFFECTIVE(fdos_lol_syscon());
+}
+unsigned frank_fd_text_codepage(void)
+{
+    UWORD active, system;
+    return DosGetCodepage(&active, &system) == SUCCESS ? active : 437u;
+}
+void frank_fd_text_column(unsigned col)
+{
+    update_scr_pos('\r', 1);
+    update_scr_pos(' ', (unsigned char)col);
+}
+void frank_fd_text_service(int handle)
+{
+    if (!frank_fd_is_console(handle)) return;
+    int idx = get_sft_idx((UCOUNT)handle);
+    dos_far_ptr dev = sft_to_dev(idx_to_sft(idx));
+    if (check_handle_break(&dev) == 0x13 && !terminate_requested())
+        (void)read_char(idx, -1, TRUE);
 }
 int frank_fd_close(int handle) { return DosClose(handle); }
 int frank_fd_commit(int handle) { return DosCommit(handle); }

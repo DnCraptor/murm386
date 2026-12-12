@@ -12,6 +12,9 @@ void *arm_native_dos_alloc_low(size_t n) { ++low_allocs; return malloc(n); }
 void arm_native_dos_free_low(void *p) { ++low_frees; free(p); }
 void *arm_native_app_malloc(size_t n) { return malloc(n); }
 void arm_native_app_free(void *p) { free(p); }
+/* This filesystem regression deliberately uses redirected streams. */
+long frank_text_console_write(int handle,const unsigned char *p,size_t n)
+{ (void)handle;(void)p;(void)n;return -1; }
 uint32_t arm_elf_yield(void) { return 0; }
 bool terminate_requested(void) { return false; }
 int frank_fd_open(void *b,const char *path,int mode,int plus)

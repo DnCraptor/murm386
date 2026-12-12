@@ -6,6 +6,7 @@
 #include "exports.h"
 #include "frank_stdio.h"
 #include "frank_input.h"
+#include "frank_text.h"
 #include <pico.h>
 
 #if defined(PICO_RP2350) && PICO_RP2350
@@ -101,6 +102,8 @@ uintptr_t frank_elf_lookup(const char *name)
         uintptr_t addr = frank_stdio_lookup(name);
         if (addr) return addr;
         addr = frank_input_lookup(name);
+        if (addr) return addr;
+        addr = frank_text_lookup(name);
         if (addr) return addr;
         for (size_t i = 0; i < sizeof exports / sizeof exports[0]; ++i)
             if (!strcmp(name, exports[i].name))

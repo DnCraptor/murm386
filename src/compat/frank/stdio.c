@@ -3,6 +3,7 @@
  * Frank API: Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>.
  */
 #include "frank_stdio.h"
+#include "frank_text.h"
 #include <pico.h>
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <stdarg.h>
@@ -191,6 +192,13 @@ static size_t p_fwrite(const void *p,size_t size,size_t n,PFILE *f)
     size_t len=size*n,done=0;
     const unsigned char *s=p;
     if (!f->standard) return write_bytes(f,s,len)/size;
+    /* Only the actual cooked console uses the Frank terminal. Files,
+       devices and pipes keep the existing DOS/CRLF path unchanged. */
+    long console=frank_text_console_write(f->handle,s,len);
+    if (console>=0) {
+        if ((size_t)console!=len) stream_fail(f,FK_EIO);
+        return (size_t)console/size;
+    }
     /* Translate LF only on stdout/stderr. Preserve an explicit CRLF pair
        within a call, and retain the original byte-count contract. */
     while (done<len) {

@@ -4330,3 +4330,108 @@ void vga_bios_baner(CPU* cpu)
     CPU_AH = 0x01; CPU_CH = 0x0E; CPU_CL = 0x0F;
     bios_10h(cpu);
 }
+
+#if defined(PICO_RP2350) && PICO_RP2350
+/* Native Frank text calls share the BIOS page and CRTC, without modifying
+ * guest CPU registers or invoking an emulated INT 10h. */
+#include "../compat/frank/frank_text.h"
+extern PC *pc;
+
+bool frank_bios_text_surface(FrankTextSurface *s)
+{
+    if (!pc || !pc->cpu || !s) return false;
+    unsigned mode = read86(0x449), page = read86(0x462);
+    if (!bios_10h_is_text_mode(mode) || page > 7) return false;
+    unsigned cols = readw86(0x44A), rows = read86(0x484) + 1u;
+    unsigned size = readw86(0x44C);
+    if (!cols) cols = 80;
+    if (rows == 1) rows = 25;
+    if (!size) size = 0x1000;
+    if (cols > 160 || rows > 100) return false;
+    unsigned off = page * size, bytes = cols * rows * 2u;
+    if (off >= 0x8000u || bytes > 0x8000u - off || (page && bytes > size)) return false;
+    uint16_t cur = readw86(0x450 + 2u * page);
+    *s = (FrankTextSurface){cols, rows, page, mode, cur & 255u, cur >> 8,
+                            bios_10h_text_base(mode) + off, readw86(0x460)};
+    return true;
+}
+
+void frank_bios_text_span(const FrankTextSurface *s, int x, int y, int n,
+                          uint8_t glyph, uint8_t attr)
+{
+    if (x < 0 || y < 0 || (unsigned)x >= s->cols || (unsigned)y >= s->rows ||
+        n <= 0 || (unsigned)n > s->cols - (unsigned)x) return;
+    uint32_t dst = s->base + ((uint32_t)y * s->cols + x) * 2u;
+#ifdef MURM_EXT_HOST
+    if (ext_host_vga_fill(pc->vga, dst - 0xa0000u, (size_t)n * 2u, glyph, attr)) return;
+#endif
+    while (n--) { write86(dst++, glyph); write86(dst++, attr); }
+}
+
+void frank_bios_text_scroll(const FrankTextSurface *s, int x, int y, int w, int h, uint8_t attr)
+{
+    if (x < 0 || y < 0 || (unsigned)x >= s->cols || (unsigned)y >= s->rows ||
+        w <= 0 || h <= 0 || (unsigned)w > s->cols - (unsigned)x ||
+        (unsigned)h > s->rows - (unsigned)y) return;
+    unsigned bytes = (unsigned)w * 2u, stride = s->cols * 2u;
+    uint32_t dst = s->base + ((uint32_t)y * s->cols + x) * 2u;
+    for (int r = 1; r < h; ++r, dst += stride) {
+#ifdef MURM_EXT_HOST
+        if (ext_host_vga_text_copy(pc->vga, dst - 0xa0000u,
+                                   dst + stride - 0xa0000u, bytes)) continue;
+#endif
+        for (unsigned i = 0; i < bytes; ++i) write86(dst + i, read86(dst + stride + i));
+    }
+    frank_bios_text_span(s, x, y + h - 1, w, ' ', attr);
+}
+
+void frank_bios_text_cursor(const FrankTextSurface *s, int x, int y)
+{
+    if (!pc || !pc->cpu || x < 0 || y < 0 || (unsigned)x >= s->cols || (unsigned)y >= s->rows) return;
+    writew86(0x450 + 2u * s->page, ((uint16_t)y << 8) | (uint16_t)x);
+    bios_10h_set_crtc_cursor(pc->cpu, (uint8_t)s->page, (uint8_t)y, (uint8_t)x);
+}
+
+void frank_bios_text_shape(uint16_t shape)
+{
+    if (!pc || !pc->cpu) return;
+    writew86(0x460, shape);
+    bios_10h_program_cursor_shape(pc->cpu, shape);
+}
+
+bool frank_bios_text_color(unsigned index, unsigned rgb, uint32_t *saved)
+{
+    if (!pc || !pc->cpu || index >= 16 || !saved) return false;
+    CPU *cpu = pc->cpu;
+    /* Resolve the logical color just like the VGA renderer (including
+     * Attribute Controller color-select and PEL mask). */
+    unsigned v = bios_10h_attr_read(cpu, (uint8_t)index);
+    unsigned ctl = bios_10h_attr_read(cpu, 0x10);
+    unsigned sel = bios_10h_attr_read(cpu, 0x14);
+    (void)cpu_portin8(VGA_INPUT_STATUS_1_COLOR_PORT);
+    cpu_portout8(VGA_ATTR_INDEX_DATA_PORT, VGA_ATTR_ENABLE_DISPLAY);
+    v = (ctl & 0x80) ? ((sel & 15u) << 4) | (v & 15u)
+                     : ((sel & 12u) << 4) | (v & 63u);
+    v &= cpu_portin8(VGA_PEL_MASK_PORT);
+    cpu_portout8(VGA_DAC_READ_INDEX_PORT, v);
+    unsigned r = cpu_portin8(VGA_DAC_DATA_PORT) & 63u;
+    unsigned g = cpu_portin8(VGA_DAC_DATA_PORT) & 63u;
+    unsigned b = cpu_portin8(VGA_DAC_DATA_PORT) & 63u;
+    *saved = (v << 24) | (r << 16) | (g << 8) | b;
+    cpu_portout8(VGA_DAC_WRITE_INDEX_PORT, v);
+    cpu_portout8(VGA_DAC_DATA_PORT, (rgb >> 18) & 63u);
+    cpu_portout8(VGA_DAC_DATA_PORT, (rgb >> 10) & 63u);
+    cpu_portout8(VGA_DAC_DATA_PORT, (rgb >> 2) & 63u);
+    return true;
+}
+
+void frank_bios_text_restore_color(uint32_t saved)
+{
+    if (!pc || !pc->cpu) return;
+    CPU *cpu = pc->cpu;
+    cpu_portout8(VGA_DAC_WRITE_INDEX_PORT, saved >> 24);
+    cpu_portout8(VGA_DAC_DATA_PORT, (saved >> 16) & 63u);
+    cpu_portout8(VGA_DAC_DATA_PORT, (saved >> 8) & 63u);
+    cpu_portout8(VGA_DAC_DATA_PORT, saved & 63u);
+}
+#endif
