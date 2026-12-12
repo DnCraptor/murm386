@@ -93,6 +93,8 @@ SECTIONS
         *src/compat/frank/*.c.o(.text* .rodata*)
         *frank_io.c.obj(.text* .rodata*)
         *frank_io.c.o(.text* .rodata*)
+        *dosfns.cpp.obj(.text.frank_dos_* .rodata.frank_dos_*)
+        *dosfns.cpp.o(.text.frank_dos_* .rodata.frank_dos_*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 

@@ -29,6 +29,70 @@ long frank_fd_write(void *b,int h,const void *p,size_t n) { (void)b;assert(n<=FR
 long frank_fd_seek(int h,long o,int w) { return fseek(handles[h],o,w)?-25:ftell(handles[h]); }
 int frank_fd_remove(void *b,const char *p) { (void)b;return remove(p)?-2:0; }
 int frank_fd_rename(void *b,const char *a,const char *p) { (void)b;return rename(a,p)?-2:0; }
+/* Deterministic directory backend: two independent searches share the
+ * same scratch allocation, with their cursor stored only in DTA bytes. */
+int frank_fd_resolve(void *b,const char *p,char out[FRANK_PATH_MAX])
+{
+    (void)b;
+    if(!strcmp(p,"./") || !strcmp(p,"./.") || !strcmp(p,"C:\\WORK\\") || !strcmp(p,"C:\\WORK\\SUB\\..")) {
+        strcpy(out,"C:\\WORK");return FRANK_ATTR_DIR;
+    }
+    if(!strcmp(p,"./SUB") || !strcmp(p,"C:\\WORK\\SUB\\")) {
+        strcpy(out,"C:\\WORK\\SUB");return FRANK_ATTR_DIR;
+    }
+    if(!strcmp(p,"./FILE.TXT")){strcpy(out,"C:\\WORK\\FILE.TXT");return 0;}
+    return -2;
+}
+int frank_fd_stat(void *b,const char *p,FrankFileInfo *info)
+{
+    (void)b;memset(info,0,sizeof *info);
+    if(!strcmp(p,"./SUB")){info->attr=FRANK_ATTR_DIR;return 0;}
+    if(strcmp(p,"./FILE.TXT") && strcmp(p,"C:\\WORK\\SUB\\ITEM.TXT"))return -2;
+    info->size=17;info->date=(uint16_t)((44u<<9)|(2u<<5)|29u);
+    info->time=(uint16_t)((12u<<11)|(34u<<5)|28u);return 0;
+}
+int frank_fd_find(void *b,const char *dir,uint8_t state[FRANK_DTA_SIZE],FrankFileInfo *info)
+{
+    (void)b;
+    if(dir){state[0]=0;state[1]=(uint8_t)!strcmp(dir,"C:\\WORK\\SUB");}
+    memset(info,0,sizeof *info);
+    switch(state[0]++){
+    case 0: strcpy(info->name,".");info->attr=FRANK_ATTR_DIR;return 0;
+    case 1: strcpy(info->name,"..");info->attr=FRANK_ATTR_DIR;return 0;
+    case 2: strcpy(info->name,state[1]?"ITEM.TXT":"FILE.TXT");info->size=17;return 0;
+    case 3: if(!state[1]){strcpy(info->name,"SUB");info->attr=FRANK_ATTR_DIR;return 0;}break;
+    }
+    return -18;
+}
+int frank_fd_mkdir(void *b,const char *p){(void)b;return strcmp(p,"./NEWDIR")?-3:0;}
+int frank_fd_rmdir(void *b,const char *p){(void)b;return strcmp(p,"./NEWDIR")?-3:0;}
+static void directory_test(void)
+{
+    FrankStat st;
+    assert(p_stat("FILE.TXT",&st)==0 && st.st_size==17 && st.st_mode==0100000);
+    assert(st.st_mtime==1709210096LL); /* 2024-02-29 12:34:56 */
+    assert(fat_seconds((uint16_t)((120u<<9)|(3u<<5)|1u),0)==4107542400LL); /* 2100-03-01 */
+    assert(fat_seconds(0,0)==0);
+    assert(p_stat("SUB",&st)==0 && st.st_mode==0040000);
+    assert(p_access("missing",0)==-1 && fk_errno==FK_ENOENT);
+    assert(p_mkdir("NEWDIR",0700)==0 && p_rmdir("NEWDIR")==0);
+    PDIR *a=p_opendir("."),*b=p_opendir("SUB");assert(a&&b);
+    FrankDirent *e=p_readdir(a);assert(e&&!strcmp(e->d_name,"FILE.TXT")&&e->d_type==8&&e->d_size==17);
+    e=p_readdir(b);assert(e&&!strcmp(e->d_name,"ITEM.TXT"));
+    e=p_readdir(a);assert(e&&!strcmp(e->d_name,"SUB")&&e->d_type==4);
+    assert(!p_readdir(a)&&!p_readdir(b));
+    PDIR *c=p_opendir("."),*d=p_opendir(".");assert(c&&d);
+    assert(!p_opendir(".")&&fk_errno==FK_EMFILE);
+    assert(p_closedir(a)==0&&p_closedir(b)==0&&p_closedir(c)==0&&p_closedir(d)==0);
+    assert(p_closedir(a)==-1&&fk_errno==FK_EBADF);
+    assert(!p_opendir("FILE.TXT")&&fk_errno==FK_ENOTDIR);
+    char cwd[FRANK_PATH_MAX];assert(p_getcwd(cwd,sizeof cwd)&&!strcmp(cwd,"C:/WORK"));
+    assert(p_chdir("SUB")==0 && p_getcwd(cwd,sizeof cwd)&&!strcmp(cwd,"C:/WORK/SUB"));
+    assert(p_stat("ITEM.TXT",&st)==0&&st.st_size==17);
+    assert(p_chdir("..")==0&&p_getcwd(cwd,sizeof cwd)&&!strcmp(cwd,"C:/WORK"));
+    assert(!p_getcwd(cwd,1)&&fk_errno==FK_ERANGE);
+    char *copy=p_strdup("abc");assert(copy&&!strcmp(copy,"abc"));arm_native_app_free(copy);
+}
 static int nested(void *unused)
 {
     (void)unused;
@@ -73,6 +137,7 @@ static int body(void *unused)
     for(int i=0;i<8;i++){snprintf(name,sizeof name,"many%d.tmp",i);files[i]=p_fopen(name,"wb");assert(files[i]);}
     assert(!p_fopen("extra.tmp","wb") && fk_errno==FK_EMFILE);
     for(int i=0;i<8;i++){assert(p_fclose(files[i])==0);snprintf(name,sizeof name,"many%d.tmp",i);assert(p_remove(name)==0);}
+    directory_test();
     return 42;
 }
 int main(void)

@@ -1043,6 +1043,23 @@ COUNT DosLfnGetFattr(dos_far_ptr fname)
   return dos_getfattr_ref(pri_path_ref());
 }
 
+/* Frank uses the same LFN path resolver as DOS open/delete. Return the
+ * canonical short DOS path and FAT attributes, not a pointer into the SDA. */
+int frank_dos_resolve(dos_far_ptr fname, char *out, size_t capacity)
+{
+  const COUNT result = resolve_lfn_path(fname, false);
+  if (result < 0)
+    return result;
+  if (result & (IS_DEVICE | IS_NETWORK))
+    return DE_FILENOTFND;
+  const size_t n = fdos_path_len(pri_path_ref(), FDOS_PATHLEN);
+  if (n >= capacity || n >= FDOS_PATHLEN)
+    return DE_PATHNOTFND;
+  guest_read_block(dosfns_far_linear(pri_path_far()), out, n + 1);
+  return fdos_path_get(pri_path_ref(), 3) == 0
+      ? D_DIR : dos_getfattr_ref(pri_path_ref());
+}
+
 COUNT DosLfnDelete(dos_far_ptr fname)
 {
   const COUNT result = resolve_lfn_path(fname, false);
@@ -1741,6 +1758,17 @@ COUNT DosFindNext(void)
     rc = dos_findnext();
 
   return pop_dmp(rc, dta_far);
+}
+
+/* A Frank DIR owns a DTA snapshot. Temporarily install its guest scratch
+ * record so the ordinary DOS search code remains the only FAT walker. */
+int frank_dos_find(dos_far_ptr dta, dos_far_ptr pattern, int first)
+{
+  const dos_far_ptr saved = dosfns_idata.dta();
+  dosfns_idata.dta(dta);
+  const COUNT rc = first ? DosFindFirst(D_ALL, pattern) : DosFindNext();
+  dosfns_idata.dta(saved);
+  return rc;
 }
 
 COUNT DosGetFtime(COUNT hndl, ddate * dp, dtime * tp)

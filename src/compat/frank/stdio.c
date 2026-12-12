@@ -20,13 +20,25 @@ extern bool terminate_requested(void);
 
 /* Frank's errno values are an ABI, not the host newlib errno namespace. */
 enum { FK_ENOENT=2, FK_EIO=5, FK_EBADF=9, FK_ENOMEM=12, FK_EACCES=13,
-       FK_EEXIST=17, FK_EXDEV=18, FK_EINVAL=22, FK_EMFILE=24, FK_ENOSPC=28, FK_ENAMETOOLONG=36 };
+       FK_EEXIST=17, FK_EXDEV=18, FK_ENOTDIR=20, FK_EINVAL=22, FK_EMFILE=24, FK_ENOSPC=28, FK_ERANGE=34, FK_ENAMETOOLONG=36 };
 typedef struct __fk_file {
     int handle, ungot;
     bool used, readable, writable, append, standard, eof, err;
 } PFILE;
+/* Match the Frank SDK ARM layout, not newlib's stat/dirent ABI. */
+typedef struct { int32_t st_size, st_mode; int64_t st_mtime; } FrankStat;
+typedef struct { char d_name[256]; uint8_t d_type; int32_t d_size; } FrankDirent;
+_Static_assert(sizeof(FrankStat)==16 && offsetof(FrankStat,st_mtime)==8, "Frank stat ABI");
+_Static_assert(sizeof(FrankDirent)==264 && offsetof(FrankDirent,d_size)==260, "Frank dirent ABI");
+typedef struct __fk_dir {
+    uint8_t state[FRANK_DTA_SIZE];
+    bool used, pending, done;
+    FrankFileInfo info;
+    FrankDirent entry;
+} PDIR;
 typedef struct {
     PFILE streams[3], files[8];
+    PDIR dirs[4];
     void *scratch;
     char app_dir[FRANK_PATH_MAX];
 } FrankStdio;
@@ -264,6 +276,129 @@ static int p_rename(const char *from,const char *to)
     void *buf=scratch(); if(!buf)return -1;
     int rc=frank_fd_rename(buf,a,b); return rc<0?dos_fail(rc):0;
 }
+/* The DOS timestamp represents local civil time, as does Frank's API.
+ * Do not involve the firmware's timezone or the newlib time_t ABI. */
+static int64_t fat_seconds(uint16_t date, uint16_t time)
+{
+    static const unsigned days_before[]={0,31,59,90,120,151,181,212,243,273,304,334};
+    unsigned y=1980u+(date>>9), m=(date>>5)&15u, d=date&31u;
+    unsigned h=time>>11, min=(time>>5)&63u, sec=(time&31u)*2;
+    if (!m||m>12||!d||d>31||h>23||min>59||sec>59) return 0;
+    int64_t days=(int64_t)(y-1970u)*365;
+    unsigned last=y-1;
+    days+=(last/4-last/100+last/400)-(1969/4-1969/100+1969/400);
+    days+=days_before[m-1]+d-1;
+    if(m>2 && y%4==0 && (y%100!=0 || y%400==0)) ++days;
+    return days*86400+h*3600+min*60+sec;
+}
+static int p_stat(const char *path, FrankStat *st)
+{
+    char full[FRANK_PATH_MAX];
+    if(!app_path(path,full))return -1;
+    void *b=scratch();if(!b)return -1;
+    FrankFileInfo info;
+    int rc=frank_fd_stat(b,full,&info);if(rc<0)return dos_fail(rc);
+    if(st) {
+        st->st_size=(info.attr&FRANK_ATTR_DIR)?0:(int32_t)info.size;
+        st->st_mode=(info.attr&FRANK_ATTR_DIR)?0040000:0100000;
+        st->st_mtime=fat_seconds(info.date,info.time);
+    }
+    return 0;
+}
+static int p_access(const char *path,int mode) { (void)mode;return p_stat(path,NULL); }
+static int p_mkdir(const char *path,int mode)
+{
+    (void)mode;
+    char full[FRANK_PATH_MAX];if(!app_path(path,full))return -1;
+    void *b=scratch();if(!b)return -1;
+    int rc=frank_fd_mkdir(b,full);return rc<0?dos_fail(rc):0;
+}
+static int p_rmdir(const char *path)
+{
+    char full[FRANK_PATH_MAX];if(!app_path(path,full))return -1;
+    void *b=scratch();if(!b)return -1;
+    int rc=frank_fd_rmdir(b,full);return rc<0?dos_fail(rc):0;
+}
+static int resolve_dir(const char *path,char canon[FRANK_PATH_MAX])
+{
+    void *b=scratch();if(!b)return -1;
+    int rc=frank_fd_resolve(b,path,canon);
+    if(rc<0)return dos_fail(rc);
+    return (rc&FRANK_ATTR_DIR)?0:fail(FK_ENOTDIR);
+}
+static int p_chdir(const char *path)
+{
+    char full[FRANK_PATH_MAX],canon[FRANK_PATH_MAX];
+    if(!app_path(path,full)||resolve_dir(full,canon)<0)return -1;
+    size_t n=strlen(canon);
+    if(!n||n+2>sizeof active->app_dir)return fail(FK_ENAMETOOLONG);
+    if(!separator(canon[n-1]))canon[n++]='\\';
+    canon[n]=0;memcpy(active->app_dir,canon,n+1);
+    return 0;
+}
+static char *p_getcwd(char *out,size_t n)
+{
+    char canon[FRANK_PATH_MAX];
+    if(!active||!out){fail(FK_EINVAL);return NULL;}
+    if(resolve_dir(active->app_dir[0]?active->app_dir:".",canon)<0)return NULL;
+    size_t len=strlen(canon);
+    if(len>=n){fail(FK_ERANGE);return NULL;}
+    /* Frank accepts drive-qualified paths, with '/' or '\\'. */
+    for(size_t i=0;i<=len;++i)out[i]=canon[i]=='\\'?'/':canon[i];
+    return out;
+}
+static bool dir_valid(PDIR *d)
+{
+    if(active && d)for(unsigned i=0;i<4;++i)if(d==&active->dirs[i])return d->used;
+    return false;
+}
+static PDIR *p_opendir(const char *path)
+{
+    char full[FRANK_PATH_MAX],canon[FRANK_PATH_MAX];
+    if(!app_path(path,full))return NULL;
+    PDIR *d=NULL;
+    for(unsigned i=0;i<4;++i)if(!active->dirs[i].used){d=&active->dirs[i];break;}
+    if(!d){fail(FK_EMFILE);return NULL;}
+    if(resolve_dir(full,canon)<0)return NULL;
+    void *b=scratch();if(!b)return NULL;
+    memset(d,0,sizeof *d);
+    int rc=frank_fd_find(b,canon,d->state,&d->info);
+    if(rc<0 && rc!=-18 && rc!=-2){dos_fail(rc);return NULL;}
+    d->used=true;d->done=rc<0;d->pending=rc>=0;
+    return d;
+}
+static FrankDirent *p_readdir(PDIR *d)
+{
+    if(!dir_valid(d)){fail(FK_EBADF);return NULL;}
+    if(d->done)return NULL;
+    void *b=scratch();if(!b)return NULL;
+    for(;;) {
+        if(!d->pending){
+            int rc=frank_fd_find(b,NULL,d->state,&d->info);
+            if(rc<0){d->done=true;if(rc!=-18)dos_fail(rc);return NULL;}
+        }
+        d->pending=false;
+        /* FatFS readdir does not return '.' or '..'. */
+        if(strcmp(d->info.name,".") && strcmp(d->info.name,".."))break;
+    }
+    memset(&d->entry,0,sizeof d->entry);
+    memcpy(d->entry.d_name,d->info.name,sizeof d->info.name);
+    d->entry.d_type=(d->info.attr&FRANK_ATTR_DIR)?4:8;
+    d->entry.d_size=(d->info.attr&FRANK_ATTR_DIR)?0:(int32_t)d->info.size;
+    return &d->entry;
+}
+static int p_closedir(PDIR *d)
+{
+    if(!dir_valid(d))return fail(FK_EBADF);
+    d->used=false;return 0;
+}
+static char *p_strdup(const char *str)
+{
+    size_t n=strlen(str)+1;
+    char *d=arm_native_app_malloc(n);
+    if(!d){fail(FK_ENOMEM);return NULL;}
+    return memcpy(d,str,n);
+}
 static int p_vfprintf(PFILE *f,const char *fmt,va_list ap)
 {
     char local[256];
@@ -318,6 +453,9 @@ static const struct { const char *name; void *addr; } exports[]={
     X("fseek",p_fseek),X("ftell",p_ftell),X("rewind",p_rewind),
     X("feof",p_feof),X("ferror",p_ferror),X("clearerr",p_clearerr),X("fflush",p_fflush),
     X("remove",p_remove),X("unlink",p_remove),X("rename",p_rename),
+    X("stat",p_stat),X("mkdir",p_mkdir),X("rmdir",p_rmdir),X("access",p_access),
+    X("opendir",p_opendir),X("readdir",p_readdir),X("closedir",p_closedir),
+    X("chdir",p_chdir),X("getcwd",p_getcwd),X("strdup",p_strdup),
     X("__fk_stdin",&fk_stdin),X("__fk_stdout",&fk_stdout),X("__fk_stderr",&fk_stderr),X("errno",&fk_errno),
 };
 #undef X

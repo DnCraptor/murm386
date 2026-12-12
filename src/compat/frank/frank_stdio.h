@@ -18,4 +18,19 @@ long frank_fd_write(void *scratch, int handle, const void *src, size_t n);
 long frank_fd_seek(int handle, long offset, int whence);
 int frank_fd_remove(void *scratch, const char *path);
 int frank_fd_rename(void *scratch, const char *from, const char *to);
+/* A DOS DTA is an opaque 43-byte continuation record. Each DIR owns one. */
+#define FRANK_DTA_SIZE 43u
+#define FRANK_ATTR_DIR 0x10u
+typedef struct {
+    uint32_t size;
+    uint16_t date, time;
+    uint8_t attr;
+    char name[13];
+} FrankFileInfo;
+int frank_fd_resolve(void *scratch, const char *path, char out[FRANK_PATH_MAX]);
+int frank_fd_stat(void *scratch, const char *path, FrankFileInfo *info);
+int frank_fd_find(void *scratch, const char *dir, uint8_t state[FRANK_DTA_SIZE],
+                  FrankFileInfo *info);
+int frank_fd_mkdir(void *scratch, const char *path);
+int frank_fd_rmdir(void *scratch, const char *path);
 #endif
