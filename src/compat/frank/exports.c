@@ -40,6 +40,36 @@ static void frank_sleep_ms(unsigned ms)
 }
 static void *frank_sym(const char *name) { return (void *)frank_elf_lookup(name); }
 
+/* Match the Frank process API, not the firmware's libc process state. */
+static unsigned frank_sleep(unsigned seconds)
+{
+    const uint64_t start = time_us_64();
+    const uint64_t duration = (uint64_t)seconds * 1000000u;
+    while (time_us_64() - start < duration && !terminate_requested())
+        frank_yield();
+    return 0; /* upstream's cooperative sleep return convention */
+}
+static int frank_usleep(unsigned long us)
+{
+    const uint64_t start = time_us_64();
+    /* Frank rounds microsecond requests up to milliseconds. */
+    const uint64_t duration = (((uint64_t)us + 999u) / 1000u) * 1000u;
+    while (time_us_64() - start < duration && !terminate_requested())
+        frank_yield();
+    return 0;
+}
+static unsigned long frank_clock(void) { return (unsigned long)(time_us_64() / 1000u); }
+static int frank_isatty(int fd) { return fd >= 0 && fd <= 2; }
+static char *frank_getenv(const char *name)
+{
+    if (!name) return NULL;
+    if (!strcmp(name, "HOME")) return "/";
+    if (!strcmp(name, "TMPDIR") || !strcmp(name, "TMP") || !strcmp(name, "TEMP"))
+        return "/frankdev/tmp";
+    return NULL;
+}
+static int frank_system(const char *cmd) { return cmd ? -1 : 0; }
+
 /* ARM EABI memory helpers differ from the C library signatures. */
 static void frank_aeabi_memcpy(void *d, const void *s, size_t n)
 { (void)dos_api_memcpy(d, s, n); }
@@ -192,6 +222,8 @@ static const struct { const char *name; unsigned slot; } dos_exports[] = {
 static const struct { const char *name; void *addr; } exports[] = {
     X("fk_yield", frank_yield), X("fk_time_us", frank_time_us),
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
+    X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
+    X("isatty", frank_isatty), X("getenv", frank_getenv), X("system", frank_system),
     X("__aeabi_memcpy", frank_aeabi_memcpy),
     X("__aeabi_memcpy4", frank_aeabi_memcpy),
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
