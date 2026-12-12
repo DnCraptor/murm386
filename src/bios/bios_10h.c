@@ -1033,6 +1033,20 @@ static inline void bios10_vbe_reg_write(CPU *cpu, uint16_t index, uint16_t value
     cpu_portout16(0x1CF, value);
 }
 
+/* Common register programming for INT 10h and native framebuffer leases.
+ * Caller establishes the VGA baseline and disables DISPI first. */
+static inline void bios10_vbe_program_mode(CPU *cpu, uint16_t w, uint16_t h,
+                                          uint16_t bpp, bool no_clear)
+{
+    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_XRES, w);
+    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_YRES, h);
+    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BPP, bpp);
+    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BANK, 0);
+    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE,
+                         VBE_DISPI_ENABLED |
+                         (no_clear ? VBE_DISPI_NOCLEARMEM : 0));
+}
+
 static inline uint16_t bios10_vbe_reg_read(CPU *cpu, uint16_t index)
 {
     cpu_portout16(0x1CE, index);
@@ -1183,13 +1197,7 @@ static bool bios_10h_4F02h(CPU *cpu)
     }
 
     bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
-    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_XRES, m->xres);
-    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_YRES, m->yres);
-    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BPP, m->bpp);
-    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BANK, 0);
-    bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE,
-                         VBE_DISPI_ENABLED |
-                         (no_clear ? VBE_DISPI_NOCLEARMEM : 0));
+    bios10_vbe_program_mode(cpu, m->xres, m->yres, m->bpp, no_clear);
 
     bios10_vbe_ok(cpu);
     return true;
@@ -4511,11 +4519,18 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
         (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)) return false;
 #ifdef MURM_EXT_HOST
     saved->dispi_used = rgb || indexed || svga;
+#else
+    saved->dispi_used = svga;
+#endif
     if (saved->dispi_used) {
         memcpy(saved->dispi, s->vbe_regs, sizeof saved->dispi);
         saved->dispi_index = s->vbe_index;
-    }
+#ifndef MURM_EXT_HOST
+        saved->dispi_start = s->vbe_start_addr;
+        saved->dispi_stride = s->vbe_line_offset;
+        saved->dispi_bank_offset = s->bank_offset;
 #endif
+    }
     saved->misc = s->msr;
     memcpy(saved->seq, s->sr, sizeof saved->seq);
     memcpy(saved->crtc, s->cr, sizeof saved->crtc);
@@ -4532,7 +4547,12 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
      * scanlines with two scanlines per row. Four adjacent pixels in each
      * plane word are already the ABI's linear byte layout. */
     VgaRegs r;
-    if (direct || rgb || indexed) {
+    if (svga) {
+        /* Same mode-13h register baseline as VBE 102h / VGA800.DRV.
+         * Do not call INT 10h mode 13h: its other side effects (including
+         * clearing VRAM) are inappropriate for a temporary native lease. */
+        r = vga_320x200x256;
+    } else if (direct || rgb || indexed) {
         r = vga_320x200x256;
         r.misc = 0xe3;
         r.seq[4] = 0x06;
@@ -4546,29 +4566,16 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
         /* All packed 1/2/4bpp surfaces expand into standard VGA planes.
          * Identity AC mapping keeps Frank palette indices equal to DAC indices. */
         r = vga_640x480x16;
-        if (svga) {
-            /* The existing renderer detects 800x600 planar geometry (kind
-             * 9) even without DISPI enabled, and selects physical SVGA timing.
-             * 100 plane words per row, 600 rows, compare disabled (1023). */
-            r.crtc[0x01] = 99;
-            r.crtc[0x07] = (r.crtc[0x07] & ~0x42u) | 0x40u;
-            r.crtc[0x12] = 599u & 255u;
-            r.crtc[0x13] = 50;
-        }
         for (unsigned i = 0; i < 16; ++i) r.ac[i] = (uint8_t)i;
     }
     vga_program_regs(pc->cpu, &r, 0x3d4);
-#ifdef MURM_EXT_HOST
     if (saved->dispi_used) {
         CPU *cpu = pc->cpu;
-        /* All of these layouts are standard VBE. Do not clear VRAM. */
-        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_XRES, w);
-        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_YRES, h);
-        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BPP, svga ? 4 : rgb ? 16 : 8);
-        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_BANK, 0);
-        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_NOCLEARMEM);
+        /* Never clear on either the disable or enable write: the app owns
+         * only its backed-up region, not the entire VGA aperture. */
+        bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_NOCLEARMEM);
+        bios10_vbe_program_mode(cpu, w, h, svga ? 4 : rgb ? 16 : 8, true);
     }
-#endif
     /* The native text layer must not mistake this surface for VGA text. */
     write86(0x449, planar ? 0x12 : 0x13);
     s->pel_mask = 0xff;
@@ -4619,6 +4626,16 @@ void frank_bios_gfx_leave(const FrankGfxVideo *saved)
     }
 #else
     __atomic_store_n(&frank_scanout_format, 0u, __ATOMIC_RELEASE);
+    if (saved->dispi_used) {
+        /* Restore the local DISPI snapshot, including derived fields.
+         * The saved ENABLE is disabled. Do not use a plain DISPI disable
+         * write here: vbe_write() can clear the already restored VRAM. */
+        memcpy(s->vbe_regs, saved->dispi, sizeof saved->dispi);
+        s->vbe_index = saved->dispi_index;
+        s->vbe_start_addr = saved->dispi_start;
+        s->vbe_line_offset = saved->dispi_stride;
+        s->bank_offset = saved->dispi_bank_offset;
+    }
 #endif
     VgaRegs r;
     r.misc = saved->misc;

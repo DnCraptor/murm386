@@ -19,9 +19,11 @@ bool frank_gfx_active(void);
 typedef struct {
     uint8_t misc, seq[5], crtc[25], gc[9], ac[21];
     uint8_t palette[768], pel_mask, bda[28];
-#ifdef MURM_EXT_HOST
     uint16_t dispi[10], dispi_index;
     bool dispi_used;
+#ifndef MURM_EXT_HOST
+    uint32_t dispi_start, dispi_stride;
+    int32_t dispi_bank_offset;
 #endif
 } FrankGfxVideo;
 uint8_t *frank_bios_gfx_buffer(size_t *capacity);
