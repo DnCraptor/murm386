@@ -48,6 +48,21 @@ static void frank_aeabi_memset(void *d, size_t n, int c)
 static void frank_aeabi_memmove(void *d, const void *s, size_t n)
 { (void)memmove(d, s, n); }
 
+/* Frank's ctype.h specifies ASCII, independent of the firmware locale.
+ * Use unsigned ranges to avoid signed overflow even for invalid inputs. */
+static int fk_c_digit(int c) { return (unsigned)c-'0' < 10u; }
+static int fk_c_lower(int c) { return (unsigned)c-'a' < 26u; }
+static int fk_c_upper(int c) { return (unsigned)c-'A' < 26u; }
+static int fk_c_alpha(int c) { return ((unsigned)c | 32u)-'a' < 26u; }
+static int fk_c_alnum(int c) { return fk_c_alpha(c) || fk_c_digit(c); }
+static int fk_c_cntrl(int c) { return (unsigned)c < 32u || c == 127; }
+static int fk_c_graph(int c) { return (unsigned)c-33u < 94u; }
+static int fk_c_print(int c) { return (unsigned)c-32u < 95u; }
+static int fk_c_punct(int c) { return fk_c_graph(c) && !fk_c_alnum(c); }
+static int fk_c_space(int c) { return c == ' ' || (unsigned)c-9u < 5u; }
+static int fk_c_xdigit(int c) { return fk_c_digit(c) || (((unsigned)c | 32u)-'a' < 6u); }
+static int fk_c_tolower(int c) { return fk_c_upper(c) ? c+32 : c; }
+
 /* Keep existing compiler-runtime entry points and their exact calling
  * convention (particularly the multi-register divmod helpers). */
 static const struct { const char *name; unsigned slot; } dos_exports[] = {
@@ -96,7 +111,14 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("__aeabi_memmove", frank_aeabi_memmove),
     F(strlen), F(strcpy), F(strncpy), F(strcat), F(strncat), F(strcmp),
     F(strncmp), F(strchr), F(strrchr), F(strstr), F(memchr),
-    F(atoi), F(atol), F(strtol), F(strtoul), F(abs), F(labs),
+    F(atoi), F(atol), F(abs), F(labs),
+    F(sprintf),
+    X("isalnum", fk_c_alnum), X("isalpha", fk_c_alpha),
+    X("iscntrl", fk_c_cntrl), X("isdigit", fk_c_digit),
+    X("isgraph", fk_c_graph), X("islower", fk_c_lower),
+    X("isprint", fk_c_print), X("ispunct", fk_c_punct),
+    X("isspace", fk_c_space), X("isupper", fk_c_upper),
+    X("isxdigit", fk_c_xdigit), X("tolower", fk_c_tolower),
     F(snprintf), F(sscanf),
     /* Already linked in the RP2350 HSTX build. Preserve the SDK's
      * --wrap selection by taking the normal C function address. */

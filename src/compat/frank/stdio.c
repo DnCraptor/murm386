@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
+#include <stdlib.h>
+#include <errno.h>
 
 extern void *arm_native_dos_alloc_low(size_t size);
 extern void arm_native_dos_free_low(void *ptr);
@@ -47,6 +49,39 @@ static FrankStdio *active;
 /* The SDK imports the addresses of these variables, not their contents. */
 static PFILE *fk_stdin, *fk_stdout, *fk_stderr;
 static int fk_errno;
+
+/* Keep newlib's errno private to the firmware. A successful conversion
+ * must not clear the application's previous errno (POSIX convention). */
+static void conversion_errno(int saved)
+{
+    const int e = errno;
+    errno = saved;
+    if (e == ERANGE) fk_errno = FK_ERANGE;
+    else if (e == EINVAL) fk_errno = FK_EINVAL;
+    else if (e) fk_errno = FK_EIO;
+}
+static long p_strtol(const char *s, char **end, int base)
+{
+    int saved = errno; errno = 0;
+    long r = strtol(s, end, base);
+    conversion_errno(saved);
+    return r;
+}
+static unsigned long p_strtoul(const char *s, char **end, int base)
+{
+    int saved = errno; errno = 0;
+    unsigned long r = strtoul(s, end, base);
+    conversion_errno(saved);
+    return r;
+}
+static double p_strtod(const char *s, char **end)
+{
+    int saved = errno; errno = 0;
+    double r = strtod(s, end);
+    conversion_errno(saved);
+    return r;
+}
+static double p_atof(const char *s) { return p_strtod(s, NULL); }
 
 static int fail(int e) { fk_errno = e; return -1; }
 static int dos_fail(int rc)
@@ -464,6 +499,7 @@ static const struct { const char *name; void *addr; } exports[]={
     X("stat",p_stat),X("mkdir",p_mkdir),X("rmdir",p_rmdir),X("access",p_access),
     X("opendir",p_opendir),X("readdir",p_readdir),X("closedir",p_closedir),
     X("chdir",p_chdir),X("getcwd",p_getcwd),X("strdup",p_strdup),
+    X("strtol",p_strtol),X("strtoul",p_strtoul),X("strtod",p_strtod),X("atof",p_atof),
     X("__fk_stdin",&fk_stdin),X("__fk_stdout",&fk_stdout),X("__fk_stderr",&fk_stderr),X("errno",&fk_errno),
 };
 #undef X
