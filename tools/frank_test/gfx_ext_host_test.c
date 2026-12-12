@@ -15,7 +15,7 @@ bool terminate_requested(void){return stopped;}
 void *frank_gfx_psram_alloc(size_t n){if(++attempt==fail_at)return NULL;++allocs;return malloc(n);}
 void arm_native_app_free(void *p){++frees;free(p);}
 uint8_t *frank_bios_gfx_buffer(size_t *n){*n=256*1024;return NULL;}
-bool frank_bios_gfx_enter(FrankGfxVideo *s,int bpp){(void)s;(void)bpp;if(!allow_enter)return false;++enters;page=0;return true;}
+bool frank_bios_gfx_enter(FrankGfxVideo *s,int w,int h,int bpp){(void)s;(void)w;(void)h;(void)bpp;if(!allow_enter)return false;++enters;page=0;return true;}
 void frank_bios_gfx_leave(const FrankGfxVideo *s){(void)s;++leaves;assert(!memcmp(remote,original,sizeof remote));}
 void frank_bios_gfx_page(unsigned n){assert(n<=1);assert(!memcmp(remote+n*FRANK_GFX_BYTES,active->stage[n],FRANK_GFX_BYTES));page=n;}
 void frank_bios_gfx_palette(unsigned i,unsigned c){(void)i;(void)c;}

@@ -43,7 +43,7 @@ static FrankGfx *active, *visible;
 #define GH (active->h)
 #define BPP (active->bpp)
 #define PITCH (active->pitch)
-#define PLANAR_BYTES (640u * 480u / 2u)
+#define PLANAR_BYTES(g) ((size_t)(g)->w * (g)->h / 2u)
 bool frank_gfx_active(void) { return visible!=NULL; }
 
 static bool wait_frame(void)
@@ -195,7 +195,7 @@ static void fk_gfx_close(void)
 #ifdef MURM_EXT_HOST
         (void)frank_bios_gfx_remote_write(i,0,g->backup[i],FRANK_GFX_BYTES);
 #else
-        memcpy(g->vram+i*FRANK_GFX_BYTES,g->backup[i],g->packed?PLANAR_BYTES:FRANK_GFX_BYTES);
+        memcpy(g->vram+i*FRANK_GFX_BYTES,g->backup[i],g->packed?PLANAR_BYTES(g):FRANK_GFX_BYTES);
 #endif
     }
     frank_bios_gfx_leave(&g->video);
@@ -224,7 +224,8 @@ static void *fk_gfx_open(int w,int h,int bpp)
 #ifdef MURM_EXT_HOST
     if(!direct)return NULL;
 #else
-    bool planar=w==640 && h==480 && (bpp==1 || bpp==2 || bpp==4);
+    bool planar=((w==640 && h==480) || (w==800 && h==600)) &&
+                (bpp==1 || bpp==2 || bpp==4);
     if(!direct && !planar)return NULL;
 #endif
     if(visible==g)fk_gfx_close();
@@ -234,7 +235,7 @@ static void *fk_gfx_open(int w,int h,int bpp)
 #ifdef MURM_EXT_HOST
     (void)vram;
     if(capacity<FRANK_GFX_BYTES || !alloc_page(g,0))return NULL;
-    if(!frank_bios_gfx_enter(&g->video,bpp)){free_page(g,0);return NULL;}
+    if(!frank_bios_gfx_enter(&g->video,w,h,bpp)){free_page(g,0);return NULL;}
     g->capacity=capacity;g->draw=0;g->busy=true;visible=g;
     memset(g->stage[0],0,FRANK_GFX_BYTES);
     if(!publish(g,0) || !wait_frame()){fk_gfx_close();return NULL;}
@@ -242,12 +243,12 @@ static void *fk_gfx_open(int w,int h,int bpp)
     return buffer();
 #else
     if(planar){
-        if(!vram || capacity<PLANAR_BYTES)return NULL;
+        if(!vram || capacity<PLANAR_BYTES(g))return NULL;
         size_t bytes=(size_t)g->pitch*h;
         uint8_t *stage=frank_gfx_psram_alloc(bytes),*sent=frank_gfx_psram_alloc(bytes);
-        uint8_t *backup=frank_gfx_psram_alloc(PLANAR_BYTES);
-        if(stage && sent && backup)memcpy(backup,vram,PLANAR_BYTES);
-        if(!stage || !sent || !backup || !frank_bios_gfx_enter(&g->video,bpp)){
+        uint8_t *backup=frank_gfx_psram_alloc(PLANAR_BYTES(g));
+        if(stage && sent && backup)memcpy(backup,vram,PLANAR_BYTES(g));
+        if(!stage || !sent || !backup || !frank_bios_gfx_enter(&g->video,w,h,bpp)){
             if(stage)arm_native_app_free(stage);
             if(sent)arm_native_app_free(sent);
             if(backup)arm_native_app_free(backup);
@@ -255,7 +256,7 @@ static void *fk_gfx_open(int w,int h,int bpp)
         }
         g->vram=vram;g->capacity=capacity;g->backup[0]=backup;
         g->packed=stage;g->packed_sent=sent;g->draw=0;visible=g;
-        memset(stage,0,bytes);memset(sent,0,bytes);memset(vram,0,PLANAR_BYTES);
+        memset(stage,0,bytes);memset(sent,0,bytes);memset(vram,0,PLANAR_BYTES(g));
         g->last_packed_publish=time_us_32();
         if(!wait_frame()){fk_gfx_close();return NULL;}
         return stage;
@@ -264,7 +265,7 @@ static void *fk_gfx_open(int w,int h,int bpp)
     uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
     if(!backup)return NULL;
     memcpy(backup,vram,FRANK_GFX_BYTES);
-    if(!frank_bios_gfx_enter(&g->video,bpp)) {arm_native_app_free(backup);return NULL;}
+    if(!frank_bios_gfx_enter(&g->video,w,h,bpp)) {arm_native_app_free(backup);return NULL;}
     g->vram=vram;g->capacity=capacity;g->backup[0]=backup;g->draw=0;visible=g;
     memset(vram,0,FRANK_GFX_BYTES);
     /* Let the existing scanout latch the geometry before returning. */

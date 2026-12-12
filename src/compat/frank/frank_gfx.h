@@ -18,7 +18,7 @@ typedef struct {
     uint8_t palette[768], pel_mask, bda[28];
 } FrankGfxVideo;
 uint8_t *frank_bios_gfx_buffer(size_t *capacity);
-bool frank_bios_gfx_enter(FrankGfxVideo *saved, int bpp);
+bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp);
 void frank_bios_gfx_leave(const FrankGfxVideo *saved);
 void frank_bios_gfx_page(unsigned page);
 void frank_bios_gfx_palette(unsigned index, unsigned rgb);

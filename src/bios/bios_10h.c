@@ -4459,15 +4459,21 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 #endif
 }
 
-bool frank_bios_gfx_enter(FrankGfxVideo *saved, int bpp)
+bool frank_bios_gfx_enter(FrankGfxVideo *saved, int w, int h, int bpp)
 {
-    if (bpp != 8 && bpp != 1 && bpp != 2 && bpp != 4) return false;
+    const bool direct = w == FRANK_GFX_W && h == FRANK_GFX_H && bpp == 8;
+    const bool svga = w == 800 && h == 600;
+    const bool planar = (svga || (w == 640 && h == 480)) &&
+                        (bpp == 1 || bpp == 2 || bpp == 4);
+    if (!direct && !planar) return false;
 #ifdef MURM_EXT_HOST
-    if (bpp != 8) return false;
+    if (!direct) return false;
+#else
+    if (svga && !bios10_vbe_mode_available(BIOS10_VBE_MODE_800x600x4)) return false;
 #endif
     size_t capacity;
     (void)frank_bios_gfx_buffer(&capacity);
-    if (!saved || capacity < (bpp == 8 ? FRANK_GFX_BYTES : 640u * 480u / 2u)) return false;
+    if (!saved || capacity < (direct ? FRANK_GFX_BYTES : (size_t)w * h / 2u)) return false;
     VGAState *s = pc->vga;
     /* Only borrow a standard VGA text surface. Do not try to reconstruct
      * arbitrary guest VGA/VBE graphics, legacy 6845 or 8-bit DAC state. */
@@ -4504,6 +4510,15 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved, int bpp)
         /* All packed 1/2/4bpp surfaces expand into standard VGA planes.
          * Identity AC mapping keeps Frank palette indices equal to DAC indices. */
         r = vga_640x480x16;
+        if (svga) {
+            /* The existing renderer detects 800x600 planar geometry (kind
+             * 9) even without DISPI enabled, and selects physical SVGA timing.
+             * 100 plane words per row, 600 rows, compare disabled (1023). */
+            r.crtc[0x01] = 99;
+            r.crtc[0x07] = (r.crtc[0x07] & ~0x42u) | 0x40u;
+            r.crtc[0x12] = 599u & 255u;
+            r.crtc[0x13] = 50;
+        }
         for (unsigned i = 0; i < 16; ++i) r.ac[i] = (uint8_t)i;
     }
     vga_program_regs(pc->cpu, &r, 0x3d4);
