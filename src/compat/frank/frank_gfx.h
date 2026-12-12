@@ -1,0 +1,27 @@
+#ifndef MURM386_FRANK_GFX_H
+#define MURM386_FRANK_GFX_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+uintptr_t frank_gfx_lookup(const char *name);
+int frank_gfx_run(int (*body)(void *), void *opaque);
+bool frank_gfx_active(void);
+
+/* Stage 4a: the existing 320x240 Mode X renderer consumes four adjacent
+ * pixels in each physical VRAM word. These are not VGA aperture addresses. */
+#define FRANK_GFX_W 320
+#define FRANK_GFX_H 240
+#define FRANK_GFX_BYTES (FRANK_GFX_W * FRANK_GFX_H)
+typedef struct {
+    uint8_t misc, seq[5], crtc[25], gc[9], ac[21];
+    uint8_t palette[768], pel_mask, bda[28];
+} FrankGfxVideo;
+uint8_t *frank_bios_gfx_buffer(size_t *capacity);
+bool frank_bios_gfx_enter(FrankGfxVideo *saved);
+void frank_bios_gfx_leave(const FrankGfxVideo *saved);
+void frank_bios_gfx_page(unsigned page);
+void frank_bios_gfx_palette(unsigned index, unsigned rgb);
+unsigned frank_bios_gfx_palette_get(unsigned index);
+extern volatile uint32_t frank_video_frame_count;
+#endif

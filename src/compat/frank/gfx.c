@@ -1,0 +1,275 @@
+/* Frank graphics ABI: frank-dev fk.h / src/api/gfx.c,
+ * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>.
+ * Stage 4a uses native VGA Mode X, not a private scanout driver. */
+#include <pico.h>
+#include "frank_gfx.h"
+#if defined(PICO_RP2350) && PICO_RP2350
+#include <pico/time.h>
+#include <limits.h>
+#include <string.h>
+#include "frank_text.h"
+#include "font8x16.h"
+
+extern void *arm_native_app_malloc(size_t n);
+extern void arm_native_app_free(void *p);
+extern uint32_t arm_elf_yield(void);
+extern bool terminate_requested(void);
+
+typedef struct { void *fb; int w,h,bpp,pitch,psram,doubled; } FrankGfxInfo;
+#if UINTPTR_MAX == UINT32_MAX
+_Static_assert(sizeof(FrankGfxInfo)==28 && offsetof(FrankGfxInfo,doubled)==24,"Frank gfx ABI");
+#endif
+
+typedef struct {
+    FrankGfxVideo video;
+    uint8_t *vram, *backup[2];
+    size_t capacity;
+    unsigned draw;
+    bool doubled;
+} FrankGfx;
+static FrankGfx *active, *visible;
+bool frank_gfx_active(void) { return visible!=NULL; }
+
+static bool wait_frame(void)
+{
+    const uint32_t frame=frank_video_frame_count, start=time_us_32();
+    while(frank_video_frame_count==frame) {
+        if(terminate_requested() || (uint32_t)(time_us_32()-start)>100000u)return false;
+        (void)arm_elf_yield();
+    }
+    return !terminate_requested();
+}
+static uint8_t *buffer(void)
+{
+    return active && active==visible ? active->vram+active->draw*FRANK_GFX_BYTES:NULL;
+}
+static void fk_gfx_close(void)
+{
+    FrankGfx *g=active;
+    if(!g || visible!=g)return;
+    /* Video memory is owned by the existing VGA device, not by the app.
+       Restore every byte touched, including plane-2 font data. */
+    for(unsigned i=0;i<2;++i)if(g->backup[i]) {
+        memcpy(g->vram+i*FRANK_GFX_BYTES,g->backup[i],FRANK_GFX_BYTES);
+    }
+    frank_bios_gfx_leave(&g->video);
+    visible=NULL;
+    for(unsigned i=0;i<2;++i)if(g->backup[i]) {
+        arm_native_app_free(g->backup[i]);g->backup[i]=NULL;
+    }
+    g->vram=NULL;g->capacity=0;g->draw=0;g->doubled=false;
+}
+static void *fk_gfx_open(int w,int h,int bpp)
+{
+    FrankGfx *g=active;
+    if(!g || w!=FRANK_GFX_W || h!=FRANK_GFX_H || bpp!=8 || (visible && visible!=g))return NULL;
+    if(visible==g)fk_gfx_close();
+    size_t capacity=0;
+    uint8_t *vram=frank_bios_gfx_buffer(&capacity);
+    if(!vram || capacity<FRANK_GFX_BYTES)return NULL;
+    uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
+    if(!backup)return NULL;
+    memcpy(backup,vram,FRANK_GFX_BYTES);
+    if(!frank_bios_gfx_enter(&g->video)) {arm_native_app_free(backup);return NULL;}
+    g->vram=vram;g->capacity=capacity;g->backup[0]=backup;g->draw=0;visible=g;
+    memset(vram,0,FRANK_GFX_BYTES);
+    /* Let the existing scanout latch the geometry before returning. */
+    if(!wait_frame()) {fk_gfx_close();return NULL;}
+    return vram;
+}
+static int fk_gfx_info(FrankGfxInfo *i)
+{
+    uint8_t *p=buffer();
+    if(i) *i=p?(FrankGfxInfo){p,FRANK_GFX_W,FRANK_GFX_H,8,FRANK_GFX_W,0,active->doubled}:(FrankGfxInfo){0};
+    return p!=NULL;
+}
+static void *fk_gfx_buffer(void){return buffer();}
+static void *fk_gfx_double(void)
+{
+    uint8_t *p=buffer();if(!p)return NULL;
+    FrankGfx *g=active;
+    if(g->doubled)return p;
+    if(g->capacity<2u*FRANK_GFX_BYTES)return NULL;
+    uint8_t *backup=arm_native_app_malloc(FRANK_GFX_BYTES);
+    if(!backup)return NULL;
+    uint8_t *other=g->vram+FRANK_GFX_BYTES;
+    memcpy(backup,other,FRANK_GFX_BYTES);
+    memcpy(other,p,FRANK_GFX_BYTES);
+    g->backup[1]=backup;g->doubled=true;g->draw=1;
+    return other;
+}
+static void *fk_gfx_flip(void)
+{
+    uint8_t *p=buffer();if(!p)return NULL;
+    FrankGfx *g=active;
+    if(g->doubled)frank_bios_gfx_page(g->draw);
+    /* The counter advances AFTER the CRTC address is latched. Taking the
+       snapshot after the write also handles a write racing the latch. */
+    if(!wait_frame()){fk_gfx_close();return NULL;}
+    if(g->doubled)g->draw^=1u;
+    return buffer();
+}
+static void fk_gfx_vsync(void){(void)wait_frame();}
+static unsigned fk_frame_count(void){return frank_video_frame_count;}
+static void fk_gfx_pace(void){/* Direct SRAM scanout: no PSRAM row cache. */}
+static unsigned char *fk_gfx_mode(int w,int h)
+{
+    if(!w && !h){fk_gfx_close();return NULL;}
+    return fk_gfx_open(w,h,8);
+}
+static void fk_gfx_palette(int index,unsigned rgb)
+{
+    if(buffer())frank_bios_gfx_palette((unsigned)index&255u,rgb&0xffffffu);
+}
+static unsigned fk_gfx_palette_get(int index)
+{
+    /* Store/return RGB555 precision, as upstream vid_gfx_palette_get().
+       Reading the real DAC also reflects the default palette. */
+    return buffer()?frank_bios_gfx_palette_get((unsigned)index&255u):0;
+}
+static bool inside(int64_t x,int64_t y){return x>=0 && x<FRANK_GFX_W && y>=0 && y<FRANK_GFX_H;}
+static void pixel(uint8_t *p,int64_t x,int64_t y,int c){if(inside(x,y))p[(size_t)y*FRANK_GFX_W+(size_t)x]=(uint8_t)c;}
+static void fk_gfx_pixel(int x,int y,int c){uint8_t *p=buffer();if(p)pixel(p,x,y,c);}
+static int fk_gfx_get(int x,int y){uint8_t *p=buffer();return p && inside(x,y)?p[(size_t)y*FRANK_GFX_W+(size_t)x]:-1;}
+static void fk_gfx_clear(int c){uint8_t *p=buffer();if(p)memset(p,c,FRANK_GFX_BYTES);}
+static void hline(uint8_t *p,int64_t a,int64_t b,int64_t y,int c)
+{
+    if(y<0 || y>=FRANK_GFX_H)return;
+    if(a>b){int64_t t=a;a=b;b=t;}
+    if(a<0)a=0;
+    if(b>=FRANK_GFX_W)b=FRANK_GFX_W-1;
+    if(a<=b)memset(p+y*FRANK_GFX_W+a,c,(size_t)(b-a+1));
+}
+static void vline(uint8_t *p,int64_t x,int64_t a,int64_t b,int c)
+{
+    if(x<0 || x>=FRANK_GFX_W)return;
+    if(a>b){int64_t t=a;a=b;b=t;}
+    if(a<0)a=0;
+    if(b>=FRANK_GFX_H)b=FRANK_GFX_H-1;
+    for(;a<=b;++a)p[a*FRANK_GFX_W+x]=(uint8_t)c;
+}
+/* Clip first, then Bresenham. Use floating point only for off-screen ends
+ * to avoid signed-overflow in the intersection of arbitrary int inputs. */
+static unsigned outcode(double x,double y)
+{return (x<0?1u:x>FRANK_GFX_W-1?2u:0u)|(y<0?4u:y>FRANK_GFX_H-1?8u:0u);}
+static bool clipline(int *a,int *b,int *c,int *d)
+{
+    double x0=*a,y0=*b,x1=*c,y1=*d;
+    for(unsigned i=0;i<8;++i){
+        unsigned u=outcode(x0,y0),v=outcode(x1,y1);
+        if(!(u|v)){*a=(int)x0;*b=(int)y0;*c=(int)x1;*d=(int)y1;return true;}
+        if(u&v)return false;
+        unsigned o=u?u:v;double x,y;
+        if(o&4){y=0;x=x0+(x1-x0)*(y-y0)/(y1-y0);}
+        else if(o&8){y=FRANK_GFX_H-1;x=x0+(x1-x0)*(y-y0)/(y1-y0);}
+        else if(o&1){x=0;y=y0+(y1-y0)*(x-x0)/(x1-x0);}
+        else{x=FRANK_GFX_W-1;y=y0+(y1-y0)*(x-x0)/(x1-x0);}
+        if(u){x0=x;y0=y;}else{x1=x;y1=y;}
+    }
+    return false;
+}
+static void fk_gfx_line(int x0,int y0,int x1,int y1,int c)
+{
+    uint8_t *p=buffer();if(!p)return;
+    if(y0==y1){hline(p,x0,x1,y0,c);return;}
+    if(x0==x1){vline(p,x0,y0,y1,c);return;}
+    if(!clipline(&x0,&y0,&x1,&y1))return;
+    int dx=x1>x0?x1-x0:x0-x1,dy=y1>y0?y0-y1:y1-y0;
+    int sx=x0<x1?1:-1,sy=y0<y1?1:-1,e=dx+dy;
+    for(;;){pixel(p,x0,y0,c);if(x0==x1 && y0==y1)break;int t=2*e;if(t>=dy){e+=dy;x0+=sx;}if(t<=dx){e+=dx;y0+=sy;}}
+}
+static void fk_gfx_fill(int x,int y,int w,int h,int c)
+{
+    uint8_t *p=buffer();if(!p || w<=0 || h<=0)return;
+    int64_t end=(int64_t)y+h;
+    if(end>FRANK_GFX_H)end=FRANK_GFX_H;
+    for(int64_t r=y<0?0:y;r<end;++r)hline(p,x,(int64_t)x+w-1,r,c);
+}
+static void fk_gfx_rect(int x,int y,int w,int h,int c)
+{
+    uint8_t *p=buffer();if(!p || w<=0 || h<=0)return;
+    int64_t x1=(int64_t)x+w-1,y1=(int64_t)y+h-1;
+    hline(p,x,x1,y,c);hline(p,x,x1,y1,c);vline(p,x,y,y1,c);vline(p,x1,y,y1,c);
+}
+static void circle(int cx,int cy,int r,int c,bool filled)
+{
+    uint8_t *p=buffer();if(!p || r<0)return;
+    if((int64_t)cx+r<0 || (int64_t)cy+r<0 || (int64_t)cx-r>=FRANK_GFX_W || (int64_t)cy-r>=FRANK_GFX_H)return;
+    if(r>4096){
+        /* Bound work for extreme radii; exact squared distance for the
+           filled circle, one-pixel annulus for the outline. */
+        uint64_t rr=(uint64_t)r*r,lo=rr-(unsigned)r,hi=rr+(unsigned)r;
+        for(int y=0;y<FRANK_GFX_H;++y)for(int x=0;x<FRANK_GFX_W;++x){
+            int64_t a=(int64_t)x-cx,b=(int64_t)y-cy;
+            uint64_t n=(uint64_t)(a*a)+(uint64_t)(b*b);
+            if(filled?n<=rr:n>=lo && n<=hi)pixel(p,x,y,c);
+        }
+        return;
+    }
+    int x=r,y=0,e=1-r;
+    int64_t a=cx,b=cy;
+    while(x>=y){
+        if(filled){hline(p,a-x,a+x,b+y,c);hline(p,a-x,a+x,b-y,c);hline(p,a-y,a+y,b+x,c);hline(p,a-y,a+y,b-x,c);}
+        else{pixel(p,a+x,b+y,c);pixel(p,a-x,b+y,c);pixel(p,a+x,b-y,c);pixel(p,a-x,b-y,c);pixel(p,a+y,b+x,c);pixel(p,a-y,b+x,c);pixel(p,a+y,b-x,c);pixel(p,a-y,b-x,c);}
+        ++y;if(e<0)e+=2*y+1;else{--x;e+=2*(y-x)+1;}
+    }
+}
+static void fk_gfx_circle(int x,int y,int r,int c){circle(x,y,r,c,false);}
+static void fk_gfx_disc(int x,int y,int r,int c){circle(x,y,r,c,true);}
+static void fk_gfx_blit(int x,int y,int w,int h,const void *src,int pitch,int key)
+{
+    uint8_t *p=buffer();if(!p || !src || w<=0 || h<=0 || pitch<w)return;
+    if((uint64_t)(h-1)*(unsigned)pitch+(unsigned)w>SIZE_MAX)return;
+    int64_t i0=x<0?-(int64_t)x:0,j0=y<0?-(int64_t)y:0,i1=w,j1=h;
+    if((int64_t)x+i1>FRANK_GFX_W)i1=(int64_t)FRANK_GFX_W-x;
+    if((int64_t)y+j1>FRANK_GFX_H)j1=(int64_t)FRANK_GFX_H-y;
+    if(i0>=i1 || j0>=j1)return;
+    for(int64_t j=j0;j<j1;++j){
+        const uint8_t *s=(const uint8_t *)src+(size_t)j*(size_t)pitch+(size_t)i0;
+        uint8_t *d=p+((int64_t)y+j)*FRANK_GFX_W+x+i0;
+        size_t n=(size_t)(i1-i0);
+        if(key<0)memmove(d,s,n);else for(size_t i=0;i<n;++i)if(s[i]!=key)d[i]=s[i];
+    }
+}
+static int fk_gfx_text(int x,int y,const char *s,int fg,int bg)
+{
+    uint8_t *p=buffer();if(!p || !s)return 0;
+    int n=0;uint32_t cp;
+    while(*s && n<INT_MAX-8){
+        cp=frank_text_next_utf8(&s);
+        unsigned glyph=frank_text_glyph(cp,437);
+        for(unsigned r=0;r<16;++r){
+            uint8_t bits=font_8x16[glyph*16u+r];
+            for(unsigned k=0;k<8;++k){
+                int64_t xx=(int64_t)x+n+k,yy=(int64_t)y+r;
+                /* Built-in font_8x16 rows are LSB-first. */
+                if(bits&(1u<<k))pixel(p,xx,yy,fg);else if(bg>=0)pixel(p,xx,yy,bg);
+            }
+        }
+        n+=8;
+    }
+    return n;
+}
+int frank_gfx_run(int (*body)(void *),void *opaque)
+{
+    FrankGfx g={0};FrankGfx *saved=active;active=&g;
+    int rc=body(opaque);fk_gfx_close();active=saved;return rc;
+}
+#define X(f) {#f,(void *)(f)}
+static const struct {const char *name;void *addr;} exports[]={
+    X(fk_gfx_open),X(fk_gfx_close),X(fk_gfx_info),X(fk_gfx_double),X(fk_gfx_flip),X(fk_gfx_buffer),
+    X(fk_gfx_palette),X(fk_gfx_palette_get),X(fk_gfx_vsync),X(fk_frame_count),X(fk_gfx_pace),X(fk_gfx_mode),
+    X(fk_gfx_clear),X(fk_gfx_pixel),X(fk_gfx_get),X(fk_gfx_line),X(fk_gfx_rect),X(fk_gfx_fill),
+    X(fk_gfx_circle),X(fk_gfx_disc),X(fk_gfx_blit),X(fk_gfx_text),
+};
+#undef X
+uintptr_t frank_gfx_lookup(const char *name)
+{
+    if(name)for(size_t i=0;i<sizeof exports/sizeof exports[0];++i)if(!strcmp(name,exports[i].name))return (uintptr_t)exports[i].addr;
+    return 0;
+}
+#else
+uintptr_t frank_gfx_lookup(const char *name){(void)name;return 0;}
+int frank_gfx_run(int (*body)(void *),void *opaque){return body(opaque);}
+bool frank_gfx_active(void){return false;}
+#endif

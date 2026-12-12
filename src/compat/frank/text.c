@@ -3,6 +3,7 @@
  * Use the existing PC text screen; do not allocate a second framebuffer. */
 #include <pico.h>
 #include "frank_text.h"
+#include "frank_gfx.h"
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <limits.h>
 #include <string.h>
@@ -69,7 +70,7 @@ static const uint16_t cp866[128] = {
     0x0401, 0x0451, 0x0404, 0x0454, 0x0407, 0x0457, 0x040e, 0x045e,
     0x00b0, 0x2219, 0x00b7, 0x221a, 0x2116, 0x00a4, 0x25a0, 0x00a0,
 };
-static uint8_t glyph(unsigned cp, unsigned codepage)
+uint8_t frank_text_glyph(unsigned cp, unsigned codepage)
 {
     static const uint16_t low[32]={0,0x263a,0x263b,0x2665,0x2666,0x2663,0x2660,0x2022,
         0x25d8,0x25cb,0x25d9,0x2642,0x2640,0x266a,0x266b,0x263c,0x25ba,0x25c4,
@@ -98,6 +99,18 @@ static int utf_feed(Utf8 *u,uint8_t b,uint32_t *cp)
     if(b>=0xe0 && b<=0xef){u->left=2;u->value=b&15u;u->min=0x800;return 0;}
     if(b>=0xf0 && b<=0xf4){u->left=3;u->value=b&7u;u->min=0x10000;return 0;}
     *cp=0xfffd;return 1;
+}
+/* A malformed continuation byte is not consumed; the next call retries
+ * it, just as the console's incremental decoder does. */
+uint32_t frank_text_next_utf8(const char **s)
+{
+    Utf8 u={0};uint32_t cp;
+    while(**s){
+        int r=utf_feed(&u,(uint8_t)**s,&cp);
+        if(r!=2)++*s;
+        if(r)return cp;
+    }
+    return u.left?0xfffdu:0;
 }
 static int clamp(int v,int n){return v<0?0:v>=n?n-1:v;}
 /* Intersect using 64-bit arithmetic: callers may supply arbitrary ints. */
@@ -141,7 +154,7 @@ static void fill(int x,int y,int w,int h,uint32_t cp,uint8_t attr)
 {
     FrankText *t=active;
     if(!clip(&x,&y,&w,&h,(int)t->surface.cols,(int)t->surface.rows))return;
-    uint8_t ch=glyph(cp,t->cp);
+    uint8_t ch=frank_text_glyph(cp,t->cp);
     for(int j=0;j<h;++j)frank_bios_text_span(&t->surface,x,y+j,w,ch,attr);
 }
 static void fk_text_put(int x,int y,unsigned cp,int attr)
@@ -274,7 +287,21 @@ static void console_byte(Decoder *d,uint8_t b)
 }
 long frank_text_console_write(int handle,const unsigned char *src,size_t n)
 {
-    if(!active || (handle!=1 && handle!=2) || !frank_fd_is_console(handle) || !refresh())return -1;
+    if(!active || (handle!=1 && handle!=2) || !frank_fd_is_console(handle))return -1;
+    /* Do not send DOS teletype writes to a graphics aperture. The 4a
+       backend borrows VRAM and restores the original text contents;
+       stdout/stderr redirected to files still follow the FDOS path. */
+    if(frank_gfx_active()) {
+        size_t done=0;
+        while(done<n && !terminate_requested()) {
+            (void)arm_elf_yield();
+            if(!terminate_requested())frank_fd_text_service(handle);
+            if(terminate_requested())break;
+            done+=n-done>128?128:n-done;
+        }
+        return (long)done;
+    }
+    if(!refresh())return -1;
     size_t done=0;Decoder *d=&active->dec[handle-1];
     while(done<n && !terminate_requested()) {
         size_t end=n-done>128?done+128:n;

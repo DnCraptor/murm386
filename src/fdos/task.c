@@ -37,6 +37,7 @@
 #include "../compat/frank/frank_stdio.h"
 #include "../compat/frank/frank_input.h"
 #include "../compat/frank/frank_text.h"
+#include "../compat/frank/frank_gfx.h"
 #include "../mem.h"
 #include "../guest_video.h"
 #include "mcb_proxy.h"
@@ -5523,9 +5524,14 @@ static int __attribute__((noinline)) arm_elf_run_body(void *opaque)
 
 /* The Frank stream context must live on the native application stack,
  * outside the main()/exit() recovery frame, and survive until cleanup. */
+static int arm_frank_gfx_body(void *opaque)
+{
+  return frank_gfx_run(arm_elf_run_body, opaque);
+}
+
 static int arm_frank_text_body(void *opaque)
 {
-  return frank_text_run(arm_elf_run_body, opaque);
+  return frank_text_run(arm_frank_gfx_body, opaque);
 }
 
 static int arm_frank_input_body(void *opaque)

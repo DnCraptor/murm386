@@ -1242,6 +1242,11 @@ static void video_svga_timing(uint8_t t) {
     }
 }
 
+#if defined(PICO_RP2350) && PICO_RP2350
+/* Published by the physical scanout core, not the emulated PIT. */
+volatile uint32_t frank_video_frame_count;
+#endif
+
 /* VGA latches CRTC Start Address at the beginning of vertical retrace.
  * HSTX publishes that edge separately from its late-blank geometry update. */
 void __not_in_flash_func(video_latch_start_address)(void) {
@@ -1255,6 +1260,10 @@ void __not_in_flash_func(video_latch_start_address)(void) {
         lo = cr[0x0d];
     } while (hi != cr[0x0c]);
     frame_vram_offset = (uint16_t)((hi << 8) | lo);
+#if defined(PICO_RP2350) && PICO_RP2350
+    __dmb();
+    ++frank_video_frame_count;
+#endif
 }
 
 void __not_in_flash_func(video_latch_frame_aux)(int visible) {

@@ -4435,3 +4435,142 @@ void frank_bios_text_restore_color(uint32_t saved)
     cpu_portout8(VGA_DAC_DATA_PORT, saved & 63u);
 }
 #endif
+
+#if defined(PICO_RP2350) && PICO_RP2350
+#include "../compat/frank/frank_gfx.h"
+#include <string.h>
+
+uint8_t *frank_bios_gfx_buffer(size_t *capacity)
+{
+    *capacity = 0;
+#ifdef MURM_EXT_HOST
+    /* No physical graphics buffer on HOST. The remote staging/publish
+     * backend is deliberately separate; never expose its local text RAM. */
+    return NULL;
+#else
+    if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
+        video_profile_is_ega() || video_profile_is_mcga() ||
+        pc->vga_mem_size < FRANK_GFX_BYTES) return NULL;
+    *capacity = (size_t)pc->vga_mem_size;
+    return (uint8_t *)pc->vga_mem;
+#endif
+}
+
+bool frank_bios_gfx_enter(FrankGfxVideo *saved)
+{
+#ifdef MURM_EXT_HOST
+    (void)saved;
+    return false;
+#else
+    size_t capacity;
+    if (!saved || !frank_bios_gfx_buffer(&capacity)) return false;
+    VGAState *s = pc->vga;
+    /* Only borrow a standard VGA text surface. Do not try to reconstruct
+     * arbitrary guest VGA/VBE graphics, legacy 6845 or 8-bit DAC state. */
+    if (!bios_10h_is_text_mode(read86(0x449)) || vga_get_mode(s) != 1 ||
+        s->cga_text_cols || s->dac_8bit ||
+        (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)) return false;
+    saved->misc = s->msr;
+    memcpy(saved->seq, s->sr, sizeof saved->seq);
+    memcpy(saved->crtc, s->cr, sizeof saved->crtc);
+    memcpy(saved->gc, s->gr, sizeof saved->gc);
+    memcpy(saved->ac, s->ar, sizeof saved->ac);
+    memcpy(saved->palette, s->palette, sizeof saved->palette);
+    saved->pel_mask = s->pel_mask;
+    for (unsigned i = 0; i < sizeof saved->bda; ++i)
+        saved->bda[i] = read86(0x449u + i);
+    uint8_t text_palette[48];
+    vga_get_palette16(s, text_palette);
+
+    /* Mode 13h base, unchained planar 256-color addressing, 480 physical
+     * scanlines with two scanlines per row. Four adjacent pixels in each
+     * plane word are already the ABI's linear byte layout. */
+    VgaRegs r = vga_320x200x256;
+    r.misc = 0xe3;
+    r.seq[4] = 0x06;
+    r.crtc[0x06] = 0x0d; r.crtc[0x07] = 0x3e;
+    r.crtc[0x09] = 0x41;
+    r.crtc[0x10] = 0xea; r.crtc[0x11] = 0xac;
+    r.crtc[0x12] = 0xdf; r.crtc[0x13] = 0x28;
+    r.crtc[0x14] = 0x00; r.crtc[0x15] = 0xe7;
+    r.crtc[0x16] = 0x06; r.crtc[0x17] = 0xe3;
+    vga_program_regs(pc->cpu, &r, 0x3d4);
+    /* The native text layer must not mistake this surface for VGA text. */
+    write86(0x449, 0x13);
+    s->pel_mask = 0xff;
+    memcpy(s->palette, text_palette, sizeof text_palette);
+    for (unsigned i = 16; i < 256; ++i) {
+        unsigned v = i >> 3;
+        uint8_t q = (uint8_t)((v << 1) | (v >> 4));
+        s->palette[i*3] = s->palette[i*3+1] = s->palette[i*3+2] = q;
+    }
+    s->palette_dirty = 1;
+    return true;
+#endif
+}
+
+void frank_bios_gfx_leave(const FrankGfxVideo *saved)
+{
+#ifdef MURM_EXT_HOST
+    (void)saved;
+#else
+    if (!pc || !pc->cpu || !pc->vga || !saved) return;
+    VGAState *s = pc->vga;
+    VgaRegs r;
+    r.misc = saved->misc;
+    memcpy(r.seq, saved->seq, sizeof r.seq);
+    memcpy(r.crtc, saved->crtc, sizeof r.crtc);
+    memcpy(r.gc, saved->gc, sizeof r.gc);
+    memcpy(r.ac, saved->ac, sizeof r.ac);
+    vga_program_regs(pc->cpu, &r, (r.misc & MSR_COLOR_EMULATION) ? 0x3d4 : 0x3b4);
+    memcpy(s->palette, saved->palette, sizeof saved->palette);
+    s->pel_mask = saved->pel_mask;
+    s->palette_dirty = 1;
+    for (unsigned i = 0; i < sizeof saved->bda; ++i)
+        write86(0x449u + i, saved->bda[i]);
+#endif
+}
+
+void frank_bios_gfx_page(unsigned page)
+{
+#ifdef MURM_EXT_HOST
+    (void)page;
+#else
+    if (!pc || !pc->cpu || !pc->vga || page > 1) return;
+    /* 76800 bytes = 19200 plane words = 0x4b00. Both pages have a
+     * zero low byte; changing only CR0C cannot produce a torn address. */
+    _Static_assert(FRANK_GFX_BYTES / 4 == 0x4b00, "Mode X page alignment");
+    CPU *cpu = pc->cpu;
+    cpu_portout8(0x3d4, 0x0c);
+    cpu_portout8(0x3d5, page ? 0x4b : 0);
+#endif
+}
+
+void frank_bios_gfx_palette(unsigned index, unsigned rgb)
+{
+#ifdef MURM_EXT_HOST
+    (void)index; (void)rgb;
+#else
+    if (!pc || !pc->vga || index >= 256) return;
+    VGAState *s = pc->vga;
+    unsigned r = (rgb >> 19) & 31u, g = (rgb >> 11) & 31u, b = (rgb >> 3) & 31u;
+    s->palette[index*3] = (r << 1) | (r >> 4);
+    s->palette[index*3+1] = (g << 1) | (g >> 4);
+    s->palette[index*3+2] = (b << 1) | (b >> 4);
+    s->palette_dirty = 1;
+#endif
+}
+
+unsigned frank_bios_gfx_palette_get(unsigned index)
+{
+#ifdef MURM_EXT_HOST
+    (void)index;
+    return 0;
+#else
+    if (!pc || !pc->vga || index >= 256) return 0;
+    const uint8_t *p = pc->vga->palette + index*3;
+    unsigned r = (p[0] >> 1) & 31u, g = (p[1] >> 1) & 31u, b = (p[2] >> 1) & 31u;
+    return ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
+#endif
+}
+#endif

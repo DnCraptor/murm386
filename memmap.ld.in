@@ -99,6 +99,8 @@ SECTIONS
         *bios_16h.c.o(.text.frank_bios_* .rodata.frank_bios_*)
         *bios_10h.c.obj(.text.frank_bios_text_* .rodata.frank_bios_text_*)
         *bios_10h.c.o(.text.frank_bios_text_* .rodata.frank_bios_text_*)
+        *bios_10h.c.obj(.text.frank_bios_gfx_* .rodata.frank_bios_gfx_*)
+        *bios_10h.c.o(.text.frank_bios_gfx_* .rodata.frank_bios_gfx_*)
         *usbgamepad.c.obj(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
         *usbgamepad.c.o(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
         __hfa_end__ = .;

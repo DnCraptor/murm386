@@ -7,7 +7,8 @@
 static FrankTextSurface screen={.cols=80,.rows=25,.mode=3,.shape=0x0607};
 static uint16_t cells[25][80];
 static unsigned colors[16], codepage=437, column, yields, checks;
-static bool console=true, stopped=false, text_mode=true;
+static bool console=true, stopped=false, text_mode=true, graphics=false;
+bool frank_gfx_active(void){return graphics;}
 bool frank_bios_text_surface(FrankTextSurface *s){*s=screen;return text_mode;}
 void frank_bios_text_span(const FrankTextSurface *s,int x,int y,int n,uint8_t g,uint8_t a)
 { assert(x>=0 && y>=0 && x+n<=(int)s->cols && y<(int)s->rows && n>0);for(int i=0;i<n;++i)cells[y][x+i]=(uint16_t)(g|((unsigned)a<<8)); }
@@ -55,6 +56,12 @@ static int body(void *p)
     console=false;assert(frank_text_console_write(1,(const unsigned char *)"abc",3)==-1);
     console=true;text_mode=false;assert(frank_text_console_write(1,(const unsigned char *)"abc",3)==-1);text_mode=true;
     assert(frank_text_console_write(3,(const unsigned char *)"abc",3)==-1);
+    graphics=true;text_mode=false;
+    assert(frank_text_console_write(1,(const unsigned char *)"abc",3)==3);
+    console=false;assert(frank_text_console_write(1,(const unsigned char *)"abc",3)==-1);
+    graphics=false;text_mode=true;console=true;
+    const char *s="\xc2\xbd\xe2X";
+    assert(frank_text_next_utf8(&s)==0xbd && frank_text_next_utf8(&s)==0xfffd && frank_text_next_utf8(&s)=='X' && !*s);
     assert(frank_text_lookup("fk_text_window") && !frank_text_lookup("missing"));
     stopped=true;assert(frank_text_console_write(1,(const unsigned char *)"abc",3)==0);stopped=false;
     return 42;
