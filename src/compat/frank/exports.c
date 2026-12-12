@@ -29,6 +29,25 @@ extern void *nf_memset(void *dst, int c, size_t size);
 extern uint32_t arm_elf_yield(void);
 extern bool terminate_requested(void);
 
+extern void arm_elf_process_exit(int status) __attribute__((noreturn));
+
+/* Use the native child's recovery frame, never firmware libc abort().
+ * Console output must go through Frank's DOS-aware stdio adapter. */
+static void frank_abort(void)
+{
+    typedef int (*print_fn)(const char *, ...);
+    print_fn print = (print_fn)frank_stdio_lookup("printf");
+    if (print) print("\nabort()\n");
+    arm_elf_process_exit(-2);
+}
+static void frank_assert_fail(const char *expr, const char *file, int line)
+{
+    typedef int (*print_fn)(const char *, ...);
+    print_fn print = (print_fn)frank_stdio_lookup("printf");
+    if (print) print("\n%s:%d: assertion failed: %s\n", file, line, expr);
+    arm_elf_process_exit(-3);
+}
+
 static void frank_yield(void) { (void)arm_elf_yield(); }
 static unsigned long long frank_time_us(void) { return time_us_64(); }
 static void frank_sleep_ms(unsigned ms)
@@ -224,6 +243,7 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
     X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
     X("isatty", frank_isatty), X("getenv", frank_getenv), X("system", frank_system),
+    X("abort", frank_abort), X("__fk_assert_fail", frank_assert_fail),
     X("__aeabi_memcpy", frank_aeabi_memcpy),
     X("__aeabi_memcpy4", frank_aeabi_memcpy),
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
@@ -235,6 +255,8 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("__aeabi_memset4", frank_aeabi_memset),
     X("__aeabi_memset8", frank_aeabi_memset),
     X("__aeabi_memclr", frank_aeabi_memclr),
+    X("__aeabi_memclr4", frank_aeabi_memclr),
+    X("__aeabi_memclr8", frank_aeabi_memclr),
     X("strspn", fk_strspn), X("strcspn", fk_strcspn),
     X("strpbrk", fk_strpbrk), X("strtok", fk_strtok),
     X("strtok_r", fk_strtok_r), X("strsep", fk_strsep),
