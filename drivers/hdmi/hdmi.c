@@ -1504,6 +1504,17 @@ static inline __attribute__((always_inline)) uint32_t hstx_rgb888_to_vga(uint32_
            hstx_vga_steps(rgb >> 16 & 0xffu) << 4;
 }
 
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
+/* Keep the channel LUT in SRAM, like the SLAVE RGB565 renderer. */
+static uint32_t hstx_vga5[32];
+
+static inline __attribute__((always_inline)) uint32_t hstx_bgr555_to_vga(unsigned c) {
+    return hstx_vga5[(c >> 10) & 31u] |
+           (hstx_vga5[(c >> 5) & 31u] << 2) |
+           (hstx_vga5[c & 31u] << 4);
+}
+#endif
+
 static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
 #if DIAG
     return true; // The diagnostic border uses paired text colors.
@@ -1517,6 +1528,13 @@ static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
 }
 
 void __time_critical_func(hdmi_hstx_prepare_lines)(const hstx_timing_t *timing) {
+#if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
+    /* Called by hstx_set_mode() before scanout starts/restarts. */
+    if (hstx_video_is_vga()) {
+        for (unsigned i = 0; i < 32u; ++i)
+            hstx_vga5[i] = hstx_vga_steps((i << 3) | (i >> 2));
+    }
+#endif
     for (unsigned i = 0; i < 4; i++) {
         if (hstx_video_is_vga())
             hstx_vga_packet_init(&hstx_lines[i], timing);
@@ -1558,13 +1576,15 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
             const uint16_t *src = (const uint16_t *)gfx_buffer + (line >> 1) * 320u;
             if (vga_output) {
                 uint32_t *out = packet->payload.vga;
-                const bool wide = hstx_video_vga_is_wide();
-                for (unsigned x = 0; x < 320u; ++x) {
-                    unsigned c = src[x], r = c & 31u, g = (c >> 5) & 31u, b = (c >> 10) & 31u;
-                    uint32_t rgb = ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
-                    uint32_t v = hstx_rgb888_to_vga(rgb);
-                    *out++ = v;
-                    if (wide) *out++ = v;
+                if (hstx_video_vga_is_wide()) {
+                    for (unsigned x = 0; x < 320u; ++x) {
+                        uint32_t v = hstx_bgr555_to_vga(src[x]);
+                        *out++ = v;
+                        *out++ = v;
+                    }
+                } else {
+                    for (unsigned x = 0; x < 320u; ++x)
+                        *out++ = hstx_bgr555_to_vga(src[x]);
                 }
             } else {
                 uint32_t *out = packet->payload.pairs;
