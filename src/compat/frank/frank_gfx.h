@@ -12,8 +12,8 @@ bool frank_gfx_active(void);
  * pixels in each physical VRAM word. These are not VGA aperture addresses. */
 #define FRANK_GFX_W 320
 #define FRANK_GFX_H 240
-#define FRANK_GFX_INDEXED_ROWS 400u
-#define FRANK_GFX_INDEXED_CACHE_ROWS 8u
+#define FRANK_GFX_INDEXED_ROWS 344u
+#define FRANK_GFX_INDEXED_CACHE_ROWS 64u
 #define FRANK_GFX_INDEXED_SRAM ((FRANK_GFX_INDEXED_ROWS + FRANK_GFX_INDEXED_CACHE_ROWS) * 640u)
 #define FRANK_GFX_BYTES (FRANK_GFX_W * FRANK_GFX_H)
 typedef struct {

@@ -9,9 +9,9 @@ supporting 800x600, all nine modes should open.
 * 320x240x16: red, green, blue bars (in that order), gradient, 16-bit
   blit and affine. The app's buffer is BGR555, with red in bits 0..4.
 * 640x480x8: indexed pattern and red/green/blue stripes on rows
-  398..403; the final pixel is white. Local SRAM contains rows 0..399,
-  with eight cached rows at the end of VRAM. Core 1 prefetches remaining
-  rows from the published PSRAM image outside the DMA IRQ. Cache misses
+  398..403; the final pixel is white. Local SRAM contains rows 0..343,
+  with 64 cached rows at the end of VRAM. Core 1 prefetches remaining
+  rows in bounded batches from the published PSRAM image outside the DMA IRQ. Cache misses
   are black, not stale rows or an IRQ-side PSRAM read.
 * Existing 320x240x8 and six planar modes must remain functional.
 

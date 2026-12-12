@@ -178,8 +178,8 @@ static int full_body(void *opaque){
     int m[]={65536,0,0,0,65536,0};fk_gfx_affine(pixels,3,1,6,m,-1,0);assert(fk_gfx_get(1,0)==0x03e0);
     assert(!fk_gfx_double());fk_gfx_close();assert(!memcmp(ram,original,sizeof ram));
     a=fk_gfx_open(640,480,8);assert(a && fk_gfx_info(&i)&&i.psram&&i.pitch==640&&tail);
-    a[0]=42;a[399*640+639]=43;a[400*640]=44;a[479*640+639]=45;
-    fk_gfx_vsync();assert(ram[16]==42&&ram[16+399*640+639]==43&&tail[0]==44&&tail[80*640-1]==45);
+    a[0]=42;a[FRANK_GFX_INDEXED_ROWS*640-1]=43;a[FRANK_GFX_INDEXED_ROWS*640]=44;a[479*640+639]=45;
+    fk_gfx_vsync();assert(ram[16]==42&&ram[16+FRANK_GFX_INDEXED_ROWS*640-1]==43&&tail[0]==44&&tail[(480-FRANK_GFX_INDEXED_ROWS)*640-1]==45);
     assert(!fk_gfx_double());fk_gfx_close();assert(!tail && !memcmp(ram,original,sizeof ram));
     return 42;
 }

@@ -4458,7 +4458,7 @@ void frank_bios_gfx_set_tail(const uint8_t *tail)
     __atomic_store_n(&frank_scanout_next,FRANK_GFX_INDEXED_ROWS,__ATOMIC_RELEASE);
     __atomic_store_n(&frank_scanout_tail, tail, __ATOMIC_SEQ_CST);
 }
-/* At most one line copy per core1 main-loop iteration. IRQ never waits
+/* Bounded batch of up to eight line copies per core1 iteration. IRQ never waits
  * for PSRAM or a cache miss. A miss displays a black line, not stale data. */
 void frank_bios_gfx_prefetch(void)
 {
