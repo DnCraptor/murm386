@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <math.h>
 
 extern unsigned long dos_api_table_ptrs[];
 extern void *dos_api_memcpy(void *dst, const void *src, size_t size);
@@ -42,6 +45,8 @@ static void frank_aeabi_memcpy(void *d, const void *s, size_t n)
 { (void)dos_api_memcpy(d, s, n); }
 static void frank_aeabi_memset(void *d, size_t n, int c)
 { (void)nf_memset(d, c, n); }
+static void frank_aeabi_memmove(void *d, const void *s, size_t n)
+{ (void)memmove(d, s, n); }
 
 /* Keep existing compiler-runtime entry points and their exact calling
  * convention (particularly the multi-register divmod helpers). */
@@ -88,10 +93,16 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("__aeabi_memcpy4", frank_aeabi_memcpy),
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
     X("__aeabi_memset", frank_aeabi_memset),
+    X("__aeabi_memmove", frank_aeabi_memmove),
     F(strlen), F(strcpy), F(strncpy), F(strcat), F(strncat), F(strcmp),
     F(strncmp), F(strchr), F(strrchr), F(strstr), F(memchr),
     F(atoi), F(atol), F(strtol), F(strtoul), F(abs), F(labs),
     F(snprintf), F(sscanf),
+    /* Already linked in the RP2350 HSTX build. Preserve the SDK's
+     * --wrap selection by taking the normal C function address. */
+    F(strcasecmp), F(strncasecmp), F(strnlen), F(toupper),
+    F(atan2), F(exp2), F(ceil), F(round), F(ldexp),
+    F(frexp), F(rint), F(nearbyint),
 };
 #undef F
 #undef X
