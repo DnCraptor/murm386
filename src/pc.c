@@ -1692,6 +1692,11 @@ static void cdrom_change_notify(int drivenum, const char *filename, int was_pres
     ide_change_cd(ide, ide_drive, f, was_present);
 }
 
+SB16State *pc_get_sb16(PC *pc)
+{
+    return pc ? pc->sb16 : NULL;
+}
+
 PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	   u8 *fb, PCConfig *conf)
 {

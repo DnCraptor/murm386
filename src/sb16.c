@@ -1823,6 +1823,13 @@ static const MemoryRegionPortio sb16_ioport_list[] = {
 };
 #endif
 
+#if defined(PICO_RP2350) && PICO_RP2350
+SB16Timeline *__not_in_flash_func(sb16_frank_timeline)(SB16State *s)
+{
+    return s ? &s->timeline : NULL;
+}
+#endif
+
 SB16State *sb16_new(
     int port, // 0x220
     int irq, // 5

@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 typedef struct SB16State SB16State;
+struct SB16Timeline;
+/* RP2350: borrow the existing physical PCM storage, not the DSP. */
+struct SB16Timeline *sb16_frank_timeline(SB16State *s);
 uint32_t sb16_dsp_read(void *opaque, uint32_t nport);
 void sb16_dsp_write(void *opaque, uint32_t nport, uint32_t val);
 uint32_t sb16_mixer_read(void *opaque, uint32_t nport);

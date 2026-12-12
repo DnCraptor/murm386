@@ -30,6 +30,7 @@
 #include "csm.h"
 #include "csm_psg.h"
 #include "audio_trace.h"
+#include "compat/frank/frank_pcm.h"
 #if defined(MIDI_GM_DLS)
 #include "midi/gm_bank.h"
 #endif
@@ -552,6 +553,10 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
     }
     r_v += dss_v;
     l_v += dss_v;
+#if defined(PICO_RP2350) && PICO_RP2350
+    /* Process the lease even when guest SB16 audio is disabled. */
+    frank_pcm_mix(pc->sb16, &l_v, &r_v);
+#endif
 #if AUDIO_TRACE
     audio_trace_final(l_v, r_v, at_adlib);
 #endif

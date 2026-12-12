@@ -13,14 +13,69 @@
 #define SB16_TL_CAP 1024u
 #define SB16_TL_DELAY 706u /* 16.009 ms */
 
-typedef struct {
+typedef struct SB16Timeline {
     uint32_t pcm[SB16_TL_CAP];
     uint32_t head, first, read;
     uint32_t next_us;
     uint32_t dac, last_out;
     uint16_t frac, warmup;
     bool started;
+#if defined(PICO_RP2350) && PICO_RP2350
+    uint32_t frank_lease;
+#endif
 } SB16Timeline;
+
+#if defined(PICO_RP2350) && PICO_RP2350
+/* Core0 owns REQUEST/RELEASE, the sole physical mixer acknowledges them.
+ * Until FREE is published again the guest DSP may change dac, but cannot
+ * write timeline storage. Frank uses independent FIFO positions. */
+enum { SB16_TL_FREE, SB16_TL_REQUEST, SB16_TL_OWNED, SB16_TL_RELEASE };
+
+static inline __attribute__((always_inline)) uint32_t
+sb16_tl_lease(const SB16Timeline *t)
+{
+    return __atomic_load_n(&t->frank_lease, __ATOMIC_ACQUIRE);
+}
+
+/* Caller is the core0 producer and has observed FREE. */
+static inline void sb16_tl_request(SB16Timeline *t)
+{
+    __atomic_store_n(&t->frank_lease, SB16_TL_REQUEST, __ATOMIC_RELEASE);
+}
+
+static inline void sb16_tl_release(SB16Timeline *t)
+{
+    __atomic_store_n(&t->frank_lease, SB16_TL_RELEASE, __ATOMIC_RELEASE);
+}
+
+/* Called once per mixer tick, before the normal SB16 sample. Neither
+ * transition waits in the IRQ. CAS prevents acknowledging a request
+ * which core0 cancelled (e.g. the mixer stalled during open). */
+static inline __attribute__((always_inline)) uint32_t *
+sb16_tl_frank_poll(SB16Timeline *t)
+{
+    uint32_t state = sb16_tl_lease(t);
+    if (state == SB16_TL_OWNED)
+        return t->pcm;
+    if (state == SB16_TL_REQUEST) {
+        if (__atomic_compare_exchange_n(&t->frank_lease, &state,
+                SB16_TL_OWNED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return t->pcm;
+        return 0;
+    }
+    if (state == SB16_TL_RELEASE) {
+        /* The core0 writer is quiescent until the FREE acknowledgement.
+         * Preserve dac: guest port writes/DMA may have updated it. Drop
+         * old audio and re-prime from the current mixer time next tick. */
+        t->head = t->first = t->read = 0;
+        t->next_us = t->last_out = 0;
+        t->frac = t->warmup = 0;
+        __atomic_store_n(&t->started, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&t->frank_lease, SB16_TL_FREE, __ATOMIC_RELEASE);
+    }
+    return 0;
+}
+#endif
 
 static inline bool sb16_tl_started(const SB16Timeline *t)
 {
@@ -48,6 +103,10 @@ static inline bool sb16_tl_before(uint32_t a, uint32_t b)
  * service gaps only. No per-output-sample division is needed. */
 static inline void sb16_tl_render_before(SB16Timeline *t, uint32_t until)
 {
+#if defined(PICO_RP2350) && PICO_RP2350
+    if (sb16_tl_lease(t) != SB16_TL_FREE)
+        return;
+#endif
     if (!sb16_tl_started(t))
         return;
     const int32_t delta = (int32_t)(until - t->next_us);

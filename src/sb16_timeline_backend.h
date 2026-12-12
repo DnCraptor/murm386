@@ -523,6 +523,10 @@ void sb16_sync(SB16State *s)
 void __not_in_flash_func(sb16_getsample)(SB16State *s, int *r_v, int *l_v)
 {
     SB16Timeline *t = &s->timeline;
+#if defined(PICO_RP2350) && PICO_RP2350
+    if (sb16_tl_lease(t) != SB16_TL_FREE)
+        return;
+#endif
     if (!sb16_tl_started(t))
         sb16_tl_start(t, get_uticks());
 #if AUDIO_TRACE
