@@ -538,6 +538,7 @@ set(EMU_CORE_SOURCES
     src/fdos/fdos_2fh.c
 
     src/dos_api.c
+    src/compat/frank/exports.c
 
     # Peripheral chips
     src/i8042.c      # Keyboard controller

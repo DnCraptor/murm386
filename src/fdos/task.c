@@ -32,6 +32,8 @@
 #include "../../apps/api/ez.h"
 #include "../../apps/api/ez_reloc.h"
 #include "../../apps/api/dos_api_version.h"
+#include "../compat/frank/exports.h"
+#include "../compat/frank/thumb_import.h"
 #include "../mem.h"
 #include "../guest_video.h"
 #include "mcb_proxy.h"
@@ -339,6 +341,8 @@ static dos_far_ptr task_guest_is_device(dos_far_ptr name)
 #define R_ARM_REL32             3u
 #define R_ARM_THM_PC22          10u
 #define R_ARM_THM_JUMP24        30u
+#define R_ARM_THM_MOVW_ABS_NC   47u
+#define R_ARM_THM_MOVT_ABS      48u
 #define R_ARM_THM_ALU_ABS_G0_NC 102u
 #define ARM_ELF_DEFAULT_NATIVE_STACK_SIZE 4096u
 #define ARM_ELF_MIN_DOS_STACK_SIZE        4096u
@@ -470,7 +474,9 @@ typedef struct arm_elf_load_meta {
   UWORD extra_block_count;
   ULONG extra_block_bytes;
   UBYTE allocation_high;
-  UBYTE allocation_reserved[3];
+  UBYTE frank_abi;
+  UBYTE frank_imports;
+  UBYTE allocation_reserved[1];
   native_ez_process_info process_info;
   UWORD heap_owner;
 } arm_elf_load_meta;
@@ -2144,6 +2150,35 @@ static int arm_elf_crt_boundary_addr(const arm_elf_load_meta *meta,
   return TRUE;
 }
 
+/* The Thumb-2 literal-load veneer preserves r0-r3, r12, LR and flags.
+ * Store it in the child's primary allocation, not the firmware or JIT heap.
+ * Initially one veneer per call site; the same MCB owns all of them. */
+static int arm_elf_frank_call(UWORD base_seg, arm_elf_load_meta *meta,
+                              uint8_t *place, ULONG target, int jump)
+{
+  const ULONG off = arm_elf_align_up(meta->cursor, 4u);
+  if (!(target & 1u) || ((uintptr_t)place & 1u))
+    return DE_INVLDFMT;
+  if (off > 0xffff0ul - 8u ||
+      arm_elf_ensure_capacity(meta, off + 8u) != SUCCESS)
+    return DE_NOMEM;
+  const dos_far_ptr veneer_far = arm_elf_guest_ptr(base_seg, off);
+  const uintptr_t addr = (uintptr_t)arm_native_guest_ptr(veneer_far);
+  uint16_t a = ez_read16(place), b = ez_read16(place + 2);
+  if (frank_thumb_import_branch(&a, &b, (uint32_t)(uintptr_t)place,
+                                (uint32_t)addr, jump) != 0)
+    return DE_INVLDFMT;
+  uint8_t veneer[8];
+  ez_write16(veneer, 0xf8dfu);       /* ldr.w pc, [pc, #0] */
+  ez_write16(veneer + 2, 0xf000u);
+  ez_write32(veneer + 4, target);
+  guest_write_block(task_guest_linear(veneer_far), veneer, sizeof veneer);
+  meta->cursor = off + sizeof veneer;
+  ez_write16(place, a);
+  ez_write16(place + 2, b);
+  return SUCCESS;
+}
+
 static int arm_elf_symbol_addr(COUNT fd, UWORD base_seg,
                                arm_elf_load_meta *meta, ULONG sym_index,
                                ULONG *sym_addr)
@@ -2162,6 +2197,14 @@ static int arm_elf_symbol_addr(COUNT fd, UWORD base_seg,
     if (arm_elf_symbol_name(fd, meta, &sym, name, sizeof(name))) {
       if (arm_elf_crt_boundary_addr(meta, name, sym_addr))
         return SUCCESS;
+      if (meta->frank_abi && strlen((const char *)name) < sizeof(name) - 1u) {
+        uintptr_t addr = frank_elf_lookup((const char *)name);
+        if (addr != 0) {
+          meta->frank_imports = 1;
+          *sym_addr = (ULONG)addr;
+          return SUCCESS;
+        }
+      }
       dos_printf("ARM ELF: undefined symbol: %s\r\n", name);
     } else {
       dos_printf("ARM ELF: undefined symbol #%lu\r\n", sym_index);
@@ -2390,6 +2433,19 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           return DE_ACCESS;
       }
 
+      if (meta->frank_abi && rel_sym.shndx == SHN_UNDEF &&
+          (type == R_ARM_THM_PC22 || type == R_ARM_THM_JUMP24)) {
+        rc = arm_elf_frank_call(base_seg, meta, (uint8_t *)place, sym_addr,
+                                type == R_ARM_THM_JUMP24);
+        if (rc != SUCCESS) {
+          arm_elf_report_relocation_failure(fd, meta, rc, sec_num, i, j,
+                                            rel.offset, type, sym_index);
+          dos_printf("Frank ELF: cannot place import veneer\r\n");
+          return rc;
+        }
+        continue;
+      }
+
       switch (type) {
         case R_ARM_ABS32:
           if (sym_type == STT_SECTION) {
@@ -2459,6 +2515,24 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
             return rc;
           }
           break;
+        case R_ARM_THM_MOVW_ABS_NC:
+        case R_ARM_THM_MOVT_ABS: {
+          const int high = type == R_ARM_THM_MOVT_ABS;
+          if (!meta->frank_abi || (paddr & 1u) ||
+              (ez_read16((const uint8_t *)place) & 0xfbf0u) != (high ? 0xf2c0u : 0xf240u) ||
+              (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
+               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0)) {
+            arm_elf_report_relocation_failure(fd, meta, DE_INVLDFMT,
+                                              sec_num, i, j, rel.offset,
+                                              type, sym_index);
+            return DE_INVLDFMT;
+          }
+          /* Same signed REL addend convention as elf2ez. */
+          const int32_t addend = (int16_t)ez_thumb_mov_get((const uint8_t *)place);
+          const uint32_t value = sym_addr + (uint32_t)addend;
+          ez_thumb_mov_set((uint8_t *)place, (uint16_t)(high ? value >> 16 : value));
+          break;
+        }
         case R_ARM_THM_ALU_ABS_G0_NC:
           if (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0) {
@@ -3265,7 +3339,8 @@ static int arm_elf_set_stack_sizes(arm_elf_load_meta *meta,
 static int arm_elf_preflight(arm_elf_load_meta *meta)
 {
   arm_elf_process_requirements *requirements = NULL;
-  ULONG native_size = ARM_ELF_DEFAULT_NATIVE_STACK_SIZE;
+  ULONG native_size = meta->frank_imports ? 64u * 1024u
+                                        : ARM_ELF_DEFAULT_NATIVE_STACK_SIZE;
   ULONG dos_size = ARM_ELF_DEFAULT_DOS_STACK_SIZE;
 
   if (meta->entry_addr != 0) {
@@ -4078,6 +4153,16 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   int rc;
 
   load_high_requested = (mode & LOAD_HIGH) != 0;
+  /* The original Frank binaries are named .elf. Keep .COM/.EXE native
+   * binaries on the existing FDOS ABI, even when they use ET_REL. */
+  BOOL frank_candidate = FALSE;
+#if defined(PICO_RP2350) && PICO_RP2350
+  const char *suffix = strrchr((const char *)namep, '.');
+  frank_candidate = suffix && strlen(suffix) == 4 &&
+      toupper((unsigned char)suffix[1]) == 'E' &&
+      toupper((unsigned char)suffix[2]) == 'L' &&
+      toupper((unsigned char)suffix[3]) == 'F';
+#endif
 
   if ((mode & 0x7f) == EXEC_OVERLAY)
     return arm_elf_reject(DE_INVLDFMT, "EXEC overlay mode is not supported");
@@ -4212,6 +4297,8 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
     dos_printf("ARM ELF: cannot scan application entry symbols\r\n");
     goto fail;
   }
+  meta->frank_abi = frank_candidate && entry_idx == ARM_ELF_NO_SYMBOL &&
+      req_idx == ARM_ELF_NO_SYMBOL && requirements_idx == ARM_ELF_NO_SYMBOL;
   if (entry_idx != ARM_ELF_NO_SYMBOL) {
     rc = arm_elf_read_crt_requirements(fd, meta, &crt_requirements);
     if (rc != SUCCESS) {
@@ -5271,6 +5358,10 @@ arm_elf_call_main(arm_elf_main_fn main_fn, int argc, char **argv)
       "mov  r7, r11\n"
       "push {r4-r7}\n"
       "sub  sp, #4\n"
+#if defined(__ARM_FP) && __ARM_FP
+      /* exit() may unwind arbitrary softfp frames; preserve callee-saved VFP. */
+      "vpush {s16-s31}\n"
+#endif
 
       /* Store this exact recovery SP into current process metadata. */
       "ldr  r4, =arm_elf_active_main_sp\n"
@@ -5285,6 +5376,9 @@ arm_elf_call_main(arm_elf_main_fn main_fn, int argc, char **argv)
       "blx  r3\n"
 
       /* Ordinary main() return: restore the wrapper's saved state. */
+#if defined(__ARM_FP) && __ARM_FP
+      "vpop {s16-s31}\n"
+#endif
       "add  sp, #4\n"
       "pop  {r4-r7}\n"
       "mov  r8, r4\n"
@@ -5324,6 +5418,9 @@ void __attribute__((naked, noreturn)) arm_elf_process_exit(int status)
       "ldr  r1, [r1]\n" /* r1 = saved recovery SP */
       "mov  sp, r1\n"   /* discard all application frames below main */
 
+#if defined(__ARM_FP) && __ARM_FP
+      "vpop {s16-s31}\n"
+#endif
       "add  sp, #4\n"
       "pop  {r4-r7}\n"
       "mov  r8, r4\n"
@@ -5400,6 +5497,8 @@ static int __attribute__((noinline)) arm_elf_run_body(void *opaque)
    */
   volatile ULONG *saved_main_sp_slot = arm_elf_active_main_sp;
   arm_elf_active_main_sp = &meta->native_main_sp;
+  if (meta->frank_imports)
+    __asm volatile ("dsb\n\tisb" ::: "memory");
   result = arm_elf_call_main((arm_elf_main_fn)(uintptr_t)meta->main_addr,
                              meta->argc,
                              (char **)(uintptr_t)meta->argv_addr);
