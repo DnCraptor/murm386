@@ -4153,16 +4153,6 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   int rc;
 
   load_high_requested = (mode & LOAD_HIGH) != 0;
-  /* The original Frank binaries are named .elf. Keep .COM/.EXE native
-   * binaries on the existing FDOS ABI, even when they use ET_REL. */
-  BOOL frank_candidate = FALSE;
-#if defined(PICO_RP2350) && PICO_RP2350
-  const char *suffix = strrchr((const char *)namep, '.');
-  frank_candidate = suffix && strlen(suffix) == 4 &&
-      toupper((unsigned char)suffix[1]) == 'E' &&
-      toupper((unsigned char)suffix[2]) == 'L' &&
-      toupper((unsigned char)suffix[3]) == 'F';
-#endif
 
   if ((mode & 0x7f) == EXEC_OVERLAY)
     return arm_elf_reject(DE_INVLDFMT, "EXEC overlay mode is not supported");
@@ -4297,8 +4287,13 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
     dos_printf("ARM ELF: cannot scan application entry symbols\r\n");
     goto fail;
   }
-  meta->frank_abi = frank_candidate && entry_idx == ARM_ELF_NO_SYMBOL &&
+  /* ELF magic selects the loader; the CRT roots select the ABI.  A legacy
+   * ELF without FDOS CRT markers may resolve Frank imports regardless of its
+   * filename.  Keep the existing FDOS CRT and RP2040 behavior unchanged. */
+#if defined(PICO_RP2350) && PICO_RP2350
+  meta->frank_abi = entry_idx == ARM_ELF_NO_SYMBOL &&
       req_idx == ARM_ELF_NO_SYMBOL && requirements_idx == ARM_ELF_NO_SYMBOL;
+#endif
   if (entry_idx != ARM_ELF_NO_SYMBOL) {
     rc = arm_elf_read_crt_requirements(fd, meta, &crt_requirements);
     if (rc != SUCCESS) {
