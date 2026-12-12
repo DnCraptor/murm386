@@ -1061,7 +1061,7 @@ void *arm_native_app_malloc(size_t size)
   return ptr != NULL ? ptr : arm_app_dos_malloc(size);
 }
 
-#ifdef MURM_EXT_HOST
+#if defined(PICO_RP2350) && PICO_RP2350
 /* Frank's temporary scanout staging must never consume SRAM or a DOS MCB. */
 void *frank_gfx_psram_alloc(size_t size)
 {
@@ -5337,7 +5337,7 @@ uint32_t arm_elf_yield(void)
       break;
   }
 
-#ifdef MURM_EXT_HOST
+#if defined(PICO_RP2350) && PICO_RP2350
   frank_gfx_service();
 #endif
   return get_uticks();

@@ -4459,11 +4459,15 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
 #endif
 }
 
-bool frank_bios_gfx_enter(FrankGfxVideo *saved)
+bool frank_bios_gfx_enter(FrankGfxVideo *saved, int bpp)
 {
+    if (bpp != 8 && bpp != 1 && bpp != 2 && bpp != 4) return false;
+#ifdef MURM_EXT_HOST
+    if (bpp != 8) return false;
+#endif
     size_t capacity;
     (void)frank_bios_gfx_buffer(&capacity);
-    if (!saved || capacity < FRANK_GFX_BYTES) return false;
+    if (!saved || capacity < (bpp == 8 ? FRANK_GFX_BYTES : 640u * 480u / 2u)) return false;
     VGAState *s = pc->vga;
     /* Only borrow a standard VGA text surface. Do not try to reconstruct
      * arbitrary guest VGA/VBE graphics, legacy 6845 or 8-bit DAC state. */
@@ -4485,18 +4489,26 @@ bool frank_bios_gfx_enter(FrankGfxVideo *saved)
     /* Mode 13h base, unchained planar 256-color addressing, 480 physical
      * scanlines with two scanlines per row. Four adjacent pixels in each
      * plane word are already the ABI's linear byte layout. */
-    VgaRegs r = vga_320x200x256;
-    r.misc = 0xe3;
-    r.seq[4] = 0x06;
-    r.crtc[0x06] = 0x0d; r.crtc[0x07] = 0x3e;
-    r.crtc[0x09] = 0x41;
-    r.crtc[0x10] = 0xea; r.crtc[0x11] = 0xac;
-    r.crtc[0x12] = 0xdf; r.crtc[0x13] = 0x28;
-    r.crtc[0x14] = 0x00; r.crtc[0x15] = 0xe7;
-    r.crtc[0x16] = 0x06; r.crtc[0x17] = 0xe3;
+    VgaRegs r;
+    if (bpp == 8) {
+        r = vga_320x200x256;
+        r.misc = 0xe3;
+        r.seq[4] = 0x06;
+        r.crtc[0x06] = 0x0d; r.crtc[0x07] = 0x3e;
+        r.crtc[0x09] = 0x41;
+        r.crtc[0x10] = 0xea; r.crtc[0x11] = 0xac;
+        r.crtc[0x12] = 0xdf; r.crtc[0x13] = 0x28;
+        r.crtc[0x14] = 0x00; r.crtc[0x15] = 0xe7;
+        r.crtc[0x16] = 0x06; r.crtc[0x17] = 0xe3;
+    } else {
+        /* All packed 1/2/4bpp surfaces expand into standard VGA planes.
+         * Identity AC mapping keeps Frank palette indices equal to DAC indices. */
+        r = vga_640x480x16;
+        for (unsigned i = 0; i < 16; ++i) r.ac[i] = (uint8_t)i;
+    }
     vga_program_regs(pc->cpu, &r, 0x3d4);
     /* The native text layer must not mistake this surface for VGA text. */
-    write86(0x449, 0x13);
+    write86(0x449, bpp == 8 ? 0x13 : 0x12);
     s->pel_mask = 0xff;
     memcpy(s->palette, text_palette, sizeof text_palette);
     for (unsigned i = 16; i < 256; ++i) {

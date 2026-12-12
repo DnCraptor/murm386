@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "../../src/compat/frank/gfx.c"
-static uint8_t ram[2*FRANK_GFX_BYTES+32], original[sizeof ram];
+static uint8_t ram[256*1024+32], original[sizeof ram];
 static unsigned pal[256], page, allocs, frees, fail_alloc, entered, left;
 static size_t capacity=2*FRANK_GFX_BYTES;
 static bool stopped, allow_enter=true, stuck;
@@ -15,9 +15,10 @@ uint32_t time_us_32(void){return now;}
 uint32_t arm_elf_yield(void){now+=1000;if(!stuck)++frank_video_frame_count;return now;}
 bool terminate_requested(void){return stopped;}
 void *arm_native_app_malloc(size_t n){if(fail_alloc)return NULL;++allocs;return malloc(n);}
+void *frank_gfx_psram_alloc(size_t n){return arm_native_app_malloc(n);}
 void arm_native_app_free(void *p){++frees;free(p);}
 uint8_t *frank_bios_gfx_buffer(size_t *n){*n=capacity;return ram+16;}
-bool frank_bios_gfx_enter(FrankGfxVideo *s){(void)s;if(!allow_enter)return false;++entered;page=0;return true;}
+bool frank_bios_gfx_enter(FrankGfxVideo *s,int bpp){(void)s;(void)bpp;if(!allow_enter)return false;++entered;page=0;return true;}
 void frank_bios_gfx_leave(const FrankGfxVideo *s){(void)s;++left;}
 void frank_bios_gfx_page(unsigned n){assert(n<=1);page=n;}
 void frank_bios_gfx_palette(unsigned i,unsigned c){assert(i<256);pal[i]=c;}
@@ -106,6 +107,63 @@ static int body(void *p){
     return 42; /* implicit cleanup */
 }
 static int timeout_body(void *p){(void)p;stuck=true;assert(!fk_gfx_open(320,240,8));assert(!frank_gfx_active());stuck=false;return 0;}
+static unsigned plane_pixel(const uint8_t *p,unsigned x,unsigned y){
+    const uint8_t *v=p+y*320+(x>>3)*4;
+    unsigned bit=7-(x&7),c=0;
+    for(unsigned i=0;i<4;++i)c|=((v[i]>>bit)&1u)<<i;
+    return c;
+}
+static int packed_body(void *opaque){
+    (void)opaque;capacity=256*1024;
+    for(unsigned bpp=1;bpp<=4;bpp*=2){
+        unsigned mask=(1u<<bpp)-1u;
+        /* Every source byte in each position against independent VGA
+           plane decoder; no symmetric bit patterns hiding reversal. */
+        for(unsigned i=0;i<bpp;++i)for(unsigned j=0;j<256;++j){
+            uint8_t b[4]={0};b[i]=(uint8_t)j;
+            uint32_t w=plane_word(b,bpp);
+            for(unsigned k=0;k<8;++k){
+                unsigned expected=(b[(k*bpp)/8]>>(8-bpp-(k*bpp)%8))&mask;
+                unsigned got=0;
+                for(unsigned plane=0;plane<4;++plane)got|=((w>>(plane*8+7-k))&1u)<<plane;
+                assert(got==expected);
+            }
+        }
+        FrankGfxInfo info;
+        fail_alloc=1;assert(!fk_gfx_open(640,480,bpp));fail_alloc=0;
+        allow_enter=false;assert(!fk_gfx_open(640,480,bpp));allow_enter=true;
+        uint8_t *p=fk_gfx_open(640,480,bpp);assert(p && p!=ram+16);
+        assert(fk_gfx_info(&info)&&info.psram&&info.pitch==640*(int)bpp/8&&info.w==640&&info.h==480&&info.bpp==(int)bpp);
+        assert(!fk_gfx_double() && fk_gfx_buffer()==p);
+        p[0]=0x92;fk_gfx_vsync();
+        for(unsigned k=0;k<8/bpp;++k)assert(plane_pixel(ram+16,k,0)==((0x92>>(8-bpp*(k+1)))&mask));
+        fk_gfx_clear(mask);fk_gfx_fill(3,4,13,3,0);fk_gfx_rect(21,22,9,9,0);
+        fk_gfx_line(-10,40,640,40,0);fk_gfx_disc(40,50,5,0);fk_gfx_circle(40,50,7,0);
+        fk_gfx_pixel(639,479,0);assert(fk_gfx_get(639,479)==0&&fk_gfx_get(640,479)==-1);
+        const uint8_t blit[]={0,1,2,3,4};fk_gfx_blit(0,60,5,1,blit,5,0);
+        assert(fk_gfx_get(0,60)==(int)mask&&fk_gfx_get(1,60)==1&&fk_gfx_get(2,60)==(int)(2&mask));
+        fk_gfx_text(20,80,"F",mask,0);
+        for(int k=0;k<8;++k)assert(fk_gfx_get(20+k,85)==((k==1 || k==2)?(int)mask:0));
+        assert(fk_gfx_flip()==p);
+        for(unsigned y=0;y<480;++y)for(unsigned x=0;x<640;++x)assert(plane_pixel(ram+16,x,y)==(unsigned)fk_gfx_get(x,y));
+        /* Direct writes, automatic publication, all raster APIs on packed sources. */
+        size_t bytes=(size_t)info.pitch*480;uint8_t *src=malloc(bytes);assert(src);
+        memset(src,0,bytes);src[0]=(uint8_t)(mask<<(8-bpp));
+        short dx[480]={0},dy[640]={0};dx[0]=1;dy[0]=1;
+        fk_gfx_warp_h(src,info.pitch,dx,NULL,-1);assert(fk_gfx_get(639,0)==(int)mask&&fk_gfx_get(0,0)==0);
+        fk_gfx_warp_v(src,info.pitch,dy,-1);assert(fk_gfx_get(0,1)==(int)mask&&fk_gfx_get(0,0)==0);
+        const int m[]={65536,0,0,0,65536,0};fk_gfx_affine(src,640,480,info.pitch,m,-1,0);assert(fk_gfx_get(0,0)==(int)mask);
+        fk_gfx_rotozoom(src,640,480,info.pitch,0,0,0,1000,8,8,-1,0);assert(fk_gfx_get(8,8)==(int)mask);
+        int rows[]={0,4,0,0,65536,0};fk_gfx_span(src,640,480,info.pitch,100,1,rows,-1,0);assert(fk_gfx_get(0,100)==(int)mask&&fk_gfx_get(1,100)==0);
+        free(src);p[0]=0xff;now+=17000;frank_gfx_service();assert(plane_pixel(ram+16,0,0)==mask);
+        fk_gfx_close();assert(!memcmp(ram,original,sizeof ram));
+    }
+    capacity=128*1024;assert(!fk_gfx_open(640,480,4));
+    capacity=256*1024;stuck=true;assert(!fk_gfx_open(640,480,2));stuck=false;
+    assert(!memcmp(ram,original,sizeof ram));
+    assert(fk_gfx_open(640,480,4));return 42;
+}
+
 int main(void){
     for(size_t i=0;i<sizeof ram;++i)ram[i]=(uint8_t)(i*17u+i/256u);
     memcpy(original,ram,sizeof ram);
@@ -113,5 +171,7 @@ int main(void){
     assert(!memcmp(ram,original,sizeof ram) && entered==left && allocs==frees);
     assert(frank_gfx_run(timeout_body,NULL)==0 && !memcmp(ram,original,sizeof ram));
     assert(entered==left && allocs==frees && frank_gfx_lookup("fk_gfx_open") && !frank_gfx_lookup("missing"));
-    puts("Frank gfx host test OK");
+    assert(frank_gfx_run(packed_body,NULL)==42 && !frank_gfx_active());
+    assert(!memcmp(ram,original,sizeof ram) && entered==left && allocs==frees);
+    puts("Frank gfx host test OK (including packed modes)");
 }
