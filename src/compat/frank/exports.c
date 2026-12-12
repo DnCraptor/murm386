@@ -48,6 +48,94 @@ static void frank_aeabi_memset(void *d, size_t n, int c)
 static void frank_aeabi_memmove(void *d, const void *s, size_t n)
 { (void)memmove(d, s, n); }
 
+static void frank_aeabi_memclr(void *d, size_t n)
+{ (void)nf_memset(d, 0, n); }
+
+/* Frank jmp_buf: 26 words, in upstream's register order. These are
+ * direct Thumb entry points, not C wrappers with a transient stack frame. */
+__asm__(".syntax unified\n.thumb\n.text\n.align 1\n"
+        ".global murm_frank_setjmp\n.type murm_frank_setjmp, %function\n"
+        ".thumb_func\nmurm_frank_setjmp:\n"
+        "mov ip, sp\n"
+        "stmia r0!, {r4-r11, ip, lr}\n"
+        "vstmia r0!, {d8-d15}\n"
+        "movs r0, #0\nbx lr\n"
+        ".size murm_frank_setjmp, .-murm_frank_setjmp\n"
+        ".global murm_frank_longjmp\n.type murm_frank_longjmp, %function\n"
+        ".thumb_func\nmurm_frank_longjmp:\n"
+        "ldmia r0!, {r4-r11, ip, lr}\n"
+        "vldmia r0!, {d8-d15}\n"
+        "mov sp, ip\nmovs r0, r1\nit eq\nmoveq r0, #1\nbx lr\n"
+        ".size murm_frank_longjmp, .-murm_frank_longjmp\n");
+extern int murm_frank_setjmp(int env[26]);
+extern void murm_frank_longjmp(int env[26], int value);
+
+/* Small, locale-independent string helpers; no new libc archive members. */
+static size_t fk_strspn(const char *s, const char *accept)
+{
+    const char *p = s;
+    while (*p && strchr(accept, (unsigned char)*p)) ++p;
+    return (size_t)(p-s);
+}
+static size_t fk_strcspn(const char *s, const char *reject)
+{
+    const char *p = s;
+    while (*p && !strchr(reject, (unsigned char)*p)) ++p;
+    return (size_t)(p-s);
+}
+static char *fk_strpbrk(const char *s, const char *accept)
+{
+    s += fk_strcspn(s, accept);
+    return *s ? (char *)s : NULL;
+}
+static char *fk_strtok_r(char *s, const char *delim, char **save)
+{
+    if (!s) s = *save;
+    if (!s) return NULL;
+    s += fk_strspn(s, delim);
+    if (!*s) { *save = s; return NULL; }
+    char *end = s + fk_strcspn(s, delim);
+    if (*end) *end++ = '\0';
+    *save = end;
+    return s;
+}
+static char *fk_strtok(char *s, const char *delim)
+{
+    static char *save;
+    return fk_strtok_r(s, delim, &save);
+}
+static char *fk_strsep(char **s, const char *delim)
+{
+    char *start = *s;
+    if (!start) return NULL;
+    char *end = start + fk_strcspn(start, delim);
+    if (*end) { *end = '\0'; *s = end+1; }
+    else *s = NULL;
+    return start;
+}
+static size_t fk_strlcpy(char *d, const char *s, size_t n)
+{
+    const size_t len = strlen(s);
+    if (n) {
+        const size_t count = len < n-1 ? len : n-1;
+        for (size_t i=0; i<count; ++i) d[i]=s[i];
+        d[count]='\0';
+    }
+    return len;
+}
+static size_t fk_strlcat(char *d, const char *s, size_t n)
+{
+    size_t len = 0;
+    while (len<n && d[len]) ++len;
+    return len + (len==n ? strlen(s) : fk_strlcpy(d+len,s,n-len));
+}
+static void *fk_memrchr(const void *s, int c, size_t n)
+{
+    const unsigned char *p = s;
+    while (n) { --n; if (p[n]==(unsigned char)c) return (void *)(p+n); }
+    return NULL;
+}
+
 /* Frank's ctype.h specifies ASCII, independent of the firmware locale.
  * Use unsigned ranges to avoid signed overflow even for invalid inputs. */
 static int fk_c_digit(int c) { return (unsigned)c-'0' < 10u; }
@@ -109,6 +197,17 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
     X("__aeabi_memset", frank_aeabi_memset),
     X("__aeabi_memmove", frank_aeabi_memmove),
+    X("setjmp", murm_frank_setjmp), X("longjmp", murm_frank_longjmp),
+    X("__aeabi_memmove4", frank_aeabi_memmove),
+    X("__aeabi_memmove8", frank_aeabi_memmove),
+    X("__aeabi_memset4", frank_aeabi_memset),
+    X("__aeabi_memset8", frank_aeabi_memset),
+    X("__aeabi_memclr", frank_aeabi_memclr),
+    X("strspn", fk_strspn), X("strcspn", fk_strcspn),
+    X("strpbrk", fk_strpbrk), X("strtok", fk_strtok),
+    X("strtok_r", fk_strtok_r), X("strsep", fk_strsep),
+    X("strlcpy", fk_strlcpy), X("strlcat", fk_strlcat),
+    X("memrchr", fk_memrchr),
     F(strlen), F(strcpy), F(strncpy), F(strcat), F(strncat), F(strcmp),
     F(strncmp), F(strchr), F(strrchr), F(strstr), F(memchr),
     F(atoi), F(atol), F(abs), F(labs),
