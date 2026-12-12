@@ -38,6 +38,7 @@ static int after_eq(uint32_t a, uint32_t b)
 #include "i8042.h"
 #include "i8259.h"
 #include "i386.h"
+#include "compat/frank/frank_input.h"
 #if XLAT_WORKLOAD_PROFILE
 #include "fdos/xlat/workload.h"
 #endif
@@ -613,6 +614,9 @@ void ps2_put_keycode(PS2KbdState *s, int is_down, int keycode)
 {
     if (s->xt_resetting)
         return;
+#if defined(PICO_RP2350) && PICO_RP2350
+    frank_input_key(is_down, keycode);
+#endif
 #if XLAT_WORKLOAD_PROFILE
     workload_input(get_uticks(),WL_KEY,keycode,is_down,0,0);
 #endif
@@ -983,6 +987,10 @@ static void ps2_mouse_send_packet(PS2MouseState *s, bool stream)
 void ps2_mouse_event(PS2MouseState *s,
                      int dx, int dy, int dz, int buttons_state)
 {
+#if defined(PICO_RP2350) && PICO_RP2350
+    /* Native mouse input does not require the guest PS/2 device enabled. */
+    frank_input_mouse(dx, dy, dz, buttons_state);
+#endif
 #if XRIP_CLICK_PROFILE
     if ((buttons_state & 1) && !(s->mouse_buttons & 1))
         click_profile_start(s->common.queue.count, s->mouse_status & MOUSE_STATUS_ENABLED);

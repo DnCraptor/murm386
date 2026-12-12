@@ -442,6 +442,14 @@ int usbgamepad_connected(void) {
     return nth_active_slot(0, &gp);
 }
 
+int usbgamepad_get_full(unsigned pad_index, uint8_t *dpad, uint16_t *buttons) {
+    gp_slot_t *gp = NULL;
+    int found = nth_active_slot(pad_index, &gp);
+    if (dpad) *dpad = found ? gp->dpad : 0;
+    if (buttons) *buttons = found ? gp->buttons : 0;
+    return found;
+}
+
 int usbgamepad_get(unsigned pad_index, int *x, int *y, uint8_t *buttons) {
     gp_slot_t *gp = NULL;
     if (!nth_active_slot(pad_index, &gp)) {

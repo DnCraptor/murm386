@@ -46,4 +46,8 @@ int usbgamepad_connected(void);
  */
 int usbgamepad_get(unsigned pad_index, int *x, int *y, uint8_t *buttons);
 
+/* Full canonical state before the DOS two-button reduction. Dpad bits
+ * 0..3 = U/D/L/R; buttons 0..7 = A/B/X/Y/L/R/Start/Select. */
+int usbgamepad_get_full(unsigned pad_index, uint8_t *dpad, uint16_t *buttons);
+
 #endif /* USBGAMEPAD_H */

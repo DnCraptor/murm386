@@ -5,6 +5,7 @@
  */
 #include "exports.h"
 #include "frank_stdio.h"
+#include "frank_input.h"
 #include <pico.h>
 
 #if defined(PICO_RP2350) && PICO_RP2350
@@ -31,7 +32,6 @@ static void frank_sleep_ms(unsigned ms)
     while (time_us_64() - start < duration && !terminate_requested())
         frank_yield();
 }
-static int frank_break_requested(void) { return terminate_requested(); }
 static void *frank_sym(const char *name) { return (void *)frank_elf_lookup(name); }
 
 /* ARM EABI memory helpers differ from the C library signatures. */
@@ -81,7 +81,6 @@ static const struct { const char *name; unsigned slot; } dos_exports[] = {
 static const struct { const char *name; void *addr; } exports[] = {
     X("fk_yield", frank_yield), X("fk_time_us", frank_time_us),
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
-    X("fk_break_requested", frank_break_requested),
     X("__aeabi_memcpy", frank_aeabi_memcpy),
     X("__aeabi_memcpy4", frank_aeabi_memcpy),
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
@@ -100,6 +99,8 @@ uintptr_t frank_elf_lookup(const char *name)
 #if defined(PICO_RP2350) && PICO_RP2350
     if (name) {
         uintptr_t addr = frank_stdio_lookup(name);
+        if (addr) return addr;
+        addr = frank_input_lookup(name);
         if (addr) return addr;
         for (size_t i = 0; i < sizeof exports / sizeof exports[0]; ++i)
             if (!strcmp(name, exports[i].name))

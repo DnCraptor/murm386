@@ -95,6 +95,10 @@ SECTIONS
         *frank_io.c.o(.text* .rodata*)
         *dosfns.cpp.obj(.text.frank_dos_* .rodata.frank_dos_*)
         *dosfns.cpp.o(.text.frank_dos_* .rodata.frank_dos_*)
+        *bios_16h.c.obj(.text.frank_bios_* .rodata.frank_bios_*)
+        *bios_16h.c.o(.text.frank_bios_* .rodata.frank_bios_*)
+        *usbgamepad.c.obj(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
+        *usbgamepad.c.o(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 

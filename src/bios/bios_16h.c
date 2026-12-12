@@ -40,6 +40,21 @@ static uint16_t kbd_pop(void)
     return ax;
 }
 
+/* Native Frank uses the same cooked ring as INT 16h and DOS stdin.
+ * The caller services guest IRQs via arm_elf_yield() first. */
+int frank_bios_key_poll(uint16_t *ax, uint8_t *flags)
+{
+    if (kbd_empty()) return 0;
+    *ax = kbd_pop();
+    *flags = read86(BDA_KBD_FLAGS1);
+    return 1;
+}
+
+void frank_bios_key_flush(void)
+{
+    writew86(BDA_KBD_HEAD, readw86(BDA_KBD_TAIL));
+}
+
 bool bios_16h_store_key(uint16_t ax)
 {
     uint16_t tail = readw86(BDA_KBD_TAIL);

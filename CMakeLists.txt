@@ -540,6 +540,7 @@ set(EMU_CORE_SOURCES
     src/dos_api.c
     src/compat/frank/exports.c
     src/compat/frank/stdio.c
+    src/compat/frank/input.c
     src/fdos/frank_io.c
 
     # Peripheral chips
