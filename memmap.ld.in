@@ -84,6 +84,15 @@ SECTIONS
         *pm32_native.c.obj(.text* .rodata*)
         *pm32_decode.c.o(.text* .rodata*)
         *pm32_native.c.o(.text* .rodata*)
+
+        /* Frank compatibility code is ordinary XIP. Keep it above the
+         * fixed DOS API page, including future Frank modules. Match the
+         * directory, not just stdio.c.obj (also used by the Pico SDK).
+         * Leave RAM sections alone and preserve --gc-sections. */
+        *src/compat/frank/*.c.obj(.text* .rodata*)
+        *src/compat/frank/*.c.o(.text* .rodata*)
+        *frank_io.c.obj(.text* .rodata*)
+        *frank_io.c.o(.text* .rodata*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 

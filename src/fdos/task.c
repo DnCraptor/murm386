@@ -34,6 +34,7 @@
 #include "../../apps/api/dos_api_version.h"
 #include "../compat/frank/exports.h"
 #include "../compat/frank/thumb_import.h"
+#include "../compat/frank/frank_stdio.h"
 #include "../mem.h"
 #include "../guest_video.h"
 #include "mcb_proxy.h"
@@ -5518,6 +5519,16 @@ static int __attribute__((noinline)) arm_elf_run_body(void *opaque)
   return result;
 }
 
+/* The Frank stream context must live on the native application stack,
+ * outside the main()/exit() recovery frame, and survive until cleanup. */
+static int arm_frank_run_body(void *opaque)
+{
+  arm_elf_load_meta *meta = (arm_elf_load_meta *)opaque;
+  char **argv = (char **)(uintptr_t)meta->argv_addr;
+  return frank_stdio_run(arm_elf_run_body, opaque,
+                         meta->argc ? argv[0] : NULL);
+}
+
 /* RP2350 core0 normally runs with MSPLIM guarding its dedicated SRAM stack.
    Native DOS applications run on their process stack in the reserved PSRAM
    stack arena, so both SP and MSPLIM must move as one atomic transition.
@@ -5741,7 +5752,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
       diag_native_code_enter();
       if (elf_meta)
         exit_code = arm_native_call_on_stack(elf_meta, stack_top, stack_bottom,
-                                             arm_elf_run_body);
+                                             elf_meta->frank_imports
+                                               ? arm_frank_run_body
+                                               : arm_elf_run_body);
       else
         exit_code = arm_native_call_on_stack(ez_meta, stack_top, stack_bottom,
                                              arm_ez_run_body);

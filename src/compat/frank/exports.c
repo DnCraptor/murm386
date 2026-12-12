@@ -1,9 +1,10 @@
 /* Frank application ABI, backed by the native FreeDOS runtime.
  * API names and signatures follow frank-dev, Copyright (c) 2026
  * Mikhail Matveev <xtreme@rh1.tech> (https://github.com/rh1tech/frank-dev).
- * This first stage intentionally implements only the console/heap/time ABI.
+ * The stdio ABI is implemented in a separate per-process module.
  */
 #include "exports.h"
+#include "frank_stdio.h"
 #include <pico.h>
 
 #if defined(PICO_RP2350) && PICO_RP2350
@@ -16,69 +17,10 @@
 #include <string.h>
 
 extern unsigned long dos_api_table_ptrs[];
-extern void write_char_stdout(int c);
 extern void *dos_api_memcpy(void *dst, const void *src, size_t size);
 extern void *nf_memset(void *dst, int c, size_t size);
-extern void *arm_native_app_malloc(size_t size);
-extern void arm_native_app_free(void *ptr);
 extern uint32_t arm_elf_yield(void);
 extern bool terminate_requested(void);
-
-/* Use the child's DOS standard output (including redirection), not USB
- * debug stdio. This basic implementation emits bytes in DOS text mode. */
-static int frank_putchar(int c)
-{
-    if ((unsigned char)c == '\n')
-        write_char_stdout('\r');
-    write_char_stdout((unsigned char)c);
-    return (unsigned char)c;
-}
-
-static int frank_puts(const char *s)
-{
-    while (*s)
-        frank_putchar((unsigned char)*s++);
-    frank_putchar('\n');
-    return 0;
-}
-
-static int frank_vprintf(const char *fmt, va_list ap)
-{
-    char local[256];
-    va_list copy;
-    va_copy(copy, ap);
-    int n = vsnprintf(local, sizeof local, fmt, copy);
-    va_end(copy);
-    if (n < 0)
-        return n;
-    char *buf = local;
-    if ((size_t)n >= sizeof local) {
-        buf = arm_native_app_malloc((size_t)n + 1u);
-        if (!buf)
-            return -1;
-        va_copy(copy, ap);
-        int result = vsnprintf(buf, (size_t)n + 1u, fmt, copy);
-        va_end(copy);
-        if (result != n) {
-            arm_native_app_free(buf);
-            return -1;
-        }
-    }
-    for (int i = 0; i < n; ++i)
-        frank_putchar((unsigned char)buf[i]);
-    if (buf != local)
-        arm_native_app_free(buf);
-    return n;
-}
-
-static int frank_printf(const char *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    int n = frank_vprintf(fmt, ap);
-    va_end(ap);
-    return n;
-}
 
 static void frank_yield(void) { (void)arm_elf_yield(); }
 static unsigned long long frank_time_us(void) { return time_us_64(); }
@@ -137,8 +79,6 @@ static const struct { const char *name; unsigned slot; } dos_exports[] = {
 #define X(n, f) {n, (void *)(f)}
 #define F(f) X(#f, f)
 static const struct { const char *name; void *addr; } exports[] = {
-    X("printf", frank_printf), X("vprintf", frank_vprintf),
-    X("putchar", frank_putchar), X("puts", frank_puts),
     X("fk_yield", frank_yield), X("fk_time_us", frank_time_us),
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
     X("fk_break_requested", frank_break_requested),
@@ -159,6 +99,8 @@ uintptr_t frank_elf_lookup(const char *name)
 {
 #if defined(PICO_RP2350) && PICO_RP2350
     if (name) {
+        uintptr_t addr = frank_stdio_lookup(name);
+        if (addr) return addr;
         for (size_t i = 0; i < sizeof exports / sizeof exports[0]; ++i)
             if (!strcmp(name, exports[i].name))
                 return (uintptr_t)exports[i].addr;
