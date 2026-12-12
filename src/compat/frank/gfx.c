@@ -6,6 +6,7 @@
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <pico/time.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 #include "frank_text.h"
 #include "font8x16.h"
@@ -250,6 +251,114 @@ static int fk_gfx_text(int x,int y,const char *s,int fg,int bg)
     }
     return n;
 }
+/* Raster transforms use the same packed 8bpp source format as the screen.
+ * Source and destination are separate images, as in the Frank API. The
+ * caller owns the source storage (WARPH can select rows beyond screen height). */
+static bool raster_source(const void *src,int w,int h,int pitch)
+{
+    return src && w>0 && h>0 && pitch>=w &&
+           (uint64_t)(h-1)*(unsigned)pitch+(unsigned)w<=SIZE_MAX;
+}
+static unsigned wrap_coord(int64_t v,unsigned n)
+{
+    if((uint64_t)v<n)return (unsigned)v;
+    if(!(n&(n-1u)))return (unsigned)((uint64_t)v&(n-1u));
+    if(v>=INT_MIN && v<=INT_MAX){
+        int r=(int)v%(int)n;
+        return (unsigned)(r<0?r+(int)n:r);
+    }
+    int64_t r=v%(int64_t)n;
+    return (unsigned)(r<0?r+n:r);
+}
+static void fk_gfx_warp_h(const void *src,int pitch,const short *dx,const short *sy,int key)
+{
+    uint8_t *p=buffer();
+    if(!p || !src || pitch<FRANK_GFX_W)return;
+    for(int y=0;y<FRANK_GFX_H;++y){
+        int r=sy?sy[y]:y;
+        if(r<0 || (uint64_t)(unsigned)r*(unsigned)pitch+FRANK_GFX_W>SIZE_MAX)continue;
+        unsigned d=dx?wrap_coord(dx[y],FRANK_GFX_W):0;
+        const uint8_t *s=(const uint8_t *)src+(size_t)r*(size_t)pitch;
+        uint8_t *out=p+y*FRANK_GFX_W;
+        unsigned n=FRANK_GFX_W-d;
+        if(key<0 || key>255){
+            memcpy(out,s+d,n);
+            if(d)memcpy(out+n,s,d);
+        }else{
+            for(unsigned x=0;x<n;++x)if(s[x+d]!=key)out[x]=s[x+d];
+            for(unsigned x=0;x<d;++x)if(s[x]!=key)out[n+x]=s[x];
+        }
+    }
+}
+static void fk_gfx_warp_v(const void *src,int pitch,const short *dy,int key)
+{
+    uint8_t *p=buffer();
+    if(!p || !dy || !raster_source(src,FRANK_GFX_W,FRANK_GFX_H,pitch))return;
+    /* Normalize each column once. This avoids division per pixel. */
+    uint16_t row[FRANK_GFX_W];
+    for(unsigned x=0;x<FRANK_GFX_W;++x)row[x]=(uint16_t)wrap_coord(-(int64_t)dy[x],FRANK_GFX_H);
+    for(unsigned y=0;y<FRANK_GFX_H;++y){
+        uint8_t *out=p+y*FRANK_GFX_W;
+        for(unsigned x=0;x<FRANK_GFX_W;++x){
+            unsigned c=((const uint8_t *)src)[(size_t)row[x]*(size_t)pitch+x];
+            if((int)c!=key)out[x]=(uint8_t)c;
+            if(++row[x]==FRANK_GFX_H)row[x]=0;
+        }
+    }
+}
+/* Arithmetic right shift gives floor for negative 16.16 values on GCC/ARM.
+ * Keep the full intermediate in 64 bits: clipping x0=INT_MIN and arbitrary
+ * signed coefficients must not overflow, unlike a 32-bit accumulation. */
+static void raster_span(uint8_t *p,int y,int x0,int x1,const uint8_t *src,int sw,int sh,int pitch,
+                        int64_t u,int64_t v,int du,int dv,int key,int wrap)
+{
+    if(y<0 || y>=FRANK_GFX_H || x0>=x1 || x1<=0 || x0>=FRANK_GFX_W)return;
+    if(x0<0){u+=(int64_t)du*-(int64_t)x0;v+=(int64_t)dv*-(int64_t)x0;x0=0;}
+    if(x1>FRANK_GFX_W)x1=FRANK_GFX_W;
+    uint8_t *out=p+y*FRANK_GFX_W;
+    for(int x=x0;x<x1;++x,u+=du,v+=dv){
+        int64_t sx=u>>16,sy=v>>16;
+        if(wrap){sx=wrap_coord(sx,(unsigned)sw);sy=wrap_coord(sy,(unsigned)sh);}
+        else if((uint64_t)sx>=(unsigned)sw || (uint64_t)sy>=(unsigned)sh)continue;
+        unsigned c=src[(size_t)sy*(size_t)pitch+(size_t)sx];
+        if((int)c!=key)out[x]=(uint8_t)c;
+    }
+}
+static void fk_gfx_affine(const void *src,int sw,int sh,int pitch,const int *m,int key,int wrap)
+{
+    uint8_t *p=buffer();
+    if(!p || !m || !raster_source(src,sw,sh,pitch))return;
+    for(int y=0;y<FRANK_GFX_H;++y)
+        raster_span(p,y,0,FRANK_GFX_W,src,sw,sh,pitch,
+                    (int64_t)m[1]*y+m[2],(int64_t)m[4]*y+m[5],m[0],m[3],key,wrap);
+}
+static void fk_gfx_rotozoom(const void *src,int sw,int sh,int pitch,int sx,int sy,int deg,int zoom,
+                           int cx,int cy,int key,int wrap)
+{
+    if(!buffer() || zoom<=0 || !raster_source(src,sw,sh,pitch))return;
+    double a=(deg%360)*3.14159265358979323846/180.0,z=1000.0/zoom;
+    /* Quantize the basis first, then derive translation in fixed point.
+       This keeps the requested pivot exact even at 90-degree rotations. */
+    int c=(int)(cos(a)*z*65536.0),s=(int)(sin(a)*z*65536.0);
+    int64_t u=(int64_t)sx*65536-(int64_t)c*cx-(int64_t)s*cy;
+    int64_t v=(int64_t)sy*65536+(int64_t)s*cx-(int64_t)c*cy;
+    if(u<INT_MIN || u>INT_MAX || v<INT_MIN || v>INT_MAX)return;
+    int m[6]={c,s,(int)u,-s,c,(int)v};
+    fk_gfx_affine(src,sw,sh,pitch,m,key,wrap);
+}
+static void fk_gfx_span(const void *src,int sw,int sh,int pitch,int y0,int n,const int *rows,int key,int wrap)
+{
+    uint8_t *p=buffer();
+    if(!p || !rows || n<=0 || !raster_source(src,sw,sh,pitch))return;
+    int64_t first=y0<0?-(int64_t)y0:0,last=n;
+    if((int64_t)y0+last>FRANK_GFX_H)last=(int64_t)FRANK_GFX_H-y0;
+    if(first>=last || (uint64_t)last*6u*sizeof(*rows)>SIZE_MAX)return;
+    for(int64_t i=first;i<last;++i){
+        const int *r=rows+(size_t)i*6u;
+        raster_span(p,(int)((int64_t)y0+i),r[0],r[1],src,sw,sh,pitch,r[2],r[3],r[4],r[5],key,wrap);
+    }
+}
+
 int frank_gfx_run(int (*body)(void *),void *opaque)
 {
     FrankGfx g={0};FrankGfx *saved=active;active=&g;
@@ -261,6 +370,7 @@ static const struct {const char *name;void *addr;} exports[]={
     X(fk_gfx_palette),X(fk_gfx_palette_get),X(fk_gfx_vsync),X(fk_frame_count),X(fk_gfx_pace),X(fk_gfx_mode),
     X(fk_gfx_clear),X(fk_gfx_pixel),X(fk_gfx_get),X(fk_gfx_line),X(fk_gfx_rect),X(fk_gfx_fill),
     X(fk_gfx_circle),X(fk_gfx_disc),X(fk_gfx_blit),X(fk_gfx_text),
+    X(fk_gfx_warp_h),X(fk_gfx_warp_v),X(fk_gfx_affine),X(fk_gfx_rotozoom),X(fk_gfx_span),
 };
 #undef X
 uintptr_t frank_gfx_lookup(const char *name)

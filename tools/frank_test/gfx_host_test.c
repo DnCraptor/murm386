@@ -25,6 +25,53 @@ unsigned frank_bios_gfx_palette_get(unsigned i){return pal[i];}
 uint32_t frank_text_next_utf8(const char **s){return (unsigned char)*(*s)++;}
 uint8_t frank_text_glyph(unsigned c,unsigned cp){assert(cp==437);return (uint8_t)c;}
 static int nested(void *p){(void)p;assert(frank_gfx_active());assert(!fk_gfx_open(320,240,8));assert(!fk_gfx_info(NULL));fk_gfx_close();return 9;}
+static void raster_test(void)
+{
+    static uint8_t src[242*324];
+    short dx[240]={0},sy[240],dy[320]={0};
+    for(unsigned y=0;y<242;++y)for(unsigned x=0;x<324;++x)
+        src[y*324+x]=(uint8_t)(x+3*y);
+    for(int y=0;y<240;++y)sy[y]=(short)y;
+    dx[0]=-1;dx[1]=321;dx[2]=SHRT_MIN;sy[3]=-1;sy[4]=241;
+    fk_gfx_clear(99);fk_gfx_warp_h(src,324,dx,sy,-1);
+    assert(fk_gfx_get(0,0)==src[319] && fk_gfx_get(1,0)==src[0]);
+    assert(fk_gfx_get(319,1)==src[324]);
+    assert(fk_gfx_get(0,2)==src[648+wrap_coord(SHRT_MIN,320)]);
+    assert(fk_gfx_get(0,3)==99 && fk_gfx_get(319,4)==src[241*324+319]);
+    fk_gfx_clear(99);fk_gfx_warp_h(src,324,NULL,NULL,0);
+    assert(fk_gfx_get(0,0)==99 && fk_gfx_get(1,0)==1);
+    dy[0]=1;dy[1]=-1;dy[2]=SHRT_MIN;
+    fk_gfx_clear(99);fk_gfx_warp_v(src,324,dy,-1);
+    assert(fk_gfx_get(0,0)==src[239*324] && fk_gfx_get(0,1)==src[0]);
+    assert(fk_gfx_get(1,239)==src[1] && fk_gfx_get(2,0)==src[wrap_coord(-(int64_t)SHRT_MIN,240)*324+2]);
+    fk_gfx_clear(99);fk_gfx_warp_v(src,324,dy,0);assert(fk_gfx_get(0,1)==99);
+    static const uint8_t tile[12]={1,2,3,0,4,5,6,0,7,8,9,0};
+    int m[6]={65536,0,0,0,65536,0};
+    fk_gfx_clear(99);fk_gfx_affine(tile,3,3,4,m,-1,0);
+    assert(fk_gfx_get(2,2)==9 && fk_gfx_get(3,2)==99 && fk_gfx_get(2,3)==99);
+    m[2]=-1;m[5]=-65536;
+    fk_gfx_clear(99);fk_gfx_affine(tile,3,3,4,m,9,1);
+    assert(fk_gfx_get(0,0)==99 && fk_gfx_get(1,0)==7 && fk_gfx_get(0,1)==3);
+    int rows[12]={0,3,0,0,65536,0,-2,4,0,65536,65536,0};
+    fk_gfx_clear(99);fk_gfx_span(tile,3,3,4,-1,2,rows,-1,1);
+    assert(fk_gfx_get(0,0)==6 && fk_gfx_get(1,0)==4 && fk_gfx_get(3,0)==6 && fk_gfx_get(4,0)==99);
+    int extreme[6]={INT_MIN,INT_MAX,INT_MAX,INT_MIN,INT_MIN,INT_MAX};
+    fk_gfx_span(tile,3,3,4,239,1,extreme,-1,1);
+    fk_gfx_span(tile,3,3,4,INT_MAX,INT_MAX,extreme,-1,1);
+    fk_gfx_affine(tile,3,3,4,extreme,-1,1);
+    fk_gfx_clear(99);fk_gfx_rotozoom(tile,3,3,4,1,1,0,1000,20,30,-1,0);
+    assert(fk_gfx_get(20,30)==5 && fk_gfx_get(19,29)==1 && fk_gfx_get(22,30)==99);
+    fk_gfx_clear(99);fk_gfx_rotozoom(tile,3,3,4,1,1,90,1000,20,30,-1,0);
+    assert(fk_gfx_get(20,30)==5 && fk_gfx_get(21,30)==2 && fk_gfx_get(20,31)==6);
+    fk_gfx_clear(99);fk_gfx_rotozoom(tile,3,3,4,INT_MAX,INT_MIN,INT_MAX,1,INT_MIN,INT_MAX,-1,1);
+    assert(fk_gfx_get(0,0)==99);
+    fk_gfx_affine(tile,3,3,2,m,-1,1);fk_gfx_warp_h(src,319,dx,sy,-1);fk_gfx_warp_v(src,319,dy,-1);
+    assert(fk_gfx_get(0,0)==99);
+    /* Every new import must resolve through the normal named export table. */
+    assert(frank_gfx_lookup("fk_gfx_warp_h") && frank_gfx_lookup("fk_gfx_warp_v") &&
+           frank_gfx_lookup("fk_gfx_affine") && frank_gfx_lookup("fk_gfx_rotozoom") && frank_gfx_lookup("fk_gfx_span"));
+}
+
 static int body(void *p){
     (void)p;FrankGfxInfo i;
     assert(!fk_gfx_info(&i) && !i.fb && !fk_gfx_buffer());
@@ -46,6 +93,7 @@ static int body(void *p){
     fk_gfx_blit(INT_MIN,INT_MAX,3,2,b,3,-1);
     assert(fk_gfx_text(20,20,"F",15,0)==8);
     for(int k=0;k<8;++k)assert(fk_gfx_get(20+k,25)==((k==1 || k==2)?15:0));
+    raster_test();
     fk_gfx_palette(4,0x123456);assert(fk_gfx_palette_get(4)==0x123456);
     assert(frank_gfx_run(nested,NULL)==9 && fk_gfx_buffer()==a);
     fail_alloc=1;assert(!fk_gfx_double() && fk_gfx_buffer()==a);fail_alloc=0;
