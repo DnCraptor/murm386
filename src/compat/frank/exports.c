@@ -51,6 +51,10 @@ static void frank_assert_fail(const char *expr, const char *file, int line)
     arm_elf_process_exit(-3);
 }
 
+/* GCC 2.95 Thumb/COFF emits this constructor hook even for plain C.
+ * Standalone C objects have no COFF constructor list. */
+static void frank_gccmain(void) {}
+
 static void frank_yield(void) { (void)arm_elf_yield(); }
 static unsigned long long frank_time_us(void) { return time_us_64(); }
 static void frank_sleep_ms(unsigned ms)
@@ -528,6 +532,7 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("strftime", frank_strftime),
     X("isatty", frank_isatty), X("getenv", frank_getenv), X("system", frank_system),
     X("abort", frank_abort), X("__fk_assert_fail", frank_assert_fail),
+    X("__gccmain", frank_gccmain),
     X("__aeabi_memcpy", frank_aeabi_memcpy),
     X("__aeabi_memcpy4", frank_aeabi_memcpy),
     X("__aeabi_memcpy8", frank_aeabi_memcpy),
