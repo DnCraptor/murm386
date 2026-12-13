@@ -18,6 +18,7 @@
 cmake_minimum_required(VERSION 3.13)
 
 option(ELF2EZ_HOST "Build elf2ez as a native Win32/Linux console tool" OFF)
+option(ELF2EZ_DIAG "Enable verbose elf2ez startup and work-block diagnostics" OFF)
 
 if(ELF2EZ_HOST)
     project(elf2ez C)
@@ -33,6 +34,9 @@ if(ELF2EZ_HOST)
     add_executable(elf2ez elf2ez.c)
 
     target_compile_definitions(elf2ez PRIVATE ELF2EZ_HOST)
+    if(ELF2EZ_DIAG)
+        target_compile_definitions(elf2ez PRIVATE ELF2EZ_DIAG=1)
+    endif()
     target_include_directories(elf2ez PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../api   # for ez.h
@@ -123,6 +127,9 @@ if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
 endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE ELF_MODE)
+if(ELF2EZ_DIAG)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE ELF2EZ_DIAG=1)
+endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${BUILD_NAME}")
 

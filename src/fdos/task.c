@@ -3951,10 +3951,12 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
   int rc;
   const ULONG started = get_uticks();
   UBYTE shown = FALSE;
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   const bool trace = header->reloc_count >= 1024u;
   if (trace)
     dos_printf("ARM EZ: loading %lu bytes into %s\r\n",
                (ULONG)header->image_file_size, image_in_low ? "LOW" : "PSRAM");
+#endif
   pc_service(pc);
   if (image_in_low) {
     *base = arm_native_guest_ptr(MK_FP(load_seg, 0));
@@ -3969,13 +3971,17 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
   }
   if (rc != SUCCESS)
     return rc;
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   if (trace)
     dos_printf("ARM EZ: image read, clearing BSS\r\n");
+#endif
   if (header->image_mem_size > header->image_file_size)
     nf_memset(*base + EZ_IMAGE_RVA + header->image_file_size, 0,
               header->image_mem_size - header->image_file_size);
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   if (trace)
     dos_printf("ARM EZ: relocating %lu records\r\n", (ULONG)header->reloc_count);
+#endif
 
   /* A 64-byte local batch fits the existing ELF metadata scratch. Named
      imports can seek elsewhere in the file without invalidating this copy.
@@ -4014,8 +4020,10 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
 done:
   if (shown)
     dos_printf("\r\n");
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   if (trace && rc == SUCCESS)
     dos_printf("ARM EZ: relocations complete\r\n");
+#endif
   return rc;
 }
 
@@ -4124,10 +4132,12 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
     return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ relocation offset");
   reloc_end = header.reloc_offset + reloc_bytes;
 
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   if (!image_in_flash && header.reloc_count >= 1024u)
     dos_printf("ARM EZ: preflight, image=%lu memory=%lu relocations=%lu\r\n",
                (ULONG)header.image_file_size, (ULONG)header.image_mem_size,
                (ULONG)header.reloc_count);
+#endif
   file_size = SftGetFsize(fd);
   if ((LONG)file_size < 0) {
     dos_printf("ARM EZ: cannot determine file size, DOS error %ld\r\n",
@@ -4175,10 +4185,14 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
      native stack switch, just as for the original imported ELF path.
      This is a memory policy, not a new EZ ABI or header flag. */
   if (!image_in_flash && header.reloc_offset > image_file_end) {
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
     dos_printf("ARM EZ: releasing JIT arena\r\n");
+#endif
     xlat_native_enter();
     native_loan = true;
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
     dos_printf("ARM EZ: JIT arena loan ready\r\n");
+#endif
   }
 #endif
 
@@ -4218,7 +4232,7 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
     else if (low_rc == SUCCESS && low_largest >= low_required_paras)
       image_in_low = true;
   }
-#if DIAG
+#if DIAG || (defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG)
   dos_printf("ARM EZ: file=%lu mem=%lu stack=%lu LOW need=%u largest=%u -> %s\r\n",
              header.image_file_size, header.image_mem_size, dos_stack_size,
              (unsigned)low_required_paras, (unsigned)low_largest,
@@ -4320,9 +4334,11 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
                 meta->entry_addr,
                 (unsigned)meta->argc, meta->dos_stack_seg,
                 header.reloc_count));
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   if (!image_in_flash && header.reloc_count >= 1024u)
     dos_printf("ARM EZ: starting entry %08lx, ARM stack %lu\r\n",
                meta->entry_addr, meta->native_stack_size);
+#endif
   (void)image_addr;
   rc = exec_run_arm_ez(load_seg, meta);
   goto done;
@@ -5810,8 +5826,10 @@ static int arm_frank_run_body(void *opaque)
 static int arm_ez_frank_start(int argc, char **argv,
                               const struct ez_frank_runtime_v1 *startup)
 {
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   dos_printf("ARM EZ: Frank adapter, descriptor=%08lx\r\n",
              (ULONG)(uintptr_t)startup);
+#endif
   if (!startup || ((uintptr_t)startup & 3u) || argc < 0 || argc > 0xffff ||
       !arm_ez_active_process_info ||
       ((uintptr_t)arm_ez_active_process_info & 3u)) {
@@ -5819,10 +5837,14 @@ static int arm_ez_frank_start(int argc, char **argv,
     return DE_INVLDFMT;
   }
 
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   dos_printf("ARM EZ: reading Frank descriptor\r\n");
+#endif
   const ULONG main_addr = startup->main_addr;
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   dos_printf("ARM EZ: Frank main=%08lx, process info=%08lx\r\n",
              main_addr, (ULONG)(uintptr_t)arm_ez_active_process_info);
+#endif
   const ULONG native_size = arm_ez_active_process_info->native_stack_size;
   const ULONG dos_size = arm_ez_active_process_info->dos_stack_size;
   if (!(main_addr & 1u) || native_size < EZ_FRANK_STACK_SIZE) {
@@ -5833,8 +5855,10 @@ static int arm_ez_frank_start(int argc, char **argv,
   /* The recovery slot is written by the ARM main trampoline. Even though
      arm_elf_load_meta is packed, its stack instance must be word aligned. */
   arm_elf_load_meta meta __attribute__((aligned(4)));
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   dos_printf("ARM EZ: Frank stacks ARM=%lu DOS=%lu, initializing context\r\n",
              native_size, dos_size);
+#endif
   nf_memset(&meta, 0, sizeof(meta));
   meta.argc = (UWORD)argc;
   meta.argv_addr = (ULONG)(uintptr_t)argv;
@@ -5850,8 +5874,10 @@ static int arm_ez_frank_start(int argc, char **argv,
   meta.native_stack_size = native_size;
   meta.dos_stack_size = dos_size;
   meta.frank_abi = meta.frank_imports = 1;
+#if defined(EZ_LOAD_DIAG) && EZ_LOAD_DIAG
   dos_printf("ARM EZ: Frank runtime, main=%08lx argc=%u\r\n",
              meta.main_addr, (unsigned)meta.argc);
+#endif
   return arm_frank_run_body(&meta);
 }
 #endif

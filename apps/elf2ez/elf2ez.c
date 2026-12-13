@@ -1407,7 +1407,9 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
     elf_symbol_ref entry;
     int rc = -1;
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: reading header");
+#endif
     if (read_exact_at(input, 0, &eh, sizeof(eh)) != 0) {
         printf("Bad ELF: cannot read header\n");
         return -1;
@@ -1430,13 +1432,17 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
     }
     metadata_size = table_off + table_size;
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: allocating work block");
+#endif
     if (alloc_largest_block(&block) != 0) {
         printf("Unable to allocate ELF work block\n");
         return -1;
     }
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     printf("ELF2EZ: work block %lu bytes\n", (unsigned long)block.size);
+#endif
     image_store_off = align_up(metadata_size, 4u);
     if (image_store_off == UINT32_MAX || image_store_off > block.size) {
         printf("ELF metadata does not fit work block\n");
@@ -1476,7 +1482,9 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
         goto out;
     }
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: scanning entry symbols");
+#endif
 
     /* A native CRT keeps the original EZ conversion path. An ELF with
      * a legacy main() and no CRT markers uses the Frank runtime adapter. */
@@ -1489,7 +1497,9 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
             printf("Frank ELF: --xip is not supported yet\n");
             goto out;
         }
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
         puts("\nELF2EZ: Frank ELF");
+#endif
         rc = convert_frank_elf(input, output, &block, meta, image);
         goto out;
     }
@@ -1624,10 +1634,12 @@ int main(int argc, char **argv)
     int output;
     int i;
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: started");
 #ifndef ELF2EZ_HOST
     printf("ELF2EZ: ARM stack %lu bytes\n",
            (unsigned long)elf2ez_requirements.assigned_native_stack_size);
+#endif
 #endif
 
     for (i = 1; i < argc; ++i) {
@@ -1664,7 +1676,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: opening input");
+#endif
     input = open(input_name, O_RDONLY | O_BINARY);
     if (input < 0) {
         printf("Bad filename: %s\n", input_name);
@@ -1677,7 +1691,9 @@ int main(int argc, char **argv)
         return 0;
     }
 
+#if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
     puts("ELF2EZ: opening output");
+#endif
     output = open(output_name, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
     if (output < 0) {
         close(input);
