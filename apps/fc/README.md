@@ -1,9 +1,8 @@
 # Frank DEV Commander for Murm386
 
-FDC.COM is a standalone native ARM DOS application. Both panels open in the
-current directory. F10 returns to DOS in the active directory. No changes
-to the firmware are needed for the editor, C projects or media. Use the
-companion loader patch for script directories and interpreter stacks.
+FDC.COM is a native DOS application for Murm386. Both panels open in the
+current directory. F10 returns to DOS in the active directory. Lua and media
+run as separate EZ processes so their memory is released on return.
 
 The panels, IDE, highlighters, language registry, viewer and dialogs are
 adapted from [frank-dev v1.00](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550)
@@ -11,24 +10,35 @@ by Mikhail Matveev. See COPYING and the notices in the sources.
 
 ## Build and install
 
-With the Pico SDK and ARM GCC configured as for apps/gcc, run from the root
+From the Murm386 root with the Pico SDK, ARM GCC, a host C compiler, Python 3
+and Git installed, run
 
     cmake -S apps/fc -B apps/fc/build -DCMAKE_BUILD_TYPE=Release
     cmake --build apps/fc/build --target fc
 
-To build the Lua and multimedia companions as well, use a local checkout
-of rh1tech/frank-dev at ab53dbd596049701e0a99f84ee65feaacbfca550
+The default build and target fc both publish the following EZ commands to
+apps/compiled. The intermediate ARM ELF objects stay in the build tree.
 
-    cmake -S apps/fc -B apps/fc/build -DFC_FRANK_DEV_DIR=/path/to/frank-dev
-    cmake --build apps/fc/build
+| Target | Output | Runtime |
+| --- | --- | --- |
+| fdc | fdc.com | Native DOS CRT and API |
+| fdlua | fdlua.com | Lua 5.4, fk bindings and cJSON via the FRANK EZ adapter |
+| fdmedia | fdmedia.com | stb_image, dr_libs and HxCMod via the FRANK EZ adapter |
 
-The fc target checks unresolved DOS symbols. The fdhelpers target uses
-Python 3 and ARM GCC. It compiles upstream Lua, fk bindings, cJSON, stb_image,
-dr_libs and HxCMod as two separate FRANK executables. The source checkout
-is read-only. These modules depend on the FRANK exports in Murm386.
+The build compiles the host tool from apps/elf2ez. On Windows use MinGW
+GCC on PATH or specify -DELF2EZ_HOST_GCC=C:/path/to/gcc.exe. To use an
+existing host converter with FRANK support set ELF2EZ_HOST_TOOL to its path.
+The fdhelpers target builds just fdlua and fdmedia.
 
-Copy fdc.com, fdlua.elf and fdmedia.elf from apps/compiled into the same
-directory. Add TCC.COM and FKAS.COM there or to PATH. Use the Frank headers
+CMake fetches rh1tech/frank-dev at ab53dbd596049701e0a99f84ee65feaacbfca550
+(v1.00) for the sources and headers. For an offline build pass
+-DFC_FRANK_DEV_DIR=C:/path/to/frank-dev at configure time. The source
+tree is read-only. The Python step only adapts the Lua driver and bindings.
+
+Copy all three .com files together to the DOS tools directory. Update them
+as a set. This FDC looks for FDLUA.COM and FDMEDIA.COM. The two companions
+require the RP2350 firmware with FRANK EZ named imports.
+Add TCC.COM and FKAS.COM there or to PATH. Use the Frank headers
 in apps/compiled/INCLUDE. Set GCC_INCLUDE or use \GCC\INCLUDE on TCC's
 drive or INCLUDE next to TCC.COM. The FDOS headers from \TCC\INCLUDE
 serve a different ABI. GCC.COM uses the existing Murm386 GCC installation.
@@ -84,7 +94,9 @@ project reader accepts up to 16 KiB and 256 arguments, including # comments,
 quoted names, -D, -U, -I, -include, -w and -std=. It reserves the build mode
 and output name. Use the tool directly for other switches.
 
-The interpreter EXEC environment starts with FRANK_SCRIPT_KB from the INI.
+FDLUA.COM sets the FRANK working directory from the absolute script path
+received from FDC. The Lua REPL keeps the default application directory.
+The separate .ELF interpreters use FRANK_SCRIPT_KB from the INI.
 The matching loader resolves relative file calls from the script directory
 and allocates stacks over 64 KiB in child-owned PSRAM, up to 512 KiB.
 An older loader ignores the hint, uses 64 KiB and resolves paths from the

@@ -130,8 +130,8 @@ static bool media(const char *name) {
 void dev_view(const char *path) {
     char tool[CAP],file[CAP];
     if (!media(path)) { cmdr_view(path); return; }
-    if (!find_tool("FDMEDIA.ELF",tool) || !dos_encode(path,file,sizeof file)) {
-        if (!ui_msg(&UI_DIALOG,"FDMEDIA.ELF unavailable","Open in text/hex viewer?","View|Cancel"))
+    if (!find_tool("FDMEDIA.COM",tool) || !dos_encode(path,file,sizeof file)) {
+        if (!ui_msg(&UI_DIALOG,"FDMEDIA.COM unavailable","Open in text/hex viewer?","View|Cancel"))
             cmdr_view(path);
         return;
     }

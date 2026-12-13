@@ -22,16 +22,13 @@
 #include <string.h>
 #include <dos.h>
 #include <dos_yield.h>
-#include <native_process.h>
+#include <ez.h>
+#include <dos_api_version.h>
 #include <io.h>
 
-static native_dos_process_requirements requirements = {
-    .struct_size = sizeof(native_dos_process_requirements),
-    .native_stack_size = 32u * 1024u,
+const native_ez_process_requirements __native_ez_process_requirements = {
+    32u * 1024u, 0, DOS_API_VERSION
 };
-native_dos_process_requirements *__native_dos_process_requirements(void) {
-    return &requirements;
-}
 
 /* colours (Volkov Commander's) */
 #define A_PANEL   0x1B      /* cyan on blue: frame, files */

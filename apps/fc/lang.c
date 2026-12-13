@@ -113,7 +113,7 @@ static void parse(void) {
         set(l, trim(s), trim(eq + 1));
     }
     if (nlang && nlang<LANG_MAX && !lang_by_cmd("lua"))
-        langs[nlang++]=(lang_t){.id="lua",.ext=".lua",.name="Lua",.elf="FDLUA.ELF",.repl=true,.stack_kb=64};
+        langs[nlang++]=(lang_t){.id="lua",.ext=".lua",.name="Lua",.elf="FDLUA.COM",.repl=true,.stack_kb=64};
     for (int i = 0; i < nlang; i++)
         if (!langs[i].ext) langs[i].ext = "";
 }
