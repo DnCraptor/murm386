@@ -408,6 +408,11 @@ void xlat_forget_range(uint32_t linear, uint32_t len);
  * table): forget it; the next hot spot allocates a new one. */
 void xlat_release(void);
 
+/* A synchronous native child can borrow the idle translator's PSRAM.
+ * Keep IRQ bursts from allocating it again until the outermost return. */
+void xlat_native_enter(void);
+void xlat_native_leave(void);
+
 /* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
  * live in one span of the native PSRAM pool, which XMS shares.
  * arena: the RM16 ring including the PM32 loan, bytes; 0: no JIT memory.

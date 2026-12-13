@@ -4299,6 +4299,9 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   UBYTE umb_state;
   UBYTE orig_mem_access;
   UBYTE load_high_requested;
+#if XLAT
+  bool frank_loan = false;
+#endif
   int rc;
 
   load_high_requested = (mode & LOAD_HIGH) != 0;
@@ -4512,6 +4515,12 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
        before loading any section. Protect it from recursive LOW/UMB section
        allocation, just as the CRT path does for its declared stack. */
     if (meta->frank_abi) {
+#if XLAT
+      /* Release before the first veneer or section takes a PSRAM span.
+       * The child PSP (including meta) is gone after exec_run_arm_elf. */
+      xlat_native_enter();
+      frank_loan = true;
+#endif
       rc = arm_native_reserve_dos_stack(ARM_ELF_DEFAULT_DOS_STACK_SIZE,
                                         &meta->dos_stack_mcb,
                                         &meta->dos_stack_seg);
@@ -4626,7 +4635,8 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
                 meta->dos_stack_seg, meta->required_api_addr,
                 meta->init_addr, meta->main_addr, meta->fini_addr,
                 meta->signal_addr));
-  return exec_run_arm_elf(load_seg, meta);
+  rc = exec_run_arm_elf(load_seg, meta);
+  goto done;
 
 reloc_fail:
   arm_elf_loader_progress_end(meta);
@@ -4641,6 +4651,11 @@ fail:
   DosMemFree(alloc_mcb);
   DosMemFree(env_mcb);
   DosCloseSft(fd, FALSE);
+done:
+#if XLAT
+  if (frank_loan)
+    xlat_native_leave();
+#endif
   return (COUNT)rc;
 }
 
@@ -5745,7 +5760,14 @@ static int arm_ez_frank_start(int argc, char **argv,
   meta.native_stack_size = arm_ez_active_process_info->native_stack_size;
   meta.dos_stack_size = arm_ez_active_process_info->dos_stack_size;
   meta.frank_abi = meta.frank_imports = 1;
-  return arm_frank_run_body(&meta);
+#if XLAT
+  xlat_native_enter();
+#endif
+  int rc = arm_frank_run_body(&meta);
+#if XLAT
+  xlat_native_leave();
+#endif
+  return rc;
 }
 #endif
 

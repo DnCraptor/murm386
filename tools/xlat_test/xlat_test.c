@@ -2791,6 +2791,25 @@ static int precompile_check(void)
         puts("arena query or range check");
         return 1;
     }
+    /* Native EXEC returns the span. IRQ bursts and nested EXEC must
+     * leave it available, without changing the user's JITMEM sizes. */
+    const uint32_t saved_pm32 = a.pm32;
+    xlat_native_enter();
+    xlat_native_enter();
+    xlat_native_leave();
+    prepare_exec_test(cs, ip, entry, 7);
+    xlat_get_arenas(&a);
+    if (a.arena_now || a.arena != XLAT_ARENA_SIZE || a.pm32 != saved_pm32) {
+        puts("JIT allocation or configuration change during native EXEC");
+        return 1;
+    }
+    xlat_native_leave();
+    prepare_exec_test(cs, ip, entry, 7);
+    xlat_get_arenas(&a);
+    if (a.arena_now != XLAT_ARENA_SIZE || a.pm32 != saved_pm32) {
+        puts("JIT did not resume after native EXEC");
+        return 1;
+    }
     /* From inside a native frame: deferred until the frame is gone. */
     xlat_flush();
     memcpy(mem + entry, exec_loop, sizeof(exec_loop) - 2u);

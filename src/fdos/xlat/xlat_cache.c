@@ -285,6 +285,7 @@ static uint16_t cfg_pm32_kb = XLAT_PM32_ARENA_SIZE >> 10;
 uint32_t xlat_pm32_arena_cap(void) { return (uint32_t)cfg_pm32_kb << 10; }
 #endif
 static bool release_pending;
+static unsigned native_depth;
 #if XLAT_LINK_PRIMARY_SRAM
 /* Authoritative primary bank, not a copy of the PSRAM table. Main SRAM
  * (ordinary BSS), deliberately outside RAM_4_EXT and its stack reserve. */
@@ -1020,7 +1021,7 @@ static __attribute__((noinline)) bool ready(bool optional)
 {
     if (st)
         return true;
-    if (disabled || release_pending || !cfg_arena)
+    if (native_depth || disabled || release_pending || !cfg_arena)
         return false;
     const size_t ctx_off = ALIGN8(sizeof(state_t));
     /* L2 is always in PSRAM: the arena as configured, or as large as
@@ -1133,6 +1134,26 @@ static void free_block(void)
     release_pending = false;
     if (had)
         XLAT_FREE();
+}
+
+void xlat_native_enter(void)
+{
+    /* EXEC already discards the translations. Also give back the span
+     * before the loader allocates sections. Never invalidate an active
+     * return address: gap_rt protects RM16, free_block checks PM32. */
+    if (++native_depth == 1 && !gap_rt)
+        free_block();
+}
+
+void xlat_native_leave(void)
+{
+    --native_depth;
+#if XLAT_PM32
+    /* A PM32 probe during the loan can latch allocation failure.
+     * Let the next guest burst retry with the original JITMEM settings. */
+    if (!native_depth && !st)
+        pm32_cache_release();
+#endif
 }
 
 bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
