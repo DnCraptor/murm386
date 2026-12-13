@@ -1372,6 +1372,8 @@ static int sort_xip_relocs(struct ez_reloc *relocs, uint32_t count)
     return 0;
 }
 
+#include "frank_convert.h"
+
 static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
 {
     dos_block block;
@@ -1457,6 +1459,21 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
         goto out;
     }
 
+    /* A native CRT keeps the original EZ conversion path. An ELF with
+     * a legacy main() and no CRT markers uses the Frank runtime adapter. */
+    if (find_entry_symbol(input, meta, &entry_idx) != 0) {
+        printf("Bad ELF: cannot scan entry symbols\n");
+        goto out;
+    }
+    if (entry_idx == ELF_NO_SYMBOL) {
+        if (xip) {
+            printf("Frank ELF: --xip is not supported yet\n");
+            goto out;
+        }
+        rc = convert_frank_elf(input, output, &block, meta, image);
+        goto out;
+    }
+
     if (read_named_data_symbol(input, meta, "__ez_paged_dos_api",
                                &paged_api, sizeof(paged_api)) < 0 ||
         (xip && paged_api != EZ_XIP_DOS_API_VERSION)) {
@@ -1485,11 +1502,6 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
         goto out;
     }
 
-    if (find_entry_symbol(input, meta, &entry_idx) != 0 ||
-        entry_idx == ELF_NO_SYMBOL) {
-        printf("\nBad ELF: global __ez_start() not found\n");
-        goto out;
-    }
     if (symbol_ref(input, image, meta, entry_idx, &entry) != 0 ||
         !entry.rebase) {
         printf("\nBad ELF: cannot load EZ entry dependencies\n");
