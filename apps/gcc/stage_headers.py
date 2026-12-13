@@ -67,7 +67,6 @@ def main():
     local = Path(args.local) if args.local else None
     for name, expected in HEADERS.items():
         stage("src/cc/include/" + name, args.output / "INCLUDE" / name, expected, local)
-    stage("LICENSE", args.output / "FRANK-LICENSE.txt", "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7", local)
     print(f"Staged {len(HEADERS)} Frank headers in {args.output / 'INCLUDE'}")
 
 

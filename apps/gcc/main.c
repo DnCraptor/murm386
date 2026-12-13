@@ -6,12 +6,12 @@
 #include <string.h>
 #include "dos.h"
 #include "dos_mem.h"
+#include "dos_spawn.h"
 #include "direct.h"
 #include "io.h"
 #include "native_process.h"
 
-#define PATH_CAP 128u
-#define TAIL_CAP 126u
+#define PATH_CAP DOS_SPAWN_PATH_CAP
 #define MAX_PP 64u
 
 static native_dos_process_requirements requirements = {
@@ -23,41 +23,11 @@ native_dos_process_requirements *__native_dos_process_requirements(void)
     return &requirements;
 }
 
-/* Same synchronous DOS EXEC ABI as apps/win/core/dos_exec.c. */
-typedef struct {
-    uint8_t params[22];
-    char path[PATH_CAP];
-    uint8_t tail[128];
-    uint8_t fcb[2][37];
-    char canonical[PATH_CAP];
-} exec_block;
-
-static exec_block *block;
-static uint16_t segment;
 static int verbose;
-
-static int dos_call(union REGS *r)
-{
-    struct SREGS s;
-    segread(&s);
-    s.ds = s.es = segment;
-    int386x(0x21, r, r, &s);
-    return !r->x.cflag;
-}
 
 static int canonical(const char *path, char out[PATH_CAP])
 {
-    if (!path || !*path || strlen(path) >= PATH_CAP) return -1;
-    strcpy(block->path, path);
-    memset(block->canonical, 0, sizeof block->canonical);
-    union REGS r = {0};
-    r.w.ax = 0x6000;
-    r.w.si = offsetof(exec_block, path);
-    r.w.di = offsetof(exec_block, canonical);
-    if (!dos_call(&r) || !memchr(block->canonical, 0, PATH_CAP) ||
-        block->canonical[1] != ':') return -1;
-    strcpy(out, block->canonical);
-    return 0;
+    return dos_canonical_path(path, out);
 }
 
 static const char *base_name(const char *p)
@@ -87,66 +57,22 @@ static int default_output(char out[PATH_CAP], const char *src, const char *ext)
     return canonical(name, out);
 }
 
-static void farptr(uint8_t *p, unsigned offset)
-{
-    p[0] = (uint8_t)offset; p[1] = (uint8_t)(offset >> 8);
-    p[2] = (uint8_t)segment; p[3] = (uint8_t)(segment >> 8);
-}
-
-/* Child argv parser strips double quotes, does not interpret backslashes.
- * Keep one leading space as DOS expects; reject unrepresentable arguments. */
-static int make_tail(uint8_t tail[128], const char *const args[])
-{
-    size_t n = 0;
-    for (; *args; ++args) {
-        const char *p = *args;
-        size_t len = strlen(p);
-        int quote = !len || strchr(p, ' ') || strchr(p, '\t');
-        if (strchr(p, '"') || strchr(p, '\n') || strchr(p, '\r') ||
-            1u + len + 2u*(unsigned)quote > TAIL_CAP - n) return -1;
-        tail[1 + n++] = ' ';
-        if (quote) tail[1 + n++] = '"';
-        memcpy(tail + 1 + n, p, len); n += len;
-        if (quote) tail[1 + n++] = '"';
-    }
-    tail[0] = (uint8_t)n; tail[1+n] = '\r';
-    return 0;
-}
-
 static int execute(const char *path, const char *const args[])
 {
-    if (strlen(path) >= sizeof block->path) return 1;
-    memset(block, 0, sizeof *block);
-    if (make_tail(block->tail, args)) {
-        puts("gcc: child command exceeds DOS command tail (126 bytes)");
+    if (verbose) {
+        printf("gcc: %s", path);
+        for (unsigned i = 0; args[i]; ++i) printf(" [%s]", args[i]);
+        puts("");
+    }
+    dos_spawn_result result;
+    if (dos_spawnv(path, args, &result)) {
+        printf("gcc: cannot EXEC %s (DOS error %u; 0 = local failure)\n",
+               path, (unsigned)result.dos_error);
         return 1;
     }
-    strcpy(block->path, path);
-    farptr(block->params + 2, offsetof(exec_block, tail));
-    farptr(block->params + 6, offsetof(exec_block, fcb[0]));
-    farptr(block->params + 10, offsetof(exec_block, fcb[1]));
-    if (verbose) printf("gcc: %s %.*s\n", path, (int)block->tail[0], block->tail+1);
-    union REGS r = {0};
-    unsigned si = offsetof(exec_block, tail) + 1;
-    for (unsigned i = 0; i < 2; ++i) {
-        r.w.ax = 0x2901;
-        r.w.si = (uint16_t)si;
-        r.w.di = (uint16_t)(offsetof(exec_block, fcb) + i * sizeof block->fcb[0]);
-        dos_call(&r);
-        si = r.w.si;
-    }
-    r = (union REGS){0}; r.w.ax = 0x4b00;
-    r.w.dx = offsetof(exec_block, path);
-    r.w.bx = offsetof(exec_block, params);
-    if (!dos_call(&r)) {
-        printf("gcc: cannot EXEC %s (DOS error %u)\n", path, (unsigned)r.w.ax);
-        return 1;
-    }
-    r = (union REGS){0}; r.w.ax = 0x4d00;
-    int386(0x21, &r, &r);
-    if (r.x.cflag || r.h.ah || r.h.al) {
+    if (result.termination_type || result.exit_code) {
         printf("gcc: %s failed (termination %u, exit %u)\n", path,
-               (unsigned)r.h.ah, (unsigned)r.h.al);
+               (unsigned)result.termination_type, (unsigned)result.exit_code);
         return 1;
     }
     return 0;
@@ -290,17 +216,25 @@ static int temp_dir(char drive, char out[PATH_CAP])
 }
 static void remove_dir(const char *path)
 {
-    strcpy(block->path, path);
-    union REGS r = {0}; r.h.ah = 0x3a;
-    r.w.dx = offsetof(exec_block, path);
-    if (!dos_call(&r)) printf("gcc: could not remove temporary directory %s\n", path);
+    char *low = dos_alloc_low(PATH_CAP);
+    if (!low) { printf("gcc: could not remove temporary directory %s\n", path); return; }
+    uint16_t seg = dos_ptr_segment(low);
+    if (seg) {
+        strcpy(low, path);
+        union REGS r = {0}; r.h.ah = 0x3a;
+        struct SREGS sr;
+        segread(&sr); sr.ds = seg;
+        int386x(0x21, &r, &r, &sr);
+        if (r.x.cflag) printf("gcc: could not remove temporary directory %s\n", path);
+    }
+    dos_free_low(low);
 }
 
 static int usage(void)
 {
     puts("Usage: gcc [-O0|-O1|-O2|-O3|-Os] [-E|-S|-c] [-I dir] [-D name] [-U name] [-w] [-v] input.c [-o output]");
     puts("Single C translation unit: default emits standalone Frank ELF; -c emits a linkable object.");
-    puts("Place CC1.EXE (or CC1.ELF), FKAS.COM and INCLUDE beside GCC.COM; TCC.COM beside GCC.COM or in \\TCC.");
+    puts("Tools TCC, CC1 and FKAS: current directory, then PATH. Set GCC_INCLUDE for Frank headers.");
     return 1;
 }
 
@@ -345,17 +279,29 @@ static int run(int argc, char **argv)
     if (!strcasecmp(src, dst) || !strcasecmp(driver,dst)) {
         puts("gcc: output must differ from input and compiler"); return 1;
     }
-    if (beside(cc1,driver,"CC1.EXE") || beside(tcc,driver,"TCC.COM") ||
-        beside(fkas,driver,"FKAS.COM") || beside(inc,driver,"INCLUDE") ||
-        beside(probe,driver,"INCLUDE\\FK.H")) return 1;
-    if (access(cc1,0) && beside(cc1,driver,"CC1.ELF")) return 1;
-    if (access(tcc,0)) snprintf(tcc,sizeof tcc,"%c:\\TCC\\TCC.COM",driver[0]);
-    if (access(src,0) || access(tcc,0) || access(probe,0) ||
-        (stop!='E' && access(cc1,0)) || (stop!='E' && stop!='S' && access(fkas,0))) {
-        printf("gcc: missing input or tool/header (input=%s, tcc=%s, cc1=%s, fkas=%s, include=%s)\n",src,tcc,cc1,fkas,inc);
-        return 1;
+    if (access(src,0)) { printf("gcc: input not found: %s\n", src); return 1; }
+    if (dos_find_program("TCC", tcc)) { puts("gcc: TCC not found in current directory/PATH"); return 1; }
+    if (stop!='E' && dos_find_program("CC1", cc1)) {
+        puts("gcc: CC1 not found in current directory/PATH"); return 1;
     }
-    if (!strcasecmp(dst,cc1) || !strcasecmp(dst,tcc) || !strcasecmp(dst,fkas)) {
+    if (stop!='E' && stop!='S' && dos_find_program("FKAS", fkas)) {
+        puts("gcc: FKAS not found in current directory/PATH"); return 1;
+    }
+    char env_inc[PATH_CAP];
+    int irc = dos_getenv_copy("GCC_INCLUDE", env_inc, sizeof env_inc);
+    if (irc < 0) { puts("gcc: invalid or oversized GCC_INCLUDE"); return 1; }
+    if (!irc && *env_inc) {
+        if (canonical(env_inc, inc)) { puts("gcc: invalid GCC_INCLUDE path"); return 1; }
+    } else {
+        snprintf(inc, sizeof inc, "%c:\\GCC\\INCLUDE", driver[0]);
+        if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe) return 1;
+        if (access(probe, 0) && beside(inc, driver, "INCLUDE")) return 1;
+    }
+    if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe || access(probe, 0)) {
+        printf("gcc: Frank headers not found in %s; set GCC_INCLUDE\n", inc); return 1;
+    }
+    if (!strcasecmp(dst,tcc) || (stop!='E' && !strcasecmp(dst,cc1)) ||
+        (stop!='E' && stop!='S' && !strcasecmp(dst,fkas))) {
         puts("gcc: output must not overwrite a compiler tool"); return 1;
     }
     char tmp[PATH_CAP], ip[PATH_CAP], sp[PATH_CAP], op[PATH_CAP], rp[PATH_CAP], at[PATH_CAP+1];
@@ -401,10 +347,5 @@ done:
 
 int main(int argc, char **argv)
 {
-    block = dos_alloc_low(sizeof *block);
-    if (!block) { puts("gcc: no low memory for DOS EXEC"); return 1; }
-    segment = dos_ptr_segment(block);
-    int rc = segment ? run(argc,argv) : 1;
-    dos_free_low(block);
-    return rc;
+    return run(argc, argv);
 }
