@@ -64,6 +64,19 @@ static int execute(const char *path, const char *const args[])
         for (unsigned i = 0; args[i]; ++i) printf(" [%s]", args[i]);
         puts("");
     }
+    /* Match the DOS EXEC command-tail accounting, so long TEMP paths
+     * fail with an actionable message rather than an opaque local error. */
+    size_t tail_len = 0;
+    for (unsigned i = 0; args[i]; ++i) {
+        const char *a = args[i];
+        size_t len = strlen(a);
+        tail_len += 1u + len + ((!len || strchr(a, ' ') || strchr(a, '\t')) ? 2u : 0u);
+    }
+    if (tail_len > 126u) {
+        printf("gcc: DOS command tail too long (%u bytes); use a shorter TEMP path\n",
+               (unsigned)tail_len);
+        return 1;
+    }
     dos_spawn_result result;
     if (dos_spawnv(path, args, &result)) {
         printf("gcc: cannot EXEC %s (DOS error %u; 0 = local failure)\n",
@@ -203,15 +216,45 @@ static int publish(const char *src, const char *dst)
     return bad ? -1 : 0;
 }
 
-/* Private temporary directory with short absolute paths for cc1. */
+/* Honor the DOS environment. Keep the private directory and CC1's file
+ * names short: two absolute file names must fit in the 126-byte tail. */
 static int temp_dir(char drive, char out[PATH_CAP])
 {
-    for (unsigned i = 0; i < 1000; ++i) {
-        snprintf(out, PATH_CAP, "%c:\\G%04u", drive, i);
-        if (access(out,0) == 0) continue;
-        if (mkdir(out, 0) == 0) return 0;
+    char value[PATH_CAP], root[PATH_CAP];
+    int rc = dos_getenv_copy("TEMP", value, sizeof value);
+    if (rc < 0) { puts("gcc: invalid or oversized TEMP"); return -1; }
+    if (rc || !*value) {
+        rc = dos_getenv_copy("TMP", value, sizeof value);
+        if (rc < 0) { puts("gcc: invalid or oversized TMP"); return -1; }
+    }
+    if (rc || !*value)
+        snprintf(value, sizeof value, "%c:\\TEMP", drive);
+    if (canonical(value, root)) {
+        printf("gcc: invalid temporary path: %s\n", value);
         return -1;
     }
+    size_t n = strlen(root);
+    while (n > 3 && (root[n-1]=='\\' || root[n-1]=='/')) root[--n]=0;
+    if (n <= 3 || n + sizeof "\\G0\\U000.O" > PATH_CAP) {
+        printf("gcc: TEMP must be a non-root directory with a short path: %s\n", root);
+        return -1;
+    }
+    if (access(root,0) && mkdir(root,0)) {
+        printf("gcc: cannot create TEMP directory: %s\n", root);
+        return -1;
+    }
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    /* G0..GZ, H0..HZ, ..., F0..FZ. Never reuse an existing directory. */
+    for (unsigned i = 0; i < 26u * 36u; ++i) {
+        memcpy(out, root, n); out[n] = '\\';
+        out[n+1] = 'A' + (6u + i / 36u) % 26u;
+        out[n+2] = digits[i % 36u]; out[n+3] = 0;
+        if (access(out,0) == 0) continue;
+        if (mkdir(out, 0) == 0) return 0;
+        printf("gcc: cannot create temporary directory: %s\n", out);
+        return -1;
+    }
+    printf("gcc: no free temporary directory name in %s\n", root);
     return -1;
 }
 static void remove_dir(const char *path)
@@ -393,7 +436,8 @@ static int run(int argc, char **argv)
     }
     char tmp[PATH_CAP], ip[PATH_CAP], sp[PATH_CAP], op[PATH_CAP], rp[PATH_CAP], at[PATH_CAP+1];
     if (temp_dir(items[first].path[0],tmp)) { puts("gcc: cannot create temporary directory"); return 1; }
-    strcpy(ip,tmp); strcat(ip,"\\A.I"); strcpy(sp,tmp); strcat(sp,"\\A.S");
+    /* CC1 and FKAS accept explicit input/output names without extensions. */
+    strcpy(ip,tmp); strcat(ip,"\\I"); strcpy(sp,tmp); strcat(sp,"\\S");
     strcpy(op,tmp); strcat(op,"\\A.O"); strcpy(rp,tmp); strcat(rp,"\\A.RSP");
     snprintf(at,sizeof at,"@%s",rp);
     const char *const targs[] = {at,NULL};
@@ -410,7 +454,8 @@ static int run(int argc, char **argv)
             if (stop=='E') { rc = publish(ip,dst)!=0; goto done; }
             /* Keep the five upstream optimizer workarounds; fit DOS tail. */
             const char *cargs[16]; unsigned n = 0;
-            cargs[n++]="-quiet"; cargs[n++]=opt;
+            if (!verbose) cargs[n++]="-quiet";
+            cargs[n++]=opt;
             if (strcmp(opt,"-O0")) {
                 cargs[n++]="-fno-gcse"; cargs[n++]="-fno-strength-reduce";
                 cargs[n++]="-fno-rerun-loop-opt"; cargs[n++]="-fno-regmove";
@@ -418,8 +463,10 @@ static int run(int argc, char **argv)
             }
             if (quiet) cargs[n++]="-w";
             cargs[n++]=ip; cargs[n++]="-o"; cargs[n++]=sp; cargs[n]=NULL;
-            puts("gcc: compile");
-            if (execute(cc1,cargs)) goto done;
+            printf("gcc: compile %s %s\n",opt,it->path);
+            int cc_rc = execute(cc1,cargs);
+            if (verbose) puts("");
+            if (cc_rc) goto done;
             if (stop=='S') { rc = publish(sp,dst)!=0; goto done; }
             assembly = sp;
         }

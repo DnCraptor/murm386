@@ -16,7 +16,12 @@ including .COM/.EXE/.ELF. They need not reside together. Set
 uses `\GCC\INCLUDE` on its executable drive, then its adjacent INCLUDE.
 Absolute input/output paths remove the executable-directory dependence of cc1.
 The current directory is not changed. Temporary files live in a private
-short-name directory in the input drive root, removed after normal return.
+short-name subdirectory of DOS TEMP (then TMP, then `\TEMP` on the input
+drive). The driver creates the base directory if needed, leaves it in
+place, and removes its own files and subdirectory after success or normal
+failure. A reset/hard lock can leave an orphan directory; existing directories
+are never reused or automatically deleted. Use a short TEMP path such as
+`C:\TEMP`: CC1's DOS command tail is limited to 126 bytes.
 
 Modes: `-E` preprocess one C file, `-S` compile one C file to assembly,
 `-c` assemble one C or assembly file to a linkable ELF object. Default mode
