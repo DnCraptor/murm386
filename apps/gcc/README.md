@@ -37,6 +37,17 @@ Use `-v` for actual child commands, `-O0` to isolate optimizer problems.
 `-I`, `-D`, `-U`, `-include` are sent via a TCC response file. The five
 upstream optimizer workaround flags are preserved; the explicit optional
 `-fomit-frame-pointer` is omitted to fit the DOS command-tail limit.
+The pinned CC1 accepts five additional optimizer controls through GCC.COM:
+`-f[no-]cse-follow-jumps`, `-f[no-]cse-skip-blocks`,
+`-f[no-]expensive-optimizations`, `-f[no-]rerun-cse-after-loop` and
+`-f[no-]force-mem`. The last spelling of each switch wins. They go only to
+CC1, not TCC or FKAS. With explicit switches at `-O1`, four already-disabled
+passes are no longer redundantly disabled on the command tail. Other
+optimization levels and ordinary builds keep the existing arguments.
+For example, `gcc -v -O1 -fexpensive-optimizations -S game.c` isolates that
+flag on the working `-O1` baseline. It is not equivalent to full `-O2`.
+The DOS 126-byte command-tail limit still applies; some combinations with
+`-O2` or long TEMP paths cannot fit.
 Link inputs can be `.c`, `.s`, `.o`, `.a`; static archives may also be named
 via `-L dir -l name` in normal left-to-right order. Use compatible ARM Thumb
 objects and indexed archives (TCC `-ar rcs libname.a member.o`); not DOS/x86

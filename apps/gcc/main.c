@@ -286,12 +286,60 @@ struct link_item {
 /* Kept in the driver's own BSS, not on the small native process stack. */
 static struct link_item items[MAX_LINK_ITEMS];
 
+/* Only the additional optimization switches of the pinned GCC 2.95.3
+ * Thumb compiler. Do not forward arbitrary CC1 options (e.g. output paths). */
+static const char *const cc1_opt_names[] = {
+    "cse-follow-jumps", "cse-skip-blocks", "expensive-optimizations",
+    "rerun-cse-after-loop", "force-mem"
+};
+#define CC1_OPT_COUNT (sizeof cc1_opt_names / sizeof cc1_opt_names[0])
+
+static int cc1_opt_index(const char *arg)
+{
+    if (strncmp(arg,"-f",2)) return -1;
+    const char *name=arg+2;
+    if (!strncmp(name,"no-",3)) name+=3;
+    for (unsigned i=0; i<CC1_OPT_COUNT; ++i)
+        if (!strcmp(name,cc1_opt_names[i])) return (int)i;
+    return -1;
+}
+
+/* Four of the five upstream workarounds are already OFF at -O1 in the
+ * pinned Thumb backend. Omit their redundant spelling only when extra
+ * switches were requested, to make room in the DOS command tail. */
+static unsigned cc1_build_args(const char **args, const char *opt,
+                               int show_progress, int quiet,
+                               const char *const extra[CC1_OPT_COUNT],
+                               const char *ip, const char *sp)
+{
+    unsigned n=0;
+    int have_extra=0;
+    for (unsigned i=0; i<CC1_OPT_COUNT; ++i)
+        if (extra[i]) have_extra=1;
+    if (!show_progress) args[n++]="-quiet";
+    args[n++]=opt;
+    if (strcmp(opt,"-O0")) {
+        if (strcmp(opt,"-O1") || !have_extra) {
+            args[n++]="-fno-gcse"; args[n++]="-fno-strength-reduce";
+            args[n++]="-fno-rerun-loop-opt"; args[n++]="-fno-regmove";
+        }
+        args[n++]="-fno-caller-saves";
+    }
+    for (unsigned i=0; i<CC1_OPT_COUNT; ++i)
+        if (extra[i]) args[n++]=extra[i];
+    if (quiet) args[n++]="-w";
+    args[n++]=ip; args[n++]="-o"; args[n++]=sp; args[n]=NULL;
+    return n;
+}
+
 static int usage(void)
 {
     puts("Usage: gcc [-O0|-O1|-O2|-O3|-Os] [-E|-S|-c] [-I dir] [-D name] [-U name] [-w] [-v] input... [-L dir] [-l name] [-o output]");
     puts("Inputs: .c, .s, .o, .a; -E/-S/-c take one input. Default links a standalone Frank ELF.");
     puts("Multiple inputs default to a.elf. @file expands quoted whitespace-separated options (one file, no nesting).");
     puts("Tools TCC, CC1 and FKAS: current directory, then PATH. Set GCC_INCLUDE for Frank headers.");
+    puts("CC1 options: -f[no-]cse-follow-jumps, cse-skip-blocks, expensive-optimizations,");
+    puts("             rerun-cse-after-loop, force-mem (each with -f or -fno-).");
     return 1;
 }
 
@@ -352,6 +400,7 @@ static int link_response(const char *name, const char *out, unsigned count)
 static int run(int argc, char **argv)
 {
     const char *opt = "-O2", *output = NULL;
+    const char *cc1_extra[CC1_OPT_COUNT] = {0};
     const char *pp[MAX_PP]; unsigned npp = 0, count = 0, files = 0;
     unsigned cfiles = 0, asmfiles = 0, libs = 0;
     int stop = 0, quiet = 0;
@@ -368,6 +417,11 @@ static int run(int argc, char **argv)
         else if (!strcmp(a,"-v")) verbose = 1;
         else if (!strcmp(a,"-w")) quiet = 1;
         else if (!strcmp(a,"-g")) { /* upstream ignores debug information */ }
+        else if (!strncmp(a,"-f",2)) {
+            int index=cc1_opt_index(a);
+            if (index<0) { printf("gcc: unsupported CC1 option: %s\n",a); return 1; }
+            cc1_extra[index]=a; /* last occurrence wins */
+        }
         else if (!strncmp(a,"-I",2) || !strncmp(a,"-D",2) || !strncmp(a,"-U",2) || !strcmp(a,"-include")) {
             if (npp >= MAX_PP - 1) return usage();
             pp[npp++] = a;
@@ -452,17 +506,8 @@ static int run(int argc, char **argv)
             printf("gcc: preprocess %s\n",it->path);
             if (execute(tcc,targs)) goto done;
             if (stop=='E') { rc = publish(ip,dst)!=0; goto done; }
-            /* Keep the five upstream optimizer workarounds; fit DOS tail. */
-            const char *cargs[16]; unsigned n = 0;
-            if (!verbose) cargs[n++]="-quiet";
-            cargs[n++]=opt;
-            if (strcmp(opt,"-O0")) {
-                cargs[n++]="-fno-gcse"; cargs[n++]="-fno-strength-reduce";
-                cargs[n++]="-fno-rerun-loop-opt"; cargs[n++]="-fno-regmove";
-                cargs[n++]="-fno-caller-saves";
-            }
-            if (quiet) cargs[n++]="-w";
-            cargs[n++]=ip; cargs[n++]="-o"; cargs[n++]=sp; cargs[n]=NULL;
+            const char *cargs[11u + CC1_OPT_COUNT + 1u];
+            cc1_build_args(cargs,opt,verbose,quiet,cc1_extra,ip,sp);
             printf("gcc: compile %s %s\n",opt,it->path);
             int cc_rc = execute(cc1,cargs);
             if (verbose) puts("");
