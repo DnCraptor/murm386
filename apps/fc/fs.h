@@ -1,0 +1,71 @@
+/*
+ * frank-dev — file system helpers over DOS: paths, directory listings,
+ * copying and deleting trees.
+ *
+ * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Adapted for absolute DOS paths, UTF-8 internally and CP866 on INT 21h.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define FSX_PATH 384
+#define FSX_DRIVES 26
+#define AM_DIR 16
+typedef int FRESULT;
+enum { FR_OK=0, FR_NO_PATH=3, FR_DENIED=5, FR_MEMORY=8, FR_INVALID_NAME=123 };
+bool fs_init(void);
+void fs_close(void);
+bool fs_cwd(int drive, char *path);
+bool fs_chdir(const char *path);
+int fs_shell(const char *line);
+bool fsx_join(const char *base, const char *rel, char *out);
+const char *fsx_name(const char *path);
+bool fsx_is_dir(const char *path);
+int fsx_mkdir(const char *path);
+static inline int fsx_drive(const char *path) { return path[0]-'A'; }
+static inline bool fsx_is_root(const char *path) { return path[0] && !path[3]; }
+const char *last_dot(const char *s);
+
+/* A directory read whole: entries sorted, ".." first (but not at the root). */
+typedef struct {
+    char name[40];
+    uint16_t width;    /* the name's length in characters (cells) */
+    uint32_t size;    /* bytes (files over 4 GB show as 4 GB) */
+    uint16_t date, time;   /* FatFs's packed date and time */
+    uint8_t attr;      /* AM_DIR, AM_RDO, AM_HID, AM_SYS, AM_ARC */
+    uint8_t mark;
+} fsx_entry_t;
+
+typedef enum { FSX_BY_NAME, FSX_BY_EXT, FSX_BY_TIME, FSX_BY_SIZE, FSX_UNSORTED } fsx_sort_t;
+
+typedef struct {
+    fsx_entry_t *e;
+    int n, cap;
+} fsx_list_t;
+
+/* FR_OK, or the DOS error (the list is then empty) */
+FRESULT fsx_list_read(fsx_list_t *l, const char *path, bool show_hidden);
+void fsx_list_sort(fsx_list_t *l, fsx_sort_t by);
+void fsx_list_free(fsx_list_t *l);
+
+/* Copy (or move) a file or a whole directory into dst (the full target path).
+ * The callback reports progress and asks about existing files; returns
+ * FR_OK, FR_DENIED for "cancelled", or the DOS error. */
+typedef struct {
+    /* the file being copied, bytes done of it and its size; false: cancel */
+    bool (*progress)(void *ctx, const char *src, uint64_t done, uint64_t size);
+    /* dst exists: 0 overwrite, 1 overwrite all, 2 skip, 3 cancel */
+    int (*exists)(void *ctx, const char *dst);
+    void *ctx;
+    bool overwrite_all, cancelled;
+} fsx_op_t;
+FRESULT fsx_copy(fsx_op_t *op, const char *src, const char *dst);
+/* rename on one drive; copy and delete from one drive to another */
+FRESULT fsx_move(fsx_op_t *op, const char *src, const char *dst);
+/* delete a file or a directory with everything in it */
+FRESULT fsx_delete(fsx_op_t *op, const char *path);
+const char *fsx_error(FRESULT r);
