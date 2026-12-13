@@ -4045,6 +4045,9 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
   const char *fail_stage = "preflight";
   UBYTE umb_state;
   UBYTE orig_mem_access;
+#if XLAT
+  bool native_loan = false;
+#endif
   int rc;
 
   if ((mode & 0x7f) == EXEC_OVERLAY)
@@ -4165,6 +4168,19 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
       (image_in_flash && native_stack_size <= DOOM_NATIVE_STACK_GUARD) ||
       dos_stack_size > 0x10000ul)
     return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ stack requirements");
+
+#if XLAT
+  /* Flat images with file metadata (including named imports) can need the
+     native runtime. Loan JIT memory before image allocation and before the
+     native stack switch, just as for the original imported ELF path.
+     This is a memory policy, not a new EZ ABI or header flag. */
+  if (!image_in_flash && header.reloc_offset > image_file_end) {
+    dos_printf("ARM EZ: releasing JIT arena\r\n");
+    xlat_native_enter();
+    native_loan = true;
+    dos_printf("ARM EZ: JIT arena loan ready\r\n");
+  }
+#endif
 
   /* First calculate the historical all-in-DOS layout as a candidate. */
   const ULONG legacy_meta_size = arm_elf_align_up(sizeof(*meta), 4u);
@@ -4308,7 +4324,8 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
     dos_printf("ARM EZ: starting entry %08lx, ARM stack %lu\r\n",
                meta->entry_addr, meta->native_stack_size);
   (void)image_addr;
-  return exec_run_arm_ez(load_seg, meta);
+  rc = exec_run_arm_ez(load_seg, meta);
+  goto done;
 
 fail:
   dos_printf("ARM EZ: load failed at %s, rc=%d\r\n", fail_stage, rc);
@@ -4326,6 +4343,11 @@ fail:
     DosMemFree(alloc_mcb);
   if (env_mcb)
     DosMemFree(env_mcb);
+done:
+#if XLAT
+  if (native_loan)
+    xlat_native_leave();
+#endif
   return (COUNT)rc;
 }
 
@@ -5790,18 +5812,32 @@ static int arm_ez_frank_start(int argc, char **argv,
 {
   dos_printf("ARM EZ: Frank adapter, descriptor=%08lx\r\n",
              (ULONG)(uintptr_t)startup);
-  if (!startup || !(startup->main_addr & 1u) || argc < 0 || argc > 0xffff ||
-      !arm_ez_active_process_info ||
-      arm_ez_active_process_info->native_stack_size < EZ_FRANK_STACK_SIZE) {
+  if (!startup || ((uintptr_t)startup & 3u) || argc < 0 || argc > 0xffff ||
+      !arm_ez_active_process_info) {
+    dos_printf("ARM EZ: invalid Frank startup arguments\r\n");
+    return DE_INVLDFMT;
+  }
+
+  dos_printf("ARM EZ: reading Frank descriptor\r\n");
+  const ULONG main_addr = startup->main_addr;
+  dos_printf("ARM EZ: Frank main=%08lx, process info=%08lx\r\n",
+             main_addr, (ULONG)(uintptr_t)arm_ez_active_process_info);
+  const ULONG native_size = arm_ez_active_process_info->native_stack_size;
+  const ULONG dos_size = arm_ez_active_process_info->dos_stack_size;
+  if (!(main_addr & 1u) || native_size < EZ_FRANK_STACK_SIZE) {
     dos_printf("ARM EZ: invalid Frank startup requirements\r\n");
     return DE_INVLDFMT;
   }
 
-  arm_elf_load_meta meta;
+  /* The recovery slot is written by the ARM main trampoline. Even though
+     arm_elf_load_meta is packed, its stack instance must be word aligned. */
+  arm_elf_load_meta meta __attribute__((aligned(4)));
+  dos_printf("ARM EZ: Frank stacks ARM=%lu DOS=%lu, initializing context\r\n",
+             native_size, dos_size);
   nf_memset(&meta, 0, sizeof(meta));
   meta.argc = (UWORD)argc;
   meta.argv_addr = (ULONG)(uintptr_t)argv;
-  meta.main_addr = startup->main_addr;
+  meta.main_addr = main_addr;
   meta.init_addr = startup->init_addr;
   meta.fini_addr = startup->fini_addr;
   meta.preinit_array_addr = startup->preinit_array_addr;
@@ -5810,19 +5846,12 @@ static int arm_ez_frank_start(int argc, char **argv,
   meta.init_array_count = startup->init_array_count;
   meta.fini_array_addr = startup->fini_array_addr;
   meta.fini_array_count = startup->fini_array_count;
-  meta.native_stack_size = arm_ez_active_process_info->native_stack_size;
-  meta.dos_stack_size = arm_ez_active_process_info->dos_stack_size;
+  meta.native_stack_size = native_size;
+  meta.dos_stack_size = dos_size;
   meta.frank_abi = meta.frank_imports = 1;
-#if XLAT
-  xlat_native_enter();
-#endif
   dos_printf("ARM EZ: Frank runtime, main=%08lx argc=%u\r\n",
              meta.main_addr, (unsigned)meta.argc);
-  int rc = arm_frank_run_body(&meta);
-#if XLAT
-  xlat_native_leave();
-#endif
-  return rc;
+  return arm_frank_run_body(&meta);
 }
 #endif
 
