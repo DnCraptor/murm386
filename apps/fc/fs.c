@@ -1,5 +1,5 @@
 /*
- * Frank Commander, DOS backend. Sorting adapted from frank-dev src/fs/fsx.c
+ * Frank DEV Commander, DOS backend. Sorting adapted from frank-dev src/fs/fsx.c
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -326,8 +326,8 @@ const char *fsx_error(int err) {
         case 80: return "Already exists";
         case 112: return "Disk full or write failed";
         case FR_INVALID_NAME: return "Invalid DOS 8.3 path or destination";
-        case REPLACE_FAILED: return "Cannot restore original. See FC*.BAK at destination.";
-        case CLEANUP_FAILED: return "Old file retained as FC*.BAK at destination.";
+        case REPLACE_FAILED: return "Cannot restore original. See FDC*.BAK at destination.";
+        case CLEANUP_FAILED: return "Old file retained as FDC*.BAK at destination.";
         default: return "DOS operation failed";
     }
 }
@@ -344,7 +344,7 @@ static int sibling(const char *dst, char *name, const char *ext, int *fd) {
     if (n+13 > FSX_PATH) return FR_INVALID_NAME;
     memcpy(name,dst,n);
     for (unsigned i=0; i<1000; i++) {
-        snprintf(name+n,13,"FC%06u.%s",i,ext);
+        snprintf(name+n,13,"FDC%05u.%s",i,ext);
         if (!strcasecmp(name,dst)) continue;
         if (fd) {
             int err = path_call(0x5b00,name,NULL,fd);

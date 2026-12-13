@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Frank Commander on the guest's color text page. Avoid raw VGA aliases. */
+ * Frank DEV Commander on the guest's color text page. Avoid raw VGA aliases. */
 #include "screen.h"
 #include <string.h>
 #include <dos.h>

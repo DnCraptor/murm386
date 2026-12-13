@@ -33,5 +33,5 @@ add_custom_command(TARGET fc POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DINPUT=$<TARGET_FILE:fc>
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../elf2ez/check_unresolved.cmake"
     COMMAND ${CMAKE_OBJCOPY} --strip-debug $<TARGET_FILE:fc>
-        "${CMAKE_CURRENT_SOURCE_DIR}/../compiled/fc.com"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../compiled/fdc.com"
     VERBATIM)

@@ -1,6 +1,6 @@
-# Frank Commander for Murm386
+# Frank DEV Commander for Murm386
 
-FC.COM is a standalone native ARM DOS application. Both panels open in the
+FDC.COM is a standalone native ARM DOS application. Both panels open in the
 current directory. F10 returns to DOS in the active directory. No changes
 to the firmware or external FRANK Dev checkout are needed for this build.
 
@@ -17,8 +17,8 @@ From the Murm386 root with Pico SDK and ARM GCC configured as for apps/gcc
     cmake -S apps/fc -B apps/fc/build -DCMAKE_BUILD_TYPE=Release
     cmake --build apps/fc/build --target fc
 
-The build checks unresolved symbols and publishes apps/compiled/fc.com.
-Copy this file to a DOS directory and run FC.COM. It is a relocatable
+The build checks unresolved symbols and publishes apps/compiled/fdc.com.
+Copy this file to a DOS directory and run FDC.COM. It is a relocatable
 ARM ELF for the Murm386 loader.
 
 ## Keys
@@ -38,11 +38,11 @@ ARM ELF for the Murm386 loader.
 | Alt+F1/F2, Alt+letter | Choose drive for left/right panel, jump to a name |
 | F10 | Confirm exit |
 
-FC uses DOS 8.3 names from FindFirst/FindNext. The text interface uses
+FDC uses DOS 8.3 names from FindFirst/FindNext. The text interface uses
 80 columns and 25 to 50 rows. Commands are sent to COMMAND.COM /C in
 the active directory, with up to 122 CP866 bytes after the switch. Each
 command runs in its own FCOM process. Environment changes made by SET in
-the child are local to that child. Set PATH before launching FC. EDIT must
+the child are local to that child. Set PATH before launching FDC. EDIT must
 be available separately. Ctrl+O shows the most recent command output.
 
 The original IDE, in-memory build and run of source projects, media players,

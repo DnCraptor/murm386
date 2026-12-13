@@ -208,7 +208,7 @@ static void draw_cmdline(void) {
     if (pl > W / 2) ps = pr + utf8_offset(pr, pl - W / 2), pl = W / 2;
     scr_fill(0, H - 2, W, 1, ' ', A_CMD);
     scr_puts(0, H - 2, ps, A_CMD);
-    scr_puts(W - 3, H - 2, " FC", 0x17);
+    scr_puts(W - 3, H - 2, "FDC", 0x17);
     ui_line_draw(&cmd, pl, H - 2, W - pl - 4, A_CMD, true);
 }
 
@@ -598,12 +598,12 @@ static void open_current(void) {
 int main(void) {
     dos_malloc_set_policy(DOS_MALLOC_POLICY_RETURN_NULL);
     if (!fs_init()) {
-        puts("FC: not enough conventional memory");
+        puts("FDC: not enough conventional memory");
         return 1;
     }
     if (!fs_cwd(-1,P[0].path)) {
         fs_close();
-        puts("FC: cannot access DOS current directory");
+        puts("FDC: cannot access DOS current directory");
         return 1;
     }
     dos_lock_term(true);
@@ -730,7 +730,7 @@ int main(void) {
         } else if (k.code == KEY_F8 || (k.code == KEY_DEL && cmd_empty)) {
             delete_files();
         } else if (k.code == KEY_F10) {
-            if (ui_msg(&UI_DIALOG,"Frank Commander","Return to DOS?","Yes|No") == 0) break;
+            if (ui_msg(&UI_DIALOG,"Frank DEV Commander","Return to DOS?","Yes|No") == 0) break;
         } else if (ui_line_key(&cmd, &k)) {
             /* the command line took it */
         }
