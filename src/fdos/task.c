@@ -1399,8 +1399,9 @@ static int arm_elf_resolve_thm_jump24(UWORD *addr, UWORD *addr_ref,
 
   if (s)
     addend |= (LONG)0xff000000ul;
-  rel = addend + (LONG)(sym_val & ~1ul) -
-        ((LONG)(uintptr_t)addr_ref + 4);
+  /* R_ARM_THM_JUMP24 is S + A - P. The REL addend already
+     includes the Thumb PC bias (-4 for a plain tail branch). */
+  rel = addend + (LONG)(sym_val & ~1ul) - (LONG)(uintptr_t)addr_ref;
   if (rel < -(1L << 24) || rel > ((1L << 24) - 2))
     return DE_INVLDFMT;
 
@@ -1413,7 +1414,8 @@ static int arm_elf_resolve_thm_jump24(UWORD *addr, UWORD *addr_ref,
   j1 = (~(i1 ^ s)) & 1u;
   j2 = (~(i2 ^ s)) & 1u;
   addr[0] = (UWORD)(0xf000u | (s << 10) | imm10);
-  addr[1] = (UWORD)((0x1cu << 11) | (j1 << 13) | (j2 << 11) | imm11);
+  /* B.W T4: 10 J1 1 J2 imm11. Preserve LR across the tail call. */
+  addr[1] = (UWORD)(0x9000u | (j1 << 13) | (j2 << 11) | imm11);
   return SUCCESS;
 }
 
