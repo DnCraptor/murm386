@@ -11,14 +11,28 @@
 #include "dos_api_version.h"
 #include "fcntl.h"
 #include "io.h"
+#include "native_process.h"
 #endif
 #include "ez_reloc.h"
 
 #ifndef ELF2EZ_HOST
-/* Section discovery follows relocation dependencies recursively. */
+/* The .com build is a legacy ET_REL application, without __ez_start.
+ * Both the static EZ descriptor and the legacy ELF hook must request the
+ * same stack; the latter is what the ordinary ELF loader actually reads. */
+#define ELF2EZ_NATIVE_STACK_SIZE (16u * 1024u)
 const native_ez_process_requirements __native_ez_process_requirements = {
-    16u * 1024u, 0, DOS_API_VERSION
+    ELF2EZ_NATIVE_STACK_SIZE, 0, DOS_API_VERSION
 };
+
+static native_dos_process_requirements elf2ez_requirements = {
+    .struct_size = sizeof(native_dos_process_requirements),
+    .native_stack_size = ELF2EZ_NATIVE_STACK_SIZE,
+};
+
+native_dos_process_requirements *__native_dos_process_requirements(void)
+{
+    return &elf2ez_requirements;
+}
 #endif
 
 #define ELF2EZ_OUTPUT_NAME_MAX 260u
@@ -1393,6 +1407,7 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
     elf_symbol_ref entry;
     int rc = -1;
 
+    puts("ELF2EZ: reading header");
     if (read_exact_at(input, 0, &eh, sizeof(eh)) != 0) {
         printf("Bad ELF: cannot read header\n");
         return -1;
@@ -1415,11 +1430,13 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
     }
     metadata_size = table_off + table_size;
 
+    puts("ELF2EZ: allocating work block");
     if (alloc_largest_block(&block) != 0) {
         printf("Unable to allocate ELF work block\n");
         return -1;
     }
 
+    printf("ELF2EZ: work block %lu bytes\n", (unsigned long)block.size);
     image_store_off = align_up(metadata_size, 4u);
     if (image_store_off == UINT32_MAX || image_store_off > block.size) {
         printf("ELF metadata does not fit work block\n");
@@ -1459,6 +1476,8 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
         goto out;
     }
 
+    puts("ELF2EZ: scanning entry symbols");
+
     /* A native CRT keeps the original EZ conversion path. An ELF with
      * a legacy main() and no CRT markers uses the Frank runtime adapter. */
     if (find_entry_symbol(input, meta, &entry_idx) != 0) {
@@ -1470,6 +1489,7 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
             printf("Frank ELF: --xip is not supported yet\n");
             goto out;
         }
+        puts("\nELF2EZ: Frank ELF");
         rc = convert_frank_elf(input, output, &block, meta, image);
         goto out;
     }
@@ -1604,6 +1624,12 @@ int main(int argc, char **argv)
     int output;
     int i;
 
+    puts("ELF2EZ: started");
+#ifndef ELF2EZ_HOST
+    printf("ELF2EZ: ARM stack %lu bytes\n",
+           (unsigned long)elf2ez_requirements.assigned_native_stack_size);
+#endif
+
     for (i = 1; i < argc; ++i) {
         if (is_yes_option(argv[i])) {
             overwrite = 1;
@@ -1638,6 +1664,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    puts("ELF2EZ: opening input");
     input = open(input_name, O_RDONLY | O_BINARY);
     if (input < 0) {
         printf("Bad filename: %s\n", input_name);
@@ -1650,6 +1677,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    puts("ELF2EZ: opening output");
     output = open(output_name, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0666);
     if (output < 0) {
         close(input);
