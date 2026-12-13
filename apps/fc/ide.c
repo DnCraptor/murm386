@@ -21,8 +21,8 @@
 #include "screen.h"
 #include "run.h"
 
-#define A_MENU    0x70
-#define A_MENUHOT 0x74
+#define A_MENU    UI_MENU.text
+#define A_MENUHOT UI_MENU.hot
 #define A_DESK    0x17
 #define A_FRAME   0x1F
 #define A_FRAME_I 0x17

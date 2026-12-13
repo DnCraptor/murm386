@@ -19,7 +19,7 @@ typedef struct {
 } ui_scheme_t;
 extern const ui_scheme_t UI_DIALOG;   /* black on grey, the usual dialog */
 extern const ui_scheme_t UI_ERROR;    /* white on red */
-extern const ui_scheme_t UI_MENU;     /* black on cyan, the pull-down menus */
+extern const ui_scheme_t UI_MENU;     /* black on grey, menu bar and pull-downs */
 
 /* frames: double or single lines, an optional title centred in the top line */
 void ui_frame(int x, int y, int w, int h, uint8_t attr, bool dbl, const char *title);
