@@ -5900,9 +5900,12 @@ arm_native_call_on_stack(void *context, uintptr_t stack_top,
       "mrs  r6, msplim\n"
       "cpsid i\n"
       "bic  r1, r1, #7\n"
-      "mov  sp, r1\n"
+      /* Nested EXEC allocates the child below the parent's stack floor.
+       * MOV SP must be checked against the child limit, not the old one.
+       * No stack access or maskable IRQ is allowed during this transition. */
       "adds r2, #32\n"
       "msr  msplim, r2\n"
+      "mov  sp, r1\n"
       "msr  primask, r5\n"
       "blx  r3\n"
       "cpsid i\n"
