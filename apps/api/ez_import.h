@@ -3,11 +3,11 @@
 
 #include "ez_reloc.h"
 
-/* Flat EZ named imports are an optional relocation kind, not a new ABI flag.
+/* Flat and XIP EZ named imports are an optional relocation kind, not a new ABI flag.
  * A NUL-terminated name lives in the file gap immediately following the
  * initialized image; the 24-bit relocation operand is relative to that gap.
  * ABS32 adds the resolved address to the word; MOVW/MOVT retain the
- * original signed REL addend. Old loaders reject unknown kinds. Flat only.
+ * original signed REL addend. XIP resolves names before committing Flash sectors.
  * Names are file metadata and never occupy the loaded image. */
 #define EZ_IMPORT_NAME_MAX 64u
 #define EZ_IMPORT_TABLE_MAX 0x01000000u
@@ -39,7 +39,7 @@ static inline int ez_import_name_window(const struct ez_file_header *h,
                                         const struct ez_reloc *r,
                                         uint32_t *offset, uint32_t *length)
 {
-    if (!ez_import_is_named(r->type) || (h->flags & EZ_FLAG_XIP) ||
+    if (!ez_import_is_named(r->type) ||
         h->image_file_size > h->image_mem_size ||
         h->image_file_size > UINT32_MAX - h->header_size ||
         r->rva < EZ_IMAGE_RVA)
@@ -47,6 +47,13 @@ static inline int ez_import_name_window(const struct ez_file_header *h,
     const uint32_t site = r->rva - EZ_IMAGE_RVA;
     if (site > h->image_file_size || h->image_file_size - site < 4u)
         return -1;
+    /* A named fixup may cross a Flash erase sector, but never the
+     * discontiguous Flash/RAM boundary. */
+    if (h->flags & EZ_FLAG_XIP) {
+        const uint32_t flash = h->reserved[0];
+        if (!flash || flash > h->image_file_size ||
+            (site < flash && flash - site < 4u)) return -1;
+    }
     const uint32_t start = h->header_size + h->image_file_size;
     if (h->reloc_offset < start || h->reloc_offset - start > EZ_IMPORT_TABLE_MAX)
         return -1;

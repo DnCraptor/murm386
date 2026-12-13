@@ -107,14 +107,15 @@ static int frank_emit_import(elf_load_meta *meta, uint32_t rva,
 
 /* All Frank sections retain their original intra-section layout, including
  * branches without ELF relocations. Allocate each section exactly once. */
-static int frank_layout(int fd, elf_load_meta *meta, uint32_t *off, int bss)
+static int frank_layout(int fd, elf_load_meta *meta, uint32_t *off, int bss, int writable)
 {
     elf_sec_state *states = elf_states(meta);
     for (uint16_t i = 1; i < meta->shnum; ++i) {
         elf32_shdr sh;
         if (read_shdr(meta, i, &sh) != 0) return -1;
         if (!(sh.flags & SHF_ALLOC) || (sh.type == SHT_NOBITS) != bss) continue;
-        /* Current flat loader guarantees 16-byte alignment. */
+        if (writable >= 0 && !!(sh.flags & SHF_WRITE) != writable) continue;
+        /* Flat loader and the chosen XIP RAM layout guarantee 16-byte alignment. */
         if (sh.addralign > 16 || (sh.addralign && (sh.addralign & (sh.addralign - 1u))))
             return -1;
         *off = align_up(*off, sh.addralign);
@@ -179,23 +180,36 @@ static int frank_relocate(int fd, uint8_t *base, elf_load_meta *meta,
                 if (!item) goto bad;
             } else if (frank_symbol_rva(meta, &sym, &value) != 0) goto bad;
 
+            const int target_ram = meta->flash_size && !item && sym.shndx != SHN_ABS &&
+                                   states[sym.shndx].offset >= meta->flash_size;
+            const int site_ram = meta->flash_size && off >= meta->flash_size;
+            const uint8_t target_flags = target_ram ? EZ_XIP_RELOC_RAM : 0;
+
             /* The existing synthesized arrays copy internal function RVAs.
              * Refuse external/absolute entries rather than rebasing them. */
             if (states[sh.info].startup_kind &&
-                (type != R_ARM_ABS32 || item || sym.shndx == SHN_ABS)) goto bad;
+                (type != R_ARM_ABS32 || item || sym.shndx == SHN_ABS || target_ram)) goto bad;
             if (type == R_ARM_ABS32 || type == R_ARM_TARGET1) {
                 if (item) {
                     if (frank_emit_import(meta, rva, item) != 0) return -1;
                 } else {
                     ez_write32(place, ez_read32(place) + value);
-                    if (sym.shndx != SHN_ABS && emit_ez_reloc(meta, rva, EZ_RELOC_ABS32) != 0)
+                    if (sym.shndx != SHN_ABS && emit_ez_reloc_ex(meta, rva, EZ_RELOC_ABS32, 0, target_flags) != 0)
                         return -1;
                 }
             } else if (type == R_ARM_REL32 || type == R_ARM_PREL31) {
-                /* Both addresses have the same load bias in a flat image. */
                 if (item || sym.shndx == SHN_ABS) goto bad;
                 const uint32_t word = ez_read32(place);
-                if (type == R_ARM_REL32) {
+                if (site_ram != target_ram) {
+                    const int32_t addend = type == R_ARM_PREL31
+                                         ? (int32_t)(word << 1) >> 1 : (int32_t)word;
+                    uint8_t flags = target_flags;
+                    if (type == R_ARM_PREL31 && (word >> 31)) flags |= EZ_XIP_RELOC_BIT31;
+                    ez_write32(place, value + (uint32_t)addend);
+                    if (emit_ez_reloc_ex(meta, rva,
+                            type == R_ARM_REL32 ? EZ_RELOC_REL32 : EZ_RELOC_PREL31,
+                            0, flags) != 0) return -1;
+                } else if (type == R_ARM_REL32) {
                     ez_write32(place, word + value - rva);
                 } else {
                     const int32_t addend = (int32_t)(word << 1) >> 1;
@@ -216,11 +230,12 @@ static int frank_relocate(int fd, uint8_t *base, elf_load_meta *meta,
                     ez_thumb_mov_set(place, (uint16_t)(high ? value >> 16 : value));
                     if (sym.shndx != SHN_ABS && emit_ez_reloc_ex(meta, rva,
                             high ? EZ_RELOC_THM_MOVT_ABS : EZ_RELOC_THM_MOVW_ABS_NC,
-                            high ? (uint16_t)value : 0, 0) != 0) return -1;
+                            high ? (uint16_t)value : 0, target_flags) != 0) return -1;
                 }
             } else if (type == R_ARM_THM_PC22 || type == R_ARM_THM_JUMP24) {
                 int jump = type == R_ARM_THM_JUMP24;
-                if (rva & 1u) goto bad;
+                /* Code and import veneers must share the Flash load bias. */
+                if ((rva & 1u) || site_ram || target_ram) goto bad;
                 if (item) {
                     if (ez_read16(place) != 0xf7ffu || ez_read16(place + 2) != (jump ? 0xbffeu : 0xfffeu)) goto bad;
                     if (!item->veneer) {
@@ -282,13 +297,15 @@ static int frank_startup(int fd, uint8_t *base, elf_load_meta *meta,
         if (!arrays[i+1]) continue;
         ez_write32(base + desc + 12u + 4u*i, arrays[i]);
         ez_write32(base + desc + 16u + 4u*i, arrays[i+1]);
-        if (emit_ez_reloc(meta, EZ_IMAGE_RVA + desc + 12u + 4u*i, EZ_RELOC_ABS32) != 0) return -1;
+        const uint8_t flags = meta->flash_size ? EZ_XIP_RELOC_RAM : 0;
+        if (emit_ez_reloc_ex(meta, EZ_IMAGE_RVA + desc + 12u + 4u*i,
+                             EZ_RELOC_ABS32, 0, flags) != 0) return -1;
     }
     return 0;
 }
 
 static int convert_frank_elf(int input, int output, dos_block *block,
-                             elf_load_meta *meta, uint8_t *image)
+                             elf_load_meta *meta, uint8_t *image, int xip)
 {
     uint32_t roots[3], capacity, off = 0;
     frank_imports imports = {0};
@@ -300,6 +317,11 @@ static int convert_frank_elf(int input, int output, dos_block *block,
         if (read_shdr(meta, i, &sh) != 0 ||
             (sh.type != SHT_NOBITS && (sh.offset > INT32_MAX ||
              sh.size > (uint32_t)INT32_MAX - sh.offset))) return -1;
+        if (xip && (sh.flags & SHF_ALLOC) && (sh.flags & SHF_EXECINSTR) &&
+            ((sh.flags & SHF_WRITE) || sh.type == SHT_NOBITS)) {
+            printf("\nFrank ELF: XIP cannot place writable executable sections\n");
+            return -1;
+        }
     }
     if (capacity > UINT32_MAX / sizeof(frank_import)) return -1;
     uint32_t bytes = capacity * (uint32_t)sizeof(frank_import);
@@ -310,8 +332,8 @@ static int convert_frank_elf(int input, int output, dos_block *block,
     imports.items = (frank_import *)(block->ptr + top - bytes);
     imports.capacity = capacity;
     meta->reloc_store_addr -= block->size - top + bytes;
-    if (frank_layout(input, meta, &off, 0) != 0 ||
-        startup_layout_from_states(meta, off, &off) != 0) return -1;
+    if (frank_layout(input, meta, &off, 0, xip ? 0 : -1) != 0 ||
+        (!xip && startup_layout_from_states(meta, off, &off) != 0)) return -1;
     off = align_up(off, 4u);
     const uint32_t startup_off = off;
     const uint32_t startup_size = 16u + sizeof(struct ez_frank_runtime_v1);
@@ -320,8 +342,18 @@ static int convert_frank_elf(int input, int output, dos_block *block,
     imports.veneer_off = off;
     if (capacity - 1u > (UINT32_MAX - EZ_IMAGE_RVA - off) / 8u) return -1;
     off += (capacity - 1u) * 8u;
+    if (xip) {
+        /* Start adapter and all call veneers live with the text. The
+         * synthesized arrays follow writable file-backed data in RAM. */
+        off = align_up(off, 16u);
+        if (off == UINT32_MAX || off > UINT32_MAX - EZ_IMAGE_RVA) return -1;
+        meta->flash_size = off;
+        meta->ram_alignment = 16u;
+        if (frank_layout(input, meta, &off, 0, 1) != 0 ||
+            startup_layout_from_states(meta, off, &off) != 0) return -1;
+    }
     uint32_t file_end = off;
-    if (frank_layout(input, meta, &off, 1) != 0) return -1;
+    if (frank_layout(input, meta, &off, 1, -1) != 0) return -1;
     uint32_t memory_end = align_up(off, 4u);
     if (memory_end > UINT32_MAX - EZ_IMAGE_RVA || ensure_capacity(meta, memory_end) != 0) {
         printf("\nFrank ELF: image does not fit work block\n");
@@ -344,6 +376,12 @@ static int convert_frank_elf(int input, int output, dos_block *block,
     header.version = EZ_FORMAT_VERSION;
     header.header_size = sizeof(header);
     header.flags = EZ_FLAG_THUMB | EZ_FLAG_THUMB2 | EZ_FLAG_SOFT_FLOAT;
+    if (xip) {
+        header.flags |= EZ_FLAG_XIP;
+        header.required_dos_api_version = EZ_XIP_DOS_API_VERSION;
+        header.reserved[0] = meta->flash_size;
+        header.reserved[1] = meta->ram_alignment;
+    }
     header.native_stack_size = EZ_FRANK_STACK_SIZE;
     header.image_file_size = file_end;
     header.image_mem_size = memory_end;
@@ -353,10 +391,18 @@ static int convert_frank_elf(int input, int output, dos_block *block,
     header.reloc_count = meta->ez_reloc_count;
     header.reloc_entry_size = sizeof(struct ez_reloc);
 #ifdef ELF2EZ_HOST
-    const void *relocs = (uint8_t *)meta + meta->reloc_store_addr;
+    struct ez_reloc *relocs = (struct ez_reloc *)((uint8_t *)meta + meta->reloc_store_addr);
 #else
-    const void *relocs = (void *)(uintptr_t)meta->reloc_store_addr;
+    struct ez_reloc *relocs = (struct ez_reloc *)(uintptr_t)meta->reloc_store_addr;
 #endif
+    if (xip && sort_xip_relocs(relocs, meta->ez_reloc_count) != 0) {
+        printf("\nFrank ELF: overlapping XIP relocations\n");
+        return -1;
+    }
+    if (xip)
+        printf("\nFrank XIP: %lu Flash, %lu initialized RAM, %lu total RAM\n",
+               (unsigned long)meta->flash_size, (unsigned long)(file_end - meta->flash_size),
+               (unsigned long)(memory_end - meta->flash_size));
     if (write_exact(output, &header, sizeof(header)) != 0 ||
         write_exact(output, image, file_end) != 0) return 1;
     for (uint32_t i = 0; i < imports.count; ++i)

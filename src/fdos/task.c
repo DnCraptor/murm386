@@ -3779,6 +3779,12 @@ static int arm_ez_read_native_image(COUNT fd, BYTE *dst,
   return SUCCESS;
 }
 
+/* base points to the beginning of the supplied flat/staging/RAM region,
+ * not necessarily to the PSP. Validate the relocation before forming a pointer. */
+static int arm_ez_apply_named_import(COUNT fd, uint8_t *base, uint32_t base_rva,
+                                     const struct ez_file_header *header,
+                                     const struct ez_reloc *rel);
+
 #ifndef NO_PAGING
 /* The Flash staging buffer includes the first three bytes of the next
    sector, so even a 32-bit relocation crossing an erase boundary is atomic
@@ -3867,11 +3873,17 @@ static int arm_ez_load_xip_image(COUNT fd, const struct ez_file_header *header,
       return rc;
 
     while (rel.current.rva < rva + size) {
-      if (rel.current.rva + 4 > rva + size + extra ||
-          ez_apply_xip_reloc(sector + (rel.current.rva - rva),
-                             flash_bias + rel.current.rva,
-                             flash_bias, ram_bias, &rel.current) != 0)
+      if (rel.current.rva < rva || rel.current.rva + 4 > rva + size + extra)
         return DE_INVLDFMT;
+      if (ez_import_is_named(rel.current.type))
+        rc = arm_ez_apply_named_import(fd, sector, rva, header, &rel.current);
+      else
+        rc = ez_apply_xip_reloc(sector + (rel.current.rva - rva),
+                               flash_bias + rel.current.rva,
+                               flash_bias, ram_bias, &rel.current) == 0
+             ? SUCCESS : DE_INVLDFMT;
+      if (rc != SUCCESS)
+        return rc;
       rc = arm_ez_xip_next_reloc(fd, header, &rel);
       if (rc != SUCCESS)
         return rc;
@@ -3886,10 +3898,18 @@ static int arm_ez_load_xip_image(COUNT fd, const struct ez_file_header *header,
   }
 
   while (rel.current.rva != UINT32_MAX) {
-    if (ez_apply_xip_reloc(ram + (rel.current.rva - EZ_IMAGE_RVA - flash_size),
-                           ram_bias + rel.current.rva,
-                           flash_bias, ram_bias, &rel.current) != 0)
+    const uint32_t ram_rva = EZ_IMAGE_RVA + flash_size;
+    if (rel.current.rva < ram_rva)
       return DE_INVLDFMT;
+    if (ez_import_is_named(rel.current.type))
+      rc = arm_ez_apply_named_import(fd, ram, ram_rva, header, &rel.current);
+    else
+      rc = ez_apply_xip_reloc(ram + (rel.current.rva - ram_rva),
+                             ram_bias + rel.current.rva,
+                             flash_bias, ram_bias, &rel.current) == 0
+           ? SUCCESS : DE_INVLDFMT;
+    if (rc != SUCCESS)
+      return rc;
     rc = arm_ez_xip_next_reloc(fd, header, &rel);
     if (rc != SUCCESS)
       return rc;
@@ -3957,13 +3977,14 @@ static uintptr_t arm_ez_lookup_import(const char *name)
   return frank_elf_lookup(name);
 }
 
-static int arm_ez_apply_named_import(COUNT fd, BYTE *base,
+static int arm_ez_apply_named_import(COUNT fd, uint8_t *base, uint32_t base_rva,
                                      const struct ez_file_header *header,
                                      const struct ez_reloc *rel)
 {
   uint32_t offset, length;
   char name[EZ_IMPORT_NAME_MAX];
-  if (ez_import_name_window(header, rel, &offset, &length) != 0)
+  if (rel->rva < base_rva ||
+      ez_import_name_window(header, rel, &offset, &length) != 0)
     return DE_INVLDFMT;
   int rc = arm_elf_read_meta(fd, offset, name, (UWORD)length);
   if (rc != SUCCESS)
@@ -3975,7 +3996,7 @@ static int arm_ez_apply_named_import(COUNT fd, BYTE *base,
     dos_printf("ARM EZ: undefined import: %s\r\n", name);
     return DE_INVLDFMT;
   }
-  uint8_t *place = (uint8_t *)base + rel->rva;
+  uint8_t *place = base + (rel->rva - base_rva);
   return ez_import_apply(place, rel->rva, rel->type, (uint32_t)target) == 0
            ? SUCCESS : DE_INVLDFMT;
 }
@@ -4041,7 +4062,7 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
         goto done;
       }
       if (ez_import_is_named(rel->type))
-        rc = arm_ez_apply_named_import(fd, *base, header, rel);
+        rc = arm_ez_apply_named_import(fd, (uint8_t *)*base, 0, header, rel);
       else
         rc = arm_ez_apply_reloc(*base, header, rel);
       if (rc != SUCCESS) {

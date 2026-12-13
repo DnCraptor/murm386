@@ -12,5 +12,5 @@
 ## Next
 
 - Flat FRANK ELF to EZ converter (named imports, veneers, synthetic `__ez_frank_start_v1`, init/fini arrays) implemented; hardware UAT of converted GCC and TCC applications remains. Audit remaining original FRANK Dev applications and relocation coverage.
-- Extend named imports to XIP separately (not supported by the flat relocation).
+- FRANK EZ XIP converter and streaming named fixups implemented; hardware UAT remains. Test a small app first on paging firmware, then audit available SRAM (data/BSS/64 KiB stack/heap) before attempting larger apps. XIP does not add PSRAM or emulate unavailable graphics staging.
 - PicoMite APP v1/v2 loader.

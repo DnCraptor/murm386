@@ -1493,14 +1493,10 @@ static int convert_elf_to_ez(int input, int output, int thumb2, int xip)
         goto out;
     }
     if (entry_idx == ELF_NO_SYMBOL) {
-        if (xip) {
-            printf("Frank ELF: --xip is not supported yet\n");
-            goto out;
-        }
 #if defined(ELF2EZ_DIAG) && ELF2EZ_DIAG
         puts("\nELF2EZ: Frank ELF");
 #endif
-        rc = convert_frank_elf(input, output, &block, meta, image);
+        rc = convert_frank_elf(input, output, &block, meta, image, xip);
         goto out;
     }
 

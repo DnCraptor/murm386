@@ -33,7 +33,23 @@ int main(void)
     assert(ez_import_name_window(&h, &r, &off, &len));
     r.rva = EZ_IMAGE_RVA + 124;
     h.flags |= EZ_FLAG_XIP;
-    assert(ez_import_name_window(&h, &r, &off, &len));
+    assert(ez_import_name_window(&h, &r, &off, &len)); /* no Flash prefix */
+    h.reserved[0] = 64;
+    for (uint8_t type = EZ_RELOC_NAMED_ABS32; type <= EZ_RELOC_NAMED_MOVT; ++type) {
+        r.type = type;
+        r.rva = EZ_IMAGE_RVA + 60;
+        assert(!ez_import_name_window(&h, &r, &off, &len)); /* Flash */
+        r.rva = EZ_IMAGE_RVA + 62;
+        assert(ez_import_name_window(&h, &r, &off, &len)); /* split site */
+        r.rva = EZ_IMAGE_RVA + 64;
+        assert(!ez_import_name_window(&h, &r, &off, &len)); /* RAM */
+        r.rva = EZ_IMAGE_RVA + 124;
+        assert(!ez_import_name_window(&h, &r, &off, &len)); /* last word */
+    }
+    r.type = EZ_RELOC_NAMED_ABS32;
+    h.reserved[0] = 129;
+    assert(ez_import_name_window(&h, &r, &off, &len)); /* invalid prefix */
+    h.reserved[0] = 0;
     h.flags &= ~EZ_FLAG_XIP;
     h.reloc_offset = sizeof(h) + 127;
     assert(ez_import_name_window(&h, &r, &off, &len));
