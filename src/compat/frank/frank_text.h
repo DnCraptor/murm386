@@ -7,7 +7,12 @@
 uintptr_t frank_text_lookup(const char *name);
 int frank_text_run(int (*body)(void *), void *opaque);
 /* Shared Unicode decoding for the text and graphics glyph renderers. */
-uint8_t frank_text_glyph(unsigned cp, unsigned codepage);
+const uint8_t *frank_unicode_rows(uint32_t cp);
+typedef struct {
+    uint32_t value, min;
+    uint8_t left;
+} FrankUtf8;
+int frank_utf_feed(FrankUtf8 *u, uint8_t b, uint32_t *cp);
 uint32_t frank_text_next_utf8(const char **s);
 /* -1: not a VGA console, use the normal FDOS write path. Otherwise bytes
  * consumed from the caller (UTF-8, before any CR/LF conversion). */

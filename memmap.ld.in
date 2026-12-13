@@ -114,6 +114,12 @@ SECTIONS
                   EXCLUDE_FILE (*libm.a:libm_a-s_frexp.o
                                 *libm.a:libm_a-s_nearbyint.o
                                 *libm.a:libm_a-s_rint.o) .rodata*)
+        /* Prebuilt runtime objects can still pull in ARM exception unwinding
+         * despite -fno-unwind-tables. No interrupt or flash writer unwinds.
+         * Match only the three cold members, preserving --gc-sections. */
+        *libgcc.a:unwind-arm.o(.text* .rodata*)
+        *libgcc.a:libunwind.o(.text* .rodata*)
+        *libgcc.a:pr-support.o(.text* .rodata*)
         /* SDK math wrappers retain their original placement. */
 
         /* Cold newlib calendar/locale code and tables already execute in

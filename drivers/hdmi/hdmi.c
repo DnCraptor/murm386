@@ -1,5 +1,6 @@
 #include "../../src/video_profile.h"
 #include "../../src/compat/frank/scanout.h"
+#include "../../src/compat/frank/text_overlay.h"
 #include <stdio.h>
 #include <string.h>
 #include <malloc.h>
@@ -408,7 +409,7 @@ static inline __attribute__((always_inline)) void render_text_line_to(
 #endif
             uint8_t ch   = (uint8_t)(cell & 0xFF);
             uint8_t attr = (uint8_t)(cell >> 8);
-            register uint8_t glyph;
+            uint8_t glyph;
             if (cursor_blink_state && col == cursor_x &&
                 char_row == (uint32_t)cursor_y &&
                 glyph_line >= (uint32_t)cursor_start &&
@@ -416,6 +417,10 @@ static inline __attribute__((always_inline)) void render_text_line_to(
                 glyph = 0xFF;
             } else if (vga_text_glyph_hidden(attr, blink)) {
                 glyph = 0;
+            } else if (frank_overlay_row((frame_vram_offset + char_row *
+                           (unsigned)text_stride_cells + (unsigned)col) & 0x3fffu,
+                           ch, glyph_line, (unsigned)char_height, &glyph)) {
+                /* FRANK character. Keep VGA colours, blink and cursor. */
             } else if (cga_font) {
                 glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {

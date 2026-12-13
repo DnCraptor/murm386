@@ -21,7 +21,7 @@ int main(int argc,char **argv)
     if(cols<40 || rows<20){puts("Unsupported text mode");return 1;}
     fk_text_clear(0x17);
     fk_text_cursor(0);
-    fk_text_puts(2,1,"Frank text stage 3b",0x1f);
+    fk_text_puts(2,1,"Frank UTF-8",0x1f);
     fk_text_puts(2,2,"UTF-8: \xc2\xbd \xc2\xbc \xce\xb1 \xce\xa9 \xe2\x94\x80\xe2\x94\x82\xe2\x94\x8c\xe2\x94\x90",0x1e);
     fk_text_puts(2,3,"DOS geometry; window and palette",0x1b);
     for(int i=0;i<16;++i)fk_text_fill(2+i*2,4,2,1,' ',i<<4);
@@ -33,6 +33,8 @@ int main(int argc,char **argv)
     fk_text_at(12,5);printf("\033[31mANSI red\033[0m");
     int x,y;fk_text_where(&x,&y);
     fk_text_goto(2,15);fk_text_attr(0x1f);printf("Window cursor: %d,%d (expected 20,5)\n",x,y);
+    fk_text_puts(2,16,"Привет, Ελλάδα, ½ + ¼ = ¾",0x1e);
+    fk_text_goto(2,17);puts("Ёё Іі Її Єє Ґґ €  №");
     fk_color(1,0x203070);
     fk_text_goto(2,rows-2);fk_text_attr(0x1f);puts("Press a key to finish");
     fk_key_t k;fk_key_wait(&k);

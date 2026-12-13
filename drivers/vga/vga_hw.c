@@ -12,6 +12,7 @@
 
 #include "../../src/video_profile.h"
 #include "../../src/compat/frank/scanout.h"
+#include "../../src/compat/frank/text_overlay.h"
 #include "vga_hw.h"
 #include "vga_text_attr.h"
 #include "vga_osd.h"
@@ -842,9 +843,13 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
             /* Use font from VGA plane 2 (supports loaded fonts via SR3).
              * Stride between rows is 4 bytes (interleaved planes).
              * Fall back to built-in font8x16 if vga_state is unavailable. */
-            register uint32_t glyph;
+            uint8_t glyph;
             if (vga_text_glyph_hidden(attr, blink)) {
                 glyph = 0;
+            } else if (frank_overlay_row((frame_vram_offset + char_row *
+                           (unsigned)text_stride_cells + (unsigned)col) & 0x3fffu,
+                           ch, glyph_line, (unsigned)char_height, &glyph)) {
+                /* FRANK character. Keep VGA colours, blink and cursor. */
             } else if (cga_font) {
                 glyph = __rbit(font_8x8[(unsigned)ch * 8 + glyph_line]) >> 24;
             } else {

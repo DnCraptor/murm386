@@ -35,6 +35,7 @@
 
 #include "vga.h"
 #include "video_profile.h"
+#include "compat/frank/text_overlay.h"
 #include "codeprofile.h"
 #ifdef MURM_EXT_SLAVE
 #include "svga_vram.h"
@@ -2228,6 +2229,7 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
             addr = ((addr & ~1) << 1) | plane;
             addr = vga_phys_offset(s, addr);
+            if (plane == 0) frank_overlay_erase(addr >> 2);
             vga_backing_write8(s, addr, val);
 #ifdef DEBUG_VGA_MEM
             printf("vga: odd/even: [0x" TARGET_FMT_plx "]\n", addr);

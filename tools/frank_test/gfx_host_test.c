@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../../src/compat/frank/unicode.c"
 #include "../../src/compat/frank/gfx.c"
 static uint8_t ram[256*1024+32], original[sizeof ram];
 static const uint8_t *tail;
@@ -25,8 +26,6 @@ void frank_bios_gfx_leave(const FrankGfxVideo *s){(void)s;++left;}
 void frank_bios_gfx_page(unsigned n){assert(n<=1);page=n;}
 void frank_bios_gfx_palette(unsigned i,unsigned c){assert(i<256);pal[i]=c;}
 unsigned frank_bios_gfx_palette_get(unsigned i){return pal[i];}
-uint32_t frank_text_next_utf8(const char **s){return (unsigned char)*(*s)++;}
-uint8_t frank_text_glyph(unsigned c,unsigned cp){assert(cp==437);return (uint8_t)c;}
 static int nested(void *p){(void)p;assert(frank_gfx_active());assert(!fk_gfx_open(320,240,8));assert(!fk_gfx_info(NULL));fk_gfx_close();return 9;}
 static void raster_test(void)
 {
@@ -96,6 +95,14 @@ static int body(void *p){
     fk_gfx_blit(INT_MIN,INT_MAX,3,2,b,3,-1);
     assert(fk_gfx_text(20,20,"F",15,0)==8);
     for(int k=0;k<8;++k)assert(fk_gfx_get(20+k,25)==((k==1 || k==2)?15:0));
+    assert(fk_gfx_text(20,20,"Привет, Ελλάδα",15,0)==14*8);
+    const uint32_t letters[]={0x41f,0x440,0x438,0x432,0x435,0x442,0,0,0x395,0x3bb,0x3bb,0x3ac,0x3b4,0x3b1};
+    for(unsigned i=0;i<14;++i)if(letters[i]){
+        const uint8_t *rows=frank_unicode_rows(letters[i]);
+        assert(rows!=frank_unicode_rows(0xfffd));
+        for(int y=0;y<16;++y)for(int x=0;x<8;++x)
+            assert(fk_gfx_get(20+8*i+x,20+y)==((rows[y]>>x&1)?15:0));
+    }
     raster_test();
     fk_gfx_palette(4,0x123456);assert(fk_gfx_palette_get(4)==0x123456);
     assert(frank_gfx_run(nested,NULL)==9 && fk_gfx_buffer()==a);

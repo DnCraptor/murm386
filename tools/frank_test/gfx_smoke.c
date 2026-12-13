@@ -18,7 +18,7 @@ static void scene(unsigned char *fb,int second){
     fk_gfx_line(-5,215,325,25,14);fk_gfx_line(-5,25,325,215,11);
     fk_gfx_disc(160,120,45,second?9:12);fk_gfx_circle(160,120,50,15);
     fk_gfx_text(28,25,second?"Page 1: double buffer":"Page 0: direct VRAM",15,0);
-    fk_gfx_text(28,46,"320x240x8  |  Frank",14,0);
+    fk_gfx_text(28,46,"frank-dev: Привет, Ελλάδα ½ ¼ ¾",14,0);
     fk_gfx_text(28,202,"Press any key",15,0);
 }
 int main(int argc,char **argv){

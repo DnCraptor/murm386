@@ -1,4 +1,5 @@
 #include "video_profile.h"
+#include "../compat/frank/text_overlay.h"
 #if defined(M2P2_HSTX_AUDIO)
 #include "hstx_video.h"
 #endif
@@ -844,6 +845,7 @@ static bool bios_10h_00h(CPU* cpu)
 #endif
 #endif
 
+    frank_overlay_reset();
     vga_program_regs(cpu, m->regs, m->crtc_base);
 
     uint8_t video_ctl = read86(BIOS10_BDA_VIDEO_CTL) & BIOS10_CTL_NO_DEFAULT_PALETTE;
@@ -1442,6 +1444,22 @@ static bool bios_10h_05h(CPU* cpu)
     return true;
 }
 
+/* Scroll disjoint text rows. Copy the FRANK tags after the character
+ * writes have invalidated the destination, on both local and EXT paths. */
+static void bios_text_copy_row(CPU *cpu, uint32_t dst, uint32_t src, unsigned bytes)
+{
+#ifdef MURM_EXT_HOST
+    PC *machine = cpu->cb.io;
+    if (!ext_host_vga_text_copy(machine->vga, dst - 0xa0000u, src - 0xa0000u, bytes))
+#else
+    (void)cpu;
+#endif
+    {
+        for (unsigned i = 0; i < bytes; ++i) write86(dst + i, read86(src + i));
+    }
+    frank_overlay_copy(dst, src, bytes);
+}
+
 /*
  * Common implementation for INT 10h/AH=06h and AH=07h.
  *
@@ -1508,61 +1526,22 @@ static bool bios_10h_scroll_window(CPU* cpu, bool down)
     if (lines == 0 || lines >= height)
         lines = height;
 
-    if (!down) {
-        for (uint8_t r = top; r <= bottom; r++) {
-            uint8_t src_r = r + lines;
-
-#ifdef MURM_EXT_HOST
-            {
-                PC *pc = cpu->cb.io;
-                uint32_t dst = bios_10h_text_cell(mode, page, r, left) - 0xa0000u;
-                size_t bytes = ((unsigned)right - left + 1u) * 2u;
-                if (src_r <= bottom) {
-                    uint32_t src = bios_10h_text_cell(mode, page, src_r, left) - 0xa0000u;
-                    if (ext_host_vga_text_copy(pc->vga, dst, src, bytes)) continue;
-                } else if (ext_host_vga_fill(pc->vga, dst, bytes, ' ', attr)) continue;
-            }
-#endif
-            for (uint8_t c = left; c <= right; c++) {
-                uint32_t dst = bios_10h_text_cell(mode, page, r, c);
-
-                if (src_r <= bottom) {
-                    uint32_t src = bios_10h_text_cell(mode, page, src_r, c);
-                    write86(dst + 0, read86(src + 0));
-                    write86(dst + 1, read86(src + 1));
-                } else {
-                    write86(dst + 0, ' ');
-                    write86(dst + 1, attr);
-                }
-            }
+    unsigned bytes = ((unsigned)right - left + 1u) * 2u;
+    int step = down ? -1 : 1;
+    for (int r = down ? bottom : top; r >= top && r <= bottom; r += step) {
+        int src_r = r + step * lines;
+        uint32_t dst = bios_10h_text_cell(mode, page, r, left);
+        if (src_r >= top && src_r <= bottom) {
+            bios_text_copy_row(cpu, dst, bios_10h_text_cell(mode, page, src_r, left), bytes);
+            continue;
         }
-    } else {
-        for (int r = bottom; r >= top; r--) {
-            int src_r = r - lines;
-
 #ifdef MURM_EXT_HOST
-            {
-                PC *pc = cpu->cb.io;
-                uint32_t dst = bios_10h_text_cell(mode, page, r, left) - 0xa0000u;
-                size_t bytes = ((unsigned)right - left + 1u) * 2u;
-                if (src_r >= top) {
-                    uint32_t src = bios_10h_text_cell(mode, page, src_r, left) - 0xa0000u;
-                    if (ext_host_vga_text_copy(pc->vga, dst, src, bytes)) continue;
-                } else if (ext_host_vga_fill(pc->vga, dst, bytes, ' ', attr)) continue;
-            }
+        PC *machine = cpu->cb.io;
+        if (ext_host_vga_fill(machine->vga, dst - 0xa0000u, bytes, ' ', attr)) continue;
 #endif
-            for (uint8_t c = left; c <= right; c++) {
-                uint32_t dst = bios_10h_text_cell(mode, page, r, c);
-
-                if (src_r >= top) {
-                    uint32_t src = bios_10h_text_cell(mode, page, src_r, c);
-                    write86(dst + 0, read86(src + 0));
-                    write86(dst + 1, read86(src + 1));
-                } else {
-                    write86(dst + 0, ' ');
-                    write86(dst + 1, attr);
-                }
-            }
+        for (unsigned i = 0; i < bytes; i += 2) {
+            write86(dst + i, ' ');
+            write86(dst + i + 1, attr);
         }
     }
 
@@ -2382,16 +2361,8 @@ bool bios_teletype(CPU* cpu, uint8_t ch, uint8_t page) {
         uint16_t line_bytes = cols * 2;
 
         for (uint16_t r = 1; r < rows; r++) {
-#ifdef MURM_EXT_HOST
-            PC *pc = cpu->cb.io;
-            if (ext_host_vga_text_copy(pc->vga,
-                    page_base + (uint32_t)(r - 1) * line_bytes - 0xa0000u,
-                    page_base + (uint32_t)r * line_bytes - 0xa0000u,
-                    line_bytes)) continue;
-#endif
-            for (uint16_t x = 0; x < line_bytes; x++)
-                write86(page_base + (uint32_t)(r - 1) * line_bytes + x,
-                        read86(page_base + (uint32_t)r * line_bytes + x));
+            uint32_t src = page_base + (uint32_t)r * line_bytes;
+            bios_text_copy_row(cpu, src - line_bytes, src, line_bytes);
         }
 
 #ifdef MURM_EXT_HOST
@@ -4384,11 +4355,7 @@ void frank_bios_text_scroll(const FrankTextSurface *s, int x, int y, int w, int 
     unsigned bytes = (unsigned)w * 2u, stride = s->cols * 2u;
     uint32_t dst = s->base + ((uint32_t)y * s->cols + x) * 2u;
     for (int r = 1; r < h; ++r, dst += stride) {
-#ifdef MURM_EXT_HOST
-        if (ext_host_vga_text_copy(pc->vga, dst - 0xa0000u,
-                                   dst + stride - 0xa0000u, bytes)) continue;
-#endif
-        for (unsigned i = 0; i < bytes; ++i) write86(dst + i, read86(dst + stride + i));
+        bios_text_copy_row(pc->cpu, dst, dst + stride, bytes);
     }
     frank_bios_text_span(s, x, y + h - 1, w, ' ', attr);
 }

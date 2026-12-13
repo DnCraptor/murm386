@@ -3,6 +3,7 @@
  * Use the existing PC text screen; do not allocate a second framebuffer. */
 #include <pico.h>
 #include "frank_text.h"
+#include "text_overlay.h"
 #include "frank_gfx.h"
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <limits.h>
@@ -11,11 +12,7 @@ extern uint32_t arm_elf_yield(void);
 extern bool terminate_requested(void);
 
 typedef struct {
-    uint32_t value, min;
-    uint8_t left;
-} Utf8;
-typedef struct {
-    Utf8 utf;
+    FrankUtf8 utf;
     uint8_t esc, npar;
     uint16_t par[8];
 } Decoder;
@@ -32,8 +29,8 @@ typedef struct {
 } FrankText;
 static FrankText *active;
 
-/* Tables are the DOS OEM character sets, not the firmware's private Unicode
- * glyph numbering. The current VGA font must match the selected code page. */
+/* Byte returned to DOS programs reading VRAM. FRANK scanout uses the
+ * Unicode glyph independently of this lossy OEM approximation. */
 static const uint16_t cp437[128] = {
     0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
     0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
@@ -70,7 +67,7 @@ static const uint16_t cp866[128] = {
     0x0401, 0x0451, 0x0404, 0x0454, 0x0407, 0x0457, 0x040e, 0x045e,
     0x00b0, 0x2219, 0x00b7, 0x221a, 0x2116, 0x00a4, 0x25a0, 0x00a0,
 };
-uint8_t frank_text_glyph(unsigned cp, unsigned codepage)
+static uint8_t frank_text_glyph(unsigned cp, unsigned codepage)
 {
     static const uint16_t low[32]={0,0x263a,0x263b,0x2665,0x2666,0x2663,0x2660,0x2022,
         0x25d8,0x25cb,0x25d9,0x2642,0x2640,0x266a,0x266b,0x263c,0x25ba,0x25c4,
@@ -82,35 +79,6 @@ uint8_t frank_text_glyph(unsigned cp, unsigned codepage)
     const uint16_t *table=codepage==866?cp866:cp437;
     for(unsigned i=0;i<128;++i)if(table[i]==cp)return (uint8_t)(i+128);
     return '?';
-}
-/* 0: incomplete, 1: code point, 2: replacement + retry this byte. */
-static int utf_feed(Utf8 *u,uint8_t b,uint32_t *cp)
-{
-    if(u->left) {
-        if((b&0xc0)!=0x80){u->left=0;*cp=0xfffd;return 2;}
-        u->value=(u->value<<6)|(b&63u);
-        if(--u->left)return 0;
-        uint32_t c=u->value;
-        *cp=c<u->min || c>0x10ffff || (c>=0xd800 && c<=0xdfff)?0xfffd:c;
-        return 1;
-    }
-    if(b<0x80){*cp=b;return 1;}
-    if(b>=0xc2 && b<=0xdf){u->left=1;u->value=b&31u;u->min=0x80;return 0;}
-    if(b>=0xe0 && b<=0xef){u->left=2;u->value=b&15u;u->min=0x800;return 0;}
-    if(b>=0xf0 && b<=0xf4){u->left=3;u->value=b&7u;u->min=0x10000;return 0;}
-    *cp=0xfffd;return 1;
-}
-/* A malformed continuation byte is not consumed; the next call retries
- * it, just as the console's incremental decoder does. */
-uint32_t frank_text_next_utf8(const char **s)
-{
-    Utf8 u={0};uint32_t cp;
-    while(**s){
-        int r=utf_feed(&u,(uint8_t)**s,&cp);
-        if(r!=2)++*s;
-        if(r)return cp;
-    }
-    return u.left?0xfffdu:0;
 }
 static int clamp(int v,int n){return v<0?0:v>=n?n-1:v;}
 /* Intersect using 64-bit arithmetic: callers may supply arbitrary ints. */
@@ -155,7 +123,11 @@ static void fill(int x,int y,int w,int h,uint32_t cp,uint8_t attr)
     FrankText *t=active;
     if(!clip(&x,&y,&w,&h,(int)t->surface.cols,(int)t->surface.rows))return;
     uint8_t ch=frank_text_glyph(cp,t->cp);
-    for(int j=0;j<h;++j)frank_bios_text_span(&t->surface,x,y+j,w,ch,attr);
+    for(int j=0;j<h;++j) {
+        frank_bios_text_span(&t->surface,x,y+j,w,ch,attr);
+        frank_overlay_span((t->surface.base & 0x7fffu) >> 1,
+                           (y+j)*t->surface.cols+x,w,cp,ch);
+    }
 }
 static void fk_text_put(int x,int y,unsigned cp,int attr)
 {
@@ -169,12 +141,8 @@ static void direct_cp(int x,int y,int n,uint32_t cp,uint8_t attr)
 static int fk_text_puts(int x,int y,const char *s,int attr)
 {
     if(!s || !refresh())return 0;
-    Utf8 u={0};int n=0;uint32_t cp;
-    for(;*s && n<(1<<20);++s) {
-        int r=utf_feed(&u,(uint8_t)*s,&cp);
-        if(r){direct_cp(x,y,n++,cp,(uint8_t)attr);if(r==2 && n<(1<<20) && utf_feed(&u,(uint8_t)*s,&cp))direct_cp(x,y,n++,cp,(uint8_t)attr);}
-    }
-    if(u.left && n<(1<<20))direct_cp(x,y,n++,0xfffd,(uint8_t)attr);
+    int n=0;
+    while(*s && n<(1<<20))direct_cp(x,y,n++,frank_text_next_utf8(&s),(uint8_t)attr);
     return n;
 }
 static void fk_text_fill(int x,int y,int w,int h,unsigned cp,int attr)
@@ -280,7 +248,7 @@ static void console_byte(Decoder *d,uint8_t b)
         else if(b!='?'){d->esc=0;if(b>=0x40&&b<=0x7e)csi(d,b);}
         return;
     }
-    uint32_t cp;int r=utf_feed(&d->utf,b,&cp);
+    uint32_t cp;int r=frank_utf_feed(&d->utf,b,&cp);
     if(!r)return;
     if(r==2){term_cp(cp);console_byte(d,b);return;}
     if(cp==27)d->esc=1;else term_cp(cp);

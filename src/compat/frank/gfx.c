@@ -536,9 +536,9 @@ static int fk_gfx_text(int x,int y,const char *s,int fg,int bg)
     int n=0;uint32_t cp;
     while(*s && n<INT_MAX-8){
         cp=frank_text_next_utf8(&s);
-        unsigned glyph=frank_text_glyph(cp,437);
+        const uint8_t *rows=cp<128 ? font_8x16+cp*16u : frank_unicode_rows(cp);
         for(unsigned r=0;r<16;++r){
-            uint8_t bits=font_8x16[glyph*16u+r];
+            uint8_t bits=rows[r];
             for(unsigned k=0;k<8;++k){
                 int64_t xx=(int64_t)x+n+k,yy=(int64_t)y+r;
                 /* Built-in font_8x16 rows are LSB-first. */

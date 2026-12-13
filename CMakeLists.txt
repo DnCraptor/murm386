@@ -312,8 +312,8 @@ endif()
 # .ARM.exidx/.extab for every function by default, and the C++ TUs pull in
 # libstdc++ (snprintf_lite.o -> __aeabi_unwind_cpp_pr0), which drags the whole
 # libgcc unwinder (unwind-arm.o/pr-support.o/libunwind.o, ~4.4 KiB) into the
-# .data RAM catch-all. Disabling unwind tables removes that dead weight from
-# SRAM (and the exidx/extab from FLASH). Applied to every target defined below
+# .data RAM catch-all. The linker places surviving unwind helpers in XIP.
+# Disable new tables for every target defined below
 # (our libs, the executable, drivers/usbhid); rtti/exceptions are C++-only.
 #
 # If a C++ TU turns out to need exceptions the build will fail loudly here;
@@ -543,6 +543,7 @@ set(EMU_CORE_SOURCES
     src/compat/frank/stdio.c
     src/compat/frank/input.c
     src/compat/frank/text.c
+    src/compat/frank/unicode.c
     src/compat/frank/gfx.c
     src/compat/frank/pcm.c
     src/fdos/frank_io.c

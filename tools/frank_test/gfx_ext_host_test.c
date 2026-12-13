@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "../../src/compat/frank/unicode.c"
 #include "../../src/compat/frank/gfx.c"
 static uint8_t remote[500*1024], original[sizeof remote];
 static unsigned allocs,frees,attempt,fail_at,writes,bytes,page,enters,leaves;
@@ -23,8 +24,6 @@ unsigned frank_bios_gfx_palette_get(unsigned i){(void)i;return 0;}
 bool frank_bios_gfx_remote_read(size_t off,void *dst,size_t n){assert(off+n<=sizeof remote);memcpy(dst,remote+off,n);return true;}
 bool frank_bios_gfx_remote_write(size_t off,const void *p,size_t n){assert(off+n<=sizeof remote);memcpy(remote+off,p,n);++writes;bytes+=(unsigned)n;return true;}
 unsigned frank_bios_gfx_remote_status(void){return stuck?0u:(now%16000<1400);}
-uint32_t frank_text_next_utf8(const char **s){return (unsigned char)*(*s)++;}
-uint8_t frank_text_glyph(unsigned c,unsigned cp){(void)cp;return (uint8_t)c;}
 static void service(void){now+=17000;frank_gfx_service();}
 static int nested(void *unused){(void)unused;assert(!fk_gfx_open(320,240,8));service();return 1;}
 static int body(void *unused){
