@@ -2549,6 +2549,11 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           if (sym_type == STT_SECTION) {
             ULONG target_addr;
             ULONG addend = *(ULONG *)place;
+            /* Partial linking can retain a section symbol at a nonzero
+             * offset in the merged section. Map S+A, not just A. */
+            if (rel_sym.value > UINT32_MAX - addend)
+              return DE_INVLDFMT;
+            addend += rel_sym.value;
             rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
                                               addend, 0, &target_addr);
             if (rc != SUCCESS) {
@@ -2565,6 +2570,11 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           if (sym_type == STT_SECTION) {
             ULONG target_addr;
             ULONG addend = *(ULONG *)place;
+            /* Partial linking can retain a section symbol at a nonzero
+             * offset in the merged section. Map S+A, not just A. */
+            if (rel_sym.value > UINT32_MAX - addend)
+              return DE_INVLDFMT;
+            addend += rel_sym.value;
             rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
                                               addend, 0, &target_addr);
             if (rc != SUCCESS) {

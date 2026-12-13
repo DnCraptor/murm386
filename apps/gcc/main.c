@@ -230,19 +230,90 @@ static void remove_dir(const char *path)
     dos_free_low(low);
 }
 
+#define MAX_LINK_ITEMS 64u
+#define MAX_DRIVER_ARGS 256u
+#define MAX_RESPONSE_BYTES 16384u
+
+enum input_kind { INPUT_C, INPUT_ASM, INPUT_OBJECT, INPUT_ARCHIVE, INPUT_LIBDIR, INPUT_LIBRARY };
+struct link_item {
+    enum input_kind kind;
+    char path[PATH_CAP];
+    char object[PATH_CAP]; /* only for temporary output from C or ASM */
+};
+/* Kept in the driver's own BSS, not on the small native process stack. */
+static struct link_item items[MAX_LINK_ITEMS];
+
 static int usage(void)
 {
-    puts("Usage: gcc [-O0|-O1|-O2|-O3|-Os] [-E|-S|-c] [-I dir] [-D name] [-U name] [-w] [-v] input.c [-o output]");
-    puts("Single C translation unit: default emits standalone Frank ELF; -c emits a linkable object.");
+    puts("Usage: gcc [-O0|-O1|-O2|-O3|-Os] [-E|-S|-c] [-I dir] [-D name] [-U name] [-w] [-v] input... [-L dir] [-l name] [-o output]");
+    puts("Inputs: .c, .s, .o, .a; -E/-S/-c take one input. Default links a standalone Frank ELF.");
+    puts("Multiple inputs default to a.elf. @file expands quoted whitespace-separated options (one file, no nesting).");
     puts("Tools TCC, CC1 and FKAS: current directory, then PATH. Set GCC_INCLUDE for Frank headers.");
     return 1;
 }
 
+static int input_type(const char *path, enum input_kind *kind)
+{
+    const char *ext = NULL;
+    for (const char *p = base_name(path); *p; ++p) if (*p == '.') ext = p;
+    if (!ext) return -1;
+    if (!strcasecmp(ext, ".c")) *kind = INPUT_C;
+    else if (!strcasecmp(ext, ".s")) *kind = INPUT_ASM;
+    else if (!strcasecmp(ext, ".o")) *kind = INPUT_OBJECT;
+    else if (!strcasecmp(ext, ".a")) *kind = INPUT_ARCHIVE;
+    else return -1;
+    return 0;
+}
+
+static int find_headers(const char *driver, char inc[PATH_CAP])
+{
+    char probe[PATH_CAP], env_inc[PATH_CAP];
+    int irc = dos_getenv_copy("GCC_INCLUDE", env_inc, sizeof env_inc);
+    if (irc < 0) { puts("gcc: invalid or oversized GCC_INCLUDE"); return 1; }
+    if (!irc && *env_inc) {
+        if (canonical(env_inc, inc)) { puts("gcc: invalid GCC_INCLUDE path"); return 1; }
+    } else {
+        snprintf(inc, PATH_CAP, "%c:\\GCC\\INCLUDE", driver[0]);
+        if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe) return 1;
+        if (access(probe, 0) && beside(inc, driver, "INCLUDE")) return 1;
+    }
+    if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe || access(probe, 0)) {
+        printf("gcc: Frank headers not found in %s; set GCC_INCLUDE\n", inc); return 1;
+    }
+    return 0;
+}
+
+static int link_response(const char *name, const char *out, unsigned count)
+{
+    FILE *f = fopen(name, "wb");
+    if (!f) return -1;
+    /* Keep relocations and unresolved Frank imports. Allocate COMMON only
+     * after merging all translation units; never inject a DOS CRT/libc. */
+    const char *const flags[] = {"-r", "-nostdlib", "-static", "-Wl,-d", "-o", NULL};
+    int bad = 0;
+    for (unsigned i = 0; flags[i] && !bad; ++i) bad = response_arg(f, flags[i]);
+    if (!bad) bad = response_path(f, out);
+    for (unsigned i = 0; i < count && !bad; ++i) {
+        const struct link_item *it = &items[i];
+        if (it->kind == INPUT_LIBRARY)
+            bad = response_arg(f, "-l") || response_arg(f, it->path);
+        else if (it->kind == INPUT_LIBDIR)
+            bad = response_arg(f, "-L") || response_path(f, it->path);
+        else
+            bad = response_path(f, it->object[0] ? it->object : it->path);
+    }
+    if (fclose(f)) bad = 1;
+    return bad ? -1 : 0;
+}
+
 static int run(int argc, char **argv)
 {
-    const char *opt = "-O2", *input = NULL, *output = NULL;
-    const char *pp[MAX_PP]; unsigned npp = 0;
+    const char *opt = "-O2", *output = NULL;
+    const char *pp[MAX_PP]; unsigned npp = 0, count = 0, files = 0;
+    unsigned cfiles = 0, asmfiles = 0, libs = 0;
     int stop = 0, quiet = 0;
+    verbose = 0;
+    memset(items, 0, sizeof items);
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(); return 0; }
@@ -261,91 +332,177 @@ static int run(int argc, char **argv)
                 if (i+1 >= argc) return usage();
                 pp[npp++] = argv[++i];
             }
-        } else if (a[0]!='-' && !input) input = a;
-        else return usage();
+        } else if (!strncmp(a,"-L",2) || !strncmp(a,"-l",2)) {
+            if (count == MAX_LINK_ITEMS) return usage();
+            const char *value = a+2;
+            if (!*value && i+1 < argc) value = argv[++i];
+            if (!*value || strlen(value) >= PATH_CAP) return usage();
+            struct link_item *it = &items[count++];
+            it->kind = a[1]=='L' ? INPUT_LIBDIR : INPUT_LIBRARY;
+            if (it->kind == INPUT_LIBDIR) {
+                if (canonical(value, it->path)) { printf("gcc: invalid library directory: %s\n", value); return 1; }
+            } else strcpy(it->path, value);
+            ++libs;
+        } else if (a[0]!='-' && a[0]!='@') {
+            if (count == MAX_LINK_ITEMS) return usage();
+            struct link_item *it = &items[count++];
+            if (input_type(a, &it->kind)) { printf("gcc: unsupported input: %s\n", a); return 1; }
+            if (canonical(a, it->path) || access(it->path,0)) {
+                printf("gcc: input not found or invalid: %s\n", a); return 1;
+            }
+            ++files;
+            if (it->kind == INPUT_C) ++cfiles;
+            if (it->kind == INPUT_ASM) ++asmfiles;
+        } else return usage();
     }
-    if (!input) return usage();
-    size_t inlen = strlen(input);
-    if (inlen < 3 || input[inlen-2] != '.' ||
-        (input[inlen-1] != 'c' && input[inlen-1] != 'C')) return usage();
+    if (!files) return usage();
+    if (stop && (files != 1 || libs ||
+        ((stop=='E' || stop=='S') ? cfiles != 1 : cfiles+asmfiles != 1))) return usage();
 
-    char src[PATH_CAP], dst[PATH_CAP], driver[PATH_CAP];
-    char cc1[PATH_CAP], tcc[PATH_CAP], fkas[PATH_CAP], inc[PATH_CAP], probe[PATH_CAP];
+    char dst[PATH_CAP], driver[PATH_CAP];
+    char cc1[PATH_CAP] = {0}, tcc[PATH_CAP] = {0}, fkas[PATH_CAP] = {0}, inc[PATH_CAP];
     const char *ext = stop=='E' ? ".i" : stop=='S' ? ".s" : stop=='c' ? ".o" : ".elf";
-    if (canonical(input, src) || canonical(argv[0], driver) ||
-        (output ? canonical(output, dst) : default_output(dst, src, ext))) {
-        puts("gcc: cannot canonicalize input, output or executable path"); return 1;
+    unsigned first = 0;
+    while (items[first].kind == INPUT_LIBDIR || items[first].kind == INPUT_LIBRARY) ++first;
+    /* Preserve the old fast path for exactly one C or assembly file. */
+    int link = !stop && (files != 1 || libs || cfiles+asmfiles != 1);
+    if (canonical(argv[0], driver) ||
+        (output ? canonical(output, dst) :
+         files == 1 ? default_output(dst, items[first].path, ext) : canonical("a.elf", dst))) {
+        puts("gcc: cannot canonicalize output or executable path"); return 1;
     }
-    if (!strcasecmp(src, dst) || !strcasecmp(driver,dst)) {
-        puts("gcc: output must differ from input and compiler"); return 1;
+    for (unsigned i = 0; i < count; ++i) {
+        if (items[i].kind <= INPUT_ARCHIVE && !strcasecmp(items[i].path, dst)) {
+            puts("gcc: output must differ from every input"); return 1;
+        }
     }
-    if (access(src,0)) { printf("gcc: input not found: %s\n", src); return 1; }
-    if (dos_find_program("TCC", tcc)) { puts("gcc: TCC not found in current directory/PATH"); return 1; }
-    if (stop!='E' && dos_find_program("CC1", cc1)) {
+    if (!strcasecmp(driver,dst)) { puts("gcc: output must differ from compiler"); return 1; }
+    if ((cfiles || link) && dos_find_program("TCC", tcc)) {
+        puts("gcc: TCC not found in current directory/PATH"); return 1;
+    }
+    if (cfiles && stop!='E' && dos_find_program("CC1", cc1)) {
         puts("gcc: CC1 not found in current directory/PATH"); return 1;
     }
-    if (stop!='E' && stop!='S' && dos_find_program("FKAS", fkas)) {
+    if ((cfiles || asmfiles) && stop!='E' && stop!='S' && dos_find_program("FKAS", fkas)) {
         puts("gcc: FKAS not found in current directory/PATH"); return 1;
     }
-    char env_inc[PATH_CAP];
-    int irc = dos_getenv_copy("GCC_INCLUDE", env_inc, sizeof env_inc);
-    if (irc < 0) { puts("gcc: invalid or oversized GCC_INCLUDE"); return 1; }
-    if (!irc && *env_inc) {
-        if (canonical(env_inc, inc)) { puts("gcc: invalid GCC_INCLUDE path"); return 1; }
-    } else {
-        snprintf(inc, sizeof inc, "%c:\\GCC\\INCLUDE", driver[0]);
-        if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe) return 1;
-        if (access(probe, 0) && beside(inc, driver, "INCLUDE")) return 1;
-    }
-    if (snprintf(probe, sizeof probe, "%s\\FK.H", inc) >= (int)sizeof probe || access(probe, 0)) {
-        printf("gcc: Frank headers not found in %s; set GCC_INCLUDE\n", inc); return 1;
-    }
-    if (!strcasecmp(dst,tcc) || (stop!='E' && !strcasecmp(dst,cc1)) ||
-        (stop!='E' && stop!='S' && !strcasecmp(dst,fkas))) {
+    if (cfiles && find_headers(driver, inc)) return 1;
+    if ((*tcc && !strcasecmp(dst,tcc)) || (*cc1 && !strcasecmp(dst,cc1)) ||
+        (*fkas && !strcasecmp(dst,fkas))) {
         puts("gcc: output must not overwrite a compiler tool"); return 1;
     }
     char tmp[PATH_CAP], ip[PATH_CAP], sp[PATH_CAP], op[PATH_CAP], rp[PATH_CAP], at[PATH_CAP+1];
-    if (temp_dir(src[0],tmp)) { puts("gcc: cannot create temporary directory"); return 1; }
+    if (temp_dir(items[first].path[0],tmp)) { puts("gcc: cannot create temporary directory"); return 1; }
     strcpy(ip,tmp); strcat(ip,"\\A.I"); strcpy(sp,tmp); strcat(sp,"\\A.S");
     strcpy(op,tmp); strcat(op,"\\A.O"); strcpy(rp,tmp); strcat(rp,"\\A.RSP");
     snprintf(at,sizeof at,"@%s",rp);
-    int rc = 1;
-    if (response_file(rp,inc,src,ip,pp,npp)) { puts("gcc: cannot write preprocessor response file"); goto done; }
     const char *const targs[] = {at,NULL};
-    puts("gcc: preprocess");
-    if (execute(tcc,targs)) goto done;
-    if (stop=='E') { rc = publish(ip,dst)!=0; goto done; }
-    /* Keep all five upstream optimizer workarounds. The optional explicit
-     * -fomit-frame-pointer is omitted to fit the 126-byte DOS command tail. */
-    const char *cargs[16]; unsigned n = 0;
-    cargs[n++]="-quiet"; cargs[n++]=opt;
-    if (strcmp(opt,"-O0")) {
-        cargs[n++]="-fno-gcse";
-        cargs[n++]="-fno-strength-reduce";
-        cargs[n++]="-fno-rerun-loop-opt";
-        cargs[n++]="-fno-regmove";
-        cargs[n++]="-fno-caller-saves";
+    int rc = 1;
+    for (unsigned i = 0; i < count; ++i) {
+        struct link_item *it = &items[i];
+        if (it->kind != INPUT_C && it->kind != INPUT_ASM) continue;
+        const char *assembly = it->path;
+        if (it->kind == INPUT_C) {
+            remove(ip); remove(sp);
+            if (response_file(rp,inc,it->path,ip,pp,npp)) { puts("gcc: cannot write preprocessor response file"); goto done; }
+            printf("gcc: preprocess %s\n",it->path);
+            if (execute(tcc,targs)) goto done;
+            if (stop=='E') { rc = publish(ip,dst)!=0; goto done; }
+            /* Keep the five upstream optimizer workarounds; fit DOS tail. */
+            const char *cargs[16]; unsigned n = 0;
+            cargs[n++]="-quiet"; cargs[n++]=opt;
+            if (strcmp(opt,"-O0")) {
+                cargs[n++]="-fno-gcse"; cargs[n++]="-fno-strength-reduce";
+                cargs[n++]="-fno-rerun-loop-opt"; cargs[n++]="-fno-regmove";
+                cargs[n++]="-fno-caller-saves";
+            }
+            if (quiet) cargs[n++]="-w";
+            cargs[n++]=ip; cargs[n++]="-o"; cargs[n++]=sp; cargs[n]=NULL;
+            puts("gcc: compile");
+            if (execute(cc1,cargs)) goto done;
+            if (stop=='S') { rc = publish(sp,dst)!=0; goto done; }
+            assembly = sp;
+        }
+        const char *aargs[6]; unsigned n=0;
+        if (!stop && !link) aargs[n++]="--standalone";
+        strcpy(it->object, tmp);
+        snprintf(it->object + strlen(tmp), PATH_CAP - strlen(tmp), "\\U%03u.O", i);
+        aargs[n++]=assembly; aargs[n++]="-o"; aargs[n++]=it->object; aargs[n]=NULL;
+        printf("gcc: assemble %s\n",it->path);
+        if (execute(fkas,aargs)) goto done;
+        if (!link) {
+            if (!stop && !has_main(it->object)) { puts("gcc: no global Thumb main in assembled ELF"); goto done; }
+            rc = publish(it->object,dst)!=0;
+            goto done;
+        }
     }
-    if (quiet) cargs[n++]="-w";
-    cargs[n++]=ip; cargs[n++]="-o"; cargs[n++]=sp; cargs[n]=NULL;
-    puts("gcc: compile");
-    if (execute(cc1,cargs)) goto done;
-    if (stop=='S') { rc = publish(sp,dst)!=0; goto done; }
-    const char *aargs[6]; n=0;
-    if (stop!='c') aargs[n++]="--standalone";
-    aargs[n++]=sp; aargs[n++]="-o"; aargs[n++]=op; aargs[n]=NULL;
-    puts("gcc: assemble");
-    if (execute(fkas,aargs)) goto done;
-    if (stop!='c' && !has_main(op)) { puts("gcc: no global Thumb main in assembled ELF"); goto done; }
+    if (link_response(rp,op,count)) { puts("gcc: cannot write linker response file"); goto done; }
+    puts("gcc: link");
+    if (execute(tcc,targs)) goto done;
+    if (!has_main(op)) { puts("gcc: no global Thumb main in linked ELF"); goto done; }
     rc = publish(op,dst)!=0;
 done:
-    remove(rp); remove(ip); remove(sp); remove(op); remove_dir(tmp);
+    remove(rp); remove(ip); remove(sp); remove(op);
+    for (unsigned i=0; i<count; ++i) if (items[i].object[0]) remove(items[i].object);
+    remove_dir(tmp);
     if (!rc) printf("gcc: %s\n",dst);
     else puts("gcc: failed");
     return rc;
 }
 
+/* DOS command tails are limited to 126 bytes. Accept one bounded response
+ * file; use DOS-style literal backslashes and double quotes for spaces. */
+static int expand_response(const char *name, char **storage, char **args, int *argc)
+{
+    FILE *f = fopen(name,"rb");
+    if (!f) return -1;
+    if (fseek(f,0,SEEK_END)) { fclose(f); return -1; }
+    long size = ftell(f);
+    if (size < 0 || (unsigned long)size > MAX_RESPONSE_BYTES || fseek(f,0,SEEK_SET)) { fclose(f); return -1; }
+    char *buf = malloc((size_t)size+1);
+    if (!buf) { fclose(f); return -1; }
+    int bad = fread(buf,1,(size_t)size,f)!=(size_t)size;
+    if (fclose(f)) bad=1;
+    if (bad || memchr(buf,0,(size_t)size)) { free(buf); return -1; }
+    buf[size]=0; *storage=buf;
+    char *r=buf, *w=buf;
+    while (*r) {
+        while (*r==' ' || *r=='\t' || *r=='\r' || *r=='\n') ++r;
+        if (!*r) break;
+        if (*argc >= (int)MAX_DRIVER_ARGS-1) return -1;
+        char *start=w;
+        int quoted=0;
+        while (*r) {
+            char ch=*r++;
+            if (ch=='"') { quoted=!quoted; continue; }
+            if (!quoted && (ch==' ' || ch=='\t' || ch=='\r' || ch=='\n')) break;
+            *w++=ch;
+        }
+        if (quoted || w==start || *start=='@') return -1;
+        /* w can equal r only when r points just after a delimiter. */
+        *w++=0;
+        args[(*argc)++]=start;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    return run(argc, argv);
+    char *args[MAX_DRIVER_ARGS], *storage=NULL;
+    int n=0, rc=1;
+    for (int i=0;i<argc;++i) {
+        if (i && argv[i][0]=='@') {
+            if (storage || !argv[i][1] || expand_response(argv[i]+1,&storage,args,&n)) {
+                puts("gcc: cannot expand response file (one file, 16 KiB maximum, no nested @files)"); goto done;
+            }
+        } else {
+            if (n >= (int)MAX_DRIVER_ARGS-1) { puts("gcc: too many arguments"); goto done; }
+            args[n++]=argv[i];
+        }
+    }
+    args[n]=NULL;
+    rc=run(n,args);
+done:
+    free(storage);
+    return rc;
 }

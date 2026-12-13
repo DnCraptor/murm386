@@ -687,6 +687,13 @@ ST_FUNC int set_elf_sym(Section *s, addr_t value, unsigned long size,
                 /* keep first-found weak definition, ignore subsequents */
             } else if (sym_vis == STV_HIDDEN || sym_vis == STV_INTERNAL) {
                 /* ignore hidden symbols after */
+            } else if (esym->st_shndx == SHN_COMMON && shndx == SHN_COMMON) {
+                /* Tentative definitions may have different sizes/alignments. */
+                if (value > esym->st_value) esym->st_value = value;
+                if (size > esym->st_size) esym->st_size = size;
+            } else if (esym->st_shndx == SHN_COMMON && shndx == bss_section->sh_num) {
+                /* An actual BSS definition overrides tentative storage. */
+                goto do_patch;
             } else if ((esym->st_shndx == SHN_COMMON
                             || esym->st_shndx == bss_section->sh_num)
                         && (shndx < SHN_LORESERVE
@@ -1522,7 +1529,7 @@ static void tcc_add_linker_symbols(TCCState *s1)
     }
 }
 
-ST_FUNC void resolve_common_syms(TCCState *s1)
+static void allocate_common_syms(TCCState *s1)
 {
     ElfW(Sym) *sym;
 
@@ -1531,10 +1538,15 @@ ST_FUNC void resolve_common_syms(TCCState *s1)
         if (sym->st_shndx == SHN_COMMON) {
             /* symbol alignment is in st_value for SHN_COMMONs */
 	    sym->st_value = section_add(bss_section, sym->st_size,
-					sym->st_value);
+					sym->st_value ? sym->st_value : 1);
             sym->st_shndx = bss_section->sh_num;
         }
     }
+}
+
+ST_FUNC void resolve_common_syms(TCCState *s1)
+{
+    allocate_common_syms(s1);
 
     /* Now assign linker provided symbols their value.  */
     tcc_add_linker_symbols(s1);
@@ -2403,6 +2415,10 @@ static int elf_output_file(TCCState *s1, const char *filename)
         }
         build_got_entries(s1);
 	version_add (s1);
+    } else if (s1->reloc_common) {
+        /* Explicit -r -Wl,-d: keep all relocations/imports; only allocate BSS.
+           Do not add runtime libraries or final-link synthetic symbols. */
+        allocate_common_syms(s1);
     }
 #endif
 

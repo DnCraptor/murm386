@@ -699,6 +699,7 @@ struct TCCState {
     unsigned char nostdinc; /* if true, no standard headers are added */
     unsigned char nostdlib; /* if true, no standard libraries are added */
     unsigned char nocommon; /* if true, do not use common symbols for .bss data */
+    unsigned char reloc_common; /* -r -Wl,-d: allocate COMMON in relocatable output */
     unsigned char static_link; /* if true, static linking is performed */
     unsigned char rdynamic; /* if true, all symbols are exported */
     unsigned char symbolic; /* if true, resolve symbols in the current module first */

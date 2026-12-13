@@ -1,4 +1,4 @@
-# GCC 2.95 native DOS driver (initial single-file mode)
+# GCC 2.95 native DOS driver (native multi-file mode)
 
 Build this CMake project with the Pico SDK, as for `apps/fkas`. The build
 stages the SDK directly in `apps/compiled`: `gcc.com`, `INCLUDE/` (original
@@ -18,15 +18,38 @@ Absolute input/output paths remove the executable-directory dependence of cc1.
 The current directory is not changed. Temporary files live in a private
 short-name directory in the input drive root, removed after normal return.
 
-Modes: `-E` preprocess, `-S` assembly, `-c` ordinary linkable ELF object,
-default a standalone single-file ELF using fkas --standalone. Default output
-is input basename with `.i`, `.s`, `.o`, `.elf` in the current directory.
+Modes: `-E` preprocess one C file, `-S` compile one C file to assembly,
+`-c` assemble one C or assembly file to a linkable ELF object. Default mode
+produces a standalone Frank ET_REL ELF. One C/assembly input uses fkas
+--standalone, while multiple inputs, objects and archives use TinyCC's
+relocatable linker (`-r -nostdlib -static -Wl,-d`). The latter requires the
+updated TCC.COM and firmware (section-symbol offsets in ELF relocations).
+Unresolved Frank imports remain for the native loader; COMMON is allocated
+after merging. There is no FDOS startup code or implicit libc linkage.
+Default output is the input basename with `.i`, `.s`, `.o` or `.elf` in the
+current directory, or `a.elf` for multiple inputs.
 Use `-v` for actual child commands, `-O0` to isolate optimizer problems.
 `-I`, `-D`, `-U`, `-include` are sent via a TCC response file. The five
 upstream optimizer workaround flags are preserved; the explicit optional
 `-fomit-frame-pointer` is omitted to fit the DOS command-tail limit.
-No multi-file linking, library search, automatic EZ conversion or compiler
-response-file handling in this iteration. Existing `elf2ez` remains separate.
+Link inputs can be `.c`, `.s`, `.o`, `.a`; static archives may also be named
+via `-L dir -l name` in normal left-to-right order. Use compatible ARM Thumb
+objects and indexed archives (TCC `-ar rcs libname.a member.o`); not DOS/x86
+or hosted ARM libraries. `-E/-S/-c` require exactly one input. The driver
+accepts one `@file` with whitespace-separated options, double quotes for
+spaces, literal DOS backslashes, CRLF or LF, up to 16 KiB, 255 arguments
+(including program name), and 64 link items; nested response files are not
+supported. For example:
+
+```bat
+gcc -c util.c -o util.o
+gcc main.c util.o -o demo.elf
+tcc -ar rcs libutil.a util.o
+gcc main.c -L. -lutil -o demo.elf
+gcc @build.rsp
+```
+
+Automatic EZ conversion is not included; existing `elf2ez` remains separate.
 
 The headers are fetched from FRANK Dev v1.00, verified against its pinned
 Git blob IDs. They are for Frank ABI
