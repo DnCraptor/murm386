@@ -484,6 +484,7 @@ typedef struct arm_elf_load_meta {
   UBYTE allocation_reserved[1];
   native_ez_process_info process_info;
   UWORD heap_owner;
+  ULONG frank_veneer_pools; /* process-owned native pool list */
 } arm_elf_load_meta;
 #pragma pack(pop)
 
@@ -2169,30 +2170,99 @@ static int arm_elf_crt_boundary_addr(const arm_elf_load_meta *meta,
   return TRUE;
 }
 
-/* The Thumb-2 literal-load veneer preserves r0-r3, r12, LR and flags.
- * Store it in the child's primary allocation, not the firmware or JIT heap.
- * Initially one veneer per call site; the same MCB owns all of them. */
+/* One literal-load veneer per reachable target, not per call site.
+ * Pool blocks belong to the child: PSRAM spans are released by the existing
+ * failure/exit paths; a primary-block fallback follows normal MCB ownership.
+ * The eight-byte Thumb-2 stub preserves registers, flags and LR. */
+#define FRANK_VENEERS_PER_POOL 16u
+typedef struct arm_elf_frank_pool {
+  ULONG next_addr;
+  ULONG used;
+  uint8_t code[FRANK_VENEERS_PER_POOL][8];
+} arm_elf_frank_pool;
+
 static int arm_elf_frank_call(UWORD base_seg, arm_elf_load_meta *meta,
                               uint8_t *place, ULONG target, int jump)
 {
-  const ULONG off = arm_elf_align_up(meta->cursor, 4u);
-  if (!(target & 1u) || ((uintptr_t)place & 1u))
-    return DE_INVLDFMT;
-  if (off > 0xffff0ul - 8u ||
-      arm_elf_ensure_capacity(meta, off + 8u) != SUCCESS)
-    return DE_NOMEM;
-  const dos_far_ptr veneer_far = arm_elf_guest_ptr(base_seg, off);
-  const uintptr_t addr = (uintptr_t)arm_native_guest_ptr(veneer_far);
+  const uint32_t site = (uint32_t)(uintptr_t)place;
   uint16_t a = ez_read16(place), b = ez_read16(place + 2);
-  if (frank_thumb_import_branch(&a, &b, (uint32_t)(uintptr_t)place,
-                                (uint32_t)addr, jump) != 0)
+  arm_elf_frank_pool *pool, *available = NULL;
+  uint8_t *stub;
+
+  if (!(target & 1u) || (site & 1u) || a != 0xf7ffu ||
+      b != (jump ? 0xbffeu : 0xfffeu))
     return DE_INVLDFMT;
-  uint8_t veneer[8];
-  ez_write16(veneer, 0xf8dfu);       /* ldr.w pc, [pc, #0] */
-  ez_write16(veneer + 2, 0xf000u);
-  ez_write32(veneer + 4, target);
-  guest_write_block(task_guest_linear(veneer_far), veneer, sizeof veneer);
-  meta->cursor = off + sizeof veneer;
+
+  /* Avoid a veneer entirely when the Thumb function is within BL/B.W range. */
+  if (frank_thumb_import_encode(&a, &b, site, target & ~1u, jump) == 0)
+    goto patch_site;
+
+  for (pool = (arm_elf_frank_pool *)(uintptr_t)meta->frank_veneer_pools;
+       pool; pool = (arm_elf_frank_pool *)(uintptr_t)pool->next_addr) {
+    for (ULONG i = 0; i < pool->used; ++i) {
+      stub = pool->code[i];
+      if (ez_read32(stub + 4) == target &&
+          frank_thumb_import_branch(&a, &b, site,
+              (uint32_t)(uintptr_t)stub, jump) == 0)
+        goto patch_site;
+    }
+    /* Check reachability independently for each caller. Do not modify the
+       relocation until all pools have been searched for an existing stub. */
+    if (!available && pool->used < FRANK_VENEERS_PER_POOL) {
+      uint16_t try_a = a, try_b = b;
+      if (frank_thumb_import_branch(&try_a, &try_b, site,
+              (uint32_t)(uintptr_t)pool->code[pool->used], jump) == 0)
+        available = pool;
+    }
+  }
+
+  pool = available;
+  if (!pool) {
+    pool = (arm_elf_frank_pool *)arm_app_psram_malloc_for(meta->heap_owner,
+                                                       sizeof(*pool));
+    if (pool) {
+      /* Retain only a reachable allocation. The owner-scoped heap is also
+         used during loading, before arm_app_heap_owner is set for execution. */
+      uint16_t try_a = a, try_b = b;
+      if (frank_thumb_import_branch(&try_a, &try_b, site,
+              (uint32_t)(uintptr_t)pool->code[0], jump) != 0) {
+        UWORD saved_owner = arm_app_heap_owner;
+        arm_app_heap_owner = meta->heap_owner;
+        fdos_psram_span *span = arm_app_psram_span(pool);
+        if (span)
+          arm_app_psram_free(span, pool);
+        arm_app_heap_owner = saved_owner;
+        pool = NULL;
+      }
+    }
+    if (!pool) {
+      const ULONG off = arm_elf_align_up(meta->cursor, 4u);
+      if (off > 0xffff0ul - sizeof(*pool) ||
+          arm_elf_ensure_capacity(meta, off + sizeof(*pool)) != SUCCESS)
+        return DE_NOMEM;
+      pool = (arm_elf_frank_pool *)arm_native_guest_ptr(
+          arm_elf_guest_ptr(base_seg, off));
+      uint16_t try_a = a, try_b = b;
+      if (frank_thumb_import_branch(&try_a, &try_b, site,
+              (uint32_t)(uintptr_t)pool->code[0], jump) != 0)
+        return DE_INVLDFMT;
+      meta->cursor = off + sizeof(*pool);
+    }
+    pool->used = 0;
+    pool->next_addr = meta->frank_veneer_pools;
+    meta->frank_veneer_pools = (ULONG)(uintptr_t)pool;
+  }
+
+  stub = pool->code[pool->used];
+  if (frank_thumb_import_branch(&a, &b, site,
+                                (uint32_t)(uintptr_t)stub, jump) != 0)
+    return DE_INVLDFMT;
+  ez_write16(stub, 0xf8dfu);       /* ldr.w pc, [pc, #0] */
+  ez_write16(stub + 2, 0xf000u);
+  ez_write32(stub + 4, target);
+  ++pool->used;
+
+patch_site:
   ez_write16(place, a);
   ez_write16(place + 2, b);
   return SUCCESS;

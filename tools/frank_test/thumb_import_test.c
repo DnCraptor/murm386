@@ -34,6 +34,16 @@ int main(void)
         test(0x12000000, 0x11000000, jump, 0);
         test(0x11000001, 0x11002000, jump, 0);
         test(0x11000000, 0x11002002, jump, 0);
+        /* Direct calls may target a halfword-aligned Thumb function. */
+        uint16_t direct_a = 0xf7ff, direct_b = jump ? 0xbffe : 0xfffe;
+        assert(frank_thumb_import_encode(&direct_a, &direct_b,
+                                        0x11000000, 0x11002002, jump) == 0);
+        assert(0x11000004u + displacement(direct_a, direct_b) == 0x11002002u);
+        direct_a = 0xf7ff;
+        direct_b = jump ? 0xbffe : 0xfffe;
+        assert(frank_thumb_import_encode(&direct_a, &direct_b,
+                                        0x11000000, 0x11002003, jump) != 0);
+        assert(direct_a == 0xf7ff && direct_b == (jump ? 0xbffe : 0xfffe));
         uint16_t a = 0xf000, b = 0xf800;
         assert(frank_thumb_import_branch(&a, &b, 0x11000000, 0x11000100, jump) != 0);
     }
