@@ -126,7 +126,11 @@ enum ez_reloc_type {
     /* Flat EZ: add the address of a named export to a 32-bit word.
      * reserved[0..2] is the little-endian name offset in the file gap
      * between the initialized image and relocation table. See ez_import.h. */
-    EZ_RELOC_NAMED_ABS32    = 10
+    EZ_RELOC_NAMED_ABS32    = 10,
+    /* Flat EZ: original instruction carries the signed ELF REL addend.
+     * Resolve the name, add the addend, then write low/high 16 bits. */
+    EZ_RELOC_NAMED_MOVW     = 11,
+    EZ_RELOC_NAMED_MOVT     = 12
 };
 
 /*

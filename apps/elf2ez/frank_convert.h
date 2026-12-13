@@ -92,11 +92,17 @@ static frank_import *frank_get_import(int fd, elf_load_meta *meta,
     return frank_add_import(imports, symbol, name);
 }
 
+static int frank_emit_import_kind(elf_load_meta *meta, uint32_t rva,
+                                  const frank_import *item, uint8_t type)
+{
+    return emit_ez_reloc_ex(meta, rva, type,
+                            (uint16_t)item->name_off, (uint8_t)(item->name_off >> 16));
+}
+
 static int frank_emit_import(elf_load_meta *meta, uint32_t rva,
                              const frank_import *item)
 {
-    return emit_ez_reloc_ex(meta, rva, EZ_RELOC_NAMED_ABS32,
-                            (uint16_t)item->name_off, (uint8_t)(item->name_off >> 16));
+    return frank_emit_import_kind(meta, rva, item, EZ_RELOC_NAMED_ABS32);
 }
 
 /* All Frank sections retain their original intra-section layout, including
@@ -184,6 +190,33 @@ static int frank_relocate(int fd, uint8_t *base, elf_load_meta *meta,
                     ez_write32(place, ez_read32(place) + value);
                     if (sym.shndx != SHN_ABS && emit_ez_reloc(meta, rva, EZ_RELOC_ABS32) != 0)
                         return -1;
+                }
+            } else if (type == R_ARM_REL32 || type == R_ARM_PREL31) {
+                /* Both addresses have the same load bias in a flat image. */
+                if (item || sym.shndx == SHN_ABS) goto bad;
+                const uint32_t word = ez_read32(place);
+                if (type == R_ARM_REL32) {
+                    ez_write32(place, word + value - rva);
+                } else {
+                    const int32_t addend = (int32_t)(word << 1) >> 1;
+                    const int64_t delta = (int64_t)value + addend - rva;
+                    if (delta < -(1ll << 30) || delta >= (1ll << 30)) goto bad;
+                    ez_write32(place, (word & 0x80000000u) | ((uint32_t)delta & 0x7fffffffu));
+                }
+            } else if (type == R_ARM_THM_MOVW_ABS_NC || type == R_ARM_THM_MOVT_ABS) {
+                const int high = type == R_ARM_THM_MOVT_ABS;
+                if ((rva & 1u) ||
+                    (ez_read16(place) & 0xfbf0u) != (high ? 0xf2c0u : 0xf240u)) goto bad;
+                if (item) {
+                    /* Preserve the original signed REL addend until load time. */
+                    if (frank_emit_import_kind(meta, rva, item,
+                            high ? EZ_RELOC_NAMED_MOVT : EZ_RELOC_NAMED_MOVW) != 0) return -1;
+                } else {
+                    value += (uint32_t)(int32_t)(int16_t)ez_thumb_mov_get(place);
+                    ez_thumb_mov_set(place, (uint16_t)(high ? value >> 16 : value));
+                    if (sym.shndx != SHN_ABS && emit_ez_reloc_ex(meta, rva,
+                            high ? EZ_RELOC_THM_MOVT_ABS : EZ_RELOC_THM_MOVW_ABS_NC,
+                            high ? (uint16_t)value : 0, 0) != 0) return -1;
                 }
             } else if (type == R_ARM_THM_PC22 || type == R_ARM_THM_JUMP24) {
                 int jump = type == R_ARM_THM_JUMP24;

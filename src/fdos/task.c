@@ -3976,8 +3976,8 @@ static int arm_ez_apply_named_import(COUNT fd, BYTE *base,
     return DE_INVLDFMT;
   }
   uint8_t *place = (uint8_t *)base + rel->rva;
-  ez_write32(place, ez_read32(place) + (uint32_t)target);
-  return SUCCESS;
+  return ez_import_apply(place, rel->rva, rel->type, (uint32_t)target) == 0
+           ? SUCCESS : DE_INVLDFMT;
 }
 
 static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
@@ -4040,7 +4040,7 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
         rc = DE_ACCESS;
         goto done;
       }
-      if (rel->type == EZ_RELOC_NAMED_ABS32)
+      if (ez_import_is_named(rel->type))
         rc = arm_ez_apply_named_import(fd, *base, header, rel);
       else
         rc = arm_ez_apply_reloc(*base, header, rel);

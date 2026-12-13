@@ -1,12 +1,16 @@
 # FRANK Dev integration — TODO
 
-## Deferred UAT
+## Verified on hardware
 
-- GCC `cc1.elf`: confirm compiling a small preprocessed C file (`-O2 TEST.I -o TEST.S`), inspect generated assembly, test return code and repeated execution, then exercise the full toolchain. Loader and compiler startup were confirmed; compilation is not yet verified.
+- ZOPA: GCC 2.95 `-O1` multi-file compilation, assembly, linking and execution; TinyCC multi-file compilation and execution; response-file comments and TEMP paths. Direct HDMI audio is synchronized; capture/OBS delay is outside this UAT.
+
+## Deferred
+
+- GCC 2.95 `-O2`: hangs in `game.c:draw_world()`. `-O0` and `-O1` pass; `-O1 -fexpensive-optimizations` and `-O1` with the four other O2 flags both hang. A 1 MiB CC1 stack did not resolve it. Upstream documents ZOPA with TinyCC only, not GCC 2.95. Do not change default optimization or allocator on this evidence. Resume with documented upstream GCC workloads (DOOM, Prince), comparison on original FRANK Dev and pass-level diagnostics if necessary.
 - Ctrl+C: implement cooperative cancellation of native FRANK applications, including GCC waiting on console input. Preserve FDOS INT 23h semantics for ordinary DOS programs and unwind native runtime contexts safely. Upstream GCC signal handlers are stubs.
 
 ## Next
 
-- Extend elf2ez (host and DOS) to emit flat EZ named imports, shared import veneers and a synthetic entry calling `__ez_frank_start_v1`. Preserve optional init/fini and constructor arrays. Audit and convert the original FRANK Dev applications.
+- Flat FRANK ELF to EZ converter (named imports, veneers, synthetic `__ez_frank_start_v1`, init/fini arrays) implemented; hardware UAT of converted GCC and TCC applications remains. Audit remaining original FRANK Dev applications and relocation coverage.
 - Extend named imports to XIP separately (not supported by the flat relocation).
 - PicoMite APP v1/v2 loader.

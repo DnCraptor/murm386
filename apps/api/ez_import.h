@@ -6,17 +6,40 @@
 /* Flat EZ named imports are an optional relocation kind, not a new ABI flag.
  * A NUL-terminated name lives in the file gap immediately following the
  * initialized image; the 24-bit relocation operand is relative to that gap.
- * The loader adds the resolved address to the existing 32-bit word.  Old
- * loaders reject the unknown relocation. XIP is not supported by this kind.
+ * ABS32 adds the resolved address to the word; MOVW/MOVT retain the
+ * original signed REL addend. Old loaders reject unknown kinds. Flat only.
  * Names are file metadata and never occupy the loaded image. */
 #define EZ_IMPORT_NAME_MAX 64u
 #define EZ_IMPORT_TABLE_MAX 0x01000000u
+
+static inline int ez_import_is_named(uint8_t type)
+{
+    return type == EZ_RELOC_NAMED_ABS32 || type == EZ_RELOC_NAMED_MOVW ||
+           type == EZ_RELOC_NAMED_MOVT;
+}
+
+/* Called only after the import name and its relocation site are validated. */
+static inline int ez_import_apply(uint8_t *place, uint32_t rva,
+                                  uint8_t type, uint32_t target)
+{
+    if (type == EZ_RELOC_NAMED_ABS32) {
+        ez_write32(place, ez_read32(place) + target);
+        return 0;
+    }
+    if (type != EZ_RELOC_NAMED_MOVW && type != EZ_RELOC_NAMED_MOVT) return -1;
+    const int high = type == EZ_RELOC_NAMED_MOVT;
+    if ((rva & 1u) || (ez_read16(place) & 0xfbf0u) != (high ? 0xf2c0u : 0xf240u))
+        return -1;
+    const uint32_t value = target + (uint32_t)(int32_t)(int16_t)ez_thumb_mov_get(place);
+    ez_thumb_mov_set(place, (uint16_t)(high ? value >> 16 : value));
+    return 0;
+}
 
 static inline int ez_import_name_window(const struct ez_file_header *h,
                                         const struct ez_reloc *r,
                                         uint32_t *offset, uint32_t *length)
 {
-    if (r->type != EZ_RELOC_NAMED_ABS32 || (h->flags & EZ_FLAG_XIP) ||
+    if (!ez_import_is_named(r->type) || (h->flags & EZ_FLAG_XIP) ||
         h->image_file_size > h->image_mem_size ||
         h->image_file_size > UINT32_MAX - h->header_size ||
         r->rva < EZ_IMAGE_RVA)
