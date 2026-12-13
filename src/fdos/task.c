@@ -2569,7 +2569,8 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           }
           break;
         case R_ARM_THM_PC22:
-          if (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
+          if (!meta->frank_abi && sym_type == STT_SECTION &&
+              rel_sym.shndx < meta->shnum &&
               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0) {
             arm_elf_report_relocation_failure(fd, meta, DE_INVLDFMT,
                                                 sec_num, i, j, rel.offset,
@@ -2582,7 +2583,8 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           arm_elf_resolve_thm_pc22((UWORD *)place, (UWORD *)place, sym_addr);
           break;
         case R_ARM_THM_JUMP24:
-          if (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
+          if (!meta->frank_abi && sym_type == STT_SECTION &&
+              rel_sym.shndx < meta->shnum &&
               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0) {
             arm_elf_report_relocation_failure(fd, meta, DE_INVLDFMT,
                                                 sec_num, i, j, rel.offset,
@@ -2607,10 +2609,9 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
         case R_ARM_THM_MOVW_ABS_NC:
         case R_ARM_THM_MOVT_ABS: {
           const int high = type == R_ARM_THM_MOVT_ABS;
+          /* Frank sections are contiguous even when stored in PSRAM. */
           if (!meta->frank_abi || (paddr & 1u) ||
-              (ez_read16((const uint8_t *)place) & 0xfbf0u) != (high ? 0xf2c0u : 0xf240u) ||
-              (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
-               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0)) {
+              (ez_read16((const uint8_t *)place) & 0xfbf0u) != (high ? 0xf2c0u : 0xf240u)) {
             arm_elf_report_relocation_failure(fd, meta, DE_INVLDFMT,
                                               sec_num, i, j, rel.offset,
                                               type, sym_index);
@@ -2623,7 +2624,8 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
           break;
         }
         case R_ARM_THM_ALU_ABS_G0_NC:
-          if (sym_type == STT_SECTION && rel_sym.shndx < meta->shnum &&
+          if (!meta->frank_abi && sym_type == STT_SECTION &&
+              rel_sym.shndx < meta->shnum &&
               arm_elf_states(meta)[rel_sym.shndx].extra_chunks != 0) {
             arm_elf_report_relocation_failure(fd, meta, DE_INVLDFMT,
                                                 sec_num, i, j, rel.offset,
@@ -2709,11 +2711,13 @@ static int arm_elf_load_section(COUNT fd, UWORD base_seg,
   use_umb = meta->allocation_high ? TRUE : FALSE;
   second_pool = use_umb ? FALSE : TRUE;
 
-  /* Use the remainder of the primary process block first, but never cut an
-     ELF symbol.  Once a symbol no longer fits, the section continues in the
-     next largest DOS block instead of requiring the whole section to be
-     contiguous. */
-  if (logical < sh.size && off < meta->allocation_end) {
+  /* Frank ET_REL sections can contain assembler-resolved branches and
+     section-relative addresses without relocation records.  Never split
+     them: use the primary block only if the entire section fits, otherwise
+     place the complete section in the owner-scoped PSRAM heap.
+     Keep the existing symbol-aware split policy for the native DOS ABI. */
+  if (logical < sh.size && off < meta->allocation_end &&
+      (!meta->frank_abi || sh.size <= meta->allocation_end - off)) {
     ULONG capacity = meta->allocation_end - off;
     if (capacity >= sh.size - logical) {
       piece_end = sh.size;
@@ -2753,6 +2757,9 @@ static int arm_elf_load_section(COUNT fd, UWORD base_seg,
     ULONG used_bytes;
     UWORD used_paras;
     arm_elf_sec_chunk *chunk;
+
+    if (meta->frank_abi)
+      goto app_heap_fallback;
 
 retry_pool:
     rc = arm_elf_alloc_largest_pool(use_umb, &mcb_seg, &paras);
@@ -2861,6 +2868,14 @@ app_heap_fallback:
       }
 
       capacity = (ULONG)(largest - overhead);
+      if (meta->frank_abi && (logical != 0 || capacity < sh.size)) {
+        arm_app_heap_owner = saved_heap_owner;
+        arm_elf_loader_progress_end(meta);
+        dos_printf("Frank ELF: section %u needs %lu contiguous PSRAM bytes"
+                   " (available %lu)\r\n",
+                   (unsigned)sec_num, sh.size, capacity);
+        return DE_NOMEM;
+      }
       if (capacity >= sh.size - logical) {
         piece_end = sh.size;
       } else {
