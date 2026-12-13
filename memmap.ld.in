@@ -105,6 +105,33 @@ SECTIONS
         *usbgamepad.c.o(.text.usbgamepad_get_full* .rodata.usbgamepad_get_full*)
         *task.c.obj(.text.frank_gfx_psram_alloc* .rodata.frank_gfx_psram_alloc*)
         *task.c.o(.text.frank_gfx_psram_alloc* .rodata.frank_gfx_psram_alloc*)
+        /* Expanded Frank libm is cold XIP. Preserve the three archive
+         * members already linked in SRAM in the RP2350 HSTX baseline.
+         * Do not move .data or .time_critical; retain --gc-sections. */
+        *libm.a:*(EXCLUDE_FILE (*libm.a:libm_a-s_frexp.o
+                              *libm.a:libm_a-s_nearbyint.o
+                              *libm.a:libm_a-s_rint.o) .text*
+                  EXCLUDE_FILE (*libm.a:libm_a-s_frexp.o
+                                *libm.a:libm_a-s_nearbyint.o
+                                *libm.a:libm_a-s_rint.o) .rodata*)
+        /* SDK math wrappers retain their original placement. */
+
+        /* Cold newlib calendar/locale code and tables already execute in
+         * XIP. Keep them above the fixed DOS API page. libg.a is the
+         * archive name used by GCC 14.2; also match libc.a variants.
+         * Do not capture writable data or time-critical sections. */
+        *libg.a:libc_a-strftime.o(.text* .rodata*)
+        *libg.a:libc_a-timelocal.o(.text* .rodata*)
+        *libg.a:libc_a-tzset_r.o(.text* .rodata*)
+        *libg.a:libc_a-tzcalc_limits.o(.text* .rodata*)
+        *libg.a:libc_a-categories.o(.text* .rodata*)
+        *libg.a:libc_a-jp2uc.o(.text* .rodata*)
+        *libc.a:libc_a-strftime.o(.text* .rodata*)
+        *libc.a:libc_a-timelocal.o(.text* .rodata*)
+        *libc.a:libc_a-tzset_r.o(.text* .rodata*)
+        *libc.a:libc_a-tzcalc_limits.o(.text* .rodata*)
+        *libc.a:libc_a-categories.o(.text* .rodata*)
+        *libc.a:libc_a-jp2uc.o(.text* .rodata*)
         __hfa_end__ = .;
     } > HIGH_FLASH_AREA
 

@@ -23,6 +23,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <math.h>
+#include <errno.h>
 #include <time.h>
 
 extern unsigned long dos_api_table_ptrs[];
@@ -315,13 +316,168 @@ static int fk_c_space(int c) { return c == ' ' || (unsigned)c-9u < 5u; }
 static int fk_c_xdigit(int c) { return fk_c_digit(c) || (((unsigned)c | 32u)-'a' < 6u); }
 static int fk_c_tolower(int c) { return fk_c_upper(c) ? c+32 : c; }
 
+/* Math calls use the firmware's softfp ABI, but not its errno namespace.
+ * Keep the DOS API table unchanged; only Frank's name resolver uses these
+ * wrappers. Do not clear an application's errno after successful calls. */
+static void frank_math_errno(int saved)
+{
+    const int e = errno;
+    errno = saved;
+    if (e) {
+        int *app_errno = (int *)frank_stdio_lookup("errno");
+        if (app_errno)
+            *app_errno = e == EDOM ? 33 : e == ERANGE ? 34 : e == EINVAL ? 22 : 5;
+    }
+}
+
+/* Single source of truth for the signatures and exported names. */
+#define FRANK_MATH_LIST(U, B, T) \
+    U(sin, double, double) \
+    U(cos, double, double) \
+    U(tan, double, double) \
+    U(asin, double, double) \
+    U(acos, double, double) \
+    U(atan, double, double) \
+    U(sinh, double, double) \
+    U(cosh, double, double) \
+    U(tanh, double, double) \
+    U(exp, double, double) \
+    U(exp2, double, double) \
+    U(log, double, double) \
+    U(log2, double, double) \
+    U(log10, double, double) \
+    U(sqrt, double, double) \
+    U(cbrt, double, double) \
+    U(fabs, double, double) \
+    U(floor, double, double) \
+    U(ceil, double, double) \
+    U(round, double, double) \
+    U(trunc, double, double) \
+    U(expm1, double, double) \
+    U(log1p, double, double) \
+    U(asinh, double, double) \
+    U(acosh, double, double) \
+    U(atanh, double, double) \
+    U(rint, double, double) \
+    U(nearbyint, double, double) \
+    U(logb, double, double) \
+    B(atan2, double, double, double) \
+    B(pow, double, double, double) \
+    B(hypot, double, double, double) \
+    B(fmod, double, double, double) \
+    B(fmin, double, double, double) \
+    B(fmax, double, double, double) \
+    B(copysign, double, double, double) \
+    B(nextafter, double, double, double) \
+    B(remainder, double, double, double) \
+    B(fdim, double, double, double) \
+    U(sinf, float, float) \
+    U(cosf, float, float) \
+    U(tanf, float, float) \
+    U(asinf, float, float) \
+    U(acosf, float, float) \
+    U(atanf, float, float) \
+    U(expf, float, float) \
+    U(logf, float, float) \
+    U(log10f, float, float) \
+    U(sqrtf, float, float) \
+    U(fabsf, float, float) \
+    U(floorf, float, float) \
+    U(ceilf, float, float) \
+    U(roundf, float, float) \
+    U(truncf, float, float) \
+    U(exp2f, float, float) \
+    U(log2f, float, float) \
+    U(sinhf, float, float) \
+    U(coshf, float, float) \
+    U(tanhf, float, float) \
+    U(cbrtf, float, float) \
+    U(rintf, float, float) \
+    B(atan2f, float, float, float) \
+    B(powf, float, float, float) \
+    B(fmodf, float, float, float) \
+    B(hypotf, float, float, float) \
+    B(copysignf, float, float, float) \
+    B(fminf, float, float, float) \
+    B(fmaxf, float, float, float) \
+    B(nextafterf, float, float, float) \
+    B(ldexp, double, double, int) \
+    B(frexp, double, double, int *) \
+    B(modf, double, double, double *) \
+    B(scalbn, double, double, int) \
+    B(ldexpf, float, float, int) \
+    B(frexpf, float, float, int *) \
+    B(modff, float, float, float *) \
+    T(fma, double, double, double, double) \
+    U(ilogb, int, double) \
+    U(lround, long, double) \
+    U(lrint, long, double) \
+    U(llround, long long, double) \
+    U(llrint, long long, double) \
+    U(lroundf, long, float)
+
+#define FK_MATH1(n, r, a) \
+    static r fk_math_##n(a x) { \
+        int saved = errno; errno = 0; \
+        r result = n(x); frank_math_errno(saved); return result; \
+    }
+#define FK_MATH2(n, r, a, b) \
+    static r fk_math_##n(a x, b y) { \
+        int saved = errno; errno = 0; \
+        r result = n(x, y); frank_math_errno(saved); return result; \
+    }
+#define FK_MATH3(n, r, a, b, c) \
+    static r fk_math_##n(a x, b y, c z) { \
+        int saved = errno; errno = 0; \
+        r result = n(x, y, z); frank_math_errno(saved); return result; \
+    }
+FRANK_MATH_LIST(FK_MATH1, FK_MATH2, FK_MATH3)
+#undef FK_MATH1
+#undef FK_MATH2
+#undef FK_MATH3
+
+/* Frank errno.h assigns POSIX/Linux numbers, not newlib's numbers. */
+static char *frank_strerror(int e)
+{
+    switch (e) {
+    case 0: return "Success";
+    case 1: return "Operation not permitted";
+    case 2: return "No such file or directory";
+    case 4: return "Interrupted system call";
+    case 5: return "Input/output error";
+    case 9: return "Bad file descriptor";
+    case 11: return "Resource temporarily unavailable";
+    case 12: return "Cannot allocate memory";
+    case 13: return "Permission denied";
+    case 16: return "Device or resource busy";
+    case 17: return "File exists";
+    case 18: return "Invalid cross-device link";
+    case 20: return "Not a directory";
+    case 21: return "Is a directory";
+    case 22: return "Invalid argument";
+    case 24: return "Too many open files";
+    case 28: return "No space left on device";
+    case 32: return "Broken pipe";
+    case 33: return "Numerical argument out of domain";
+    case 34: return "Numerical result out of range";
+    case 36: return "File name too long";
+    case 38: return "Function not implemented";
+    case 39: return "Directory not empty";
+    case 95: return "Operation not supported";
+    case 98: return "Address already in use";
+    case 104: return "Connection reset by peer";
+    case 107: return "Transport endpoint is not connected";
+    case 110: return "Connection timed out";
+    case 111: return "Connection refused";
+    case 115: return "Operation now in progress";
+    default: return "Unknown error";
+    }
+}
+
 /* Keep existing compiler-runtime entry points and their exact calling
  * convention (particularly the multi-register divmod helpers). */
 static const struct { const char *name; unsigned slot; } dos_exports[] = {
     {"vsnprintf", 10}, {"exit", 11},
-    {"trunc", 30}, {"floor", 31}, {"pow", 32}, {"sqrt", 33},
-    {"sin", 34}, {"cos", 35}, {"tan", 36}, {"atan", 37},
-    {"log", 38}, {"exp", 39}, {"powf", 40},
     {"__aeabi_fadd", 41}, {"__aeabi_fsub", 42},
     {"__aeabi_fmul", 43}, {"__aeabi_fdiv", 44},
     {"__aeabi_fcmpeq", 46}, {"__aeabi_fcmpge", 47},
@@ -402,8 +558,11 @@ static const struct { const char *name; void *addr; } exports[] = {
     /* Already linked in the RP2350 HSTX build. Preserve the SDK's
      * --wrap selection by taking the normal C function address. */
     F(strcasecmp), F(strncasecmp), F(strnlen), F(toupper),
-    F(atan2), F(exp2), F(ceil), F(round), F(ldexp),
-    F(frexp), F(rint), F(nearbyint),
+    X("strerror", frank_strerror),
+#define FK_MATH_EXPORT(n, ...) X(#n, fk_math_##n),
+    FRANK_MATH_LIST(FK_MATH_EXPORT, FK_MATH_EXPORT, FK_MATH_EXPORT)
+#undef FK_MATH_EXPORT
+#undef FRANK_MATH_LIST
 };
 #undef F
 #undef X

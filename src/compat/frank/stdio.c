@@ -60,6 +60,28 @@ static void conversion_errno(int saved)
     else if (e == EINVAL) fk_errno = FK_EINVAL;
     else if (e) fk_errno = FK_EIO;
 }
+static long long p_strtoll(const char *s, char **end, int base)
+{
+    int saved = errno; errno = 0;
+    long long r = strtoll(s, end, base);
+    conversion_errno(saved);
+    return r;
+}
+static unsigned long long p_strtoull(const char *s, char **end, int base)
+{
+    int saved = errno; errno = 0;
+    unsigned long long r = strtoull(s, end, base);
+    conversion_errno(saved);
+    return r;
+}
+static float p_strtof(const char *s, char **end)
+{
+    int saved = errno; errno = 0;
+    float r = strtof(s, end);
+    conversion_errno(saved);
+    return r;
+}
+static long long p_atoll(const char *s) { return p_strtoll(s, NULL, 10); }
 static long p_strtol(const char *s, char **end, int base)
 {
     int saved = errno; errno = 0;
@@ -500,6 +522,7 @@ static const struct { const char *name; void *addr; } exports[]={
     X("opendir",p_opendir),X("readdir",p_readdir),X("closedir",p_closedir),
     X("chdir",p_chdir),X("getcwd",p_getcwd),X("strdup",p_strdup),
     X("strtol",p_strtol),X("strtoul",p_strtoul),X("strtod",p_strtod),X("atof",p_atof),
+    X("strtoll",p_strtoll),X("strtoull",p_strtoull),X("strtof",p_strtof),X("atoll",p_atoll),
     X("__fk_stdin",&fk_stdin),X("__fk_stdout",&fk_stdout),X("__fk_stderr",&fk_stderr),X("errno",&fk_errno),
 };
 #undef X
