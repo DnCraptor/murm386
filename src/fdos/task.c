@@ -31,6 +31,8 @@
 #include "../core0_stack.h"
 #include "../../apps/api/ez.h"
 #include "../../apps/api/ez_reloc.h"
+#include "../../apps/api/ez_import.h"
+#include "../../apps/api/ez_frank_runtime.h"
 #include "../../apps/api/dos_api_version.h"
 #include "../compat/frank/exports.h"
 #include "../compat/frank/thumb_import.h"
@@ -3897,6 +3899,45 @@ static COUNT arm_ez_reject_file(COUNT fd, COUNT rc, const char *reason)
   return arm_ez_reject(rc, reason);
 }
 
+#if defined(PICO_RP2350) && PICO_RP2350
+static int arm_ez_frank_start(int argc, char **argv,
+                              const struct ez_frank_runtime_v1 *startup);
+#endif
+
+/* The EZ loader does not select an application ABI. Resolve only explicitly
+ * published names; runtime adapters are normal imported functions. */
+static uintptr_t arm_ez_lookup_import(const char *name)
+{
+#if defined(PICO_RP2350) && PICO_RP2350
+  if (strcmp(name, EZ_FRANK_START_SYMBOL) == 0)
+    return (uintptr_t)arm_ez_frank_start;
+#endif
+  return frank_elf_lookup(name);
+}
+
+static int arm_ez_apply_named_import(COUNT fd, BYTE *base,
+                                     const struct ez_file_header *header,
+                                     const struct ez_reloc *rel)
+{
+  uint32_t offset, length;
+  char name[EZ_IMPORT_NAME_MAX];
+  if (ez_import_name_window(header, rel, &offset, &length) != 0)
+    return DE_INVLDFMT;
+  int rc = arm_elf_read_meta(fd, offset, name, (UWORD)length);
+  if (rc != SUCCESS)
+    return rc;
+  if (!ez_import_name_valid(name, length))
+    return DE_INVLDFMT;
+  const uintptr_t target = arm_ez_lookup_import(name);
+  if (!target) {
+    dos_printf("ARM EZ: undefined import: %s\r\n", name);
+    return DE_INVLDFMT;
+  }
+  uint8_t *place = (uint8_t *)base + rel->rva;
+  ez_write32(place, ez_read32(place) + (uint32_t)target);
+  return SUCCESS;
+}
+
 static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
                             const struct ez_file_header *header, BYTE **base)
 {
@@ -3922,8 +3963,12 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
     struct ez_reloc rel;
     rc = arm_elf_read_meta(fd, header->reloc_offset + i * header->reloc_entry_size,
                            &rel, sizeof(rel));
-    if (rc == SUCCESS)
-      rc = arm_ez_apply_reloc(*base, header, &rel);
+    if (rc == SUCCESS) {
+      if (rel.type == EZ_RELOC_NAMED_ABS32)
+        rc = arm_ez_apply_named_import(fd, *base, header, &rel);
+      else
+        rc = arm_ez_apply_reloc(*base, header, &rel);
+    }
     if (rc != SUCCESS) {
       dos_printf("ARM EZ: relocation %lu failed, rc=%d\r\n", i, rc);
       return rc;
@@ -5672,6 +5717,38 @@ static int arm_frank_run_body(void *opaque)
                          meta->argc ? argv[0] : NULL);
 }
 
+#if defined(PICO_RP2350) && PICO_RP2350
+/* Ordinary EZ entry code calls this optional runtime library function.
+ * Reuse the exact ELF startup/exit and subsystem cleanup path; the temporary
+ * metadata and recovery SP belong to this invocation, including nested EXEC. */
+static int arm_ez_frank_start(int argc, char **argv,
+                              const struct ez_frank_runtime_v1 *startup)
+{
+  if (!startup || !(startup->main_addr & 1u) || argc < 0 || argc > 0xffff ||
+      !arm_ez_active_process_info ||
+      arm_ez_active_process_info->native_stack_size < EZ_FRANK_STACK_SIZE)
+    return DE_INVLDFMT;
+
+  arm_elf_load_meta meta;
+  nf_memset(&meta, 0, sizeof(meta));
+  meta.argc = (UWORD)argc;
+  meta.argv_addr = (ULONG)(uintptr_t)argv;
+  meta.main_addr = startup->main_addr;
+  meta.init_addr = startup->init_addr;
+  meta.fini_addr = startup->fini_addr;
+  meta.preinit_array_addr = startup->preinit_array_addr;
+  meta.preinit_array_count = startup->preinit_array_count;
+  meta.init_array_addr = startup->init_array_addr;
+  meta.init_array_count = startup->init_array_count;
+  meta.fini_array_addr = startup->fini_array_addr;
+  meta.fini_array_count = startup->fini_array_count;
+  meta.native_stack_size = arm_ez_active_process_info->native_stack_size;
+  meta.dos_stack_size = arm_ez_active_process_info->dos_stack_size;
+  meta.frank_abi = meta.frank_imports = 1;
+  return arm_frank_run_body(&meta);
+}
+#endif
+
 /* RP2350 core0 normally runs with MSPLIM guarding its dedicated SRAM stack.
    Native DOS applications run on their process stack in the reserved PSRAM
    stack arena, so both SP and MSPLIM must move as one atomic transition.
@@ -5707,6 +5784,8 @@ static int arm_ez_run_body(void *opaque)
   arm_ez_load_meta *meta = (arm_ez_load_meta *)opaque;
   int (*entry)(int, char **) = (int (*)(int, char **))(uintptr_t)meta->entry_addr;
 
+  /* Complete image/relocation stores before executing generated entry code. */
+  __asm volatile ("dsb\n\tisb" ::: "memory");
   return entry(meta->argc, (char **)(uintptr_t)meta->argv_addr);
 }
 

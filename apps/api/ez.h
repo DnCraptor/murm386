@@ -121,7 +121,12 @@ enum ez_reloc_type {
 
     /* XIP only: the original word is the target RVA plus addend. */
     EZ_RELOC_REL32           = 8,
-    EZ_RELOC_PREL31          = 9
+    EZ_RELOC_PREL31          = 9,
+
+    /* Flat EZ: add the address of a named export to a 32-bit word.
+     * reserved[0..2] is the little-endian name offset in the file gap
+     * between the initialized image and relocation table. See ez_import.h. */
+    EZ_RELOC_NAMED_ABS32    = 10
 };
 
 /*
@@ -194,7 +199,7 @@ const native_ez_process_info *native_ez_get_process_info(void);
  *     values rather than silently skipping them.
  *
  * reserved
- *     Zero except for the low 16 bits of the RVA/addend carried by MOVT.
+ *     Zero except for type-specific metadata (MOVT, XIP and named imports).
  */
 #pragma pack(push, 1)
 

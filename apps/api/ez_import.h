@@ -1,0 +1,49 @@
+#ifndef NATIVE_EZ_IMPORT_H
+#define NATIVE_EZ_IMPORT_H
+
+#include "ez_reloc.h"
+
+/* Flat EZ named imports are an optional relocation kind, not a new ABI flag.
+ * A NUL-terminated name lives in the file gap immediately following the
+ * initialized image; the 24-bit relocation operand is relative to that gap.
+ * The loader adds the resolved address to the existing 32-bit word.  Old
+ * loaders reject the unknown relocation. XIP is not supported by this kind.
+ * Names are file metadata and never occupy the loaded image. */
+#define EZ_IMPORT_NAME_MAX 64u
+#define EZ_IMPORT_TABLE_MAX 0x01000000u
+
+static inline int ez_import_name_window(const struct ez_file_header *h,
+                                        const struct ez_reloc *r,
+                                        uint32_t *offset, uint32_t *length)
+{
+    if (r->type != EZ_RELOC_NAMED_ABS32 || (h->flags & EZ_FLAG_XIP) ||
+        h->image_file_size > h->image_mem_size ||
+        h->image_file_size > UINT32_MAX - h->header_size ||
+        r->rva < EZ_IMAGE_RVA)
+        return -1;
+    const uint32_t site = r->rva - EZ_IMAGE_RVA;
+    if (site > h->image_file_size || h->image_file_size - site < 4u)
+        return -1;
+    const uint32_t start = h->header_size + h->image_file_size;
+    if (h->reloc_offset < start || h->reloc_offset - start > EZ_IMPORT_TABLE_MAX)
+        return -1;
+    const uint32_t n = (uint32_t)r->reserved[0] |
+                       ((uint32_t)r->reserved[1] << 8) |
+                       ((uint32_t)r->reserved[2] << 16);
+    if (n >= h->reloc_offset - start)
+        return -1;
+    *offset = start + n;
+    *length = h->reloc_offset - *offset;
+    if (*length > EZ_IMPORT_NAME_MAX) *length = EZ_IMPORT_NAME_MAX;
+    return 0;
+}
+
+static inline int ez_import_name_valid(const char *name, uint32_t length)
+{
+    if (!length || !name[0] || length > EZ_IMPORT_NAME_MAX) return 0;
+    for (uint32_t i = 1; i < length; ++i)
+        if (!name[i]) return 1;
+    return 0;
+}
+
+#endif
