@@ -4448,6 +4448,21 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
       goto fail;
     }
 
+    /* Frank has no DOS requirements hook, so its guest stack size is known
+       before loading any section. Protect it from recursive LOW/UMB section
+       allocation, just as the CRT path does for its declared stack. */
+    if (meta->frank_abi) {
+      rc = arm_native_reserve_dos_stack(ARM_ELF_DEFAULT_DOS_STACK_SIZE,
+                                        &meta->dos_stack_mcb,
+                                        &meta->dos_stack_seg);
+      if (rc != SUCCESS) {
+        arm_elf_loader_progress_end(meta);
+        dos_printf("ARM ELF: cannot reserve %lu-byte Frank DOS stack (rc=%d)\r\n",
+                   (ULONG)ARM_ELF_DEFAULT_DOS_STACK_SIZE, rc);
+        goto fail;
+      }
+    }
+
     /* Legacy native ELF ABI.  Keep its independent kernel-owned roots. */
     rc = arm_elf_load_root(fd, load_seg, meta, req_idx,
                            &meta->required_api_addr);
