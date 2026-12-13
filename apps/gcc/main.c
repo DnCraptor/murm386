@@ -468,6 +468,11 @@ static int expand_response(const char *name, char **storage, char **args, int *a
     char *r=buf, *w=buf;
     while (*r) {
         while (*r==' ' || *r=='\t' || *r=='\r' || *r=='\n') ++r;
+        /* Frank response files allow comments at token boundaries. */
+        if (*r=='#') {
+            while (*r && *r!='\r' && *r!='\n') ++r;
+            continue;
+        }
         if (!*r) break;
         if (*argc >= (int)MAX_DRIVER_ARGS-1) return -1;
         char *start=w;

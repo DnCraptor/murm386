@@ -1691,13 +1691,19 @@ static void args_parser_add_file(TCCState *s, const char* filename, int filetype
     dynarray_add(&s->files, &s->nb_files, f);
 }
 
-static int args_parser_make_argv(const char *r, int *argc, char ***argv)
+static int args_parser_make_argv(const char *r, int *argc, char ***argv,
+                                 int response_file)
 {
     int ret = 0, q, c;
     CString str;
     for(;;) {
         while (c = (unsigned char)*r, c && c <= ' ')
           ++r;
+        if (response_file && c == '#') {
+            while (*r && *r != '\r' && *r != '\n')
+                ++r;
+            continue;
+        }
         if (c == 0)
             break;
         q = 0;
@@ -1744,7 +1750,7 @@ static void args_parser_listfile(TCCState *s,
 
     for (i = 0; i < *pargc; ++i)
         if (i == optind)
-            args_parser_make_argv(p, &argc, &argv);
+            args_parser_make_argv(p, &argc, &argv, 1);
         else
             dynarray_add(&argv, &argc, tcc_strdup((*pargv)[i]));
 
@@ -2128,7 +2134,7 @@ LIBTCCAPI void tcc_set_options(TCCState *s, const char *r)
 {
     char **argv = NULL;
     int argc = 0;
-    args_parser_make_argv(r, &argc, &argv);
+    args_parser_make_argv(r, &argc, &argv, 0);
     tcc_parse_args(s, &argc, &argv, 0);
     dynarray_reset(&argv, &argc);
 }

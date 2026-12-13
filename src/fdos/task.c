@@ -3459,11 +3459,36 @@ static int arm_elf_set_stack_sizes(arm_elf_load_meta *meta,
   return SUCCESS;
 }
 
-static int arm_elf_preflight(arm_elf_load_meta *meta)
+/* The stock Frank CC1 binary has no FDOS requirements hook.  Upstream's
+ * gcc295.c requests a 1 MiB stack for this compiler (large alloca users).
+ * Keep the ordinary Frank application default for other programs. */
+static BOOL arm_elf_is_frank_cc1(const BYTE *path)
+{
+  const BYTE *base = path;
+  const char *const names[] = {"CC1.EXE", "CC1.ELF", "CC1.COM", NULL};
+
+  for (; *path; ++path)
+    if (*path == '\\' || *path == '/' || *path == ':')
+      base = path + 1;
+  for (unsigned i = 0; names[i]; ++i) {
+    const BYTE *p = base;
+    const char *n = names[i];
+    while (*n && toupper((unsigned char)*p) == *n) {
+      ++p;
+      ++n;
+    }
+    if (!*n && !*p)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static int arm_elf_preflight(arm_elf_load_meta *meta, const BYTE *path)
 {
   arm_elf_process_requirements *requirements = NULL;
-  ULONG native_size = meta->frank_imports ? 64u * 1024u
-                                        : ARM_ELF_DEFAULT_NATIVE_STACK_SIZE;
+  ULONG native_size = meta->frank_imports
+      ? (arm_elf_is_frank_cc1(path) ? 1024u * 1024u : 64u * 1024u)
+      : ARM_ELF_DEFAULT_NATIVE_STACK_SIZE;
   ULONG dos_size = ARM_ELF_DEFAULT_DOS_STACK_SIZE;
 
   if (meta->entry_addr != 0) {
@@ -4661,7 +4686,7 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   /* Do not let a diagnostic continue on the sparse progress line. */
   arm_elf_loader_progress_end(meta);
 
-  rc = arm_elf_preflight(meta);
+  rc = arm_elf_preflight(meta, namep);
   if (rc != SUCCESS)
     goto fail;
 
@@ -6078,6 +6103,7 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     uintptr_t stack_bottom;
     uintptr_t stack_top;
     uintptr_t previous_stack_cursor = 0;
+    void *heap_stack = NULL;
     const bool stack_in_sram = ez_meta && ez_meta->native_stack_addr != 0;
     int exit_code;
     /* Publish a word-aligned ABI object, not a member of packed loader
@@ -6093,11 +6119,22 @@ static COUNT exec_run_process(const struct exec_process_start *start)
       stack_bottom = ez_meta->native_stack_addr;
     } else if (arm_elf_native_stack_acquire(native_stack_size, &stack_bottom,
                                             &previous_stack_cursor) != SUCCESS) {
-      dos_printf("ARM native: PSRAM stack arena exhausted (%lu bytes)\r\n",
-                 native_stack_size);
-      term_exit_type = 0;  /* no child code ran or stayed resident */
-      exec_leave_child(saved_linear, start->child_psp);
-      return DE_NOMEM;
+      /* Large explicitly requested stacks (e.g. Frank CC1) need not
+       * permanently shrink guest/XMS memory or the FatFs cache. Reserve
+       * a normal child-owned PSRAM heap block only while the child runs.
+       * Do not fall back to a DOS MCB or to SRAM. */
+      heap_stack = arm_app_psram_malloc_for(start->child_psp, native_stack_size);
+      if (!heap_stack) {
+        dos_printf("ARM native: cannot allocate PSRAM stack (%lu bytes)\r\n",
+                   native_stack_size);
+        term_exit_type = 0;  /* no child code ran or stayed resident */
+        exec_leave_child(saved_linear, start->child_psp);
+        return DE_NOMEM;
+      }
+      stack_bottom = (uintptr_t)heap_stack;
+      nf_memset(heap_stack, 0, native_stack_size);
+      if (native_stack_size >= DOOM_NATIVE_STACK_GUARD)
+        nf_memset(heap_stack, DOOM_STACK_CANARY, DOOM_NATIVE_STACK_GUARD);
     }
     if (elf_meta)
       elf_meta->native_stack_addr = (ULONG)stack_bottom;
@@ -6143,15 +6180,21 @@ static COUNT exec_run_process(const struct exec_process_start *start)
       guest_video_copy_owner = 0;
     }
 #endif
+    /* We are back on the caller's stack. Free the child's dynamic stack
+     * before restoring the caller's heap owner. */
+    if (heap_stack)
+      arm_native_app_free(heap_stack);
     arm_ez_active_process_info = saved_ez_process_info;
     arm_app_heap_owner = saved_heap_owner;
 
+    if (!heap_stack) {
 #ifndef NO_PAGING
-    if (stack_in_sram)
-      free((void *)stack_bottom);
-    else
+      if (stack_in_sram)
+        free((void *)stack_bottom);
+      else
 #endif
-      arm_elf_native_stack_release(stack_bottom, previous_stack_cursor);
+        arm_elf_native_stack_release(stack_bottom, previous_stack_cursor);
+    }
     if (elf_meta)
       elf_meta->native_stack_addr = 0;
     else
