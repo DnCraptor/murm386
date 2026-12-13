@@ -39,3 +39,48 @@ code. It does not establish that a given board has enough free memory.
 Next: implement the process-owned allocations and PicoMite service-table
 adapter; preserve PSP/PSPLIM and unwind the APP exit path before integrating
 with FDOS EXEC and Commander. No firmware rebuild is needed for phase 1.
+
+## Phase 2: service ABI and process-stack runtime
+
+`pmapp_abi.h` mirrors the complete PicoMite v1 service table (348 bytes on
+ARM), start descriptor and 43-entry double-function table at the pinned
+upstream revision. `pmapp_runtime.c` connects the image loader to a platform
+backend (`pmapp_host`), allocates aligned image/SRAM/stack storage, tracks
+additional service allocations and releases them on return or `leave()`.
+The PSRAM allocation size is a caller policy, not a fixed reservation.
+Missing mandatory console/time/poll callbacks or a double symbol reject
+execution before allocating or entering the image. Optional services return
+errors or report absent hardware; unsupported void operations are no-ops.
+
+`pmapp_stack.S` is RP2350-only. It requires privileged MSP thread mode and
+retains an MSP recovery frame while the image runs on PSP with PSPLIM. The
+normal return and `leave()` path restore PSP, PSPLIM, CONTROL, PRIMASK and
+callee-saved registers (including FP when enabled). Only one APP can be
+active; services and leave must run in thread mode on the same core. The
+backend must not call the existing FDOS MSP-only nonlocal exit path from PSP.
+The MSP must have enough space for exceptions and the platform must audit
+interrupt/BIOS bridge assumptions before wiring the entry into FDOS.
+
+The FDOS backend is not wired yet. The next phase must implement the
+console/time/input callbacks, bind every double in the exact upstream ABI
+(including `__aeabi_drsub` and `sincos`), and provide owned physical SRAM and
+PSRAM allocation, DOS file and directory semantics and subsystem cleanup.
+No APP dispatch or CMake target is enabled by this patch.
+
+Host regression (from repository root):
+
+    cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -no-pie \
+       tools/frank_test/pmapp_runtime_test.c src/compat/frank/pmapp_runtime.c -o /tmp/pmapp-runtime
+    /tmp/pmapp-runtime
+
+Expected: `APP runtime: OK`. This uses a mocked ARM entry and leave, not
+execution on ARM. The real PSP trampoline can be assembled with Clang:
+
+    clang --target=arm-none-eabi -mcpu=cortex-m33 -mthumb -mfloat-abi=soft \
+        -c src/compat/frank/pmapp_stack.S -o /tmp/pmapp-stack.o
+    clang --target=arm-none-eabi -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 \
+        -mfloat-abi=softfp -c src/compat/frank/pmapp_stack.S -o /tmp/pmapp-stack-fp.o
+
+Hardware tests after FDOS wiring: original SDK hello.app (quiet/code/leave/
+alloc/keys/loop/take) and sramtest.app. Pay particular attention to repeated
+execution, Ctrl+C, nested calls, the APP's own stack switches and cleanup.
