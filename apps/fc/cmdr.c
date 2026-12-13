@@ -69,7 +69,8 @@ static int name_w(int i) { return pw(i) - 2 - 25; }      /* name | size(9) | dat
 static bool is_exec(const char *name) {
     const char *d = last_dot(name);
     return d && (dev_file(name) || !strcasecmp(d,".com") || !strcasecmp(d,".exe") ||
-                 !strcasecmp(d,".bat") || !strcasecmp(d,".cmd") || !strcasecmp(d,".elf"));
+                 !strcasecmp(d,".bat") || !strcasecmp(d,".cmd") || !strcasecmp(d,".elf") ||
+                 !strcasecmp(d,".app"));
 }
 
 static fsx_entry_t *cur_entry(panel_t *p) { return p->l.n ? &p->l.e[p->cur] : NULL; }

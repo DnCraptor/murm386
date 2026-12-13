@@ -41,6 +41,9 @@
 #include "../compat/frank/frank_text.h"
 #include "../compat/frank/frank_gfx.h"
 #include "../compat/frank/frank_pcm.h"
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+#include "../compat/frank/pmapp_fdos.h"
+#endif
 #include "../mem.h"
 #include "../guest_video.h"
 #include "mcb_proxy.h"
@@ -4098,6 +4101,112 @@ done:
   return rc;
 }
 
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+/* The APP's actual entry runs on PSP; the existing native EXEC trampoline
+ * first installs a dedicated MSP for the FDOS binding and exception frames.
+ * Do not use the APP's stack request as the MSP allocation size. */
+#define PMAPP_EXEC_MSP_SIZE (32u * 1024u)
+
+static int arm_pmapp_entry(int argc, char **argv)
+{
+  int exit_code = 0;
+  pmapp_result result = pmapp_fdos_run(argc, argv, &exit_code);
+  if (result == PMAPP_OK)
+    return exit_code;
+  if (!terminate_requested())
+    dos_printf("ARM APP: load/runtime error %u\r\n", (unsigned)result);
+  return 255;
+}
+
+/* Use the existing native-child metadata and EXEC lifetime. entry_addr
+ * points at the firmware adapter, NOT at an EZ image or an APP header.
+ * The APP backend opens argv[0] through the child's JFT and validates the
+ * complete image/CRC before entering it. */
+static COUNT DosArmAppLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr namep)
+{
+  UWORD env_mcb = 0, alloc_mcb = 0, asize = 0;
+  UWORD stack_mcb = 0, stack_seg = 0, load_seg;
+  int rc;
+  const ULONG meta_off = arm_elf_align_up((ULONG)sizeof(psp), 4u);
+  const ULONG meta_size = arm_elf_align_up(sizeof(arm_ez_load_meta), 4u);
+  const UWORD paras = (UWORD)((meta_off + meta_size + ARM_ELF_ARG_AREA_SIZE + 15u) >> 4);
+
+  /* The image backend deliberately opens the file after the child PSP has
+   * been installed. Close this loader's SFT before constructing the child. */
+  DosCloseSft(fd, FALSE);
+  if ((mode & 0x7f) != EXEC_LOADNGO) {
+    dos_printf("ARM APP: only load-and-go EXEC is supported\r\n");
+    return DE_INVLDFMT;
+  }
+  if (!arm_native_runtime_available()) {
+    dos_printf("ARM APP: requires QSPI PSRAM\r\n");
+    return DE_INVLDFMT;
+  }
+
+#if XLAT
+  xlat_native_enter();
+#endif
+  const UBYTE umb_state = fdos_lol_uppermem_link();
+  const UBYTE orig_mem_access = fdos_dos_mem_access_mode();
+  if (mode & LOAD_HIGH) {
+    DosUmbLink(1);
+    fdos_dos_set_mem_access_mode((UBYTE)(orig_mem_access | 0x80u));
+  }
+  rc = ChildEnvGuest(exp, &env_mcb, namep);
+  if (rc == SUCCESS) {
+    rc = ExecMemAlloc(paras, &alloc_mcb, &asize);
+    if (rc != SUCCESS)
+      alloc_mcb = 0; /* ExecMemAlloc already releases an undersized block. */
+  }
+  if (mode & LOAD_HIGH) {
+    DosUmbLink(umb_state);
+    fdos_dos_set_mem_access_mode(orig_mem_access);
+  }
+  if (rc != SUCCESS)
+    goto fail;
+  load_seg = alloc_mcb + 1;
+  rc = DosMemChange(load_seg, paras, NULL);
+  if (rc != SUCCESS)
+    goto fail;
+  rc = arm_native_reserve_dos_stack(ARM_ELF_DEFAULT_DOS_STACK_SIZE,
+                                    &stack_mcb, &stack_seg);
+  if (rc != SUCCESS)
+    goto fail;
+
+  arm_ez_load_meta *meta = arm_native_guest_ptr(arm_elf_guest_ptr(load_seg, meta_off));
+  nf_memset(meta, 0, sizeof(*meta));
+  meta->entry_addr = (ULONG)(uintptr_t)arm_pmapp_entry;
+  meta->native_stack_size = PMAPP_EXEC_MSP_SIZE;
+  meta->dos_stack_size = ARM_ELF_DEFAULT_DOS_STACK_SIZE;
+  meta->dos_stack_mcb = stack_mcb;
+  meta->dos_stack_seg = stack_seg;
+  meta->process_info.native_stack_size = meta->native_stack_size;
+  meta->process_info.dos_stack_size = meta->dos_stack_size;
+  rc = arm_ez_build_argv(meta, (BYTE *)meta + meta_size, exp, namep);
+  if (rc != SUCCESS)
+    goto fail;
+
+  setvec(0x22, exec_caller_return_addr());
+  child_psp(load_seg, fdos_dos_cu_psp(), load_seg + paras);
+  patchPSPGuest(alloc_mcb, env_mcb, exp, namep);
+  arm_native_assign_dos_stack_owner(stack_mcb, load_seg);
+  /* The child now owns the MCBs, environment and native span. Do not free
+   * them again after exec_run_arm_ez has performed exec_leave_child. */
+  rc = exec_run_arm_ez(load_seg, meta);
+  goto done;
+
+fail:
+  if (stack_mcb) DosMemFree(stack_mcb);
+  if (alloc_mcb) DosMemFree(alloc_mcb);
+  if (env_mcb) DosMemFree(env_mcb);
+done:
+#if XLAT
+  xlat_native_leave();
+#endif
+  return (COUNT)rc;
+}
+#endif
+
 static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr namep)
 {
   struct ez_file_header header;
@@ -6922,6 +7031,20 @@ static COUNT DosExecFar(COUNT mode, exec_blk *ep, dos_far_ptr x86_lp)
            task_sec_read8(0) == 'E' &&
            task_sec_read8(1) == 'Z')
     rc = DosArmEzLoader(&TempExeBlock, mode, fd, x86_lp);
+  else if (rc >= 8 &&
+           task_sec_read8(0) == 'P' && task_sec_read8(1) == 'I' &&
+           task_sec_read8(2) == 'C' && task_sec_read8(3) == 'O' &&
+           task_sec_read8(4) == 'I' && task_sec_read8(5) == 'M' &&
+           task_sec_read8(6) == 'G' && task_sec_read8(7) == 0)
+  {
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+    rc = DosArmAppLoader(&TempExeBlock, mode, fd, x86_lp);
+#else
+    DosCloseSft(fd, FALSE);
+    dos_printf("ARM APP: requires RP2350 ARM and QSPI PSRAM\r\n");
+    rc = DE_INVLDFMT;
+#endif
+  }
   else if (rc >= 4 &&
            task_sec_read8(0) == 0x7f &&
            task_sec_read8(1) == 'E' &&

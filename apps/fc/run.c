@@ -382,7 +382,7 @@ static int execute(const char *path,const lang_t *l,enum build_mode mode,
         return rc;
     }
     if (mode!=RUN) { puts("Use Ctrl+F9 to run a script"); return -1; }
-    if (path && (ext(path,".elf") || ext(path,".o"))) return child(script,args);
+    if (path && (ext(path,".elf") || ext(path,".o") || ext(path,".app"))) return child(script,args);
     if (!l && path && ext(path,".lua")) l=lang_by_cmd("lua");
     if (!l) { puts("No Frank language registered for this extension"); return -1; }
     if (!path && !l->repl) { printf("%s FILE [args]\n",l->id); return -1; }
@@ -447,7 +447,7 @@ bool dev_dispatch(const char *native,const char *dir) {
             return true;
         }
     }
-    if (!run && !edit && !view && !l && !dev_file(cmd) && !ext(cmd,".elf")) return false;
+    if (!run && !edit && !view && !l && !dev_file(cmd) && !ext(cmd,".elf") && !ext(cmd,".app")) return false;
     int idx=run || edit || view || l ? 2 : 1;
     const char *file=v[idx];
     if (file) {
@@ -457,7 +457,7 @@ bool dev_dispatch(const char *native,const char *dir) {
         }
     }
     if (run && file && !last_dot(fsx_name(path))) {
-        static const char *const suffix[]={".ELF",".C",".RSP",".LUA",NULL};
+        static const char *const suffix[]={".ELF",".APP",".C",".RSP",".LUA",NULL};
         for (int i=0;suffix[i];++i) {
             char candidate[FSX_PATH];
             int len=snprintf(candidate,sizeof candidate,"%s%s",word,suffix[i]);

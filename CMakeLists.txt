@@ -614,6 +614,11 @@ if(PICO_PLATFORM STREQUAL "rp2350-arm-s")
         src/compat/frank/pmapp_runtime.c
         src/compat/frank/pmapp_stack.S
         src/compat/frank/pmapp_fdos.c)
+    # APP v2 needs real SRAM, and the APP stack may fall back to PSRAM.
+    # An allocation failure must return NULL, not panic the firmware.
+    if(NO_PAGING)
+        target_compile_definitions(${BUILD_NAME} PRIVATE PICO_MALLOC_PANIC=0)
+    endif()
 endif()
 
 if(HOST)

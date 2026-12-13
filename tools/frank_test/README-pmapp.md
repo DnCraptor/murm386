@@ -81,10 +81,17 @@ apply to rename and directory creation. `con_screen(0)` suppresses console
 output here; there is no separate APP serial-console stream. Raw/held keys,
 video, gamepads, mouse, audio and hardware/network services are not bound yet.
 
-The three runtime sources are enabled only for rp2350-arm-s. There is still
-no APP EXEC dispatcher; `pmapp_fdos_run` needs the native child's owner and
-DOS stack installed by that dispatcher. Firmware/ARM execution, including
-PSP-to-BIOS bridging and exceptional termination, remains unverified.
+The three runtime sources are enabled only for rp2350-arm-s. DOS EXEC now
+recognizes the eight-byte PICOIMG magic; use HELLO.APP directly (no conversion
+or executable renaming). Only load-and-go on RP2350 ARM with QSPI PSRAM is
+supported. The existing native child path creates the PSP, DOS stack, argv
+and heap owner; its 32 KiB MSP hosts the loader and interrupt handlers while
+the APP runs on its own PSP. The backend validates the image in the child;
+a loader failure prints an ARM APP diagnostic and exits with code 255.
+Commander recognizes .APP in its executable list and RUN command.
+Firmware/ARM execution, including PSP-to-BIOS bridging and exceptional
+termination, remains unverified. SRAM allocations may return NULL on direct
+PSRAM builds as on paging builds, permitting the APP stack's PSRAM fallback.
 
 Host regression (from repository root):
 
