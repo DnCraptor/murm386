@@ -61,11 +61,30 @@ backend must not call the existing FDOS MSP-only nonlocal exit path from PSP.
 The MSP must have enough space for exceptions and the platform must audit
 interrupt/BIOS bridge assumptions before wiring the entry into FDOS.
 
-The FDOS backend is not wired yet. The next phase must implement the
-console/time/input callbacks, bind every double in the exact upstream ABI
-(including `__aeabi_drsub` and `sincos`), and provide owned physical SRAM and
-PSRAM allocation, DOS file and directory semantics and subsystem cleanup.
-No APP dispatch or CMake target is enabled by this patch.
+`pmapp_fdos_run` now binds the runtime to an existing native FDOS child.
+It uses the child-owned physical PSRAM heap (no DOS MCB fallback), tracks
+SRAM allocations separately, reserves 512 KiB of PSRAM plus alignment/stack
+slack, and uses an FDOS bounce buffer. It supplies the complete 43-entry
+double table, console/cooked keys, virtual RTC, time and cooperative break.
+File operations use DOS handles and translate DOS errors to FatFs result
+numbers. Files and directories have separate 8/4-slot tables. Seek past EOF
+extends a writable file, clamps a read-only file; zero-byte writes are no-ops
+except for the explicit truncate/extend service. The actual length is checked
+after extension/truncation. Open handles are closed after leave/return, or by
+FDOS's child cleanup after a DOS terminate request.
+
+Drive letters are DOS letters, not FRANK's SD aliases. CWD starts at the
+DOS current directory and changes are APP-local; parent CWD stays unchanged.
+Directory iteration returns lower-case canonical DOS 8.3 names, without dot
+entries (the PicoMite SDK synthesizes those). Existing FDOS LFN limitations
+apply to rename and directory creation. `con_screen(0)` suppresses console
+output here; there is no separate APP serial-console stream. Raw/held keys,
+video, gamepads, mouse, audio and hardware/network services are not bound yet.
+
+The three runtime sources are enabled only for rp2350-arm-s. There is still
+no APP EXEC dispatcher; `pmapp_fdos_run` needs the native child's owner and
+DOS stack installed by that dispatcher. Firmware/ARM execution, including
+PSP-to-BIOS bridging and exceptional termination, remains unverified.
 
 Host regression (from repository root):
 
@@ -84,3 +103,16 @@ execution on ARM. The real PSP trampoline can be assembled with Clang:
 Hardware tests after FDOS wiring: original SDK hello.app (quiet/code/leave/
 alloc/keys/loop/take) and sramtest.app. Pay particular attention to repeated
 execution, Ctrl+C, nested calls, the APP's own stack switches and cleanup.
+
+Host regression of the FDOS binding (simulated DOS backend, real pmapp_run):
+
+    cc -DPMAPP_FDOS_HOST_TEST -std=c11 -Wall -Wextra -Werror \
+       -fsanitize=address,undefined -g -no-pie \
+       tools/frank_test/pmapp_fdos_test.c src/compat/frank/pmapp_fdos.c \
+       src/compat/frank/pmapp_runtime.c -lm -o /tmp/pmapp-fdos
+    /tmp/pmapp-fdos
+
+Expected: `APP FDOS services: OK`. Covers APP-local cwd, I/O chunking,
+open/append/truncate/extend (including silent disk-full failure), directory
+iteration, return/leave cleanup, corrupt CRC, missing double routine, repeat
+execution and host-side double adapters. This is not a real SD/FAT test.

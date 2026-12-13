@@ -609,6 +609,13 @@ add_executable(${BUILD_NAME}
     ${EMU_CORE_SOURCES}
 )
 
+if(PICO_PLATFORM STREQUAL "rp2350-arm-s")
+    target_sources(${BUILD_NAME} PRIVATE
+        src/compat/frank/pmapp_runtime.c
+        src/compat/frank/pmapp_stack.S
+        src/compat/frank/pmapp_fdos.c)
+endif()
+
 if(HOST)
     # Core 1 owns the r21 link. Local scanout stays on PIO1 for stage 11.1b.
     target_sources(${BUILD_NAME} PRIVATE coprocessor/ext_sio.c coprocessor/ext_wire.c

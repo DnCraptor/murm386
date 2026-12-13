@@ -1066,14 +1066,29 @@ void *arm_native_app_malloc(size_t size)
 }
 
 #if defined(PICO_RP2350) && PICO_RP2350
-/* Frank's temporary scanout staging must never consume SRAM or a DOS MCB. */
-void *frank_gfx_psram_alloc(size_t size)
+/* APP images must live in physical PSRAM, not a fallback DOS MCB.
+ * The caller is already in the native child's owner scope. */
+size_t arm_native_app_psram_largest(void)
+{
+#ifndef NO_PAGING
+  if (ega128_paging_active()) return 0;
+#endif
+  return arm_native_runtime_available() ? arm_app_psram_largest() : 0;
+}
+
+void *arm_native_app_psram_alloc(size_t size)
 {
 #ifndef NO_PAGING
   if (ega128_paging_active()) return NULL;
 #endif
   if (!arm_native_runtime_available()) return NULL;
   return arm_app_psram_malloc_for(arm_app_heap_owner, size);
+}
+
+/* Frank's temporary scanout staging must never consume SRAM or a DOS MCB. */
+void *frank_gfx_psram_alloc(size_t size)
+{
+  return arm_native_app_psram_alloc(size);
 }
 #endif
 

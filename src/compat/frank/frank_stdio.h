@@ -11,6 +11,9 @@ int frank_stdio_run(int (*body)(void *), void *opaque, const char *program);
 #define FRANK_PATH_MAX 256u
 /* Backend returns negative DOS error codes or a nonnegative result. */
 int frank_fd_open(void *scratch, const char *path, int mode, int plus);
+/* PicoMite service flags: read=1, write=2, create/truncate=4, append=8.
+ * Unlike fopen("r+"), write-only existing and read/write create are distinct. */
+int frank_fd_open_app(void *scratch, const char *path, unsigned mode);
 int frank_fd_close(int handle);
 int frank_fd_commit(int handle);
 long frank_fd_read(void *scratch, int handle, void *dst, size_t n);

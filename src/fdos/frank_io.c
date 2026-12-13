@@ -52,6 +52,20 @@ int frank_fd_open(void *scratch, const char *path, int mode, int plus)
     /* Extended DOS open returns action in the high word, handle in low. */
     return result < 0 ? (int)result : (int)(result & 0xffffu);
 }
+int frank_fd_open_app(void *scratch, const char *path, unsigned mode)
+{
+    if ((mode & ~15u) || !(mode & 3u) || ((mode & 12u) && !(mode & 2u)))
+        return DE_INVLDPARM;
+    int rc = stage_path(scratch, 0, path);
+    if (rc < 0) return rc;
+    unsigned flags = (mode & 3u) == 3u ? O_RDWR :
+                     (mode & 2u) ? O_WRONLY : O_RDONLY;
+    flags |= O_NOINHERIT;
+    flags |= (mode & 8u) ? O_CREAT | O_OPEN :
+             (mode & 4u) ? O_CREAT | O_TRUNC : O_OPEN;
+    long result = DosLfnOpen(scratch_far(scratch, 0), flags, 0);
+    return result < 0 ? (int)result : (int)(result & 0xffffu);
+}
 /* Do not redirect ordinary files, NUL, AUX, or raw devices into VRAM.
  * Require the standard cooked console device and a valid SFT. */
 bool frank_fd_is_console(int handle)
