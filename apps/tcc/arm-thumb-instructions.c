@@ -1262,8 +1262,10 @@ static int th_offset_to_reg (int off, int sign)
 	 * same value when every allocatable core register is live. */
 	int rr = intr(TREG_R12);
 
-	// Try mov first
-	int ok = th_mov_imm (rr, off, 2);
+	/* A spill or reload can fall between SUBS/SBC or ADDS/ADC when
+	 * the high word lives beyond the immediate FP-relative range.
+	 * Address calculation must preserve the carry from the low word. */
+	int ok = th_mov_imm (rr, off, 0);
 
 	if (!ok)
 	{
@@ -1275,7 +1277,7 @@ static int th_offset_to_reg (int off, int sign)
 
 	// No PUW flags for thumb. Add rsb instruction (0 - whatever)
 	if (sign)
-		th_rsb_imm (rr, rr, 0, 1);
+		th_rsb_imm (rr, rr, 0, 0);
 
 	return rr;
 }
