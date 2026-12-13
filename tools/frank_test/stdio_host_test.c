@@ -126,6 +126,13 @@ static int body(void *unused)
     assert(p_fgetc(f)==EOF && p_feof(f) && !p_ferror(f));
     assert(p_fseek(f,-1,SEEK_END)==0 && !p_feof(f) && p_fgetc(f)==a[sizeof a-1]);
     assert(p_fclose(f)==0);
+    f=p_fopen("file.tmp","rt");assert(f);
+    assert(p_fread(b,1,sizeof b,f)==sizeof b && !memcmp(a,b,sizeof a));
+    assert(p_fclose(f)==0);
+    f=p_fopen("file.tmp","r+t");assert(f && f->readable && f->writable);
+    assert(p_fclose(f)==0);
+    assert(!p_fopen("file.tmp","rbt") && fk_errno==FK_EINVAL);
+    assert(!p_fopen("file.tmp","rtt") && fk_errno==FK_EINVAL);
     f=p_fopen("file.tmp","ab");assert(f);assert(p_fseek(f,0,SEEK_SET)==0);
     assert(p_fputc('X',f)=='X' && p_ftell(f)==sizeof a+1 && p_fclose(f)==0);
     assert(p_rename("file.tmp","new.tmp")==0);

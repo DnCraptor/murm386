@@ -160,10 +160,12 @@ static PFILE *p_fopen(const char *path, const char *mode)
     if (!active || !mode || !*mode || !strchr("rwa", *mode)) {
         fail(FK_EINVAL); return NULL;
     }
-    bool plus=false, binary=false;
+    /* Frank opens both text and binary files as byte streams. SDLPoP
+       explicitly requests "rt" for its music names. */
+    bool plus=false, format_seen=false;
     for (const char *s=mode+1; *s; ++s) {
         if (*s=='+' && !plus) plus=true;
-        else if (*s=='b' && !binary) binary=true;
+        else if ((*s=='b' || *s=='t') && !format_seen) format_seen=true;
         else { fail(FK_EINVAL); return NULL; }
     }
     PFILE *f=NULL;
