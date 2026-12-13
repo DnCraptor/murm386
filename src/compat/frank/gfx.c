@@ -128,12 +128,18 @@ static void packed_publish(FrankGfx *g)
     for(int y=0;y<g->h;++y){
         size_t off=(size_t)y*g->pitch;
         const uint8_t *row=g->packed+off;
-        uint8_t *old=g->packed_sent+off;
-        if(!memcmp(row,old,(size_t)g->pitch))continue;
+        uint8_t *old;
         if(g->bpp==8){
-            if(y<(int)FRANK_GFX_INDEXED_ROWS)memcpy(g->vram+off,row,(size_t)g->pitch);
-            /* Core 1 prefetches the remaining rows from packed_sent. */
-        }else{
+            /* Resident rows are their own last published image. Only the
+             * two bands sharing VRAM need a separate copy in PSRAM. */
+            if(frank_indexed_cached((unsigned)y)){
+                unsigned band=y>=240;
+                unsigned slot=(unsigned)y-FRANK_GFX_BAND_START-band*FRANK_GFX_HALF_ROWS;
+                old=g->packed_sent+band*FRANK_GFX_BAND_BYTES+slot*640u;
+            }else old=g->vram+off;
+        }else old=g->packed_sent+off;
+        if(!memcmp(row,old,(size_t)g->pitch))continue;
+        if(g->bpp!=8){
             uint32_t *dst=(uint32_t *)(g->vram+(size_t)y*g->w/2u);
             for(int x=0;x<g->w/8;++x)dst[x]=plane_word(row+x*g->bpp,(unsigned)g->bpp);
         }
@@ -223,7 +229,7 @@ static void fk_gfx_close(void)
     FrankGfx *g=active;
     if(!g || visible!=g)return;
 #ifndef MURM_EXT_HOST
-    if(g->packed && g->bpp==8)frank_bios_gfx_set_tail(NULL);
+    if(g->packed && g->bpp==8)frank_bios_gfx_set_bands(NULL);
 #endif
     /* Video memory is owned by the existing VGA device, not by the app.
        Restore every byte touched, including plane-2 font data. */
@@ -282,7 +288,8 @@ static void *fk_gfx_open(int w,int h,int bpp)
 #else
     if(planar || indexed){
         if(!vram || capacity<g->physical)return NULL;
-        uint8_t *stage=frank_gfx_psram_alloc(bytes),*sent=frank_gfx_psram_alloc(bytes);
+        size_t sent_bytes=indexed?2u*FRANK_GFX_BAND_BYTES:bytes;
+        uint8_t *stage=frank_gfx_psram_alloc(bytes),*sent=frank_gfx_psram_alloc(sent_bytes);
         uint8_t *backup=frank_gfx_psram_alloc(g->physical);
         if(stage && sent && backup)memcpy(backup,vram,g->physical);
         if(!stage || !sent || !backup || !frank_bios_gfx_enter(&g->video,w,h,bpp)){
@@ -293,8 +300,8 @@ static void *fk_gfx_open(int w,int h,int bpp)
         }
         g->vram=vram;g->capacity=capacity;g->backup[0]=backup;
         g->packed=stage;g->packed_sent=sent;g->draw=0;visible=g;
-        memset(stage,0,bytes);memset(sent,0,bytes);memset(vram,0,g->physical);
-        if(indexed)frank_bios_gfx_set_tail(sent+FRANK_GFX_INDEXED_ROWS*640u);
+        memset(stage,0,bytes);memset(sent,0,sent_bytes);memset(vram,0,g->physical);
+        if(indexed)frank_bios_gfx_set_bands(sent);
         g->last_packed_publish=time_us_32();
         if(!wait_frame()){fk_gfx_close();return NULL;}
         return stage;
@@ -409,11 +416,27 @@ static unsigned byte_pattern(unsigned c)
     if(BPP==2)return (c&3u)*0x55u;
     return (c&1u)?255u:0u;
 }
+/* The single-buffer BGR555 path draws into live VRAM. Cache the count
+ * before writing and fill eight pairs per iteration. memcpy keeps byte
+ * buffers alias-safe, including spans beginning on an odd pixel. */
+static inline void fill16(uint8_t *p, size_t count, uint16_t c)
+{
+    uint32_t pair=(uint32_t)c*0x10001u;
+    if(((uintptr_t)p&2u) && count){
+        memcpy(p,&c,2);p+=2;--count;
+    }
+    while(count>=16u){
+        for(unsigned i=0;i<8u;++i)memcpy(p+4u*i,&pair,4);
+        p+=32;count-=16;
+    }
+    while(count>=2u){memcpy(p,&pair,4);p+=4;count-=2;}
+    if(count)memcpy(p,&c,2);
+}
 static void fk_gfx_clear(int c)
 {
     uint8_t *p=buffer();if(!p)return;
     if(BPP==16){
-        for(size_t x=0;x<(size_t)GW*GH;++x)packed_put(p,(unsigned)x,16,(unsigned)c);
+        fill16(p,(size_t)GW*GH,(uint16_t)c);
     }else memset(p,(int)byte_pattern(c),(size_t)PITCH*GH);
 }
 static void hline(uint8_t *p,int64_t a,int64_t b,int64_t y,int c)
@@ -424,7 +447,7 @@ static void hline(uint8_t *p,int64_t a,int64_t b,int64_t y,int c)
     if(b>=GW)b=GW-1;
     if(a>b)return;
     uint8_t *row=p+y*PITCH;
-    if(BPP==16){for(;a<=b;++a)packed_put(row,(unsigned)a,16,(unsigned)c);return;}
+    if(BPP==16){fill16(row+2u*(unsigned)a,(size_t)(b-a+1),(uint16_t)c);return;}
     if(BPP==8){memset(row+a,c,(size_t)(b-a+1));return;}
     unsigned ppb=8u/BPP;
     while(a<=b && (a&(ppb-1u)))packed_put(row,(unsigned)a++,BPP,(unsigned)c);

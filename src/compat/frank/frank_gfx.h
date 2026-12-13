@@ -12,9 +12,17 @@ bool frank_gfx_active(void);
  * pixels in each physical VRAM word. These are not VGA aperture addresses. */
 #define FRANK_GFX_W 320
 #define FRANK_GFX_H 240
-#define FRANK_GFX_INDEXED_ROWS 344u
-#define FRANK_GFX_INDEXED_CACHE_ROWS 64u
-#define FRANK_GFX_INDEXED_SRAM ((FRANK_GFX_INDEXED_ROWS + FRANK_GFX_INDEXED_CACHE_ROWS) * 640u)
+/* Each half-frame ends in a band sharing the same 72 SRAM rows. */
+#define FRANK_GFX_HALF_ROWS 240u
+#define FRANK_GFX_BAND_ROWS 72u
+#define FRANK_GFX_BAND_START (FRANK_GFX_HALF_ROWS - FRANK_GFX_BAND_ROWS)
+#define FRANK_GFX_BAND_BYTES (FRANK_GFX_BAND_ROWS * 640u)
+#define FRANK_GFX_INDEXED_SRAM ((480u - FRANK_GFX_BAND_ROWS) * 640u)
+static inline bool frank_indexed_cached(unsigned y)
+{
+    return y - FRANK_GFX_BAND_START < FRANK_GFX_BAND_ROWS ||
+           y >= FRANK_GFX_HALF_ROWS + FRANK_GFX_BAND_START;
+}
 #define FRANK_GFX_BYTES (FRANK_GFX_W * FRANK_GFX_H)
 typedef struct {
     uint8_t misc, seq[5], crtc[25], gc[9], ac[21];
@@ -35,7 +43,7 @@ unsigned frank_bios_gfx_palette_get(unsigned index);
 void *frank_gfx_psram_alloc(size_t size);
 void frank_gfx_service(void);
 #ifndef MURM_EXT_HOST
-void frank_bios_gfx_set_tail(const uint8_t *tail);
+void frank_bios_gfx_set_bands(const uint8_t *bands);
 void frank_bios_gfx_prefetch(void);
 #endif
 #ifdef MURM_EXT_HOST
