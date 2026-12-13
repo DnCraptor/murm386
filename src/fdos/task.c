@@ -5813,7 +5813,8 @@ static int arm_ez_frank_start(int argc, char **argv,
   dos_printf("ARM EZ: Frank adapter, descriptor=%08lx\r\n",
              (ULONG)(uintptr_t)startup);
   if (!startup || ((uintptr_t)startup & 3u) || argc < 0 || argc > 0xffff ||
-      !arm_ez_active_process_info) {
+      !arm_ez_active_process_info ||
+      ((uintptr_t)arm_ez_active_process_info & 3u)) {
     dos_printf("ARM EZ: invalid Frank startup arguments\r\n");
     return DE_INVLDFMT;
   }
@@ -6040,6 +6041,11 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     uintptr_t previous_stack_cursor = 0;
     const bool stack_in_sram = ez_meta && ez_meta->native_stack_addr != 0;
     int exit_code;
+    /* Publish a word-aligned ABI object, not a member of packed loader
+     * metadata. This EXEC frame survives the stack switch and nested EXEC. */
+    const native_ez_process_info process_info __attribute__((aligned(4))) = {
+      (uint32_t)native_stack_size, (uint32_t)dos_stack_size
+    };
     const native_ez_process_info *saved_ez_process_info =
         arm_ez_active_process_info;
     UWORD saved_heap_owner = arm_app_heap_owner;
@@ -6061,10 +6067,8 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     stack_top = stack_bottom + native_stack_size;
 
     arm_app_heap_owner = start->child_psp;
-    if (ez_meta)
-      arm_ez_active_process_info = &ez_meta->process_info;
-    else if (elf_meta->entry_addr != 0)
-      arm_ez_active_process_info = &elf_meta->process_info;
+    if (ez_meta || elf_meta->entry_addr != 0)
+      arm_ez_active_process_info = &process_info;
 
     {
       uintptr_t saved_diag_native_bottom = doom_diag_native_stack_bottom;
