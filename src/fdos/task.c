@@ -2344,8 +2344,8 @@ static int arm_elf_symbol_addr(COUNT fd, UWORD base_seg,
  * started yet, so invoking the current process's INT 23h would incorrectly
  * deliver the break to the parent which is synchronously waiting in EXEC.
  */
-static int arm_elf_loader_progress(arm_elf_load_meta *meta,
-                                   const char *marker)
+static int arm_native_loader_progress(ULONG started, UBYTE *shown,
+                                      const char *marker)
 {
   int c;
 
@@ -2356,13 +2356,13 @@ static int arm_elf_loader_progress(arm_elf_load_meta *meta,
    */
   pc_service(pc);
 
-  if (!meta->is_long_running_job) {
-    ULONG elapsed = get_uticks() - meta->loader_started_us;
+  if (!*shown) {
+    ULONG elapsed = get_uticks() - started;
     if (elapsed >= ARM_ELF_LONG_JOB_US)
-      meta->is_long_running_job = TRUE;
+      *shown = TRUE;
   }
 
-  if (meta->is_long_running_job)
+  if (*shown)
     dos_printf("%s", marker);
 
   { dos_far_ptr syscon = fdos_lol_syscon(); c = ndread(&syscon); }
@@ -2372,6 +2372,13 @@ static int arm_elf_loader_progress(arm_elf_load_meta *meta,
   (void)read_char_stdin(FALSE);
   dos_printf("^C\r\n");
   return TRUE;
+}
+
+static int arm_elf_loader_progress(arm_elf_load_meta *meta,
+                                   const char *marker)
+{
+  return arm_native_loader_progress(meta->loader_started_us,
+                                    &meta->is_long_running_job, marker);
 }
 
 static void arm_elf_loader_progress_end(arm_elf_load_meta *meta)
@@ -3942,6 +3949,13 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
                             const struct ez_file_header *header, BYTE **base)
 {
   int rc;
+  const ULONG started = get_uticks();
+  UBYTE shown = FALSE;
+  const bool trace = header->reloc_count >= 1024u;
+  if (trace)
+    dos_printf("ARM EZ: loading %lu bytes into %s\r\n",
+               (ULONG)header->image_file_size, image_in_low ? "LOW" : "PSRAM");
+  pc_service(pc);
   if (image_in_low) {
     *base = arm_native_guest_ptr(MK_FP(load_seg, 0));
     rc = arm_elf_read_section(fd, load_seg, EZ_IMAGE_RVA,
@@ -3955,26 +3969,54 @@ static int arm_ez_load_flat(COUNT fd, UWORD load_seg, bool image_in_low,
   }
   if (rc != SUCCESS)
     return rc;
+  if (trace)
+    dos_printf("ARM EZ: image read, clearing BSS\r\n");
   if (header->image_mem_size > header->image_file_size)
     nf_memset(*base + EZ_IMAGE_RVA + header->image_file_size, 0,
               header->image_mem_size - header->image_file_size);
+  if (trace)
+    dos_printf("ARM EZ: relocating %lu records\r\n", (ULONG)header->reloc_count);
 
-  for (ULONG i = 0; i < header->reloc_count; ++i) {
-    struct ez_reloc rel;
+  /* A 64-byte local batch fits the existing ELF metadata scratch. Named
+     imports can seek elsewhere in the file without invalidating this copy.
+     Preserve support for extended records by reading one prefix at a time. */
+  for (ULONG i = 0; i < header->reloc_count;) {
+    struct ez_reloc batch[8];
+    ULONG count = 1;
+    if (header->reloc_entry_size == sizeof(struct ez_reloc))
+      count = min((ULONG)8u, header->reloc_count - i);
     rc = arm_elf_read_meta(fd, header->reloc_offset + i * header->reloc_entry_size,
-                           &rel, sizeof(rel));
-    if (rc == SUCCESS) {
-      if (rel.type == EZ_RELOC_NAMED_ABS32)
-        rc = arm_ez_apply_named_import(fd, *base, header, &rel);
-      else
-        rc = arm_ez_apply_reloc(*base, header, &rel);
-    }
+                           batch, (UWORD)(count * sizeof(batch[0])));
     if (rc != SUCCESS) {
-      dos_printf("ARM EZ: relocation %lu failed, rc=%d\r\n", i, rc);
-      return rc;
+      dos_printf("ARM EZ: cannot read relocation %lu, rc=%d\r\n", i, rc);
+      goto done;
+    }
+    for (ULONG j = 0; j < count; ++j, ++i) {
+      const struct ez_reloc *rel = &batch[j];
+      /* Keep core0 responsive, just like the ET_REL loader. */
+      if ((i % ARM_ELF_PROGRESS_RELOCS) == 0 &&
+          arm_native_loader_progress(started, &shown, ".")) {
+        rc = DE_ACCESS;
+        goto done;
+      }
+      if (rel->type == EZ_RELOC_NAMED_ABS32)
+        rc = arm_ez_apply_named_import(fd, *base, header, rel);
+      else
+        rc = arm_ez_apply_reloc(*base, header, rel);
+      if (rc != SUCCESS) {
+        if (shown) { dos_printf("\r\n"); shown = FALSE; }
+        dos_printf("ARM EZ: relocation %lu failed, rc=%d\r\n", i, rc);
+        goto done;
+      }
     }
   }
-  return SUCCESS;
+  rc = SUCCESS;
+done:
+  if (shown)
+    dos_printf("\r\n");
+  if (trace && rc == SUCCESS)
+    dos_printf("ARM EZ: relocations complete\r\n");
+  return rc;
 }
 
 static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr namep)
@@ -4079,6 +4121,10 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
     return arm_ez_reject_file(fd, DE_INVLDFMT, "invalid EZ relocation offset");
   reloc_end = header.reloc_offset + reloc_bytes;
 
+  if (!image_in_flash && header.reloc_count >= 1024u)
+    dos_printf("ARM EZ: preflight, image=%lu memory=%lu relocations=%lu\r\n",
+               (ULONG)header.image_file_size, (ULONG)header.image_mem_size,
+               (ULONG)header.reloc_count);
   file_size = SftGetFsize(fd);
   if ((LONG)file_size < 0) {
     dos_printf("ARM EZ: cannot determine file size, DOS error %ld\r\n",
@@ -4258,6 +4304,9 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
                 meta->entry_addr,
                 (unsigned)meta->argc, meta->dos_stack_seg,
                 header.reloc_count));
+  if (!image_in_flash && header.reloc_count >= 1024u)
+    dos_printf("ARM EZ: starting entry %08lx, ARM stack %lu\r\n",
+               meta->entry_addr, meta->native_stack_size);
   (void)image_addr;
   return exec_run_arm_ez(load_seg, meta);
 
@@ -5739,10 +5788,14 @@ static int arm_frank_run_body(void *opaque)
 static int arm_ez_frank_start(int argc, char **argv,
                               const struct ez_frank_runtime_v1 *startup)
 {
+  dos_printf("ARM EZ: Frank adapter, descriptor=%08lx\r\n",
+             (ULONG)(uintptr_t)startup);
   if (!startup || !(startup->main_addr & 1u) || argc < 0 || argc > 0xffff ||
       !arm_ez_active_process_info ||
-      arm_ez_active_process_info->native_stack_size < EZ_FRANK_STACK_SIZE)
+      arm_ez_active_process_info->native_stack_size < EZ_FRANK_STACK_SIZE) {
+    dos_printf("ARM EZ: invalid Frank startup requirements\r\n");
     return DE_INVLDFMT;
+  }
 
   arm_elf_load_meta meta;
   nf_memset(&meta, 0, sizeof(meta));
@@ -5763,6 +5816,8 @@ static int arm_ez_frank_start(int argc, char **argv,
 #if XLAT
   xlat_native_enter();
 #endif
+  dos_printf("ARM EZ: Frank runtime, main=%08lx argc=%u\r\n",
+             meta.main_addr, (unsigned)meta.argc);
   int rc = arm_frank_run_body(&meta);
 #if XLAT
   xlat_native_leave();
