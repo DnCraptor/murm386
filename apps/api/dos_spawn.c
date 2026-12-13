@@ -187,6 +187,12 @@ static int make_tail(uint8_t tail[128], const char *const args[])
 
 int dos_spawnv(const char *path, const char *const args[], dos_spawn_result *result)
 {
+    return dos_spawnv_env(path, args, 0, result);
+}
+
+int dos_spawnv_env(const char *path, const char *const args[], uint16_t env_seg,
+                   dos_spawn_result *result)
+{
     if (!result) return -1;
     memset(result, 0, sizeof *result);
     if (!path || !*path || strlen(path) >= DOS_SPAWN_PATH_CAP) return -1;
@@ -198,6 +204,7 @@ int dos_spawnv(const char *path, const char *const args[], dos_spawn_result *res
     memset(b, 0, sizeof *b);
     if (make_tail(b->tail, args)) goto done;
     strcpy(b->path, path);
+    memcpy(b->params, &env_seg, sizeof env_seg);
     farptr(b->params + 2, seg, offsetof(spawn_block, tail));
     farptr(b->params + 6, seg, offsetof(spawn_block, fcb[0]));
     farptr(b->params + 10, seg, offsetof(spawn_block, fcb[1]));

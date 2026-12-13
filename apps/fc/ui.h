@@ -81,3 +81,5 @@ void ui_progress_close(ui_progress_t *p);
 
 /* the bottom line of function keys: labels[i] for F1..F10 (NULL: empty) */
 void ui_keybar(int y, const char *const labels[10]);
+
+bool ui_file_dialog(const char *title, char *path, int cap, bool save);

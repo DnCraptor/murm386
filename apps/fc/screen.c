@@ -65,8 +65,9 @@ void scr_putsn(int x, int y, const char *s, int w, uint8_t a, bool pad) {
         scr_put(x+i, y, *s ? utf8_next(&s) : ' ', a);
 }
 
-void scr_puts(int x, int y, const char *s, uint8_t a) {
+int scr_puts(int x, int y, const char *s, uint8_t a) {
     scr_putsn(x,y,s,COLS-x,a,false);
+    return utf8_len(s);
 }
 
 void vid_cursor(int x, int y, bool visible) {
@@ -136,12 +137,18 @@ static bool decode_key(uint16_t ax, uint8_t flags, kbd_key_t *k) {
             k->mods = mods[i];
             return true;
         }
+    if (sc>=2 && sc<=11 && (flags & 8)) {
+        k->code="1234567890"[sc-2];
+        k->mods=KMOD_ALT;
+        return true;
+    }
     if (!ch || ch == 0xe0) {
         static const int nav[] = {KEY_HOME,KEY_UP,KEY_PGUP,0,KEY_LEFT,0,KEY_RIGHT,0,
                                   KEY_END,KEY_DOWN,KEY_PGDN,KEY_INS,KEY_DEL};
         if (sc >= 0x47 && sc <= 0x53) {
             k->code = nav[sc-0x47];
             if (flags & 4) k->mods = KMOD_CTRL;
+            if (flags & 3) k->mods |= KMOD_SHIFT;
             return k->code != 0;
         }
         const char *letters = "qwertyuiop";
@@ -155,7 +162,7 @@ static bool decode_key(uint16_t ax, uint8_t flags, kbd_key_t *k) {
     if (sc == 0xe0 && ch == KEY_ENTER) k->code = KEY_ENTER;
     else if (sc == 0x1c && ch == 10) k->code = KEY_ENTER, k->mods = KMOD_CTRL;
     else if (ch >= 1 && ch <= 26 && sc != 14 && sc != 15 && sc != 28)
-        k->code = 'a'+ch-1, k->mods = KMOD_CTRL;
+        k->code = 'a'+ch-1, k->mods = KMOD_CTRL | ((flags & 3) ? KMOD_SHIFT : 0);
     else {
         k->code = cp866_to_uni(ch);
         if (flags & 3) k->mods = KMOD_SHIFT;

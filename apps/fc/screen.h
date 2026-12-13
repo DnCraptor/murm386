@@ -13,7 +13,7 @@ void vid_cursor(int x, int y, bool visible);
 void scr_put(int x, int y, uint32_t c, uint8_t attr);
 void scr_fill(int x, int y, int w, int h, uint32_t c, uint8_t attr);
 void scr_putsn(int x, int y, const char *s, int width, uint8_t attr, bool pad);
-void scr_puts(int x, int y, const char *s, uint8_t attr);
+int scr_puts(int x, int y, const char *s, uint8_t attr);
 void screen_capture(void);
 void screen_user(bool full);
 void sys_poll(void);

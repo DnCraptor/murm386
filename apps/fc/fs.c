@@ -468,3 +468,26 @@ static int transfer(fsx_op_t *op, const char *src, const char *dst, enum action 
 int fsx_move(fsx_op_t *op, const char *src, const char *dst) { return transfer(op,src,dst,MOVE); }
 int fsx_copy(fsx_op_t *op, const char *src, const char *dst) { return transfer(op,src,dst,COPY); }
 int fsx_delete(fsx_op_t *op, const char *src) { return transfer(op,src,NULL,DELETE_TREE); }
+
+bool fsx_exists(const char *path) {
+    return fsx_is_root(path) || !path_call(0x4300,path,NULL,NULL);
+}
+
+void fsx_parent(char *path) {
+    size_t n = fsx_name(path)-path;
+    if (n >= 3) path[n > 3 ? n-1 : 3] = 0;
+}
+
+int fs_temp(const char *near, char *out, const char *ext, int *fd) {
+    return sibling(near,out,ext,fd);
+}
+
+int fs_publish(const char *tmp, const char *dest) {
+    int attr;
+    int err = path_call(0x4300,dest,NULL,&attr);
+    if (err && err != 2) return err;
+    if (!err && (attr & (AM_DIR | 1))) return FR_DENIED;
+    return install(tmp,dest,!err);
+}
+
+int fs_unlink(const char *path) { return unlink_file(path); }

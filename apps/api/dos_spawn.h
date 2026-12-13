@@ -22,6 +22,10 @@ typedef struct dos_spawn_result {
  * Return 0 if child ran and status was retrieved, -1 for local/EXEC error.
  * The caller must inspect BOTH termination_type and exit_code. */
 int dos_spawnv(const char *path, const char *const args[], dos_spawn_result *result);
+/* As above, with an explicit DOS environment segment (0 to inherit).
+ * The caller owns the double-NUL-terminated block until EXEC returns. */
+int dos_spawnv_env(const char *path, const char *const args[], uint16_t env_seg,
+                   dos_spawn_result *result);
 int dos_spawnvp(const char *name, const char *const args[], dos_spawn_result *result);
 #ifdef __cplusplus
 }

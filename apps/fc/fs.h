@@ -69,3 +69,9 @@ FRESULT fsx_move(fsx_op_t *op, const char *src, const char *dst);
 /* delete a file or a directory with everything in it */
 FRESULT fsx_delete(fsx_op_t *op, const char *path);
 const char *fsx_error(FRESULT r);
+
+bool fsx_exists(const char *path);
+void fsx_parent(char *path);
+int fs_temp(const char *near, char *out, const char *ext, int *fd);
+int fs_publish(const char *tmp, const char *dest);
+int fs_unlink(const char *path);

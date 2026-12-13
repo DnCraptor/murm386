@@ -483,7 +483,7 @@ typedef struct arm_elf_load_meta {
   UBYTE allocation_high;
   UBYTE frank_abi;
   UBYTE frank_imports;
-  UBYTE allocation_reserved[1];
+  UBYTE frank_script; /* argv[1] supplies the program directory */
   native_ez_process_info process_info;
   UWORD heap_owner;
   ULONG frank_veneer_pools; /* process-owned native pool list */
@@ -4690,6 +4690,30 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
   if (rc != SUCCESS)
     goto fail;
 
+  /* Explicit EXEC environment for FRANK interpreters only. The first
+   * entry supplies the languages.ini stack hint, without consuming any
+   * command-tail bytes or passing private arguments to the interpreter.
+   * A normal inherited DOS environment keeps the original ABI. */
+  if (meta->frank_imports && exp->exec.env_seg && meta->entry_addr == 0) {
+    static const char key[] = "FRANK_SCRIPT_KB=";
+    char entry[sizeof(key) + 3];
+    uint32_t env = task_guest_seg_linear(exp->exec.env_seg);
+    if (env <= 0x100000u - sizeof(entry)) {
+      task_guest_read(env, entry, sizeof(entry));
+      if (!memcmp(entry, key, sizeof(key)-1)) {
+        unsigned kb = 0;
+        unsigned i = sizeof(key)-1;
+        while (i < sizeof(entry)-1 && entry[i] >= '0' && entry[i] <= '9')
+          kb = 10u * kb + (unsigned)(entry[i++] - '0');
+        if (!entry[i] && kb >= 64u && kb <= 512u) {
+          meta->frank_script = 1;
+          if (meta->native_stack_size < kb * 1024u)
+            meta->native_stack_size = kb * 1024u;
+        }
+      }
+    }
+  }
+
   if (meta->entry_addr != 0) {
     meta->process_info.native_stack_size = meta->native_stack_size;
     meta->process_info.dos_stack_size = meta->dos_stack_size;
@@ -4697,7 +4721,7 @@ static COUNT DosArmElfLoader(exec_blk *exp, COUNT mode, COUNT fd, BYTE *namep)
 
   /*
    * Stacks no longer consume the main ELF MCB:
-   *   - native ARM stack comes from the fixed PSRAM runtime arena;
+   *   - native stack comes from the arena or a child-owned PSRAM block;
    *   - guest DOS stack is a separate DOS allocation (UMB first).
    * The child image can therefore be shrunk immediately after argv.
    */
@@ -5850,8 +5874,9 @@ static int arm_frank_run_body(void *opaque)
 {
   arm_elf_load_meta *meta = (arm_elf_load_meta *)opaque;
   char **argv = (char **)(uintptr_t)meta->argv_addr;
+  const unsigned program = meta->frank_script && meta->argc > 1 ? 1u : 0u;
   return frank_stdio_run(arm_frank_input_body, opaque,
-                         meta->argc ? argv[0] : NULL);
+                         meta->argc ? argv[program] : NULL);
 }
 
 #if defined(PICO_RP2350) && PICO_RP2350

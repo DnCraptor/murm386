@@ -12,6 +12,9 @@
  */
 /* Murm386 port. Panels operate on DOS paths. Commands go to FCOM. */
 #include "fs.h"
+#include "lang.h"
+#include "run.h"
+#include "ide.h"
 #include "screen.h"
 #include "ui.h"
 #include <stdio.h>
@@ -68,7 +71,7 @@ static int name_w(int i) { return pw(i) - 2 - 25; }      /* name | size(9) | dat
 
 static bool is_exec(const char *name) {
     const char *d = last_dot(name);
-    return d && (!strcasecmp(d,".com") || !strcasecmp(d,".exe") ||
+    return d && (dev_file(name) || !strcasecmp(d,".com") || !strcasecmp(d,".exe") ||
                  !strcasecmp(d,".bat") || !strcasecmp(d,".cmd") || !strcasecmp(d,".elf"));
 }
 
@@ -473,8 +476,9 @@ static void view_current(void) {
     fsx_entry_t *e = cur_entry(p);
     if (!e || (e->attr & AM_DIR)) return;
     char path[FSX_PATH];
-    if (fsx_join(p->path,e->name,path)) cmdr_view(path);
+    if (fsx_join(p->path,e->name,path)) dev_view(path);
     else error_box("Cannot open", e->name, FR_INVALID_NAME);
+    W=vid_cols(); H=vid_rows();
     draw_all();
 }
 
@@ -488,7 +492,8 @@ static void help(void) {
            "Ctrl+Enter: the name to the command line   Ctrl+E: history\n"
            "Alt+letter: jump to a name   Ctrl+H: hidden files\n"
            "Alt+F1, Alt+F2: left and right DOS drives\n"
-           "Commands: COMMAND.COM /C     F4: external EDIT",
+           "F4 IDE: F2 save, F9 make, Ctrl+F9 run, Alt+X return\n"
+           "Commands: run, lang, edit, view, play, or a DOS command",
            "OK");
 }
 
@@ -527,13 +532,17 @@ static void select_mask(bool on) {
         if (strcmp(p->l.e[i].name, "..") && !(p->l.e[i].attr & AM_DIR) && wild(mask, p->l.e[i].name)) p->l.e[i].mark = on;
 }
 
+static void run_command(const char *line);
+
 static void pulldown(void) {
     panel_t *p = &P[act];
     const int s = ui_menu(act ? "Right" : "Left",
                           "Sort by ~name|Sort by ~extension|Sort by ~time|Sort by si~ze|~Unsorted|-|~Re-read|"
-                          "~Hidden files on/off|-|~Drive...",
+                          "~Hidden files on/off|-|~Drive...|-|New in ~IDE|~Languages",
                           px(act) + 2, 1, (int)p->sort);
-    if (s == 9) drive_menu(act);
+    if (s == 11) run_command("edit");
+    else if (s == 12) run_command("lang");
+    else if (s == 9) drive_menu(act);
     else if (s >= 0 && s <= 4) {
         p->sort = (fsx_sort_t)s;
         reread(p, NULL);
@@ -559,8 +568,12 @@ static void run_command(const char *line) {
     screen_user(true);
     printf("%s>%s\n",cwd,native);
     fflush(stdout);
-    int err = fs_shell(line);
     screen_capture();
+    int err = 0;
+    if (!dev_dispatch(native,p->path)) {
+        err = fs_shell(line);
+        screen_capture();
+    }
     W = vid_cols();
     H = vid_rows();
     if (!panels_on) screen_user(false);
@@ -595,7 +608,7 @@ static void open_current(void) {
     } else view_current();
 }
 
-int main(void) {
+int main(int argc,char **argv) {
     dos_malloc_set_policy(DOS_MALLOC_POLICY_RETURN_NULL);
     if (!fs_init()) {
         puts("FDC: not enough conventional memory");
@@ -611,6 +624,8 @@ int main(void) {
     W = vid_cols();
     H = vid_rows();
     strcpy(P[1].path,P[0].path);
+    dev_init(argc ? argv[0] : NULL);
+    lang_init(P[0].path[0]);
     ui_line_init(&cmd,"",122);
     reread_both();
     draw_all();
@@ -688,6 +703,7 @@ int main(void) {
             p->sort = (fsx_sort_t)(k.code - KEY_F3);
             reread(p, NULL);
         } else if (ctrl && k.code == 'r') {
+            lang_init(p->path[0]);
             reread_both();
         } else if (ctrl && k.code == 'h') {
             show_hidden = !show_hidden;
@@ -713,14 +729,14 @@ int main(void) {
             view_current();
         } else if (k.code == KEY_F4) {
             fsx_entry_t *e = cur_entry(p);
-            if (e && !shell_name(e->name)) {
-                ui_msg(&UI_ERROR,"Edit","Filename contains shell metacharacters","OK");
-                draw_all();
-                continue;
+            char path[FSX_PATH] = "";
+            if (e && !(e->attr & AM_DIR) && !fsx_join(p->path,e->name,path)) {
+                error_box("Cannot edit",e->name,FR_INVALID_NAME);
+            } else {
+                ide_edit(path[0] ? path : NULL,p->path);
+                W=vid_cols(); H=vid_rows();
+                reread_both();
             }
-            char line[64] = "EDIT";
-            if (e && !(e->attr & AM_DIR)) snprintf(line,sizeof line,"EDIT .\\%s",e->name);
-            run_command(line);
         } else if (k.code == KEY_F5) {
             copy_move(false);
         } else if (k.code == KEY_F6) {
@@ -743,6 +759,7 @@ int main(void) {
         fsx_list_free(&P[j].l);
         for (int d=0; d<FSX_DRIVES; d++) free(P[j].last[d]);
     }
+    lang_done();
     fs_close();
     dos_lock_term(false);
     return 0;

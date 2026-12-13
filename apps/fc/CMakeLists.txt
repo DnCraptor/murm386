@@ -19,7 +19,8 @@ project(fc C CXX ASM)
 pico_sdk_init()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-add_executable(fc cmdr.c ui.c text.c view.c fs.c screen.c)
+add_executable(fc cmdr.c ui.c text.c view.c fs.c screen.c
+    doc.c ide.c hl.c filedlg.c lang.c run.c ../api/dos_spawn.c)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../api/native-dos-runtime.cmake")
 native_dos_runtime_attach(fc)
 target_compile_definitions(fc PRIVATE ELF_MODE)
@@ -35,3 +36,12 @@ add_custom_command(TARGET fc POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} --strip-debug $<TARGET_FILE:fc>
         "${CMAKE_CURRENT_SOURCE_DIR}/../compiled/fdc.com"
     VERBATIM)
+
+set(FC_FRANK_DEV_DIR "" CACHE PATH "Optional local frank-dev v1.00 tree for Lua and media")
+if(FC_FRANK_DEV_DIR)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_custom_target(fdhelpers ALL
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/helpers/build.py"
+                "${FC_FRANK_DEV_DIR}" --cc "${CMAKE_C_COMPILER}"
+        VERBATIM)
+endif()
