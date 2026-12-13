@@ -485,6 +485,16 @@ static int p_fprintf(PFILE *f,const char *fmt,...) { va_list ap; va_start(ap,fmt
 static int p_vprintf(const char *fmt,va_list ap) { return p_vfprintf(fk_stdout,fmt,ap); }
 static int p_printf(const char *fmt,...) { va_list ap; va_start(ap,fmt); int n=p_vprintf(fmt,ap); va_end(ap); return n; }
 
+/* Frank IDE error-location callback: on DOS report it to the child's
+ * stderr instead of keeping an IDE navigation buffer. No forced exit. */
+static void p_error_at(const char *file, int line, const char *msg)
+{
+    if (line > 0)
+        (void)p_fprintf(fk_stderr, "%s:%d: %s\n", file ? file : "?", line, msg ? msg : "error");
+    else
+        (void)p_fprintf(fk_stderr, "%s\n", msg ? msg : "error");
+}
+
 int frank_stdio_run(int (*body)(void *),void *opaque,const char *program)
 {
     FrankStdio ctx={0};
@@ -511,6 +521,7 @@ int frank_stdio_run(int (*body)(void *),void *opaque,const char *program)
 #define X(n,f) {n,(void *)(f)}
 static const struct { const char *name; void *addr; } exports[]={
     X("printf",p_printf),X("vprintf",p_vprintf),X("fprintf",p_fprintf),X("vfprintf",p_vfprintf),
+    X("fk_error_at",p_error_at),
     X("puts",p_puts),X("putchar",p_putchar),X("getchar",p_getchar),
     X("fopen",p_fopen),X("fclose",p_fclose),X("fread",p_fread),X("fwrite",p_fwrite),
     X("fgetc",p_fgetc),X("getc",p_fgetc),X("fputc",p_fputc),X("putc",p_fputc),

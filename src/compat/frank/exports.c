@@ -60,7 +60,8 @@ static void frank_sleep_ms(unsigned ms)
     while (time_us_64() - start < duration && !terminate_requested())
         frank_yield();
 }
-static void *frank_sym(const char *name) { return (void *)frank_elf_lookup(name); }
+static uintptr_t frank_lookup_supported(const char *name);
+static void *frank_sym(const char *name) { return (void *)frank_lookup_supported(name); }
 
 /* Match the Frank process API, not the firmware's libc process state. */
 static unsigned frank_sleep(unsigned seconds)
@@ -507,11 +508,16 @@ static const struct { const char *name; unsigned slot; } dos_exports[] = {
     {"malloc", 111}, {"calloc", 112}, {"realloc", 113}, {"free", 114},
 };
 
+#include "optional.h"
+
 #define X(n, f) {n, (void *)(f)}
 #define F(f) X(#f, f)
 static const struct { const char *name; void *addr; } exports[] = {
     X("fk_yield", frank_yield), X("fk_time_us", frank_time_us),
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
+    X("fk_thread_yield", frank_yield), X("fk_thread_self", frank_thread_self),
+    X("fk_thread_alive", frank_thread_alive), X("fk_thread_join", frank_thread_join),
+    X("fk_thread_exit", frank_thread_exit),
     X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
     X("time", frank_time), X("gettimeofday", frank_gettimeofday),
     X("fk_rtc_get", cmos_rtc_get_date), X("fk_rtc_set", cmos_rtc_set_date),
@@ -568,7 +574,7 @@ static const struct { const char *name; void *addr; } exports[] = {
 #undef X
 #endif
 
-uintptr_t frank_elf_lookup(const char *name)
+static uintptr_t frank_lookup_supported(const char *name)
 {
 #if defined(PICO_RP2350) && PICO_RP2350
     if (name) {
@@ -593,4 +599,15 @@ uintptr_t frank_elf_lookup(const char *name)
     (void)name;
 #endif
     return 0;
+}
+
+/* Real implementations always win. Optional imports are accepted only by
+ * the ELF resolver, not advertised by fk_sym as working capabilities. */
+uintptr_t frank_elf_lookup(const char *name)
+{
+    uintptr_t addr = frank_lookup_supported(name);
+#if defined(PICO_RP2350) && PICO_RP2350
+    if (!addr) addr = frank_optional_lookup(name);
+#endif
+    return addr;
 }
