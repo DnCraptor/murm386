@@ -23,6 +23,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <math.h>
+#include <time.h>
 
 extern unsigned long dos_api_table_ptrs[];
 extern void *dos_api_memcpy(void *dst, const void *src, size_t size);
@@ -104,6 +105,94 @@ static int frank_gettimeofday(FrankTimeval *out, void *tz)
     }
     return 0;
 }
+/* Frank's time_t is signed 64-bit and its tm is exactly nine ints.
+ * The virtual clock is local already: no second timezone adjustment. */
+typedef struct {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year;
+    int tm_wday, tm_yday, tm_isdst;
+} FrankTm;
+_Static_assert(sizeof(FrankTm) == 36, "Frank tm ABI");
+
+static FrankTm *frank_gmtime_r(const int64_t *t, FrankTm *out)
+{
+    /* Bound the civil conversion to years 1..9999, independently of RTC's
+     * 32-bit seconds and of newlib's time_t width. */
+    if (!t || !out || *t < -62135596800LL || *t > 253402300799LL)
+        return NULL;
+    int64_t days = *t / 86400;
+    int tod = (int)(*t % 86400);
+    if (tod < 0) { tod += 86400; --days; }
+    int32_t y;
+    uint32_t m, d;
+    rtc_civil_from_days((int32_t)days, &y, &m, &d);
+    int wday = (int)((days + 4) % 7);
+    if (wday < 0) wday += 7;
+    *out = (FrankTm){tod % 60, tod / 60 % 60, tod / 3600,
+                     (int)d, (int)m - 1, y - 1900, wday,
+                     (int)(days - rtc_days_from_civil(y, 1, 1)), 0};
+    return out;
+}
+static FrankTm *frank_gmtime(const int64_t *t)
+{
+    static FrankTm result;
+    return frank_gmtime_r(t, &result);
+}
+static int64_t frank_mktime(FrankTm *tm)
+{
+    if (!tm) return -1;
+    int64_t year = (int64_t)tm->tm_year + 1900 + tm->tm_mon / 12;
+    int mon = tm->tm_mon % 12;
+    if (mon < 0) { mon += 12; --year; }
+    if (year < 1 || year > 9999) return -1;
+    const int64_t days = (int64_t)rtc_days_from_civil((int32_t)year,
+                                                    (uint32_t)mon + 1, 1)
+                         + (int64_t)tm->tm_mday - 1;
+    const int64_t t = days * 86400 + (int64_t)tm->tm_hour * 3600
+                      + (int64_t)tm->tm_min * 60 + tm->tm_sec;
+    return frank_gmtime_r(&t, tm) ? t : -1;
+}
+static double frank_difftime(int64_t a, int64_t b)
+{
+    /* Subtract before converting to double, without signed overflow. */
+    if (a >= b) return (double)((uint64_t)a - (uint64_t)b);
+    return -(double)((uint64_t)b - (uint64_t)a);
+}
+static char *frank_asctime(const FrankTm *tm)
+{
+    static char text[26];
+    static const char days[] = "SunMonTueWedThuFriSat";
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    if (!tm || (unsigned)tm->tm_wday > 6 || (unsigned)tm->tm_mon > 11 ||
+        tm->tm_year < -1899 || tm->tm_year > 8099 ||
+        tm->tm_mday < 1 || tm->tm_mday > 31 ||
+        (unsigned)tm->tm_hour > 23 || (unsigned)tm->tm_min > 59 ||
+        (unsigned)tm->tm_sec > 60) return NULL;
+    int n = snprintf(text, sizeof text, "%.3s %.3s %2d %02d:%02d:%02d %04d\n",
+                     days + tm->tm_wday * 3, months + tm->tm_mon * 3,
+                     tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
+                     tm->tm_year + 1900);
+    return n == 25 ? text : NULL;
+}
+static char *frank_ctime(const int64_t *t)
+{
+    FrankTm tm;
+    return frank_gmtime_r(t, &tm) ? frank_asctime(&tm) : NULL;
+}
+
+/* Pass a real newlib struct tm, never the application's ABI struct.
+ * No timezone conversion: both APIs receive the supplied calendar fields. */
+static size_t frank_strftime(char *dst, size_t cap, const char *fmt, const FrankTm *src)
+{
+    if (!src) return 0;
+    struct tm tm = {0};
+    tm.tm_sec = src->tm_sec; tm.tm_min = src->tm_min;
+    tm.tm_hour = src->tm_hour; tm.tm_mday = src->tm_mday;
+    tm.tm_mon = src->tm_mon; tm.tm_year = src->tm_year;
+    tm.tm_wday = src->tm_wday; tm.tm_yday = src->tm_yday;
+    tm.tm_isdst = src->tm_isdst;
+    return strftime(dst, cap, fmt, &tm);
+}
+
 static int frank_isatty(int fd) { return fd >= 0 && fd <= 2; }
 static char *frank_getenv(const char *name)
 {
@@ -270,6 +359,11 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
     X("time", frank_time), X("gettimeofday", frank_gettimeofday),
     X("fk_rtc_get", cmos_rtc_get_date), X("fk_rtc_set", cmos_rtc_set_date),
+    X("gmtime", frank_gmtime), X("localtime", frank_gmtime),
+    X("gmtime_r", frank_gmtime_r), X("localtime_r", frank_gmtime_r),
+    X("mktime", frank_mktime), X("difftime", frank_difftime),
+    X("asctime", frank_asctime), X("ctime", frank_ctime),
+    X("strftime", frank_strftime),
     X("isatty", frank_isatty), X("getenv", frank_getenv), X("system", frank_system),
     X("abort", frank_abort), X("__fk_assert_fail", frank_assert_fail),
     X("__aeabi_memcpy", frank_aeabi_memcpy),

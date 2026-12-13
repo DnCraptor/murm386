@@ -29,6 +29,10 @@ uint32_t cmos_rtc_snapshot(uint32_t *usec);
 int cmos_rtc_get_date(CmosRtcDate *date);
 int cmos_rtc_set_date(const CmosRtcDate *date);
 
+/* Shared calendar arithmetic; callers validate civil-date ranges. */
+int32_t rtc_days_from_civil(int32_t y, uint32_t m, uint32_t d);
+void rtc_civil_from_days(int32_t z, int32_t *py, uint32_t *pm, uint32_t *pd);
+
 /* EMULINK removed - disk operations use INT 13h disk handler instead */
 
 #endif /* MISC_H */

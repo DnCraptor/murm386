@@ -109,7 +109,6 @@ SECTIONS
     } > HIGH_FLASH_AREA
 
     /* Runtime EZ XIP space, outside all firmware load sections and the UF2. */
-    __ez_flash_start = ALIGN(__hfa_end__, 4096);
     __ez_flash_end = ORIGIN(HIGH_FLASH_AREA) + LENGTH(HIGH_FLASH_AREA);
 
     .stack_ext_area : {
@@ -321,8 +320,12 @@ SECTIONS
         KEEP(*(.ram_4_ext_code.*))
         . = ALIGN(4);
         __ram_4_ext_code_end__ = .;
-    } > RAM_4_EXT AT > FLASH
+    } > RAM_4_EXT AT > HIGH_FLASH_AREA
     __ram_4_ext_code_source__ = LOADADDR(.ram_4_ext_code);
+    /* The boot copy is now stored after the high-flash XIP code.
+     * Do not let the EZ allocator erase its load image. */
+    __ez_flash_start = ALIGN(MAX(__hfa_end__, LOADADDR(.ram_4_ext_code) + SIZEOF(.ram_4_ext_code)), 4096);
+    ASSERT(__ez_flash_start <= __ez_flash_end, "high flash firmware overlaps EZ space")
 
     .ram_4_ext (NOLOAD) : {
         __ram_4_ext_start__ = .;

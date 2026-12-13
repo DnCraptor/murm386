@@ -174,7 +174,7 @@ static int bcd2bin(int a)
 	return ((a >> 4) & 0x0F) * 10 + (a & 0x0F);
 }
 
-static int32_t rtc_days_from_civil(int32_t y, uint32_t m, uint32_t d)
+int32_t rtc_days_from_civil(int32_t y, uint32_t m, uint32_t d)
 {
 	y -= m <= 2;
 	const int32_t era = (y >= 0 ? y : y - 399) / 400;
@@ -184,7 +184,7 @@ static int32_t rtc_days_from_civil(int32_t y, uint32_t m, uint32_t d)
 	return era * 146097 + (int32_t)doe - 719468;
 }
 
-static void rtc_civil_from_days(int32_t z, int32_t *py, uint32_t *pm, uint32_t *pd)
+void rtc_civil_from_days(int32_t z, int32_t *py, uint32_t *pm, uint32_t *pd)
 {
 	z += 719468;
 	const int32_t era = (z >= 0 ? z : z - 146096) / 146097;
