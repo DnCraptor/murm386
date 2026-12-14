@@ -11,6 +11,12 @@
 #include "native_mem.h"
 #include "../apps/api/dos_guest_ptr.h"
 #include "../apps/api/dos_video_raw.h"
+#include "../apps/api/dos_frank.h"
+#include "../apps/api/dos_picomite.h"
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+extern const dos_frank_api *dos_api_frank(void);
+extern const struct pmapp_services *dos_api_picomite(void);
+#endif
 #ifdef MURM_EXT_HOST
 #include "ext_host_vga.h"
 #endif
@@ -543,5 +549,13 @@ unsigned long __in_systable() __aligned(4096) dos_api_table_ptrs[] = {
     (unsigned long)&guest_memory_api, /* 121: stable aliases and guest block copies */
     (unsigned long)fdos_set_guest_video_copy, /* 122: scoped guest video copy */
     (unsigned long)&native_raw_vram, /* 123: physical VRAM access */
+    /* Native API v26 — compatibility blocks, not extra executable ABIs. */
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+    (unsigned long)dos_api_frank, /* 124: originally FRANK Dev API */
+    (unsigned long)dos_api_picomite, /* 125: originally PicoMite API */
+#else
+    0, /* 124: FRANK Dev API unavailable */
+    0, /* 125: PicoMite API unavailable */
+#endif
     0
 };

@@ -228,6 +228,23 @@ static void build(void)
     if(bad_crc)image[64]^=1;
 }
 static void reset(void){assert(!live&&!scratch_live&&opened==closes&&!audio_open&&!audio_held);exists=renamed=directory=false;data_size=0;entered=chunks=wrote_zero=0;}
+static int native_body(void *opaque)
+{
+    (void)opaque;
+    assert(!scratch_live);
+    const struct pmapp_services *v=pmapp_fdos_native_api();
+    assert(v && v==pmapp_fdos_native_api() && scratch_live==1);
+    assert(v->version==1 && v->size==sizeof(*v));
+    assert(!v->leave && !v->alloc && !v->release && !v->pin_setup && !v->net_join);
+    assert(v->doubles && v->doubles[DOS_PICOMITE_DOUBLE___aeabi_dadd] &&
+           v->doubles[DOS_PICOMITE_DOUBLE_sincos]);
+    assert(v->dir_make("FT_DIR")==0 && v->dir_change("FT_DIR")==0);
+    int h=v->file_open("one.txt",DOS_PICOMITE_O_READ|DOS_PICOMITE_O_WRITE|DOS_PICOMITE_O_CREATE);
+    assert(h==0 && v->file_write(h,"native",6)==6);
+    assert(v->audio_start(sample_fill)==44100 && audio_open);
+    /* Leave file open; native scope owns the handle and scratch. */
+    return 17;
+}
 int main(void)
 {
     int code=-1;build();reset();assert(pmapp_fdos_run(2,args,&code)==PMAPP_OK&&code==42&&entered==1);reset();
@@ -235,5 +252,11 @@ int main(void)
     bad_crc=false;missing_double=true;build();assert(pmapp_fdos_run(2,args,&code)==PMAPP_UNSUPPORTED&&!entered);reset();
     missing_double=false;assert(pmapp_fdos_run(2,args,&code)==PMAPP_OK&&code==42&&entered==1);reset();
     assert(!gfx_scope&&!gfx_open&&gfx_closes==2&&video_waits==2);
-    assert(audio_stops==2);puts("APP FDOS services: OK");return 0;
+    assert(audio_stops==2);
+    assert(!pmapp_fdos_native_api());
+    assert(pmapp_fdos_native_run(native_body,NULL)==17);
+    assert(!pmapp_fdos_native_api());reset();
+    assert(pmapp_fdos_native_run(native_body,NULL)==17);reset();
+    assert(audio_stops==4);
+    puts("APP FDOS and native PicoMite services: OK");return 0;
 }

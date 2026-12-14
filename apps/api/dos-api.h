@@ -3,6 +3,8 @@
 
 #include "dos_api_version.h"
 #include "dos_guest_ptr.h"
+#include "dos_frank.h"
+#include "dos_picomite.h"
 
 #ifndef DOS_OS_API_SYS_TABLE_BASE
 #define DOS_OS_API_SYS_TABLE_BASE ((void*)(0x10100000ul))

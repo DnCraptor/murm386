@@ -62,6 +62,8 @@ typedef struct {
     int image_fd, argc, *exit_code;
     char **argv;
     pmapp_result result;
+    struct pmapp_services *native_api; /* NULL for a real APP image */
+    const void **native_doubles;
 } AppFDOS;
 static AppFDOS *active;
 
@@ -453,6 +455,27 @@ static int read_at(void *ctx,uint32_t off,void *dst,size_t n)
     if (rc!=(long)off) return -1;
     return frank_fd_read(a->scratch,a->image_fd,dst,n)==(long)n ? 0 : -1;
 }
+/* The APP loader and native DOS API share these actual service addresses.
+ * APP runtime adds its own leave, heap and unsupported-service fallbacks. */
+static const struct pmapp_services platform_services={
+        .version=1,.size=sizeof(struct pmapp_services),
+        .mem_copy=memcpy,.mem_fill=memset,.mem_move=memmove,
+        .con_putc=con_putc,.con_puts=con_puts,.con_getc=con_getc,.con_screen=con_screen,
+        .micros=micros,.delay_us=delay_us,.datetime=datetime,.datetime_set=datetime_set,
+        .poll=poll,.break_take=break_take,.cpu_hz=cpu_hz,.psram_size=psram_size,.io_error=io_error,
+        .file_open=file_open,.file_close=file_close,.file_read=file_read,.file_write=file_write,
+        .file_seek=file_seek,.file_tell=file_tell,.file_size=file_size,.file_sync=file_sync,
+        .file_truncate=file_truncate,.file_remove=file_remove,.file_rename=file_rename,.file_stat=file_stat,
+        .dir_make=dir_make,.dir_open=dir_open,.dir_read=dir_read,.dir_close=dir_close,
+        .dir_change=dir_change,.dir_current=dir_current,
+        .keys_held=frank_input_app_keys_held,.keys_raw=frank_input_app_keys_raw,
+        .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes,
+        .video_mode=frank_gfx_app_mode,.video_palette=frank_gfx_app_palette,
+        .video_wait=frank_gfx_app_wait,.mouse=mouse_get,.mouse_set=mouse_set,
+        .audio_start=frank_pcm_app_start,.audio_stop=frank_pcm_app_stop,
+        .audio_lock=frank_pcm_app_lock,.audio_unlock=frank_pcm_app_unlock
+};
+
 static int run_body(void *ctx)
 {
     AppFDOS *a=ctx;
@@ -471,20 +494,7 @@ static int run_body(void *ctx)
     if (largest<=reserve || largest-reserve<p.min_area) {a->result=PMAPP_MEMORY;return 0;}
     uint32_t area=(uint32_t)(largest-reserve)&~7u;
     const pmapp_host host={.ctx=a,.alloc=app_alloc,.free=app_free,.lookup_double=lookup_double,
-        .services={.con_putc=con_putc,.con_puts=con_puts,.con_getc=con_getc,.con_screen=con_screen,
-        .micros=micros,.delay_us=delay_us,.datetime=datetime,.datetime_set=datetime_set,
-        .poll=poll,.break_take=break_take,.cpu_hz=cpu_hz,.psram_size=psram_size,.io_error=io_error,
-        .file_open=file_open,.file_close=file_close,.file_read=file_read,.file_write=file_write,
-        .file_seek=file_seek,.file_tell=file_tell,.file_size=file_size,.file_sync=file_sync,
-        .file_truncate=file_truncate,.file_remove=file_remove,.file_rename=file_rename,.file_stat=file_stat,
-        .dir_make=dir_make,.dir_open=dir_open,.dir_read=dir_read,.dir_close=dir_close,
-        .dir_change=dir_change,.dir_current=dir_current,
-        .keys_held=frank_input_app_keys_held,.keys_raw=frank_input_app_keys_raw,
-        .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes,
-        .video_mode=frank_gfx_app_mode,.video_palette=frank_gfx_app_palette,
-        .video_wait=frank_gfx_app_wait,.mouse=mouse_get,.mouse_set=mouse_set,
-        .audio_start=frank_pcm_app_start,.audio_stop=frank_pcm_app_stop,
-        .audio_lock=frank_pcm_app_lock,.audio_unlock=frank_pcm_app_unlock}};
+        .services=platform_services};
     a->result=pmapp_run(&host,read_at,a,(uint32_t)size,area,a->argc,a->argv,a->exit_code);
     return 0;
 }
@@ -492,7 +502,7 @@ static int gfx_body(void *ctx) {return frank_gfx_run(run_body,ctx);}
 static int input_body(void *ctx) {return frank_input_run(gfx_body,ctx);}
 pmapp_result pmapp_fdos_run(int argc,char **argv,int *exit_code)
 {
-    if (active || argc<1 || !argv || !argv[0] || !exit_code || terminate_requested() ||
+    if ((active && !active->native_api) || argc<1 || !argv || !argv[0] || !exit_code || terminate_requested() ||
         !arm_native_app_psram_largest()) return PMAPP_UNSUPPORTED;
     AppFDOS a={.argc=argc,.argv=argv,.exit_code=exit_code,.console=true,.result=PMAPP_IO};
     a.scratch=arm_native_dos_alloc_low(FRANK_IO_CHUNK);
@@ -501,6 +511,7 @@ pmapp_result pmapp_fdos_run(int argc,char **argv,int *exit_code)
     if (rc<0 || !(rc&FRANK_ATTR_DIR) || strlen(a.cwd)<3 || a.cwd[1]!=':') goto done;
     a.image_fd=frank_fd_open_app(a.scratch,argv[0],READ_BIT);
     if (a.image_fd<0) goto done;
+    AppFDOS *saved=active;
     active=&a;
     frank_stdio_run(input_body,&a,argv[0]);
     /* The APP is now off PSP, and the runtime stopped callbacks before freeing
@@ -509,8 +520,49 @@ pmapp_result pmapp_fdos_run(int argc,char **argv,int *exit_code)
         for (unsigned i=0;i<FILES;++i) if (a.file[i].used) frank_fd_close(a.file[i].dos);
         frank_fd_close(a.image_fd);
     }
-    active=NULL;
+    active=saved;
  done:
     arm_native_dos_free_low(a.scratch);
     return a.result;
+}
+
+#define NATIVE_DOUBLE_NAME(n) #n,
+static const char *const native_double_names[]={PMAPP_DOUBLE_LIST(NATIVE_DOUBLE_NAME)};
+#undef NATIVE_DOUBLE_NAME
+#define NATIVE_DOUBLE_COUNT (sizeof(native_double_names)/sizeof(native_double_names[0]))
+
+const struct pmapp_services *pmapp_fdos_native_api(void)
+{
+    AppFDOS *a=active;
+    if (!a || !a->native_api || terminate_requested()) return NULL;
+    if (!a->scratch) {
+        a->scratch=arm_native_dos_alloc_low(FRANK_IO_CHUNK);
+        if (!a->scratch) return NULL;
+        int rc=frank_fd_resolve(a->scratch,".",a->cwd);
+        if (rc<0 || !(rc&FRANK_ATTR_DIR) || strlen(a->cwd)<3 || a->cwd[1]!=':') {
+            arm_native_dos_free_low(a->scratch);a->scratch=NULL;return NULL;
+        }
+        *a->native_api=platform_services;
+        for (unsigned i=0;i<NATIVE_DOUBLE_COUNT;++i)
+            a->native_doubles[i]=(const void *)lookup_double(NULL,native_double_names[i]);
+        a->native_api->doubles=a->native_doubles;
+    }
+    return a->native_api;
+}
+
+int pmapp_fdos_native_run(int (*body)(void *),void *opaque)
+{
+    struct pmapp_services svc={0};
+    const void *doubles[NATIVE_DOUBLE_COUNT];
+    AppFDOS a={.console=true,.image_fd=-1,.native_api=&svc,.native_doubles=doubles};
+    AppFDOS *saved=active;active=&a;
+    int rc=body(opaque);
+    /* Same resource ordering as APP: no callback after process teardown. */
+    if (a.scratch) {
+        frank_pcm_app_stop();
+        if (!terminate_requested())
+            for (unsigned i=0;i<FILES;++i) if (a.file[i].used) frank_fd_close(a.file[i].dos);
+        arm_native_dos_free_low(a.scratch);
+    }
+    active=saved;return rc;
 }

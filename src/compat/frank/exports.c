@@ -4,6 +4,7 @@
  * The stdio ABI is implemented in a separate per-process module.
  */
 #include "exports.h"
+#include "../../../apps/api/dos_frank.h"
 #include "frank_stdio.h"
 #include "frank_input.h"
 #include "frank_text.h"
@@ -613,6 +614,28 @@ static uintptr_t frank_lookup_supported(const char *name)
 #endif
     return 0;
 }
+
+#if defined(PICO_RP2350) && PICO_RP2350
+/* Do not expose the FRANK process-unwind ABI to the native CRT. Other named
+ * imports retain their original signatures and are not native libc aliases. */
+static void *frank_native_sym(const char *name)
+{
+    if (!name || !strcmp(name,"exit") || !strcmp(name,"abort") ||
+        !strcmp(name,"__fk_assert_fail") || !strcmp(name,"fk_thread_exit")) return NULL;
+    if (!strcmp(name,"fk_sym")) return (void *)frank_native_sym;
+    return (void *)frank_lookup_supported(name);
+}
+int frank_native_bind(dos_frank_api *api)
+{
+    *api=(dos_frank_api){0};
+#define BIND(r,n,a) api->n=(r (*)a)frank_lookup_supported(#n); if (!api->n) return 0;
+    DOS_FRANK_API_FIELDS(BIND)
+#undef BIND
+    api->fk_sym=frank_native_sym;
+    api->size=sizeof(*api);api->version=1;
+    return 1;
+}
+#endif
 
 /* Real implementations always win. Optional imports are accepted only by
  * the ELF resolver, not advertised by fk_sym as working capabilities. */

@@ -1,10 +1,9 @@
 # Native DOS API Reference
 
 This document describes the public native-application interface exported by
-murm386/FDOS. It intentionally does not document application-specific
-compatibility layers, build tutorials, `elf2ez`, or third-party libraries.
+murm386/FDOS, including the public FRANK Dev and PicoMite service blocks.
 
-Current ABI version: **24** (`DOS_API_VERSION`).
+Current ABI version: **26** (`DOS_API_VERSION`).
 
 ## 1. ABI and system table
 
@@ -42,6 +41,15 @@ Important public slots:
 | 120 | notification of raw writes to guest code | `dos_phys.h` |
 | 121 | shared guest buffers and block copies | `dos_guest_ptr.h` |
 | 122 | register a guest-to-VRAM copy callback for the current native process | `dos_guest_video.h` |
+| 123 | physical VRAM access | `dos_video_raw.h` |
+| 124 | FRANK Dev service block: `dos_frank()` | `dos_frank.h` |
+| 125 | PicoMite service block: `dos_picomite()` | `dos_picomite.h` |
+
+API v26 compatibility blocks are available to RP2350 ARM native children
+requesting API v26 or later and at least `DOS_COMPAT_STACK_SIZE` (64 KiB)
+using the existing native process requirements. No new executable format.
+The accessors return NULL on unsupported builds or outside such a child.
+See `DOS-COMPAT-API.md` for signatures, limitations and an example.
 
 Slots 13..100 are compiler-runtime/math backends used by the native runtime;
 applications normally reach them through C operators and `math.h`.

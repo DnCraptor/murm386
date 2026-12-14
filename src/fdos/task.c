@@ -34,6 +34,8 @@
 #include "../../apps/api/ez_import.h"
 #include "../../apps/api/ez_frank_runtime.h"
 #include "../../apps/api/dos_api_version.h"
+#include "../../apps/api/dos_frank.h"
+#include "../../apps/api/dos_picomite.h"
 #include "../compat/frank/exports.h"
 #include "../compat/frank/thumb_import.h"
 #include "../compat/frank/frank_stdio.h"
@@ -503,6 +505,7 @@ typedef struct arm_ez_load_meta {
   UWORD dos_stack_seg;
   UWORD argc;
   native_ez_process_info process_info;
+  ULONG required_api_version; /* internal: optional native compatibility blocks */
 } arm_ez_load_meta;
 
 static const native_ez_process_info *arm_ez_active_process_info;
@@ -4488,6 +4491,7 @@ static COUNT DosArmEzLoader(exec_blk *exp, COUNT mode, COUNT fd, dos_far_ptr nam
   meta->dos_stack_seg = reserved_stack_seg;
   meta->process_info.native_stack_size = native_stack_size;
   meta->process_info.dos_stack_size = dos_stack_size;
+  meta->required_api_version = header.required_dos_api_version;
 
   fail_stage = "argv construction";
   rc = arm_ez_build_argv(meta, argv_storage, exp, namep);
@@ -6004,9 +6008,15 @@ static int __attribute__((noinline)) arm_elf_run_body(void *opaque)
  * outside the main()/exit() recovery frame, and survive until cleanup. */
 extern SB16State *pc_get_sb16(struct PC *pc);
 
+typedef struct {
+  int (*body)(void *);
+  void *opaque;
+} arm_frank_call;
+
 static int arm_frank_pcm_body(void *opaque)
 {
-  return frank_pcm_run(pc_get_sb16(pc), arm_elf_run_body, opaque);
+  arm_frank_call *call = (arm_frank_call *)opaque;
+  return frank_pcm_run(pc_get_sb16(pc), call->body, call->opaque);
 }
 
 static int arm_frank_gfx_body(void *opaque)
@@ -6029,8 +6039,73 @@ static int arm_frank_run_body(void *opaque)
   arm_elf_load_meta *meta = (arm_elf_load_meta *)opaque;
   char **argv = (char **)(uintptr_t)meta->argv_addr;
   const unsigned program = meta->frank_script && meta->argc > 1 ? 1u : 0u;
-  return frank_stdio_run(arm_frank_input_body, opaque,
+  arm_frank_call call = {arm_elf_run_body, opaque};
+  return frank_stdio_run(arm_frank_input_body, &call,
                          meta->argc ? argv[program] : NULL);
+}
+
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+typedef struct {
+  UWORD owner;
+  dos_frank_api frank;
+  arm_frank_call call;
+} arm_native_compat;
+static arm_native_compat *active_native_compat;
+
+static bool native_compat_current(void)
+{
+  uint32_t ipsr;
+  __asm volatile ("mrs %0, ipsr" : "=r"(ipsr));
+  return !ipsr && get_core_num() == 0 && active_native_compat &&
+         arm_app_heap_owner && active_native_compat->owner == arm_app_heap_owner &&
+         !terminate_requested();
+}
+
+const dos_frank_api *dos_api_frank(void)
+{
+  if (!native_compat_current()) return NULL;
+  dos_frank_api *api = &active_native_compat->frank;
+  if (!api->version && !frank_native_bind(api)) return NULL;
+  return api;
+}
+
+const struct pmapp_services *dos_api_picomite(void)
+{
+  return native_compat_current() ? pmapp_fdos_native_api() : NULL;
+}
+
+static int arm_native_compat_body(void *opaque)
+{
+  arm_native_compat *ctx = (arm_native_compat *)opaque;
+  return pmapp_fdos_native_run(ctx->call.body, ctx->call.opaque);
+}
+
+static int arm_native_compat_run(int (*body)(void *), void *opaque, const char *program)
+{
+  /* The child's own stack surrounds the existing main/CRT exit trampoline.
+   * Both compatibility families use the same input, text, VGA and PCM lease. */
+  arm_native_compat ctx = {.owner=arm_app_heap_owner, .call={body, opaque}};
+  arm_native_compat *saved=active_native_compat;
+  active_native_compat=&ctx;
+  arm_frank_call call={arm_native_compat_body, &ctx};
+  int rc=frank_stdio_run(arm_frank_input_body, &call, program);
+  active_native_compat=saved;
+  return rc;
+}
+#endif
+
+static int arm_native_elf_body(void *opaque)
+{
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+  arm_elf_load_meta *meta = (arm_elf_load_meta *)opaque;
+  if ((meta->entry_addr || meta->required_api_addr) &&
+      meta->required_api_version >= DOS_COMPAT_API_VERSION &&
+      meta->native_stack_size >= DOS_COMPAT_STACK_SIZE) {
+    char **argv=(char **)(uintptr_t)meta->argv_addr;
+    return arm_native_compat_run(arm_elf_run_body, opaque, meta->argc ? argv[0] : NULL);
+  }
+#endif
+  return arm_elf_run_body(opaque);
 }
 
 #if defined(PICO_RP2350) && PICO_RP2350
@@ -6129,7 +6204,7 @@ arm_native_call_on_stack(void *context, uintptr_t stack_top,
       "pop  {r4-r6, pc}\n");
 }
 
-static int arm_ez_run_body(void *opaque)
+static int arm_ez_entry_body(void *opaque)
 {
   arm_ez_load_meta *meta = (arm_ez_load_meta *)opaque;
   int (*entry)(int, char **) = (int (*)(int, char **))(uintptr_t)meta->entry_addr;
@@ -6137,6 +6212,19 @@ static int arm_ez_run_body(void *opaque)
   /* Complete image/relocation stores before executing generated entry code. */
   __asm volatile ("dsb\n\tisb" ::: "memory");
   return entry(meta->argc, (char **)(uintptr_t)meta->argv_addr);
+}
+
+static int arm_ez_run_body(void *opaque)
+{
+#if defined(PICO_RP2350) && PICO_RP2350 && defined(__arm__)
+  arm_ez_load_meta *meta=(arm_ez_load_meta *)opaque;
+  if (meta->required_api_version >= DOS_COMPAT_API_VERSION &&
+      meta->native_stack_size >= DOS_COMPAT_STACK_SIZE) {
+    char **argv=(char **)(uintptr_t)meta->argv_addr;
+    return arm_native_compat_run(arm_ez_entry_body, opaque, meta->argc ? argv[0] : NULL);
+  }
+#endif
+  return arm_ez_entry_body(opaque);
 }
 
 #if XLAT && XLAT_LOG
@@ -6341,7 +6429,7 @@ static COUNT exec_run_process(const struct exec_process_start *start)
         exit_code = arm_native_call_on_stack(elf_meta, stack_top, stack_bottom,
                                              elf_meta->frank_imports
                                                ? arm_frank_run_body
-                                               : arm_elf_run_body);
+                                               : arm_native_elf_body);
       else
         exit_code = arm_native_call_on_stack(ez_meta, stack_top, stack_bottom,
                                              arm_ez_run_body);
