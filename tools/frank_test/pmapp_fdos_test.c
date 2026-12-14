@@ -3,6 +3,7 @@
 #include "../../src/compat/frank/pmapp_fdos.h"
 #include "../../src/compat/frank/pmapp_runtime.h"
 #include "../../src/compat/frank/frank_stdio.h"
+#include "../../src/compat/frank/frank_input.h"
 #include "../../src/misc.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -28,6 +29,10 @@ uintptr_t frank_input_lookup(const char *name){return !strcmp(name,"fk_key_get")
 uintptr_t frank_elf_lookup(const char *name){(void)name;return missing_double?0:(uintptr_t)1;}
 int frank_stdio_run(int (*body)(void *),void *ctx,const char *p){assert(p==args[0]);return body(ctx);}
 int frank_input_run(int (*body)(void *),void *ctx){return body(ctx);}
+int frank_input_app_keys_raw(uint8_t p[8]){memset(p,0,8);p[2]=4;return 1;}
+int frank_input_app_keys_held(int p[7]){memset(p,0,7*sizeof(*p));p[0]='a';return 1;}
+int frank_input_app_gamepad(int n,int *x,int *y){if(x)*x=128;if(y)*y=128;return n==1?128:-1;}
+int frank_input_app_gamepad_axes(int n,int p[6]){p[0]=p[1]=p[2]=p[3]=128;p[4]=p[5]=0;return n==1?128:-1;}
 uint64_t time_us_64(void){return clock_us;}
 void busy_wait_us_32(uint32_t n){assert(n<=50000);clock_us+=n;}
 uint32_t clock_get_hz(int n){(void)n;return 504000000;}
@@ -120,6 +125,12 @@ int pmapp_enter(int (*entry)(pmapp_start *),pmapp_start *s,void *top,void *limit
     ((void (*)(double,double *,double *))v->doubles[42])(0,&a,&b);assert(a==0&&b==1);
     unsigned pc=put_count;v->con_puts("x");v->con_screen(0);v->con_putc('y');v->con_screen(1);assert(put_count==pc+1);
     assert(v->con_getc()==-1);break_seen=1;assert(v->poll()==1&&v->poll()==1&&v->break_take()==1&&v->poll()==0);
+    uint8_t raw[8];int held[7],axes[6],lx,ly;
+    assert(v->keys_raw(raw)==1&&raw[2]==4);
+    assert(v->keys_held(held)==1&&held[0]=='a');
+    assert(v->gamepad(1,&lx,&ly)==128&&lx==128&&ly==128);
+    assert(v->gamepad_axes(1,axes)==128&&axes[3]==128&&axes[4]==0);
+    assert(v->gamepad(3,NULL,NULL)==-1);
     assert(v->dir_make("FT_DIR")==0);assert(v->dir_change("FT_DIR")==0);
     char cwd[64];assert(v->dir_current(cwd,sizeof cwd)==0&&!strcmp(cwd,"C:/TEST/FT_DIR"));
     assert(v->file_open("one.txt",1)==-4);assert(v->file_open("one.txt",2)==-4);

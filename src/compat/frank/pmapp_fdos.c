@@ -338,7 +338,7 @@ static int dir_close(int h)
 }
 
 /* Core services reuse the existing Frank contexts. Cooked key codes are
- * translated to MMBasic; raw/held keys, graphics and audio are later stages. */
+ * translated to MMBasic. Mouse, graphics and audio are later stages. */
 static void con_putc(int c)
 {
     if (active->console) ((int (*)(int))frank_stdio_lookup("putchar"))(c);
@@ -449,7 +449,9 @@ static int run_body(void *ctx)
         .file_seek=file_seek,.file_tell=file_tell,.file_size=file_size,.file_sync=file_sync,
         .file_truncate=file_truncate,.file_remove=file_remove,.file_rename=file_rename,.file_stat=file_stat,
         .dir_make=dir_make,.dir_open=dir_open,.dir_read=dir_read,.dir_close=dir_close,
-        .dir_change=dir_change,.dir_current=dir_current}};
+        .dir_change=dir_change,.dir_current=dir_current,
+        .keys_held=frank_input_app_keys_held,.keys_raw=frank_input_app_keys_raw,
+        .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes}};
     a->result=pmapp_run(&host,read_at,a,(uint32_t)size,area,a->argc,a->argv,a->exit_code);
     return 0;
 }

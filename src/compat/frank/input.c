@@ -42,8 +42,9 @@ typedef struct {
     uint8_t pause_mods, print_mods;
 } FrankInput;
 static FrankInput *active;
-/* Physical modifier state is tracked even outside a Frank process. */
-static uint8_t held_mods;
+/* Physical key state survives process changes and raw queue overflow.
+ * Six most recent non-modifier HID usages, oldest first (PicoMite ABI). */
+static uint8_t held_mods, held_keys[6];
 static unsigned mouse_buttons;
 
 static uint8_t mods(void)
@@ -95,6 +96,19 @@ void frank_input_key(int down,int linux_keycode)
     if (hid>=0xe0 && hid<=0xe7) {
         uint8_t bit=(uint8_t)(1u<<(hid-0xe0));
         if (down) held_mods|=bit; else held_mods&=(uint8_t)~bit;
+    } else {
+        unsigned i=0;
+        while (i<6 && held_keys[i]!=hid) ++i;
+        if (i<6) {
+            memmove(held_keys+i,held_keys+i+1,5-i);
+            held_keys[5]=0;
+        }
+        if (down) {
+            i=0;
+            while (i<6 && held_keys[i]) ++i;
+            if (i==6) {memmove(held_keys,held_keys+1,5);i=5;}
+            held_keys[i]=hid;
+        }
     }
     FrankInput *ctx=active;
     if (!ctx) return;
@@ -248,20 +262,100 @@ static unsigned nes_mask(uint32_t s)
     return p;
 }
 #endif
-static unsigned fk_pad(int n)
+static unsigned read_pad(int n,bool *present)
 {
+    if (present) *present=false;
     if(!active || (unsigned)n>1u)return 0;
     (void)arm_elf_yield();
     unsigned result=0;
 #ifdef NESPAD_GPIO_CLK
-    if(config_get_nes_joystick())result=nes_mask(n?nespad_state2:nespad_state);
+    if(config_get_nes_joystick()) {
+        result=nes_mask(n?nespad_state2:nespad_state);
+        /* The NES bus has no connection-detect signal. */
+        if(present)*present=true;
+    }
 #endif
 #ifdef USB_HID_ENABLED
     uint8_t dpad; uint16_t buttons;
     if(config_get_usb_joystick() && usbgamepad_get_full((unsigned)n,&dpad,&buttons)) {
         result|=(dpad&15u)|((buttons&0x3fu)<<4)|((buttons&0xc0u)<<6);
+        if(present)*present=true;
     }
 #endif
+    return result;
+}
+static unsigned fk_pad(int n) { return read_pad(n,NULL); }
+
+/* PicoMite APP input ABI, following frank-dev ab53dbd5 src/app/app.c.
+ * Snapshot the physical state; never consume the raw or BIOS event queues. */
+int frank_input_app_keys_raw(uint8_t report[8])
+{
+    memset(report,0,8);
+    if (!active) return 0;
+    (void)arm_elf_yield();
+    active->raw_used=true;
+    if (terminate_requested()) return 0;
+    report[0]=held_mods;
+    int n=0;
+    while (n<6 && held_keys[n]) {report[n+2]=held_keys[n];++n;}
+    return n;
+}
+
+static int app_keycode(uint8_t u,bool shift)
+{
+    static const char num[]="1!2@3#4$5%6^7&8*9(0)";
+    static const char sym[]="-_=+[{]}\\|??;:'\"`~,<.>/?";
+    if (u>=4 && u<=0x1d) return (shift?'A':'a')+u-4;
+    if (u>=0x1e && u<=0x27) return num[(u-0x1e)*2+shift];
+    if (u>=0x2d && u<=0x38 && u!=0x32) return sym[(u-0x2d)*2+shift];
+    if (u>=0x3a && u<=0x45) return 0x91+u-0x3a;
+    if (u>=0x59 && u<=0x61) return '1'+u-0x59;
+    switch (u) {
+    case 0x28:case 0x58:return 13;
+    case 0x29:return 27;case 0x2a:return 8;case 0x2b:return 9;case 0x2c:return ' ';
+    case 0x46:return 0x9d;
+    case 0x49:return 0x84;case 0x4a:return 0x86;case 0x4b:return 0x88;
+    case 0x4c:return 0x7f;case 0x4d:return 0x87;case 0x4e:return 0x89;
+    case 0x4f:return 0x83;case 0x50:return 0x82;case 0x51:return 0x81;case 0x52:return 0x80;
+    case 0x54:return '/';case 0x55:return '*';case 0x56:return '-';case 0x57:return '+';
+    case 0x62:return '0';case 0x63:return '.';
+    default:return 0;
+    }
+}
+int frank_input_app_keys_held(int keys[7])
+{
+    uint8_t report[8];
+    int count=frank_input_app_keys_raw(report),n=0;
+    uint8_t m=report[0];
+    memset(keys,0,7*sizeof(*keys));
+    while (count) {
+        int c=app_keycode(report[1+count--],(m&0x22u)!=0);
+        if(c)keys[n++]=c;
+    }
+    keys[6]=((m&1u)?2:0)|((m&2u)?8:0)|((m&4u)?1:0)|((m&8u)?4:0)|
+            ((m&16u)?32:0)|((m&32u)?128:0)|((m&64u)?16:0)|((m&128u)?64:0);
+    return n;
+}
+int frank_input_app_gamepad(int n,int *lx,int *ly)
+{
+    if (n<1 || n>2) return -1;
+    bool present;
+    unsigned p=read_pad(n-1,&present);
+    if (!present || terminate_requested()) return -1;
+    /* Frank canonical U/D/L/R, south/east/west/north, L1/R1,
+     * start/select -> MMBasic DEVICE(GAMEPAD n,B). Digital pads only. */
+    static const uint16_t map[14]={128,32,256,64,8192,2048,4096,1024,
+        16,1,0,0,2,8};
+    int result=0;
+    for (unsigned i=0;i<14;++i) if(p&(1u<<i))result|=map[i];
+    if(lx)*lx=128;
+    if(ly)*ly=128;
+    return result;
+}
+int frank_input_app_gamepad_axes(int n,int v[6])
+{
+    int result=frank_input_app_gamepad(n,NULL,NULL);
+    if(result>=0 && v) {v[0]=v[1]=v[2]=v[3]=128;v[4]=v[5]=0;}
     return result;
 }
 int frank_input_run(int (*body)(void *),void *opaque)
