@@ -2129,12 +2129,16 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
             if (R_SI != 0)
               goto lfn_unsupp;
             rc = DosLfnDelete(R_FP_DS_DX);
+            if (rc == DE_INVLDFUNC)
+              goto lfn_unsupp;
             goto short_check;
 
           case 0x43:
             if (R_BL != 0)
               goto lfn_unsupp;
             rc = DosLfnGetFattr(R_FP_DS_DX);
+            if (rc == DE_INVLDFUNC)
+              goto lfn_unsupp;
             if (rc < SUCCESS)
               goto error_exit;
             R_CX = (UWORD)rc;
@@ -2146,6 +2150,8 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
               goto error_invalid;
             long result = DosLfnOpen(R_FP_DS_SI,
                 (R_BX & 0x70ff) | ((R_DX & 3) << 8) | ((R_DX & 0x10) << 6), R_CL);
+            if (result == DE_INVLDFUNC)
+              goto lfn_unsupp;
             if (result < SUCCESS)
             {
               rc = (COUNT)result;

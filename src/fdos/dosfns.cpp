@@ -361,8 +361,11 @@ static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
   COUNT result = fdos_truename_native(anchor, root, 0);
   if (result < 0)
     return result;
+  /* The local FAT LFN walker cannot resolve redirector paths (e.g. MSCDEX).
+     Report unsupported, not a missing directory, so INT 21h/71xx callers
+     can fall back to the existing short-name redirector operations. */
   if (result & IS_NETWORK)
-    return DE_PATHNOTFND;
+    return DE_INVLDFUNC;
   if (path_separator(*component))
     strcpy(lfn_path, root);
   else
@@ -372,7 +375,7 @@ static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
     if (result < 0)
       return result;
     if (result & IS_NETWORK)
-      return DE_PATHNOTFND;
+      return DE_INVLDFUNC;
   }
   size_t floor = strlen(root);
   size_t length = strlen(lfn_path);
