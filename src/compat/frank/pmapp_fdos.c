@@ -7,6 +7,7 @@
 #include "frank_input.h"
 #include "frank_gfx.h"
 #include "pmapp_gfx.h"
+#include "pmapp_audio.h"
 #include "exports.h"
 #include "../../misc.h"
 #ifdef PMAPP_FDOS_HOST_TEST
@@ -481,7 +482,9 @@ static int run_body(void *ctx)
         .keys_held=frank_input_app_keys_held,.keys_raw=frank_input_app_keys_raw,
         .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes,
         .video_mode=frank_gfx_app_mode,.video_palette=frank_gfx_app_palette,
-        .video_wait=frank_gfx_app_wait,.mouse=mouse_get,.mouse_set=mouse_set}};
+        .video_wait=frank_gfx_app_wait,.mouse=mouse_get,.mouse_set=mouse_set,
+        .audio_start=frank_pcm_app_start,.audio_stop=frank_pcm_app_stop,
+        .audio_lock=frank_pcm_app_lock,.audio_unlock=frank_pcm_app_unlock}};
     a->result=pmapp_run(&host,read_at,a,(uint32_t)size,area,a->argc,a->argv,a->exit_code);
     return 0;
 }

@@ -4107,15 +4107,24 @@ done:
  * Do not use the APP's stack request as the MSP allocation size. */
 #define PMAPP_EXEC_MSP_SIZE (32u * 1024u)
 
-static int arm_pmapp_entry(int argc, char **argv)
+extern SB16State *pc_get_sb16(struct PC *pc);
+typedef struct { int argc; char **argv; } arm_pmapp_args;
+static int arm_pmapp_pcm_body(void *opaque)
 {
+  arm_pmapp_args *args = (arm_pmapp_args *)opaque;
   int exit_code = 0;
-  pmapp_result result = pmapp_fdos_run(argc, argv, &exit_code);
+  pmapp_result result = pmapp_fdos_run(args->argc, args->argv, &exit_code);
   if (result == PMAPP_OK)
     return exit_code;
   if (!terminate_requested())
     dos_printf("ARM APP: load/runtime error %u\r\n", (unsigned)result);
   return 255;
+}
+
+static int arm_pmapp_entry(int argc, char **argv)
+{
+  arm_pmapp_args args = {argc, argv};
+  return frank_pcm_run(pc_get_sb16(pc), arm_pmapp_pcm_body, &args);
 }
 
 /* Use the existing native-child metadata and EXEC lifetime. entry_addr

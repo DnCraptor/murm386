@@ -5,6 +5,7 @@
 #include "../../src/compat/frank/frank_stdio.h"
 #include "../../src/compat/frank/frank_input.h"
 #include "../../src/compat/frank/pmapp_gfx.h"
+#include "../../src/compat/frank/pmapp_audio.h"
 #include "../../src/compat/frank/frank_gfx.h"
 #include <limits.h>
 #include "../../src/misc.h"
@@ -30,6 +31,14 @@ static int brk(void){int r=break_seen;break_seen=0;return r;}
 static int mdx,mdy,mwheel,mbuttons;
 static bool gfx_scope, gfx_open;
 static unsigned gfx_closes, video_waits;
+static bool audio_open, audio_held;
+static unsigned audio_stops;
+static void sample_fill(int16_t *p,uint32_t n){(void)p;(void)n;}
+int frank_pcm_app_start(void (*fill)(int16_t *,uint32_t))
+{assert(fill==sample_fill&&!audio_open);audio_open=true;return 44100;}
+void frank_pcm_app_stop(void){if(audio_open){++audio_stops;audio_open=audio_held=false;}}
+void frank_pcm_app_lock(void){assert(audio_open);audio_held=true;}
+void frank_pcm_app_unlock(void){assert(audio_open);audio_held=false;}
 static uint8_t framebuffer[320*240];
 static int mouse_delta(int *x,int *y,int *wheel,int *buttons)
 {
@@ -74,7 +83,7 @@ bool terminate_requested(void){return false;}
 size_t psram_usable_size(void){return 8u<<20;}
 size_t arm_native_app_psram_largest(void){return 8u<<20;}
 void *arm_native_app_psram_alloc(size_t n){void *p=malloc(n);assert(p);++live;return p;}
-void arm_native_app_free(void *p){assert(p&&live);--live;free(p);}
+void arm_native_app_free(void *p){assert(p&&live&&!audio_open);--live;free(p);}
 void *arm_native_dos_alloc_low(size_t n){assert(n==FRANK_IO_CHUNK);++scratch_live;return malloc(n);}
 void arm_native_dos_free_low(void *p){assert(scratch_live);--scratch_live;free(p);}
 static bool file_name(const char *p){return !strcmp(p,renamed?"C:\\TEST\\FT_DIR\\two.txt":"C:\\TEST\\FT_DIR\\one.txt");}
@@ -174,6 +183,8 @@ int pmapp_enter(int (*entry)(pmapp_start *),pmapp_start *s,void *top,void *limit
     assert(v->mouse(m)==1&&m[0]==0&&m[1]==0&&m[2]==0&&m[3]==INT_MAX-5);
     uint8_t rgb[3]={1,2,3};assert(v->video_palette(0,1,rgb)==0);v->video_wait();
     assert(gfx_open); /* cleanup after leave(), not before */
+    assert(v->audio_start(sample_fill)==44100&&audio_open);
+    v->audio_lock();assert(audio_held);v->audio_unlock();assert(!audio_held);
     assert(v->dir_make("FT_DIR")==0);assert(v->dir_change("FT_DIR")==0);
     char cwd[64];assert(v->dir_current(cwd,sizeof cwd)==0&&!strcmp(cwd,"C:/TEST/FT_DIR"));
     assert(v->file_open("one.txt",1)==-4);assert(v->file_open("one.txt",2)==-4);
@@ -216,7 +227,7 @@ static void build(void)
     pmapp_w32(image+44,pmapp_crc(0,image+64,sizeof image-64));
     if(bad_crc)image[64]^=1;
 }
-static void reset(void){assert(!live&&!scratch_live&&opened==closes);exists=renamed=directory=false;data_size=0;entered=chunks=wrote_zero=0;}
+static void reset(void){assert(!live&&!scratch_live&&opened==closes&&!audio_open&&!audio_held);exists=renamed=directory=false;data_size=0;entered=chunks=wrote_zero=0;}
 int main(void)
 {
     int code=-1;build();reset();assert(pmapp_fdos_run(2,args,&code)==PMAPP_OK&&code==42&&entered==1);reset();
@@ -224,5 +235,5 @@ int main(void)
     bad_crc=false;missing_double=true;build();assert(pmapp_fdos_run(2,args,&code)==PMAPP_UNSUPPORTED&&!entered);reset();
     missing_double=false;assert(pmapp_fdos_run(2,args,&code)==PMAPP_OK&&code==42&&entered==1);reset();
     assert(!gfx_scope&&!gfx_open&&gfx_closes==2&&video_waits==2);
-    puts("APP FDOS services: OK");return 0;
+    assert(audio_stops==2);puts("APP FDOS services: OK");return 0;
 }

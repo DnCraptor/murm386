@@ -176,8 +176,8 @@ pmapp_result pmapp_run(const pmapp_host *host,pmapp_read_fn read_at,
     active=&c;
     *exit_code=pmapp_enter((int (*)(pmapp_start *))(uintptr_t)(image+p.entry),&start,
                            stack+p.stack_size,stack+PMAPP_GUARD);
-    /* Stop callbacks before releasing app code/data. The FDOS wrapper owns
-     * remaining process-scoped resources; this stage has no audio backend. */
+    /* Stop the APP callback IRQ before releasing code/data or its blocks.
+     * The FDOS wrapper owns remaining process-scoped resources. */
     c.svc.audio_stop();
     active=NULL;
     for (unsigned i=0;i<PMAPP_BLOCKS;++i) if (c.blocks[i]) host->free(host->ctx,c.blocks[i]);

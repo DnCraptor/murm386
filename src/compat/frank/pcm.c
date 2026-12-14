@@ -1,17 +1,21 @@
 /* Frank PCM ABI, following frank-dev fk.h (Mikhail Matveev <xtreme@rh1.tech>).
  * Independent implementation for the existing murm386 44.1 kHz mixer.
- * Core0 owns the producer, core1 (or the configured mixer timer) the consumer.
- * No application/PSRAM pointer is ever dereferenced by the audio interrupt. */
+ * Core0 owns the producer; the configured mixer timer is the consumer.
+ * No application/PSRAM pointer is dereferenced by the physical mixer. */
 #include "frank_pcm.h"
+#include "pmapp_audio.h"
 #if defined(PICO_RP2350) && PICO_RP2350
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <pico/time.h>
+#include <hardware/irq.h>
 #include "../../sb16_timeline.h"
 
 extern uint32_t arm_elf_yield(void);
 extern bool terminate_requested(void);
+extern void *arm_native_app_psram_alloc(size_t);
+extern void arm_native_app_free(void *);
 
 #define PCM_RATE 44100u
 #define PCM_FRAMES SB16_TL_CAP
@@ -27,8 +31,15 @@ typedef struct {
     unsigned rate, phase, gain;
     bool open;
     SB16Timeline *timeline;
+    void (*app_fill)(int16_t *,uint32_t);
+    int16_t *app_buf;
+    unsigned app_pos;
+    int app_irq;
+    uint8_t app_irq_priority;
+    bool app_held, app_pending, app_primed;
 } FrankPCM;
 static FrankPCM *active, *owner;
+static FrankPCM *app_stream;
 
 static unsigned room(void)
 {
@@ -112,7 +123,7 @@ static bool acquire(SB16Timeline *t)
 }
 static int fk_audio_open(unsigned rate)
 {
-    if (!active || (owner && owner!=active) || rate<1000u || rate>96000u)
+    if (!active || (owner && owner!=active) || active->app_fill || rate<1000u || rate>96000u)
         return -1;
     if (!owner) {
         if (!acquire(active->timeline)) return -1;
@@ -128,7 +139,7 @@ static int fk_audio_open(unsigned rate)
 static unsigned fk_audio_write(const short *lr,unsigned frames)
 {
     FrankPCM *s=active;
-    if (!s || s!=owner || !s->open || !lr) return 0;
+    if (!s || s!=owner || !s->open || s->app_fill || !lr) return 0;
     unsigned done=0;
     for (;done<frames;++done,lr+=2) {
         unsigned phase=s->phase;
@@ -149,13 +160,13 @@ static unsigned fk_audio_write(const short *lr,unsigned frames)
 static unsigned fk_audio_free(void)
 {
     FrankPCM *s=active;
-    if (!s || s!=owner || !s->open || __atomic_load_n(&cancel_pending,__ATOMIC_ACQUIRE)) return 0;
+    if (!s || s!=owner || !s->open || s->app_fill || __atomic_load_n(&cancel_pending,__ATOMIC_ACQUIRE)) return 0;
     /* n input frames fit iff n*PCM_RATE <= phase+room*rate. */
     return (s->phase+room()*s->rate)/PCM_RATE;
 }
 static void fk_audio_close(void)
 {
-    if (active && active==owner) active->open=false;
+    if (active && active==owner && !active->app_fill) active->open=false;
     /* Already queued audio continues to play; the lease is held until exit. */
 }
 static void fk_audio_volume(unsigned v)
@@ -186,11 +197,135 @@ static void fk_beep(unsigned hz,unsigned ms)
     *s=saved;
 }
 
+/* PicoMite callback ABI: exactly 1024 frames per invocation, with two
+ * initial fills before start returns. One block in existing SB16 SRAM,
+ * one process-owned staging block in PSRAM. Only the low priority IRQ
+ * calls APP code, never the shared PIT/mixer alarm or the mixer consumer.
+ * Both the producer IRQ and its scheduling hook run on core0. */
+#define APP_REFILL_THRESHOLD (PCM_FRAMES/4u)
+_Static_assert(PCM_FRAMES==1024u,"PicoMite callback block ABI");
+
+static void app_publish(FrankPCM *s,unsigned pos,unsigned n)
+{
+    unsigned h=__atomic_load_n(&head,__ATOMIC_RELAXED);
+    const int16_t *lr=s->app_buf+2u*pos;
+    for (unsigned i=0;i<n;++i,lr+=2)
+        s->timeline->pcm[h++&PCM_MASK]=(uint16_t)lr[0]|((uint32_t)(uint16_t)lr[1]<<16);
+    __atomic_store_n(&head,h,__ATOMIC_RELEASE);
+}
+
+static void app_refill_irq(void)
+{
+    FrankPCM *s=__atomic_load_n(&app_stream,__ATOMIC_ACQUIRE);
+    if (!s) return;
+    if (!terminate_requested()) {
+        unsigned pos=__atomic_load_n(&s->app_pos,__ATOMIC_RELAXED);
+        bool held=__atomic_load_n(&s->app_held,__ATOMIC_ACQUIRE);
+        if (!__atomic_load_n(&s->app_primed,__ATOMIC_RELAXED)) {
+            /* No other producer owns the freshly acquired empty FIFO. */
+            s->app_fill(s->app_buf,PCM_FRAMES);
+            app_publish(s,0,PCM_FRAMES);
+            s->app_fill(s->app_buf,PCM_FRAMES);
+            __atomic_store_n(&s->app_pos,0u,__ATOMIC_RELEASE);
+            __atomic_store_n(&s->app_primed,true,__ATOMIC_RELEASE);
+        } else {
+            bool filled=false;
+            if (pos==PCM_FRAMES && !held) {
+                s->app_fill(s->app_buf,PCM_FRAMES);pos=0;filled=true;
+            }
+            unsigned n=room();
+            if (n>PCM_FRAMES-pos) n=PCM_FRAMES-pos;
+            if (n) {app_publish(s,pos,n);pos+=n;}
+            /* Refill while the SRAM FIFO still has data. At most one new
+             * block per ordinary interrupt; mixer may preempt this IRQ. */
+            if (pos==PCM_FRAMES && !held && !filled) {
+                s->app_fill(s->app_buf,PCM_FRAMES);pos=0;
+            }
+            __atomic_store_n(&s->app_pos,pos,__ATOMIC_RELEASE);
+        }
+    }
+    __atomic_store_n(&s->app_pending,false,__ATOMIC_RELEASE);
+}
+
+void __not_in_flash_func(frank_pcm_app_tick)(void)
+{
+    FrankPCM *s=__atomic_load_n(&app_stream,__ATOMIC_ACQUIRE);
+    if (!s || !__atomic_load_n(&s->app_primed,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&s->app_pending,__ATOMIC_ACQUIRE) || room()<APP_REFILL_THRESHOLD ||
+        terminate_requested()) return;
+    if (__atomic_load_n(&s->app_held,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&s->app_pos,__ATOMIC_ACQUIRE)==PCM_FRAMES) return;
+    __atomic_store_n(&s->app_pending,true,__ATOMIC_RELEASE);
+    irq_set_pending((unsigned)s->app_irq);
+}
+
+int frank_pcm_app_start(void (*fill)(int16_t *,uint32_t))
+{
+    FrankPCM *s=active;
+    if (!s || !s->timeline || !fill || terminate_requested()) return -1;
+    if (owner) return -2;
+    int irq=user_irq_claim_unused(false);
+    if (irq<0) return -3;
+    int16_t *buf=arm_native_app_psram_alloc(PCM_FRAMES*2u*sizeof(*buf));
+    if (!buf) {user_irq_unclaim((unsigned)irq);return -3;}
+    if (fk_audio_open(PCM_RATE)) {
+        arm_native_app_free(buf);user_irq_unclaim((unsigned)irq);return -1;
+    }
+    s->app_fill=fill;s->app_buf=buf;s->app_pos=PCM_FRAMES;s->app_irq=irq;
+    s->app_held=false;s->app_pending=true;s->app_primed=false;
+    s->app_irq_priority=irq_get_priority((unsigned)irq);
+    irq_set_enabled((unsigned)irq,false);
+    irq_clear((unsigned)irq);
+    irq_set_exclusive_handler((unsigned)irq,app_refill_irq);
+    irq_set_priority((unsigned)irq,PICO_LOWEST_IRQ_PRIORITY);
+    __atomic_store_n(&app_stream,s,__ATOMIC_RELEASE);
+    irq_set_pending((unsigned)irq);
+    irq_set_enabled((unsigned)irq,true);
+    uint32_t start=time_us_32();
+    /* First two callbacks also run on the exception MSP, not the APP PSP. */
+    while (!__atomic_load_n(&s->app_primed,__ATOMIC_ACQUIRE)) {
+        if (terminate_requested() || (uint32_t)(time_us_32()-start)>=PCM_STALL_US) {
+            frank_pcm_app_stop();return -1;
+        }
+        (void)arm_elf_yield();
+    }
+    return PCM_RATE;
+}
+
+void frank_pcm_app_stop(void)
+{
+    FrankPCM *s=__atomic_load_n(&app_stream,__ATOMIC_ACQUIRE);
+    if (!s || s!=active) return;
+    /* Same-core thread mode: a running callback has already returned.
+     * Disable/clear the IRQ before freeing callback code or staging data. */
+    unsigned irq=(unsigned)s->app_irq;
+    irq_set_enabled(irq,false);
+    __atomic_store_n(&app_stream,NULL,__ATOMIC_RELEASE);
+    irq_clear(irq);
+    irq_remove_handler(irq,app_refill_irq);
+    irq_set_priority(irq,s->app_irq_priority);
+    user_irq_unclaim(irq);
+    s->app_fill=NULL;s->open=false;
+    sb16_tl_release(s->timeline);owner=NULL;
+    arm_native_app_free(s->app_buf);s->app_buf=NULL;
+}
+void frank_pcm_app_lock(void)
+{
+    FrankPCM *s=__atomic_load_n(&app_stream,__ATOMIC_ACQUIRE);
+    if (s && s==active) __atomic_store_n(&s->app_held,true,__ATOMIC_RELEASE);
+}
+void frank_pcm_app_unlock(void)
+{
+    FrankPCM *s=__atomic_load_n(&app_stream,__ATOMIC_ACQUIRE);
+    if (s && s==active) __atomic_store_n(&s->app_held,false,__ATOMIC_RELEASE);
+}
+
 int frank_pcm_run(SB16State *sb16,int (*body)(void *),void *opaque)
 {
     FrankPCM context={.gain=256,.timeline=sb16_frank_timeline(sb16)};
     FrankPCM *saved=active;active=&context;
     int rc=body(opaque);
+    frank_pcm_app_stop();
     if (owner==&context) {
         /* Drain on normal return, discard on Ctrl+C/DOS terminate or stalled
          * mixer. No reference to the application's stack survives this. */

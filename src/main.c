@@ -74,6 +74,7 @@
 
 #include "pc.h"
 #include "tsr_callback.h"
+#include "compat/frank/pmapp_audio.h"
 #include "mem.h"
 #include "bulk_bounce.h"
 #if !defined(NO_PAGING)
@@ -2540,6 +2541,9 @@ static bool __not_in_flash_func(timer_callback_core0)(repeating_timer_t *rt)
     tsr_callback_t cb = __atomic_load_n(&tsr0_callback, __ATOMIC_ACQUIRE);
     if (cb)
         cb();
+#if defined(PICO_RP2350) && PICO_RP2350
+    frank_pcm_app_tick();
+#endif
     return true;
 }
 

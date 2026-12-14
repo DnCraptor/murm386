@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "../../src/compat/frank/pcm.c"
+#include "pcm_irq_mock.h"
 struct SB16State { SB16Timeline timeline; };
 static SB16State device;
 SB16Timeline *sb16_frank_timeline(SB16State *s){return s ? &s->timeline : NULL;}
@@ -23,6 +24,7 @@ uint32_t arm_elf_yield(void){
         }
         last_l=l;last_r=r;
     }
+    frank_pcm_app_tick();mock_user_irq();
     return now;
 }
 static int nested(void *arg){(void)arg;assert(fk_audio_open(44100)==-1);fk_audio_volume(0);return 7;}
