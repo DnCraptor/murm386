@@ -1688,6 +1688,24 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
         }
     }
 #endif
+#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
+    // VBE 100h: unlike the PIO byte stream, HSTX TMDS can carry two
+    // independent BGR555 pixels in each payload word. Keep all 640 pixels.
+    if (!vga_output && vga_state && current_mode == 2 && gfx_submode == 7 &&
+            video_profile_is_vga256() && !osd_is_visible() &&
+            line >= (uint32_t)active_start && line < (uint32_t)active_end) {
+        pre_render_line();
+        const uint32_t row = line - (uint32_t)active_start;
+        if (row >= (uint32_t)gfx_height || gfx_width != 640)
+            return NULL;
+        const uint8_t *src = gfx_buffer + row * 640u;
+        uint32_t *out = packet->payload.pairs;
+        for (unsigned x = 0; x < 320u; ++x)
+            out[x] = (hstx_single_palette[src[2u*x]] & 0xffffu) |
+                     (hstx_single_palette[src[2u*x+1u]] & 0xffff0000u);
+        return packet;
+    }
+#endif
     if (vga_state && current_mode == 1 && !osd_is_visible() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         if (vga_output && !hstx_video_vga_is_wide())
