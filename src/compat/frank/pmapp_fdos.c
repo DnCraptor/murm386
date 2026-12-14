@@ -5,6 +5,8 @@
 #include "pmapp_runtime.h"
 #include "frank_stdio.h"
 #include "frank_input.h"
+#include "frank_gfx.h"
+#include "pmapp_gfx.h"
 #include "exports.h"
 #include "../../misc.h"
 #ifdef PMAPP_FDOS_HOST_TEST
@@ -54,7 +56,8 @@ typedef struct {
     void *sram[SRAM_BLOCKS];
     char cwd[FRANK_PATH_MAX];
     const char *error;
-    bool console, interrupted;
+    bool console, interrupted, mouse_seen;
+    int mx,my,mwheel;
     int image_fd, argc, *exit_code;
     char **argv;
     pmapp_result result;
@@ -338,7 +341,7 @@ static int dir_close(int h)
 }
 
 /* Core services reuse the existing Frank contexts. Cooked key codes are
- * translated to MMBasic. Mouse, graphics and audio are later stages. */
+ * translated to MMBasic. Graphics reuse the native video lease. */
 static void con_putc(int c)
 {
     if (active->console) ((int (*)(int))frank_stdio_lookup("putchar"))(c);
@@ -360,6 +363,31 @@ static int con_getc(void)
         0x91,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0x9b,0x9c,0,0x9d};
     unsigned i=c-0x110000u;
     return i<sizeof mm && mm[i] ? mm[i] : -1;
+}
+static int clamp_position(int64_t p,int extent)
+{
+    return p<0?0:p>=extent?extent-1:(int)p;
+}
+static int mouse_get(int m[4])
+{
+    if(!m)return 0;
+    int dx=0,dy=0,wheel=0,buttons=0,w,h;
+    if(((int (*)(int *,int *,int *,int *))frank_input_lookup("fk_mouse"))(&dx,&dy,&wheel,&buttons))
+        active->mouse_seen=true;
+    if(buttons)active->mouse_seen=true;
+    frank_gfx_app_size(&w,&h);
+    active->mx=clamp_position((int64_t)active->mx+dx,w);
+    active->my=clamp_position((int64_t)active->my+dy,h);
+    int64_t total=(int64_t)active->mwheel+wheel;
+    active->mwheel=total>INT_MAX?INT_MAX:total<INT_MIN?INT_MIN:(int)total;
+    if(!active->mouse_seen){memset(m,0,4*sizeof(*m));return 0;}
+    m[0]=active->mx;m[1]=active->my;m[2]=buttons&7;m[3]=active->mwheel;
+    return 1;
+}
+static void mouse_set(int x,int y)
+{
+    int w,h;frank_gfx_app_size(&w,&h);
+    active->mx=clamp_position(x,w);active->my=clamp_position(y,h);
 }
 static int poll(void)
 {
@@ -451,11 +479,14 @@ static int run_body(void *ctx)
         .dir_make=dir_make,.dir_open=dir_open,.dir_read=dir_read,.dir_close=dir_close,
         .dir_change=dir_change,.dir_current=dir_current,
         .keys_held=frank_input_app_keys_held,.keys_raw=frank_input_app_keys_raw,
-        .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes}};
+        .gamepad=frank_input_app_gamepad,.gamepad_axes=frank_input_app_gamepad_axes,
+        .video_mode=frank_gfx_app_mode,.video_palette=frank_gfx_app_palette,
+        .video_wait=frank_gfx_app_wait,.mouse=mouse_get,.mouse_set=mouse_set}};
     a->result=pmapp_run(&host,read_at,a,(uint32_t)size,area,a->argc,a->argv,a->exit_code);
     return 0;
 }
-static int input_body(void *ctx) {return frank_input_run(run_body,ctx);}
+static int gfx_body(void *ctx) {return frank_gfx_run(run_body,ctx);}
+static int input_body(void *ctx) {return frank_input_run(gfx_body,ctx);}
 pmapp_result pmapp_fdos_run(int argc,char **argv,int *exit_code)
 {
     if (active || argc<1 || !argv || !argv[0] || !exit_code || terminate_requested() ||

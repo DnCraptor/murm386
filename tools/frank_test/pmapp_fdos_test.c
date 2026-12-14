@@ -4,6 +4,9 @@
 #include "../../src/compat/frank/pmapp_runtime.h"
 #include "../../src/compat/frank/frank_stdio.h"
 #include "../../src/compat/frank/frank_input.h"
+#include "../../src/compat/frank/pmapp_gfx.h"
+#include "../../src/compat/frank/frank_gfx.h"
+#include <limits.h>
 #include "../../src/misc.h"
 #include <assert.h>
 #include <stdbool.h>
@@ -24,8 +27,37 @@ static struct {bool used;bool app;unsigned mode;size_t pos;} handles[12];
 static int output(int c){++put_count;return c;}
 static int key(void *p){(void)p;return 0;}
 static int brk(void){int r=break_seen;break_seen=0;return r;}
+static int mdx,mdy,mwheel,mbuttons;
+static bool gfx_scope, gfx_open;
+static unsigned gfx_closes, video_waits;
+static uint8_t framebuffer[320*240];
+static int mouse_delta(int *x,int *y,int *wheel,int *buttons)
+{
+    *x=mdx;*y=mdy;*wheel=mwheel;*buttons=mbuttons;
+    int changed=mdx||mdy||mwheel||mbuttons;mdx=mdy=mwheel=0;return changed;
+}
+int frank_gfx_run(int (*body)(void *),void *ctx)
+{
+    assert(!gfx_scope&&!gfx_open);gfx_scope=true;int rc=body(ctx);
+    if(gfx_open)++gfx_closes;
+    gfx_scope=gfx_open=false;return rc;
+}
+int frank_gfx_app_mode(int mode,int depth,pmapp_video *v)
+{
+    assert(gfx_scope);if(mode!=5||depth!=8||!v)return -1;
+    gfx_open=true;*v=(pmapp_video){framebuffer,320,240,320,8,1};return 0;
+}
+int frank_gfx_app_palette(int start,int count,const uint8_t *rgb)
+{
+    assert(gfx_open&&start==0&&count==1&&rgb[0]==1);return 0;
+}
+void frank_gfx_app_wait(void){assert(gfx_open);++video_waits;}
+void frank_gfx_app_size(int *w,int *h){*w=gfx_open?320:640;*h=gfx_open?240:480;}
 uintptr_t frank_stdio_lookup(const char *name){assert(!strcmp(name,"putchar"));return (uintptr_t)output;}
-uintptr_t frank_input_lookup(const char *name){return !strcmp(name,"fk_key_get")?(uintptr_t)key:(uintptr_t)brk;}
+uintptr_t frank_input_lookup(const char *name){
+    if(!strcmp(name,"fk_mouse"))return (uintptr_t)mouse_delta;
+    return !strcmp(name,"fk_key_get")?(uintptr_t)key:(uintptr_t)brk;
+}
 uintptr_t frank_elf_lookup(const char *name){(void)name;return missing_double?0:(uintptr_t)1;}
 int frank_stdio_run(int (*body)(void *),void *ctx,const char *p){assert(p==args[0]);return body(ctx);}
 int frank_input_run(int (*body)(void *),void *ctx){return body(ctx);}
@@ -131,6 +163,17 @@ int pmapp_enter(int (*entry)(pmapp_start *),pmapp_start *s,void *top,void *limit
     assert(v->gamepad(1,&lx,&ly)==128&&lx==128&&ly==128);
     assert(v->gamepad_axes(1,axes)==128&&axes[3]==128&&axes[4]==0);
     assert(v->gamepad(3,NULL,NULL)==-1);
+    assert(gfx_scope&&!gfx_open);int m[4];
+    assert(v->mouse(m)==0&&m[0]==0&&m[1]==0&&m[2]==0&&m[3]==0);
+    v->mouse_set(600,400);mdx=10;mdy=-5;mwheel=2;mbuttons=1;
+    assert(v->mouse(m)==1&&m[0]==610&&m[1]==395&&m[2]==1&&m[3]==2);
+    pmapp_video screen;assert(v->video_mode(5,8,&screen)==0&&screen.fb==framebuffer);
+    mdx=INT_MAX;mdy=INT_MAX;mwheel=INT_MAX;
+    assert(v->mouse(m)==1&&m[0]==319&&m[1]==239&&m[3]==INT_MAX);
+    v->mouse_set(-10,10);mdx=-10;mdy=-20;mwheel=-5;mbuttons=0;
+    assert(v->mouse(m)==1&&m[0]==0&&m[1]==0&&m[2]==0&&m[3]==INT_MAX-5);
+    uint8_t rgb[3]={1,2,3};assert(v->video_palette(0,1,rgb)==0);v->video_wait();
+    assert(gfx_open); /* cleanup after leave(), not before */
     assert(v->dir_make("FT_DIR")==0);assert(v->dir_change("FT_DIR")==0);
     char cwd[64];assert(v->dir_current(cwd,sizeof cwd)==0&&!strcmp(cwd,"C:/TEST/FT_DIR"));
     assert(v->file_open("one.txt",1)==-4);assert(v->file_open("one.txt",2)==-4);
@@ -180,5 +223,6 @@ int main(void)
     bad_crc=true;build();assert(pmapp_fdos_run(2,args,&code)==PMAPP_CRC&&!entered);reset();
     bad_crc=false;missing_double=true;build();assert(pmapp_fdos_run(2,args,&code)==PMAPP_UNSUPPORTED&&!entered);reset();
     missing_double=false;assert(pmapp_fdos_run(2,args,&code)==PMAPP_OK&&code==42&&entered==1);reset();
+    assert(!gfx_scope&&!gfx_open&&gfx_closes==2&&video_waits==2);
     puts("APP FDOS services: OK");return 0;
 }
