@@ -15,7 +15,14 @@ int user_irq_claim_unused(bool required)
     mock_irq_claimed=true;return 46;
 }
 void user_irq_unclaim(unsigned n){assert(n==46&&mock_irq_claimed&&!mock_irq_enabled&&!mock_irq_handler&&!mock_irq_pending);mock_irq_claimed=false;}
-void irq_set_enabled(unsigned n,bool on){assert(n==46&&mock_irq_claimed);mock_irq_enabled=on;}
+void irq_set_enabled(unsigned n,bool on)
+{
+    assert(n==46&&mock_irq_claimed);
+    /* Pico SDK 2.3.1 irq_set_mask_n_enabled_internal clears NVIC pending
+     * before enabling an IRQ, including the RP2350 upper IRQ bank. */
+    if(on)mock_irq_pending=false;
+    mock_irq_enabled=on;
+}
 void irq_set_pending(unsigned n){assert(n==46&&mock_irq_claimed);mock_irq_pending=true;}
 void irq_clear(unsigned n){assert(n==46);mock_irq_pending=false;}
 void irq_set_exclusive_handler(unsigned n,void (*h)(void)){assert(n==46&&mock_irq_claimed&&!mock_irq_handler);mock_irq_handler=h;}

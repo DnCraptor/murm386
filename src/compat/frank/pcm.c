@@ -279,8 +279,10 @@ int frank_pcm_app_start(void (*fill)(int16_t *,uint32_t))
     irq_set_exclusive_handler((unsigned)irq,app_refill_irq);
     irq_set_priority((unsigned)irq,PICO_LOWEST_IRQ_PRIORITY);
     __atomic_store_n(&app_stream,s,__ATOMIC_RELEASE);
-    irq_set_pending((unsigned)irq);
+    /* Pico SDK clears pending when enabling the NVIC line. Prime only
+     * after enabling it; the TSR0 hook ignores an unprimed stream. */
     irq_set_enabled((unsigned)irq,true);
+    irq_set_pending((unsigned)irq);
     uint32_t start=time_us_32();
     /* First two callbacks also run on the exception MSP, not the APP PSP. */
     while (!__atomic_load_n(&s->app_primed,__ATOMIC_ACQUIRE)) {
