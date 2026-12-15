@@ -25,7 +25,8 @@
 
 #define TEXT_COLOR 244 /* the sidebar's light blue */
 #define CLOCK_MS 80    /* a step of the clock */
-#define BLINK_MS 200   /* the markers' blink */
+#define BLINK_MS 100   /* the markers' blink: each state, all at once (OpenXcom's Globe::blink) */
+#define MAX_EVENTS 128
 /* the globe's turn while an arrow is held: once a step of the clock (the
  * original's loop, 0x29077..0x2930b), by the zoom: 120, 90, 60, 45, 30, 15
  * (1/8 degree) at the radii 90..720 */
@@ -287,7 +288,9 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
-        gs_craft_event events[32]; /* the original tells each at once: room for a busy hour */
+        /* the original tells each at once; a busy hour's room, as OpenXcom's
+           queue of popups has */
+        static gs_craft_event events[MAX_EVENTS];
         int n_events = 0;
         while ((int32_t)(ms - clock_at) >= CLOCK_MS && !n_events) {
             clock_at += CLOCK_MS;
@@ -295,7 +298,7 @@ static int run_geoscape(gs_time *now, bool new_game)
                 continue;
             const int before = now->minute;
             bool moved;
-            n_events = gs_craft_run(now, speed_steps[speed], events, 32, &moved);
+            n_events = gs_craft_run(now, speed_steps[speed], events, MAX_EVENTS, &moved);
             if (now->minute != before || speed_steps[speed] > 12 || moved)
                 globe_dirty = true;
         }
@@ -401,9 +404,10 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
         if ((int32_t)(ms - clock_at) > 1000) /* too far behind: drop it */
             clock_at = ms;
+        bool markers_dirty = false; /* the blink: the markers alone drawn again */
         if (ms / BLINK_MS != blink) {
             blink = ms / BLINK_MS;
-            globe_dirty = true;
+            markers_dirty = true;
         }
 
         /* the sidebar's buttons */
@@ -563,10 +567,12 @@ static int run_geoscape(gs_time *now, bool new_game)
             }
         }
 
-        if (globe_dirty) {
-            for (int y = 0; y < GS_H; ++y)
-                memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
-            gs_globe_draw(&globe, now, gs_fb);
+        if (globe_dirty || markers_dirty) {
+            if (globe_dirty) {
+                for (int y = 0; y < GS_H; ++y)
+                    memcpy(gs_fb + y * GS_W, geobord + y * GS_W, GS_GLOBE_W);
+                gs_globe_draw(&globe, now, gs_fb);
+            }
             gs_globe_markers(&globe, gs_fb, blink);
             if (new_game) {
                 draw_new_base_banner();

@@ -444,6 +444,7 @@ void gs_sound_init(void);
 void gs_sound_play(int effect);
 void gs_sound_mix(uint8_t *out, unsigned n);
 void gs_sound_stop(void);
+bool gs_sound_music_wanted(void); /* SOUND.CFG: the music not "none" */
 
 /* the geoscape: gs_main.c */
 int gs_main(int argc, char **argv);

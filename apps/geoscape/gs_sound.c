@@ -20,6 +20,10 @@
  * base's defences: the facility's own (missiles 3, laser 7, plasma 8,
  * fusion 6), a hit 9, the UFO destroyed 10 three times (0x322a0).
  *
+ * SOUND.CFG decides as in the original: effects with its Sound Blaster
+ * (or UltraSound, played on the Sound Blaster), none with "none" or
+ * without the file; the music likewise (gs_music.c).
+ *
  * The platform plays the bytes (gs_plat_ez.c on the emulated Sound Blaster,
  * gs_host.c into a file) and takes them from gs_sound_mix() on the main
  * code's own thread: no locking.
@@ -49,21 +53,38 @@ static bool tried[SAMPLES];
 static int8_t sample_of[EFFECTS];
 static bool on;
 
-/* the card from SOUND.CFG (the original's 0x46bc3: 5 words, the effects'
- * card first, 0 the Sound Blaster, then its port, IRQ and DMA channel) */
-static void config(unsigned *port, unsigned *dma)
+/* SOUND.CFG as the original reads it (0x46bc3): 5 words, the effects'
+ * card (0 the Sound Blaster, 2 the Gravis UltraSound, 3 none), its port,
+ * IRQ and DMA channel, the music's (0 AdLib, 1 Roland, 3 none); without the
+ * file neither */
+static unsigned fx_card = 3, music_card = 3, cfg_port = 0x220, cfg_dma = 1;
+static bool cfg_read;
+
+static void config(void)
 {
     uint8_t cfg[10];
-    *port = 0x220;
-    *dma = 1;
+    if (cfg_read)
+        return;
+    cfg_read = true;
     FILE *f = fopen("SOUND.CFG", "rb");
     if (!f)
         return;
-    if (fread(cfg, 1, sizeof(cfg), f) == sizeof(cfg) && gs_le16u(cfg) == 0) {
-        *port = gs_le16u(cfg + 2);
-        *dma = gs_le16u(cfg + 6);
+    if (fread(cfg, 1, sizeof(cfg), f) == sizeof(cfg)) {
+        fx_card = gs_le16u(cfg);
+        music_card = gs_le16u(cfg + 8);
+        if (fx_card == 0) {
+            cfg_port = gs_le16u(cfg + 2);
+            cfg_dma = gs_le16u(cfg + 6);
+        }
     }
     fclose(f);
+}
+
+/* the music unless SOUND.CFG has none: AdLib, also for Roland (not done) */
+bool gs_sound_music_wanted(void)
+{
+    config();
+    return music_card != 3;
 }
 
 void gs_sound_init(void)
@@ -79,9 +100,11 @@ void gs_sound_init(void)
         if (n >= 0 && n < EFFECTS && sample_of[n] == -1)
             sample_of[n] = (int8_t)table[i * RECORD + 6];
     }
-    unsigned port, dma;
-    config(&port, &dma);
-    on = plat_pcm_start(8010, port, dma);
+    config();
+    /* the effects on the Sound Blaster also when the UltraSound was chosen:
+     * murm386 has none */
+    if (fx_card == 0 || fx_card == 2)
+        on = plat_pcm_start(8010, cfg_port, cfg_dma);
 }
 
 /* sample n of SOUND2.CAT, read the first time it is played */

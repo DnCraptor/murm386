@@ -36,7 +36,8 @@
  *
  * The sounds as the original's (gs_sound.c): a weapon's as it fires, a hit
  * on either side, the UFO's end, the craft's.
- * Not yet: the hyperwave decoder's message.
+ * No hyperwave decoder's message here: the original has it only in the
+ * "UFO seen" window (gs_craft.c).
  */
 #include "gs.h"
 

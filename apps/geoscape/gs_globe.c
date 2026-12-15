@@ -325,7 +325,8 @@ bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy)
  * file (CRAFT.DAT for crafts and UFOs), longitude, latitude (int16), ...;
  * at 0x10 bit 0 set: not detected. CRAFT.DAT: 50 records of 104 bytes, at
  * 0x04 the flight (0: in its base).
- * The markers are 3x3, in a colour and the next one by turns (the blink):
+ * The markers are 3x3, in a colour and the next one by turns, all of them
+ * together (the blink, as OpenXcom's Globe::blink offsets its markers):
  * an X-COM base a ring of 9, a craft a diamond of 11, a UFO a cross of 13,
  * a landed UFO an X of 7, a crash site an X of 5, a waypoint an X of 3,
  * a terror site a cross of 1, an alien base a ring of 1.
@@ -401,6 +402,6 @@ void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
         }
         int x, y;
         if (gs_globe_project(g, gs_le16(e + 2), gs_le16(e + 4), &x, &y))
-            draw_marker(fb, x, y, shape, (uint8_t)(color + ((blink + (unsigned)i) & 1)));
+            draw_marker(fb, x, y, shape, (uint8_t)(color + (blink & 1)));
     }
 }

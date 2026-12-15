@@ -19,6 +19,9 @@
  * (0 tempo, 7 volume, 7Eh/7Fh chorus voice on/off), Cx patch (7Eh: start
  * again), Ex pitch bend; FEh n calls subtrack n, FDh returns, FFh ends.
  *
+ * None when SOUND.CFG has no music (or is missing), as the original; its
+ * Roland played as AdLib.
+ *
  * gs_music_tick() runs GS_MUSIC_HZ times a second from the platform's
  * timer; the rest from the main code. The tick touches the OPL only while
  * `playing` is set, and the main code clears it before touching the OPL or
@@ -428,7 +431,7 @@ void gs_music_stop(void)
 
 bool gs_music_play(int n)
 {
-    if (!plat_opl())
+    if (!plat_opl() || !gs_sound_music_wanted())
         return false;
     if (n == track_no && playing)
         return true;

@@ -824,8 +824,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   interception music while they last; a UFO brought down on land left as
   a crash site, at sea lost (land tested on WORLD.DAT's polygons here).
 - [ ] The interception: the radar's rows the original leaves over the UFO's
-  picture (redrawn whole here), the hyperwave decoder's report in the
-  window.
+  picture (redrawn whole here). (No hyperwave decoder's report in its
+  window: the original reads the UFO's decoded bit, 0x64 bit 40h, only in
+  the "UFO seen" window, 0x431d0; OpenXcom has none there either.)
 - [ ] To check on the device: a battle at a crash or landing site as the
   original's code sets it up (gs_battle.c, gs_craft.c): "Начать задание?"
   when a craft with soldiers or tanks aboard reaches the site, the map's
@@ -888,8 +889,14 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   ':', the minute (a 0 before it under 10), the day and its suffix, the
   month, the year, each number with the original's 2-pixel gap after a
   group's last digit.
-- [ ] The markers' blink: 200 ms by turns here; the original's timing.
-- [ ] The globe's shading towards its rim differs from the original's.
+- [ ] To check on the device: the markers' blink as OpenXcom's
+  Globe::blink (the original's timing not found): every 100 ms all of them
+  together between their colour and the next; only the markers drawn
+  again for it, not the globe.
+- [ ] The globe's shading towards its rim differs from the original's. The
+  day and night here are OpenXcom's (its gradient, noise and sun, without
+  its optional seasons); the original's own shading is not that gradient
+  (not in its data) and its code is not found yet.
 - [ ] To check on the device: the hour's transfers and manufacture as the
   original's code runs them (gs_econ.c): "Прибытие" listing what arrives
   (OK / OK - 5 сек), the items, crafts (moved or bought), soldiers,
@@ -901,8 +908,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] To check on the device: "Прибытие" as the original's list (0x2e900):
   all the hour's arrivals (up to TRANSFER.DAT's 100), scrolled by the
   list's arrows. Tested here with 25 transfers arriving at once.
-- [ ] More than 32 messages in one hour are dropped (the events' array),
-  their changes still made; the original tells each at once.
+- [ ] More than 128 messages in one clock step are dropped (the events'
+  array, static), their changes still made; the original tells each at
+  once, OpenXcom queues them all.
 - [ ] To check on the device: the day's facilities, research and wounds as
   the original's code runs them (gs_day.c): "Производство <facility> в
   <base> завершено", the radars counted again; "Исследование завершено"
@@ -1077,8 +1085,8 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   aliens' knowledge of the base forgotten. Tested here on files made by
   hand, not by TACTICAL.
 - [ ] Back from TACTICAL: the debriefing's dots are spaced by 2 pixels here, by the
-  original's own kerning there; the promotions' rows are placed from y 40
-  by 8 (the original's list widget not read through).
+  original's own kerning there. The promotions' rows from y 40 by 8 are
+  OpenXcom's PromotionsState's (its list at 8,40, 8-pixel rows).
 - [ ] To check on the device: the sound effects (gs_sound.c) as the
   original's driver plays them: `SOUND/SOUND2.CAT`'s samples (6-bit, at
   8010 Hz, the DSP's time constant 132) on 4 voices in turn, added (a silent
@@ -1091,11 +1099,12 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   end. On the emulated Sound Blaster as the native DOOM's
   `fx_native.c` drives it: an auto-initialized DMA ring of 4 KB in
   conventional memory, filled 512 bytes ahead from the polls, 140 times a
-  second. The port and the DMA channel from `SOUND.CFG` when it names the
-  Sound Blaster, else 220h and 1 (murm386's); played whenever the
-  emulator has a Sound Blaster, also when `SOUND.CFG` chose none (as the
-  music, which does not read it).
+  second. `SOUND.CFG` decides as in the original (0x46bc3): the effects
+  with its Sound Blaster (its port and DMA channel) or its UltraSound
+  (played on the Sound Blaster at 220h, DMA 1: murm386 has no
+  UltraSound), none with "none" or without the file; the music likewise
+  (none with "none" or without the file).
 - [ ] Sound: the `ADLIB.CAT` music on the OPL2 (gs_music.c) is unchecked on
-  the device; the Roland (`ROLAND.CAT`) choice of `SOUND.CFG` is not done.
+  the device; `SOUND.CFG`'s Roland (`ROLAND.CAT`) is played as AdLib.
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.
