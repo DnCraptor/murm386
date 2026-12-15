@@ -10,6 +10,7 @@
  * VGA serializer, probe and RAW packets from xrip/pico-286 (572890a, MIT).
  */
 #include "hstx_video.h"
+#include "../video_timing.h"
 #if defined(HDMI_SOUND)
 #include "hstx_audio.h"
 #endif
@@ -43,11 +44,14 @@ extern volatile uint8_t video_phys_target, video_phys_cur;
 // The clock slice has only an integer divider. Both VBE 102h timings
 // use 50.4 MHz; the 60 Hz variant extends blanking to get 60 Hz at that
 // clock (1344 x 625), while 72 uses the same geometry as PIO HDMI.
+#define HSTX_ROW(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) \
+    { w, h, fp, hs, bp, vf, vs, vb, pos, div }
 static const hstx_timing_t timings[] __not_in_flash("hstx_timings") = {
-    { 640, 480, 16,  96,  48, 10, 2, 33, false, 4 },
-    { 800, 600, 56, 120,  64, 37, 6, 23, true,  2 },
-    { 800, 600, 40, 128, 376,  1, 4, 20, true,  2 },
+    MURM_TIMING_640_HSTX(HSTX_ROW),
+    MURM_TIMING_800_72(HSTX_ROW),
+    MURM_TIMING_800_60_HSTX(HSTX_ROW),
 };
+#undef HSTX_ROW
 static const hstx_timing_t *timing = &timings[0];
 
 extern void hdmi_hstx_prepare_lines(const hstx_timing_t *timing);

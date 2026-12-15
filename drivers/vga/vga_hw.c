@@ -12,6 +12,7 @@
 
 #include "../../src/video_profile.h"
 #include "../../src/vbe_truecolor.h"
+#include "../video_timing.h"
 #include "../../src/compat/frank/scanout.h"
 #include "../../src/compat/frank/text_overlay.h"
 #include "vga_hw.h"
@@ -162,12 +163,14 @@ static uint32_t* lines_pattern[4];
 
 /*
  * Scanline memory for both outputs, in SCRATCH_Y (its own SRAM bank, not
- * heap). VGA 640x480: 4 x 800 bytes. VGA 800x600: 2 x up to 1056 bytes.
+ * heap). VGA 640x480: 4 x 800 bytes. VGA 800x600: 2 x up to 1108 bytes.
  * HDMI uses the same block (the outputs are exclusive): 640x480 4 x 400
  * bytes, 800x600 2 x up to 528 bytes.
  */
 #define VIDEO_LINES_WORDS   800u
-#define VIDEO_SVGA_BUF_WORDS 264u   // 1056 / 4
+#define VIDEO_SVGA_BUF_WORDS (MURM_TIMING_800_60_VGA(MURM_TIMING_HTOTAL) / 4u)
+_Static_assert(2u * VIDEO_SVGA_BUF_WORDS <= VIDEO_LINES_WORDS,
+               "SVGA VGA ping-pong must fit the existing line storage");
 uint32_t video_lines[VIDEO_LINES_WORDS] __scratch_y("video_lines");
 
 void *nf_memset(void *ptr, int value, size_t len);
@@ -1260,8 +1263,7 @@ volatile uint32_t __scratch_y("frame_update_request") frame_update_request = 0;
 /*
  * video_phys_target / video_phys_cur: 0 = 640x480 (every other mode),
  * 1 = 800x600@72 (50.4 MHz pixel clock, an integer divider at 504 MHz),
- * 2 = 800x600@60 (VESA, 40 MHz pixel clock). Both 800x600 timings are VESA
- * geometry with +/+ sync polarity.
+ * 2 = 800x600@60 (backend/clock-specific timing, +/+ sync).
  *
  * The per-frame update asks for a mode with video_phys_request(); the
  * video ISR applies it at its next line without stopping DMA or PIO: it
@@ -1282,10 +1284,21 @@ uint16_t svga_lines_total, svga_vs_begin, svga_vs_end;
  * pixel per cycle, the HDMI one bit (1/10 pixel) per cycle. */
 static uint32_t __attribute__((noinline)) video_phys_div_calc(uint8_t t) {
     float hz;
-    if (SELECT_VGA)
-        hz = (t == 1) ? 50400000.0f : (t == 2) ? 40000000.0f : VGA_CLK;
-    else
-        hz = (t == 1) ? 504000000.0f : (t == 2) ? 400000000.0f : 252000000.0f;
+    if (t == 1) {
+        hz = MURM_TIMING_800_72(MURM_TIMING_PCLK);
+    } else if (t == 2) {
+        // Keep the divider tied to the already selected geometry, including
+        // VGA reclocking: selecting a new row requires a full mode switch.
+        if (SELECT_VGA && svga_line_px == MURM_TIMING_800_60_VGA(MURM_TIMING_HTOTAL))
+            hz = MURM_TIMING_800_60_VGA(MURM_TIMING_PCLK);
+        else if (!SELECT_VGA && svga_line_px == MURM_TIMING_800_60_DVI(MURM_TIMING_HTOTAL))
+            hz = MURM_TIMING_800_60_DVI(MURM_TIMING_PCLK);
+        else
+            hz = MURM_TIMING_800_60_VESA(MURM_TIMING_PCLK);
+    } else {
+        hz = SELECT_VGA ? VGA_CLK : MURM_TIMING_640_HSTX(MURM_TIMING_PCLK);
+    }
+    if (!SELECT_VGA) hz *= 10.0f;
     float d = (float)clock_get_hz(clk_sys) / hz;
     uint32_t di = (uint32_t)d;
     uint32_t df = (uint32_t)((d - (float)di) * 256.0f);
@@ -1310,13 +1323,28 @@ void vga_hw_set_svga_refresh(int hz) {
 }
 
 static void video_svga_timing(uint8_t t) {
-    if (t == 2) {           // VESA 800x600@60: 40 MHz
-        svga_line_px = 1056; svga_hs_px = 128; svga_active_x = 128 + 88;
-        svga_lines_total = 628; svga_vs_begin = 601; svga_vs_end = 604;
-    } else {                // VESA 800x600@72 geometry: 50 MHz nominal
-        svga_line_px = 1040; svga_hs_px = 120; svga_active_x = 120 + 64;
-        svga_lines_total = 666; svga_vs_begin = 637; svga_vs_end = 642;
+    // PIO consumers send sync, back porch, picture, front porch in that
+    // order. These are the same fields used by the HSTX timing catalogue.
+#define APPLY_ROW(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) do { \
+        svga_line_px = (w) + (fp) + (hs) + (bp); \
+        svga_hs_px = (hs); svga_active_x = (hs) + (bp); \
+        svga_lines_total = (h) + (vf) + (vs) + (vb); \
+        svga_vs_begin = (h) + (vf); svga_vs_end = (h) + (vf) + (vs) - 1; \
+    } while (0)
+    if (t != 2) {
+        MURM_TIMING_800_72(APPLY_ROW);
+    } else if (SELECT_VGA && clock_get_hz(clk_sys) % MURM_TIMING_800_60_VGA(MURM_TIMING_PCLK) == 0) {
+        // Integer VGA PIO divider, using the already allocated video_lines.
+        MURM_TIMING_800_60_VGA(APPLY_ROW);
+#if !defined(M2P2_HSTX_AUDIO)
+    } else if (!SELECT_VGA && clock_get_hz(clk_sys) == 504000000u) {
+        // 504 / (10 * 33.6) = 1.5, rather than the legacy 1.26 divider.
+        MURM_TIMING_800_60_DVI(APPLY_ROW);
+#endif
+    } else {
+        MURM_TIMING_800_60_VESA(APPLY_ROW);
     }
+#undef APPLY_ROW
 }
 
 #if defined(PICO_RP2350) && PICO_RP2350
