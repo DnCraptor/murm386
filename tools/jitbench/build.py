@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Assemble JITBENCH.EXE with the PMBENCH MZ builder and DOS bootstrap."""
+import argparse
+import pathlib
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+PM = HERE.parent / 'pmbench'
+sys.path.insert(0, str(PM))
+from generate_pmbench import assemble
+
+
+def expected(bits):
+    mask = (1 << bits) - 1
+    a, b, x = 0x321, 0x4567, 7
+    for count in range(32, 0, -1):
+        a = (a + b) & mask
+        a ^= count
+        a = ((a << 3) | (a >> (bits - 3))) & mask
+        x = (x + a) & mask
+        b ^= x
+        if b & 4:
+            a = (a - x) & mask
+        else:
+            b = (b + count) & mask
+        a = (a ^ b) + 17
+        a &= mask
+    return a, b, x
+
+
+def build(out):
+    src = '.intel_syntax noprefix\n.section .text\n.code16\n.equ JITBENCH,1\n'
+    # The shared loader reserves PASSES * 8 bytes. Four rows of four dwords.
+    src += '.equ PASSES,8\n'
+    for width in (16, 32):
+        for key, val in zip('ABX', expected(width)):
+            src += f'.equ {key}{width},{val}\n'
+    src += (PM / 'dos_start.s').read_text() + '\n'
+    src += (HERE / 'bench.s').read_text() + '\nimage_end:\n'
+    with tempfile.TemporaryDirectory() as d:
+        assemble(src, out, False, pathlib.Path(d))
+    if out.stat().st_size > 65536 + 32:
+        raise ValueError('image exceeds one DOS segment')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=pathlib.Path, default=pathlib.Path('JITBENCH.EXE'))
+    build(parser.parse_args().out)

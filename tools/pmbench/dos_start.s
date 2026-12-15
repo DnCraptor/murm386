@@ -16,6 +16,9 @@ image_start:
     smsw ax
     test al,1
     jnz incompatible
+.ifdef JITBENCH
+    call bench_rm
+.endif
     cli
     mov ax,cs
     mov word ptr [real_pointer+2],ax
@@ -170,6 +173,9 @@ real_return:
     sti
     cmp byte ptr [failed],0
     jne report_abort
+.ifdef JITBENCH
+    jmp bench_report
+.else
     mov dx,OFFSET FLAT:msg_title
     call puts
     mov eax,BANKS
@@ -238,6 +244,7 @@ repeat_sum:
     call rate32
     mov dx,OFFSET FLAT:msg_newline
     call puts
+.endif
 report_exit:
     mov al,byte ptr [failed]
     mov ah,0x4c
@@ -360,8 +367,13 @@ msg_checksum: .ascii " checksum=$"
 msg_ok: .ascii " OK\r\n$"
 msg_bad: .ascii " FAIL\r\n$"
 msg_newline: .ascii "\r\n$"
+.ifdef JITBENCH
+msg_fault: .ascii "JITBENCH: unexpected protected-mode exception\r\n$"
+msg_incompatible: .ascii "JITBENCH: requires real-mode DOS (no EMM386/DPMI)\r\n$"
+.else
 msg_fault: .ascii "PMBENCH: unexpected protected-mode exception\r\n$"
 msg_incompatible: .ascii "PMBENCH: requires real-mode DOS (no EMM386/DPMI)\r\n$"
+.endif
 /* DOS loads the image at a paragraph, not necessarily a page boundary.
  * Leave a FULL page between executable bytes and writable data, rather
  * than merely aligning the image-relative offset. */
