@@ -225,6 +225,8 @@ bool gs_battle_site(int craft_loc, int site_loc, const gs_time *t);
 bool gs_battle_terror(int craft_loc, int site_loc, const gs_time *t);
 bool gs_battle_alien_base(int craft_loc, int site_loc);
 bool gs_battle_base_defence(int base_idx, int ufo_loc);
+bool gs_battle_cydonia(int craft_loc);              /* the first stage (0x35140) */
+bool gs_battle_cydonia2(const uint8_t *mission);    /* the second (0x35490) */
 
 /* gs_basedef.c: a UFO at an X-COM base (its LOC entry): fired at, then the
  * base defended (the battle written) or destroyed; the UFO gone */
@@ -238,6 +240,7 @@ bool gs_game_lost(void); /* the last base lost */
 /* the game's end (0x22450): 1 the council's, 2 lost, 3 won */
 void gs_end_game(gs_input *in, int kind);
 bool gs_game_ended(void); /* gs_end_game() shown since asked last */
+bool gs_cydonia_next(void); /* Cydonia's second stage written since asked last */
 
 /* gs_debrief.c: back from TACTICAL, its outcome taken and told */
 bool gs_after_battle(gs_input *in, int month);
@@ -329,7 +332,9 @@ bool gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan
 int gs_ufo_city(int loc);            /* a terror site's city: its name's string, -1 */
 void gs_ufo_activity(int lon, int lat, int points, int month); /* ALIEN.DAT */
 int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
-void gs_craft_target_banner(void);
+void gs_craft_target_banner(int craft);
+bool gs_craft_target_cydonia(gs_input *in, int craft, int x, int y); /* asked: true to go */
+void gs_craft_cydonia_briefing(gs_input *in, int stage, int craft_loc);
 bool gs_craft_target_cancel(int x, int y);
 bool gs_craft_to_point(gs_input *in, int craft, int lon, int lat);
 bool gs_craft_arrived(gs_input *in, const gs_craft_event *ev); /* true: redirect it */
@@ -412,6 +417,7 @@ int gs_globe_radius(int zoom);
 #define GS_MUSIC_TERROR 7    /* a terror site's briefing (87h) */
 #define GS_MUSIC_ALIEN_BASE 4 /* an alien base's briefing (84h) */
 #define GS_MUSIC_BASE_DEFENCE 6 /* a base's defence (86h) */
+#define GS_MUSIC_CYDONIA 8   /* Cydonia's briefings (88h) */
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */

@@ -483,6 +483,25 @@ static int run_geoscape(gs_time *now, bool new_game)
             int lon, lat;
             if (gs_craft_target_cancel(in.mouse_x, in.mouse_y)) {
                 targeting = -1;
+            } else if (gs_craft_target_cydonia(&in, targeting, in.mouse_x, in.mouse_y)) {
+                /* to Mars (0x3aa1c): the first stage written, its briefing */
+                const int me = gs_loc_of_craft(targeting);
+                targeting = -1;
+                speed = 0;
+                gs_music_play(GS_MUSIC_CYDONIA);
+                if (gs_battle_cydonia(me)) {
+                    gs_craft_cydonia_briefing(&in, 1, me);
+                    if (gs_state_to_battle(now))
+                        return GS_EXIT_TACTICAL;
+                    puts("GEOSCAPE: MISSDAT cannot be written.");
+                } else {
+                    puts("GEOSCAPE: the battle cannot be written to MISSDAT.");
+                }
+                gs_music_play(GS_MUSIC_GEOSCAPE);
+                gs_ui_palette(0);
+                memcpy(gs_fb, geobord, GS_W * GS_H);
+                prev_buttons = ~0u;
+                clock_at = plat_ms();
             } else if (in.mouse_x < GS_GLOBE_W && in.mouse_y >= 28 &&
                        gs_globe_point(&globe, in.mouse_x, in.mouse_y, &lon, &lat)) {
                 int found[8];
@@ -541,7 +560,7 @@ static int run_geoscape(gs_time *now, bool new_game)
                 gs_ui_button(186, 8, 54, 12, gs_str(&gs_text, 49), 0xf0);
             }
             else if (targeting >= 0)
-                gs_craft_target_banner();
+                gs_craft_target_banner(targeting);
             globe_dirty = false;
         }
         draw_sidebar(now, speed);
@@ -643,6 +662,11 @@ int gs_main(int argc, char **argv)
                 gs_after_battle(&in, now.month);
                 if (gs_game_ended())
                     continue; /* Cydonia's end: to the menu */
+                if (gs_cydonia_next()) { /* its second stage (0x14adc) */
+                    if (gs_state_to_battle(&now))
+                        return leave(GS_EXIT_TACTICAL);
+                    puts("GEOSCAPE: MISSDAT cannot be written.");
+                }
                 if (gs_game_lost()) {
                     gs_end_game(&in, 2); /* 0x17326 */
                     gs_game_ended();

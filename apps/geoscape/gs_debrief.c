@@ -13,8 +13,10 @@
  * Cydonia: its second stage lost, or its first stage lost, end the game
  * (gs_end.c); its second stage won is the game won.
  *
- * Not done here: Cydonia's second stage after its first won (0x35490: its
- * map's blocks laid out, MISSION.DAT for TACTICAL), IGLOB.DAT's counts.
+ * Its first stage won (0x14ac3): the second stage written (gs_battle.c,
+ * 0x35490), its briefing, and back to TACTICAL (gs_cydonia_next()).
+ *
+ * Not done here: IGLOB.DAT's counts.
  * Not as in the original: the random numbers.
  */
 #include "gs.h"
@@ -49,6 +51,14 @@ static uint8_t mission[MISSION_SIZE];
 static uint8_t *unipos, *uniref, *obpos, *obdata;
 static int elerium; /* 0x6ede4 */
 static bool died_note; /* live aliens with no containment */
+static bool cydonia_next; /* Cydonia's second stage written: to TACTICAL */
+
+bool gs_cydonia_next(void)
+{
+    const bool r = cydonia_next;
+    cydonia_next = false;
+    return r;
+}
 
 static int get16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
 static unsigned getu16(const uint8_t *p) { return (unsigned)(p[0] | p[1] << 8); }
@@ -644,7 +654,17 @@ bool gs_after_battle(gs_input *in, int month)
         gs_end_game(in, type == 5 && mission[M_STAGE] == 1 ? 3 : 2);
         return true;
     }
-    if (type > 3) /* Cydonia's first stage won: its second (0x35490) not done */
+    if (type == 4) { /* Cydonia's first stage won: its second (0x35490) */
+        gs_music_play(GS_MUSIC_CYDONIA);
+        if (gs_battle_cydonia2(mission)) {
+            gs_craft_cydonia_briefing(in, 2, mission[M_CRAFT]);
+            cydonia_next = true;
+        } else {
+            puts("GEOSCAPE: the battle cannot be written to MISSDAT.");
+        }
+        return true;
+    }
+    if (type > 3)
         return false;
     size_t size = 0;
     obdata = gs_load_file("GEODATA/OBDATA.DAT", &size);

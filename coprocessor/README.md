@@ -835,7 +835,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   blocks, the soldiers placed by TACTICAL and their equipment in the supply
   rooms, the base's crew (the crew table's "UFO" 13, the base's race),
   Elerium-115 in its rooms, the briefing over BACK01.
-- [ ] Battles: Cydonia (its two stages). The terrain under a site found on WORLD.DAT's polygons here, the
+- [ ] Battles: the terrain under a site found on WORLD.DAT's polygons here, the
   original by drawing them: a point on a polygon's edge may fall on the
   other side.
 - [ ] To check on the device: the "lost" window and the list of objects
@@ -900,8 +900,19 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   UFOINTRO/PICTn.LBM with their palettes and words, 2000 frames or a
   click each, the loss's and the win's music (8Ah, 8Bh); then the menu.
   Tested here with a MISSION2.DAT made by hand.
-- [ ] Cydonia's second stage after its first is won (0x35490: its map's
-  blocks, MISSION.DAT for TACTICAL) is not done: back to the geoscape.
+- [ ] To check on the device: Cydonia as the original's code goes there.
+  The target's banner has "СИДОНИЯ" (0x3aa30) for an Avenger once "Cydonia
+  or Bust" (RESEARCH.DAT topic 58) is researched. Clicking it, with
+  soldiers or equipment aboard and no UFO followed, asks "Вы уверены..."
+  (BACK12). Then the first stage (gs_battle.c, 0x35140): Mars (terrain
+  9) of 5x5 blocks of 4 levels, the craft's blocks and block 10, the
+  craft's units, "UFO" 14's crew of race 0; its briefing (BACK16) and
+  TACTICAL. Back from it won: the second stage (0x35490): the base of
+  6x6 blocks of 2 levels with block 15 as its control room, the
+  survivors and what they carry read from MISSDAT/UNITPOS.DAT,
+  UNIREF2.DAT and OBPOS2.DAT, "UFO" 15's crew of race 5; its briefing
+  (BACK01) and TACTICAL again. Music 88h for both. Tested here on files
+  made by hand (the survivors' files copied from the first stage's).
 - [ ] To check on the device: the psionic training's screen after the
   monthly report (gs_month.c, 0x24446): the bases with laboratories, a
   base's soldiers (strength once known, skill/+gain, "ДА"/"НЕТ"), a click

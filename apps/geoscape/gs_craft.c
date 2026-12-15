@@ -50,6 +50,10 @@
 #define STR_READY 268 /* .. 272 by status */
 #define STR_TARGET_WAYPOINT 277
 #define STR_SELECT_TARGET 281
+#define STR_CYDONIA 282       /* the banner's button */
+#define STR_CYDONIA_ASK 278   /* "Вы уверены, что хотите послать корабль на задание в Сидонию?" */
+#define STR_MARS_LANDING 912  /* its words follow */
+#define STR_MARS_ASSAULT 914  /* its words follow */
 #define STR_RETURN 284
 #define STR_NEW_TARGET 285
 #define STR_PATROL 286
@@ -853,11 +857,88 @@ int gs_craft_intercept(gs_input *in)
     return chosen;
 }
 
-void gs_craft_target_banner(void)
+static void wrapped(int x, int y, int right, int step, uint8_t color, const char *s);
+
+/* "Cydonia or Bust" researched (RESEARCH.DAT topic 58, the original's
+ * 0x627fa) and craft c an Avenger (type 2): the banner's Cydonia button */
+static bool cydonia_craft(int c)
+{
+    const uint8_t *r = gs_state[GS_F_RESEARCH].data + 58 * 22;
+    return c >= 0 && c < CRAFTS && (r[0x0a] & 1) && craft(c)[0] == 2;
+}
+
+/* the target's banner (0x3aa30): "Выберите цель", Cancel; Cydonia when it
+ * may go */
+void gs_craft_target_banner(int c)
 {
     gs_ui_window(0, 0, 256, 28, 242);
     gs_draw_text(&gs_small, 10, 10, 239, gs_str(&gs_text, STR_SELECT_TARGET));
     gs_ui_button(110, 8, 60, 12, gs_str(&gs_text, STR_CANCEL), 134);
+    if (cydonia_craft(c))
+        gs_ui_button(180, 8, 60, 12, gs_str(&gs_text, STR_CYDONIA), 134);
+}
+
+/* a click on the banner's Cydonia (0x3a888): the Avenger free (no UFO
+ * followed, 0x12) with a soldier aboard or something in its hold, asked
+ * "Вы уверены..." (0x3a941): true to go */
+bool gs_craft_target_cydonia(gs_input *in, int c, int x, int y)
+{
+    if (!cydonia_craft(c) || get16(craft(c) + 0x12) != -1 || x < 180 || x >= 250 || y < 8 || y >= 20)
+        return false;
+    const int me = gs_loc_of_craft(c);
+    bool crew = false;
+    for (int i = 0; i < 250 && !crew; ++i) {
+        const uint8_t *s0 = gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE;
+        crew = get16(s0) != -1 && get16(s0 + 4) == me;
+    }
+    for (int k = 0; k < 5 && !crew; ++k)
+        crew = craft(c)[0x2c + k] != 0;
+    if (!crew)
+        return false;
+    static const box yes = {60, 148, 80, 18}, no = {180, 148, 80, 18};
+    gs_ui_back("GEOGRAPH/BACK12.SCR");
+    gs_ui_palette(5); /* the original's 6th */
+    gs_ui_window(32, 20, 256, 160, 0x86 + 2);
+    gs_ui_text_block(&gs_big, 160, 240, 90, 16, ink(0x8b), gs_str(&gs_text, STR_CYDONIA_ASK));
+    gs_ui_button(yes.x, yes.y, yes.w, yes.h, gs_str(&gs_text, STR_YES), 0x86);
+    gs_ui_button(no.x, no.y, no.w, no.h, gs_str(&gs_text, STR_NO), 0x86);
+    unsigned prev = ~0u;
+    bool r = false;
+    while (wait_click(in, &prev)) {
+        if (in_box(&yes, in)) {
+            r = true;
+            break;
+        }
+        if (in_box(&no, in))
+            break;
+    }
+    with_back12(false);
+    return r;
+}
+
+/* Cydonia's briefings: the landing (0x353ad: BACK16, its craft) and the
+ * final assault (0x358bc: BACK01) */
+void gs_craft_cydonia_briefing(gs_input *in, int stage, int craft_loc)
+{
+    static const box ok = {100, 164, 120, 18};
+    gs_ui_back(stage == 1 ? "GEOGRAPH/BACK16.SCR" : "GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(stage == 1 ? 6 : 0); /* the original's 7th and 1st */
+    gs_ui_window(0, 0, 320, 200, 0xf0 + 2);
+    gs_draw_text(&gs_big, 16, 24, ink(0x86), gs_str(&gs_text, stage == 1 ? STR_MARS_LANDING : STR_MARS_ASSAULT));
+    if (stage == 1) {
+        char s[64], name[40];
+        const int c = craft_loc >= 0 && craft_loc < LOCS ? loc(craft_loc)[1] : -1;
+        name[0] = 0;
+        if (c >= 0 && c < CRAFTS)
+            craft_name(c, name, sizeof(name));
+        snprintf(s, sizeof(s), "%s%s", gs_str(&gs_text, STR_CRAFT_LABEL2), name);
+        gs_draw_text(&gs_big, 16, 40, ink(0x86), s);
+    }
+    wrapped(16, 64, 288, 8, ink(0x86), gs_str(&gs_text, stage == 1 ? STR_MARS_LANDING + 1 : STR_MARS_ASSAULT + 1));
+    gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 0x86);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev) && !in_box(&ok, in)) {
+    }
 }
 
 bool gs_craft_target_cancel(int x, int y)
@@ -1219,7 +1300,8 @@ bool gs_craft_terror(gs_input *in, const gs_craft_event *ev)
 }
 
 /* small text in lines of at most w pixels, broken at spaces */
-static void wrapped(int x, int y, int w, int step, uint8_t color, const char *s)
+/* small words up to a right edge (the original's 0x6d41c) */
+static void wrapped(int x, int y, int right, int step, uint8_t color, const char *s)
 {
     char line[96];
     while (*s) {
@@ -1227,7 +1309,7 @@ static void wrapped(int x, int y, int w, int step, uint8_t color, const char *s)
         while (s[n] && s[n] != '\n' && n + 1 < sizeof(line)) {
             line[n] = s[n];
             line[n + 1] = 0;
-            if (gs_text_width(&gs_small, line) > w)
+            if (x + gs_text_width(&gs_small, line) - 2 >= right && cut)
                 break;
             if (s[n] == ' ')
                 cut = n;

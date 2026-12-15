@@ -1102,3 +1102,174 @@ bool gs_battle_base_defence(int base_idx, int ufo_loc)
     free_tables();
     return ok;
 }
+
+/* the files done: the items known, written, the tables freed */
+static bool done(void)
+{
+    alien_items_known();
+    const bool ok = write_battle();
+    free_tables();
+    return ok;
+}
+
+/* 0x35140: Cydonia's first stage: Mars (terrain 9) of 5x5 blocks of 4
+ * levels, the craft's blocks, block 10 (the pyramid's entrance) in the first
+ * four rows' first three columns, the rest of blocks 0..8; the craft's
+ * soldiers, "UFO" 14's crew of race 0; no light, no site */
+bool gs_battle_cydonia(int craft_loc)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    gs_put16(b->geo + G_W, 5);
+    gs_put16(b->geo + G_L, 5);
+    gs_put16(b->geo + G_H, 4);
+    gs_put16(b->geo + G_TERRAIN, 9);
+    gs_put16(b->mission + M_TYPE, 4);
+    b->geo[G_PLACED] = 0;
+    for (int i = 0; i < 25; ++i) {
+        *cell(i) = 0xfc;
+        b->geo[G_FLAG + i] = 1;
+    }
+    place(type_of_loc(craft_loc), 9);
+    for (;;) {
+        int r = gs_rand(4) * 5;
+        r += gs_rand(3);
+        if (*cell(r) == 0xfc) {
+            *cell(r) = 10;
+            break;
+        }
+    }
+    for (int i = 0; i < 25; ++i)
+        if (*cell(i) == 0xfc)
+            *cell(i) = (uint8_t)gs_rand(9);
+    empty_records();
+    xcom_units(craft_loc);
+    alien_units(14, 0, get16(gs_state[GS_F_UIGLOB].data + 8));
+    gs_put16(b->mission + M_LIGHT, 0);
+    b->mission[M_SITE] = 0xff;
+    b->mission[M_CRAFT] = (uint8_t)craft_loc;
+    b->mission[M_STAGE] = 0;
+    b->mission[M_CRASH] = 0;
+    return done();
+}
+
+/* TACTICAL's survivors of the first stage (0x356d9): as many records as
+ * the file holds; the byte at `at` of each record past them set to `mark`
+ * (TACTICAL writes all of them: this only keeps a short file harmless) */
+static bool survivors(const char *path, uint8_t *dst, size_t size, size_t rec, size_t at,
+                      uint8_t mark)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    const size_t n = fread(dst, 1, size, f);
+    fclose(f);
+    for (size_t r = n - n % rec; r < size; r += rec)
+        dst[r + at] = mark;
+    return true;
+}
+
+/* 0x35490: Cydonia's second stage: the alien base under the pyramids
+ * (terrain 4) of 6x6 blocks of 2 levels: its control room (block 15, 2x2),
+ * two supply rooms, up to four 2x2 rooms (10 tries each), the rest; the
+ * first stage's X-COM units and what they carry (MISSDAT/UNITPOS.DAT,
+ * UNIREF2.DAT, OBPOS2.DAT, as TACTICAL leaves them), placed again; "UFO"
+ * 15's crew of race 5. MISSION.DAT as the first stage left it (mission) */
+bool gs_battle_cydonia2(const uint8_t *mission)
+{
+    if (!load_tables()) {
+        free_tables();
+        return false;
+    }
+    const int w = 6;
+    memcpy(b->mission, mission, MISSION_SIZE);
+    gs_put16(b->geo + G_W, (unsigned)w);
+    gs_put16(b->geo + G_L, (unsigned)w);
+    gs_put16(b->geo + G_H, 2);
+    gs_put16(b->geo + G_TERRAIN, 4);
+    b->geo[G_PLACED] = 0;
+    gs_put16(b->mission + M_TYPE, 5);
+    for (int i = 0; i < w * w; ++i) {
+        *cell(i) = 0xfc;
+        b->geo[G_FLAG + i] = 1;
+    }
+    int c = gs_rand(w - 2) * w;
+    c += gs_rand(w - 2);
+    *cell(c) = 15;
+    *cell(c + 1) = 0xff;
+    *cell(c + w) = 0xfe;
+    *cell(c + w + 1) = 0xfd;
+    int n = 0;
+    while (n != 2) {
+        const int r = gs_rand(w * w - 1);
+        if (*cell(r) == 0xfc) {
+            *cell(r) = 4;
+            ++n;
+        }
+    }
+    for (int k = 0; k < w - 2; ++k)
+        for (int tries = 0; tries < 10; ++tries) {
+            int r = gs_rand(w - n) * w;
+            r += gs_rand(w - n);
+            if (*cell(r) != 0xfc || *cell(r + 1) != 0xfc || *cell(r + w) != 0xfc ||
+                *cell(r + w + 1) != 0xfc)
+                continue;
+            *cell(r) = (uint8_t)(gs_rand(2) + 1);
+            *cell(r + 1) = 0xff;
+            *cell(r + w) = 0xfe;
+            *cell(r + w + 1) = 0xfd;
+            break;
+        }
+    for (int i = 0; i < w * w; ++i)
+        if (*cell(i) == 0xfc)
+            *cell(i) = (uint8_t)(gs_rand(100) > 60 ? 7 : gs_rand(9) + 5);
+    memset(b->unipos, 0, sizeof(b->unipos));
+    memset(b->uniref, 0, sizeof(b->uniref));
+    memset(b->obpos, 0, sizeof(b->obpos));
+    if (!survivors("MISSDAT/UNITPOS.DAT", b->unipos, sizeof(b->unipos), UNIPOS_SIZE, 9, 1) ||
+        !survivors("MISSDAT/UNIREF2.DAT", b->uniref, sizeof(b->uniref), UNIREF_SIZE, 0, 0xff) ||
+        !survivors("MISSDAT/OBPOS2.DAT", b->obpos, sizeof(b->obpos), OBPOS_SIZE, 0, 0xff)) {
+        free_tables();
+        return false;
+    }
+    for (int i = 0; i < OBPOS_MAX; ++i) { /* only what X-COM's units carry stays */
+        uint8_t *r = b->obpos + i * OBPOS_SIZE;
+        if (r[0] == 0xff)
+            continue;
+        const int in = get16(r + 6);
+        const int u = (int8_t)(in != -1 ? b->obpos[in * OBPOS_SIZE + 4] : r[4]);
+        if (u == -1 || b->unipos[u * UNIPOS_SIZE + 9] == 1)
+            r[0] = 0xff;
+    }
+    b->n_unipos = b->n_uniref = 0;
+    for (int i = 0; i < UNIPOS_MAX; ++i) { /* X-COM's units first, as TACTICAL left them */
+        uint8_t *p = b->unipos + i * UNIPOS_SIZE;
+        if (p[9] == 1 && !(p[10] & 0x40))
+            break;
+        p[8] = 0xff;
+        b->uniref[b->n_uniref * UNIREF_SIZE + 0x2f] = 0;
+        b->n_unipos++;
+        if (!(p[10] & 4) || !(p[10] & 0x18)) /* a big unit's 4 parts: one record */
+            b->n_uniref++;
+    }
+    for (int i = 0; i < UNIPOS_MAX; ++i) {
+        uint8_t *p = b->unipos + i * UNIPOS_SIZE;
+        if (p[10] & 2) {
+            if (p[9] == 1) { /* an alien's (and a big one's 3 more) gone */
+                p[10] &= 0xfd;
+                if (p[10] & 4)
+                    for (int k = 1; k < 4 && i + k < UNIPOS_MAX; ++k)
+                        b->unipos[(i + k) * UNIPOS_SIZE + 10] &= 0xfd;
+            }
+            if (p[9] == 0)
+                p[0] = 0xff; /* to be placed again */
+        }
+    }
+    alien_units(15, 5, get16(gs_state[GS_F_UIGLOB].data + 8));
+    gs_put16(b->mission + M_LIGHT, 0);
+    b->mission[M_STAGE] = 0;
+    b->mission[M_CRASH] = 0;
+    return done();
+}
