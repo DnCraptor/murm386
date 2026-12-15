@@ -2971,7 +2971,8 @@ void __time_critical_func(vga_get_palette16)(VGAState *s, uint8_t *palette16)
 /* Get detailed graphics mode information for hardware rendering
  * Returns: 0=text, 1=CGA 4-color, 2=EGA 16-color, 3=VGA 256-color (mode 13h),
  *          4=CGA 2-color, 5=Mode X (VGA 256-color planar unchained),
- *          7=VBE packed 8bpp, 8=VGA/MCGA 640x480x2, 9=VBE 800x600x4 planar
+ *          7=VBE packed 8bpp, 8=VGA/MCGA 640x480x2, 9=VBE 800x600x4 planar,
+ *          10=VBE 320x200 packed direct colour (15/16/24bpp)
  * Also fills in width, height if pointers are non-NULL
  */
 int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *height)
@@ -2995,6 +2996,14 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
             return 7;  // VBE packed 8bpp
         if (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 4)
             return 9;  // VBE planar 4bpp
+#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+        if (s->vbe_regs[VBE_DISPI_INDEX_XRES] == 320 &&
+            s->vbe_regs[VBE_DISPI_INDEX_YRES] == 200 &&
+            (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 15 ||
+             s->vbe_regs[VBE_DISPI_INDEX_BPP] == 16 ||
+             s->vbe_regs[VBE_DISPI_INDEX_BPP] == 24))
+            return 10; // VBE 10Dh/10Eh/10Fh packed direct colour
+#endif
     }
 #endif
 

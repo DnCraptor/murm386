@@ -11,6 +11,7 @@
 #pragma GCC optimize("Ofast")
 
 #include "../../src/video_profile.h"
+#include "../../src/vbe_truecolor.h"
 #include "../../src/compat/frank/scanout.h"
 #include "../../src/compat/frank/text_overlay.h"
 #include "vga_hw.h"
@@ -1003,6 +1004,17 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
             // VBE 100h: 640x400x256 packed pixels
             render_gfx_line_vbe8(line, output_buffer);
 #endif
+#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
+        } else if (gfx_submode == 10) {
+            unsigned bpp;
+            const uint8_t *src = vbe_truecolor_row(vga_state, line, &bpp);
+            uint16_t *dst = (uint16_t *)((uint8_t *)output_buffer + SHIFT_PICTURE);
+            if (!src) { nf_memset(dst, TMPL_LINE, 640); return; }
+            for (unsigned x = 0; x < 320u; ++x) {
+                const unsigned c = frank_rgb222(vbe_truecolor_next(&src, bpp)) | TMPL_LINE;
+                dst[x] = (uint16_t)(c | (c << 8));
+            }
+#endif
 #if defined(VIDEO_RUNTIME) || !defined(EGA128)
         } else if (!video_profile_is_ega()) {
             // VGA/MCGA 256-color mode 13h
@@ -1085,6 +1097,23 @@ static void vga_hw_new_frame_deferred(void) {
                                      previous_submode != gfx_submode;
         vga_hw_set_gfx_mode(gfx_submode, gfx_w, gfx_h, line_offset);
 
+#if defined(VGA256) && !defined(MURM_EXT_HOST)
+        if (gfx_submode == 10) {
+#if !defined(M2P2_HSTX_AUDIO)
+            // PIO DVI uses its existing palette LUT as a fixed RGB332 cube.
+            // Do not modify the emulated DAC; a later indexed mode reloads it.
+            if (!SELECT_VGA && refresh_palette) {
+                for (unsigned i = 0; i < 252u; ++i) {
+                    const unsigned r = i >> 5, g = (i >> 2) & 7u, b = i & 3u;
+                    graphics_set_palette_hdmi((r << 5) | (r << 2) | (r >> 1),
+                                              (g << 5) | (g << 2) | (g >> 1),
+                                              b * 85u, i);
+                }
+            }
+#endif
+            return;
+        }
+#endif
         if (gfx_submode == 1 || gfx_submode == 4) {
             if (!refresh_palette) return;
             // Resolve guest AC -> DAC once, not in a scanline ISR.

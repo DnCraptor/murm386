@@ -17,6 +17,7 @@
 #include <arm_acle.h>
 
 #include "vga.h"
+#include "../../src/vbe_truecolor.h"
 #include "vga_osd.h"
 #include "vga_hw.h"
 #include "vga_text_attr.h"
@@ -995,6 +996,20 @@ static void __time_critical_func(render_line)(uint32_t line, uint8_t *output_buf
             return;
         }
 #endif
+#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
+        if (submode == 10) {
+            unsigned bpp;
+            const uint8_t *src = vbe_truecolor_row(vga_state, line, &bpp);
+            if (!src) { nf_memset(output_buffer, 0, SCREEN_WIDTH); return; }
+            for (unsigned x = 0; x < SCREEN_WIDTH; ++x) {
+                const unsigned c = vbe_truecolor_next(&src, bpp);
+                unsigned idx = frank_rgb332(c);
+                // 252..255 are TMDS control slots, never video pixels.
+                *output_buffer++ = idx >= 252u ? idx - 32u : idx;
+            }
+            return;
+        }
+#endif
         // VGA/MCGA 256-color (mode 13h) - default
         render_gfx_line_from_sram(line, output_buffer);
         return;
@@ -1694,6 +1709,32 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
             frank_indexed_row_done(line);
             return packet;
         }
+    }
+#endif
+#if defined(VGA256) && !defined(MURM_EXT_HOST)
+    // VBE direct colour: 320x200, doubled in both axes; no new scanout storage.
+    if (vga_state && current_mode == 2 && gfx_submode == 10 && !osd_is_visible()) {
+        if (line < (uint32_t)active_start || line >= (uint32_t)active_end)
+            return NULL;
+        pre_render_line();
+        unsigned bpp;
+        const uint8_t *src = vbe_truecolor_row(vga_state, line - (uint32_t)active_start, &bpp);
+        if (!src) return NULL;
+        if (vga_output) {
+            uint32_t *out = packet->payload.vga;
+            const bool wide = hstx_video_vga_is_wide();
+            for (unsigned x = 0; x < 320u; ++x) {
+                const uint32_t c = hstx_bgr555_to_vga(vbe_truecolor_next(&src, bpp));
+                *out++ = c;
+                if (wide) *out++ = c;
+            }
+        } else {
+            for (unsigned x = 0; x < 320u; ++x) {
+                const unsigned c = vbe_truecolor_next(&src, bpp);
+                packet->payload.pairs[x] = c | (c << 16);
+            }
+        }
+        return packet;
     }
 #endif
 #if defined(VGA256)
