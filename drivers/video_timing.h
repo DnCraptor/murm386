@@ -5,8 +5,8 @@
  * drivers/video/frank_video_modes.c, d9919c32 (Mikhail Matveev, MIT).
  * Preserve the existing +/+ 800x600 PIO sync templates; the digital
  * reduced-blanking row has 626 rather than 625 lines for DMA ping-pong.
- * X macros keep the catalogue in compile-time constants, not another
- * SRAM table. The existing HSTX array remains the same three entries.
+ * X macros keep the catalogue in compile-time constants. Standalone HSTX
+ * also uses the shared 42 MHz VGA timing row.
  * Arguments: pixel Hz, width, height, hfp, hs, hbp, vfp, vs, vbp,
  * positive sync, HSTX clock divider (0 for PIO-only rows).
  */
@@ -14,7 +14,8 @@
 #define MURM_TIMING_800_72(X) X(50400000u, 800, 600, 56, 120, 64, 37, 6, 23, 1, 2)
 #define MURM_TIMING_800_60_HSTX(X) X(50400000u, 800, 600, 40, 128, 376, 1, 4, 20, 1, 2)
 #define MURM_TIMING_800_60_VESA(X) X(40000000u, 800, 600, 40, 128, 88, 1, 4, 23, 1, 0)
-#define MURM_TIMING_800_60_VGA(X) X(42000000u, 800, 600, 48, 154, 106, 1, 4, 23, 1, 0)
+/* Shared PIO and HSTX VGA row: clk_hstx = 504/4 MHz, three cycles/pixel. */
+#define MURM_TIMING_800_60_VGA(X) X(42000000u, 800, 600, 48, 154, 106, 1, 4, 23, 1, 4)
 #define MURM_TIMING_800_60_DVI(X) X(33600000u, 800, 600, 8, 48, 40, 1, 4, 21, 1, 0)
 
 #define MURM_TIMING_PCLK(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) (p)

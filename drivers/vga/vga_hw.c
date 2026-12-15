@@ -1953,10 +1953,11 @@ void __time_critical_func(vga_hw_set_gfx_mode)(int submode, int width, int heigh
         active_end = DEFAULT_ACTIVE_END;
     }
 
-    // VBE 102h: physical 800x600 at the refresh chosen in the menu
+    // VBE 102h: physical 800x600 at the refresh chosen in the menu.
+    // Analog HSTX has a single 42 MHz (~60 Hz) SVGA timing.
     uint8_t want = (submode == 9 && width == 800 && height == 600) ? video_svga_sel : 0;
 #if defined(M2P2_HSTX_AUDIO)
-    if (hstx_video_is_vga()) want = 0;
+    if (want && hstx_video_is_vga()) want = 2;
 #endif
     if (want != video_phys_target)
         video_phys_request(want);

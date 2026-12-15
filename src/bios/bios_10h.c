@@ -1011,8 +1011,6 @@ static bool bios10_vbe_mode_available(uint16_t mode)
     if (mode == BIOS10_VBE_MODE_800x600x4 || mode == BIOS10_VBE_MODE_800x600x8)
         return (ext_host_video_capabilities() & EXT_CAP_800X600) != 0;
     return true;
-#elif defined(M2P2_HSTX_AUDIO)
-    return mode != BIOS10_VBE_MODE_800x600x4 || !hstx_video_is_vga();
 #else
     (void)mode;
     return true;

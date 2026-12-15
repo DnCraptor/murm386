@@ -1572,7 +1572,11 @@ static inline bool hdmi_init() {
 #define HDMI_DC_BAL_XOR 0x0003ffffffffffffllu
 
 #if defined(M2P2_HSTX_AUDIO)
-static hstx_video_packet_t hstx_lines[4];
+/* Two active packets suffice: the DMA IRQ disables and checks the completed
+ * channel before rendering line n+2. The partner consumes line n+1.
+ * Active heights are even and no standalone callback reuses a previous row.
+ * Keep the pair indexed by active-line parity, including on recovery. */
+static hstx_video_packet_t hstx_lines[2];
 static uint32_t hstx_single_palette[256], hstx_pair_palette[256];
 // A VGA word represents one color; pair indices encode two 4-bit colors.
 static uint32_t hstx_vga_planar_palette[16];
@@ -1613,6 +1617,7 @@ static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
 #if DIAG
     return true; // The diagnostic border uses paired text colors.
 #else
+    if (video_phys_cur) return true; // 800 independent analog pixels.
 #if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
     if (current_mode == 2 && frank_scanout_mode() == 8u) return true;
 #endif
@@ -1644,7 +1649,7 @@ void __time_critical_func(hdmi_hstx_prepare_lines)(const hstx_timing_t *timing) 
             hstx_vga5[i] = hstx_vga_steps((i << 3) | (i >> 2));
     }
 #endif
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < 2; i++) {
         if (hstx_video_is_vga())
             hstx_vga_packet_init(&hstx_lines[i], timing);
         else
@@ -1656,10 +1661,26 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render_800)(uint32_t 
     if (!vga_state || current_mode != 2 || gfx_submode != 9 || osd_is_visible())
         return NULL;
 
-    hstx_video_packet_t *packet = &hstx_lines[line & 3u];
-    uint32_t *out = packet->payload.pairs;
+    hstx_video_packet_t *packet = &hstx_lines[line & 1u];
     const uint32_t *src = (const uint32_t *)gfx_buffer;
     uint32_t off = (uint32_t)frame_vram_offset + line * 100u;
+    if (hstx_video_is_vga()) {
+        if (!hstx_video_vga_is_wide()) return NULL;
+        uint32_t *out = packet->payload.vga;
+        for (unsigned x = 0; x < 100u; ++x) {
+            const uint32_t p = ega_pack8_from_planes(src[(off + x) & 0xffffu]);
+            *out++ = hstx_vga_planar_palette[p >> 28];
+            *out++ = hstx_vga_planar_palette[(p >> 24) & 15u];
+            *out++ = hstx_vga_planar_palette[(p >> 20) & 15u];
+            *out++ = hstx_vga_planar_palette[(p >> 16) & 15u];
+            *out++ = hstx_vga_planar_palette[(p >> 12) & 15u];
+            *out++ = hstx_vga_planar_palette[(p >> 8) & 15u];
+            *out++ = hstx_vga_planar_palette[(p >> 4) & 15u];
+            *out++ = hstx_vga_planar_palette[p & 15u];
+        }
+        return packet;
+    }
+    uint32_t *out = packet->payload.pairs;
     // Same four-plane packing and VRAM wrap as the PIO HDMI renderer.
     // The HSTX palette has all 256 pairs, with no reserved control slots.
     for (unsigned x = 0; x < 100u; ++x) {
@@ -1675,7 +1696,7 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render_800)(uint32_t 
 static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line) {
     if (video_phys_cur) return hdmi_hstx_render_800(line);
 
-    hstx_video_packet_t *packet = &hstx_lines[line & 3u];
+    hstx_video_packet_t *packet = &hstx_lines[line & 1u];
     const bool vga_output = hstx_video_is_vga();
 #if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
     if (vga_state && current_mode == 2 && !osd_is_visible() && line < 480u) {

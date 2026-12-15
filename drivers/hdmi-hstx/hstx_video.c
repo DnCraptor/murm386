@@ -50,6 +50,9 @@ static const hstx_timing_t timings[] __not_in_flash("hstx_timings") = {
     MURM_TIMING_640_HSTX(HSTX_ROW),
     MURM_TIMING_800_72(HSTX_ROW),
     MURM_TIMING_800_60_HSTX(HSTX_ROW),
+#if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
+    MURM_TIMING_800_60_VGA(HSTX_ROW),
+#endif
 };
 #undef HSTX_ROW
 static const hstx_timing_t *timing = &timings[0];
@@ -192,15 +195,18 @@ static void __time_critical_func(hstx_configure_serializer)(void) {
 
     if (vga_output) {
         hstx_video_set_vga_wide(vga_wide);
-        // Each DDR pixel emits PWM steps 0, 1, 2, 3, 0, 1, 2, 3, 0, 1.
+        // 126 MHz / 5 = 25.2 MHz; 126 MHz / 3 = 42 MHz.
+        // SHIFT=16 rotates the same four PWM phases; 800x600 emits six
+        // half-cycle phases instead of ten. No extra channel LUT is needed.
+        const unsigned cycles = timing->width == 800u ? 3u : 5u;
         hstx_ctrl_hw->csr = HSTX_CTRL_CSR_EXPAND_EN_BITS |
-            5u << HSTX_CTRL_CSR_CLKDIV_LSB |
-            5u << HSTX_CTRL_CSR_N_SHIFTS_LSB |
+            cycles << HSTX_CTRL_CSR_CLKDIV_LSB |
+            cycles << HSTX_CTRL_CSR_N_SHIFTS_LSB |
             16u << HSTX_CTRL_CSR_SHIFT_LSB;
         for (uint bit = 0; bit < 8; ++bit) {
             hstx_ctrl_hw->bit[bit] = bit << HSTX_CTRL_BIT0_SEL_P_LSB |
                 (bit + 8u) << HSTX_CTRL_BIT0_SEL_N_LSB |
-                (bit >= 6 ? HSTX_CTRL_BIT0_INV_BITS : 0u);
+                (bit >= 6 && !timing->positive_sync ? HSTX_CTRL_BIT0_INV_BITS : 0u);
         }
         return;
     }
@@ -250,7 +256,7 @@ static void __time_critical_func(hstx_arm_transfer)(
     if (vga_output) {
         if (packet) {
             words = packet->commands + HSTX_PACKET_HEADER_WORDS - HSTX_VGA_HEADER_WORDS;
-            count = HSTX_VGA_HEADER_WORDS + (vga_wide ? HSTX_VGA_PIXELS : HSTX_VGA_PIXELS / 2);
+            count = HSTX_VGA_HEADER_WORDS + (vga_wide ? timing->width : timing->width / 2u);
         } else {
 #if defined(HSTX_COMPACT_SCANOUT)
             // Reuse this DMA slot's payload; no other slot refers to it.
@@ -260,7 +266,7 @@ static void __time_critical_func(hstx_arm_transfer)(
 #else
             words = vga_blank[vsync];
 #endif
-            count = HSTX_VGA_BLANK_WORDS;
+            count = hstx_vga_blank_words(timing);
         }
     }
     channel->read_addr = (uintptr_t)words;
@@ -346,7 +352,7 @@ static void __time_critical_func(hstx_queue_next_transfer)(uint slot) {
         if (vga_output) {
             hstx_vga_packet_init(packet, timing);
             if (!line_callback) {
-                const unsigned words = vga_wide ? HSTX_VGA_PIXELS : HSTX_VGA_PIXELS / 2u;
+                const unsigned words = vga_wide ? timing->width : timing->width / 2u;
                 for (unsigned i = 0; i < words; ++i) packet->payload.vga[i] = 0;
             }
         } else {
@@ -389,10 +395,23 @@ static void __time_critical_func(hstx_queue_next_transfer)(uint slot) {
 
 static void __time_critical_func(hstx_set_mode)(unsigned mode) {
     timing = &timings[mode];
+#if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
+    // Analog SVGA uses the shared 42 MHz row for either menu refresh.
+    if (vga_output && mode) {
+        timing = &timings[3];
+        vga_wide = true;
+    }
+#endif
     // clk_hstx is sourced by the fixed 504 MHz clk_sys. Write the divider
     // with the serializer stopped; the two-bit field encodes /4 as zero.
     clocks_hw->clk[clk_hstx].div =
         ((timing->clock_div & 3u) << CLOCKS_CLK_HSTX_DIV_INT_LSB);
+#if !defined(HSTX_COMPACT_SCANOUT)
+    if (vga_output) {
+        hstx_vga_blank_init(vga_blank[0], timing, false);
+        hstx_vga_blank_init(vga_blank[1], timing, true);
+    }
+#endif
     hdmi_hstx_prepare_lines(timing);
 #if !defined(HDMI_SOUND) && !defined(HSTX_COMPACT_SCANOUT)
     hstx_packet_init(&blank_packets[0], timing, false, false);
@@ -437,7 +456,8 @@ static void __time_critical_func(hstx_dma_irq_handler)(void) {
     }
     if (next_vline == 2) {
         const unsigned mode = video_phys_target;
-        const bool change_timing = !vga_output && mode != video_phys_cur && mode < count_of(timings);
+        const bool change_timing = mode != video_phys_cur && mode < 3u &&
+            (!vga_output || HSTX_VGA_MAX_PIXELS > HSTX_VGA_PIXELS);
 #if defined(MURM_EXT_SLAVE)
         extern bool hdmi_hstx_overlay_pending(void);
         extern void hdmi_hstx_overlay_apply(void);
