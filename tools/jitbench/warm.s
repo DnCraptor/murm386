@@ -6,12 +6,23 @@
 .equ after,results+28
 .code16
 warm_heading:
+.ifdef JITAB
+    mov dx,OFFSET FLAT:ab_title
+    call puts
+    mov ax,cs
+    movzx eax,ax
+    call number
+.endif
     mov dx,OFFSET FLAT:warm_title
     call puts
     xor bx,bx
     mov ax,0xe304
     int 0x2f
+.ifdef JITAB
+    jc ab_unsupported
+.else
     jc 1f
+.endif
     mov byte ptr [stats],1
     mov dx,OFFSET FLAT:stat_labels
     call puts
@@ -63,5 +74,10 @@ warm_stats:
 2:
     ret
 
+.ifdef JITAB
+ab_title: .ascii "JITAB 1.0  PM32 x64   A=LDR+LDR  B=LDRD   CS (decimal)$"
+warm_title: .ascii "\r\nID    KiB   Pass     S1     S2     S3     /s$"
+.else
 warm_title: .ascii "JITWARM 1.1  PM32 x64   6 warm + 3 x 12 ticks per pass\r\n    KiB   Pass     S1     S2     S3     /s$"
+.endif
 stat_labels: .ascii "    New  Evict    Inv CompMS Nat/ch$"

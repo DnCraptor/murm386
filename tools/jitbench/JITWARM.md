@@ -82,6 +82,39 @@ measured 3121 chunks/s. Across all five passes the two groups added
 The two runs compiled different numbers of regions. A single pair
 of runs cannot isolate the effect of the probe on steady throughput.
 
+## Paired PM32 entry experiment
+
+[One JITWARM run with the new block entry](jitwarm-block-entry-1.1.csv)
+measured 9987 and 10188 chunks/s on pass 5, down 2.7% and 4.3% from
+the preceding run. The 336 KiB group still added two regions in that
+pass. The 1024 KiB group reported zero New and CompMS. The two launches
+used different working directories. Neither screen recorded the load
+address. They do not establish the cause of the slowdown.
+
+Build the unpaged PM32 firmware with `-DXLAT_PM32_POLL_AB=ON` (off by
+default) and build the DOS program with
+`python3 tools/jitbench/build.py --ab`. Run `JITAB` once from FCOM under
+the JITWARM boot conditions. The test takes about 46 seconds plus
+synchronization and setup. Keep the final screen including the CS value
+in decimal and `OK  JITMEM restored`.
+
+* A emits the two LDR instructions and clock load order of b9d604f6.
+* B emits LDRD and the clock load order of b85fdc45.
+* A1, B1, B2 and A2 each start with an empty cache, 512 KiB arena and
+  384 KiB cap. The KiB column reports the actual allocation. Each group
+  runs five passes at the original PM32 x64 offsets in the same process.
+* Compare the last passes of A1 with B1 and A2 with B2 at equal actual
+  sizes. Check for ongoing compilation, evictions and invalidations.
+  The order of compilation can still vary. This compares the entire
+  entry change, including its effect on code placement.
+
+Only the diagnostic build accepts INT 2Fh AX=E305h. BX and CX are the
+E302h limits, DX=4142h and DI=0 (A) or 1 (B). Success returns CF clear
+and AX=4142h. Selection affects code generation only. E302h and E303h
+restore B. JITAB restores the saved limits via E302h on completion and
+handled failures after selection. A forced stop can leave the test
+configuration active until reset.
+
 ## Reference before the local CALL entry optimization
 
 In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at

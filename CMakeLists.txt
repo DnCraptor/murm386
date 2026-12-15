@@ -64,6 +64,7 @@ if (NO_PAGING)
 # the native PSRAM pool on first use.
     option(XLAT "Translate hot real-mode x86 loops to ARM code" ON)
     option(XLAT_PM32 "Translate flat unpaged protected-mode 32-bit x86" ON)
+    option(XLAT_PM32_POLL_AB "Enable the JITAB diagnostic for PM32 entry code" OFF)
     option(XLAT_MPU "Experimental core0 MPU validation bypass for hot PM32 source and RM16 HLE bodies" ON)
     option(XLAT_MPU_TIMING "Sample PM32 source validation cycles (requires XLAT_LOG and XLAT_MPU)" OFF)
     set(XLAT_PM32_ARENA_KB 384 CACHE STRING "PM32 code/source ring maximum, KiB, loaned from RM16 (default; JITMEM changes it at run time)")
@@ -868,6 +869,9 @@ if(XLAT)
             message(FATAL_ERROR "XLAT_PM32_COMPACT_KB must be 0..64")
         endif()
         math(EXPR XLAT_PM32_COMPACT_BYTES "${XLAT_PM32_COMPACT_KB} * 1024")
+        if(XLAT_PM32_POLL_AB)
+            target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32_POLL_AB=1)
+        endif()
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_PM32=1
             XLAT_PM32_ARENA_SIZE=${XLAT_PM32_ARENA_BYTES}u
             PM32_COMPACT_MAX_BYTES=${XLAT_PM32_COMPACT_BYTES}u)

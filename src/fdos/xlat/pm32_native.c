@@ -292,11 +292,19 @@ static void direct_pointer(arm_emit_t *e);
  * Read the budget and IRQ pointer together on the 32-bit ABI. The
  * volatile IRQ byte is still read only after the budget check passes.
  * Cost zero is an entry stub: the body performs its own debit. */
+#if XLAT_PM32_POLL_AB
+bool pm32_poll_baseline;
+#endif
 typedef struct { uint32_t budget, irq, time; } poll_slots_t;
 static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *e,unsigned cost)
 {
     poll_slots_t slots;
-    const bool pair=XOFF(intr)==XOFF(budget)+4u && sizeof(void *)==4u;
+#if XLAT_PM32_POLL_AB
+    const bool baseline=pm32_poll_baseline;
+#else
+    const bool baseline=false;
+#endif
+    const bool pair=!baseline && XOFF(intr)==XOFF(budget)+4u && sizeof(void *)==4u;
     if(pair) {
         _Static_assert(XOFF(budget)%4u==0 && XOFF(budget)<=1020u,"LDRD budget offset");
         arm_e32(e,0xe9dbu,(uint16_t)(0x0100u|XOFF(budget)/4u)); /* LDRD r0,r1,[r11,#budget] */
@@ -307,8 +315,12 @@ static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *
     if(!pair) load(e,A_R1,XOFF(intr));
     arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
     slots.irq=arm_branch_slot(e);
-    load(e,A_R1,XOFF(clock)); load(e,A_R2,XOFF(wall_deadline));
+    /* Reproduce both original instruction streams, including the order
+     * of the clock and deadline loads. No extra generated branch. */
+    load(e,A_R1,XOFF(clock));
+    if(!baseline) load(e,A_R2,XOFF(wall_deadline));
     arm_ls_imm(e,LS_LDR,A_R1,A_R1,0);
+    if(baseline) load(e,A_R2,XOFF(wall_deadline));
     dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
     slots.time=arm_branch_slot(e);
     return slots;

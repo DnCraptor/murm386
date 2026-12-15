@@ -1120,8 +1120,23 @@ static void jit_2fh(CPU *cpu)
         CPU_AL = info.pending ? 1 : 0;
         cf = 0;
         break;
+#if XLAT_PM32 && XLAT_PM32_POLL_AB
+    /* E305h is a diagnostic E302h. DX='AB', DI=0 for the old LDR pair
+     * or 1 for LDRD. Always release the previous code, even for B/B. */
+    case 0x05:
+#endif
     case 0x02:
+#if XLAT_PM32 && XLAT_PM32_POLL_AB
+        if (CPU_AL == 5 && (CPU_DX != 0x4142 || CPU_DI > 1)) {
+            cf = 1;
+            return;
+        }
+#endif
         if (xlat_set_arenas((uint32_t)CPU_BX << 10, (uint32_t)CPU_CX << 10)) {
+#if XLAT_PM32 && XLAT_PM32_POLL_AB
+            pm32_poll_baseline = CPU_AL == 5 && CPU_DI == 0;
+            if (CPU_AL == 5) CPU_AX = 0x4142;
+#endif
             cf = 0;
         } else {
             CPU_AX = 1;
@@ -1132,6 +1147,9 @@ static void jit_2fh(CPU *cpu)
         uint32_t arena, pm32;
         xlat_default_arenas(&arena, &pm32);
         xlat_set_arenas(arena, pm32);
+#if XLAT_PM32 && XLAT_PM32_POLL_AB
+        pm32_poll_baseline = false;
+#endif
         CPU_BX = (UWORD)(arena >> 10);
         CPU_CX = (UWORD)(pm32 >> 10);
         cf = 0;

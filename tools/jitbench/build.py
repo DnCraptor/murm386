@@ -29,7 +29,8 @@ def expected(bits):
     return a, b, x
 
 
-def build(out, pm=False, warm=False):
+def build(out, pm=False, warm=False, ab=False):
+    warm = warm or ab
     pm = pm or warm
     src = '.intel_syntax noprefix\n.section .text\n.code16\n.equ JITBENCH,1\n'
     # The shared loader reserves PASSES * 8 bytes. Four rows of four dwords.
@@ -37,6 +38,8 @@ def build(out, pm=False, warm=False):
     for width in (16, 32):
         for key, val in zip('ABX', expected(width)):
             src += f'.equ {key}{width},{val}\n'
+    if ab:
+        src += '.equ JITAB,1\n'
     if warm:
         src += '.equ JITWARM,1\n'
     if pm:
@@ -59,7 +62,10 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--warm', action='store_true', help='repeat PM32 x64 without resetting each cache')
     modes.add_argument('--pm', action='store_true', help='run PM32 x64 with several JITMEM caps')
+    modes.add_argument('--ab', action='store_true', help='compare PM32 poll templates in ABBA order')
     parser.add_argument('--out', type=pathlib.Path)
     args = parser.parse_args()
     name = 'JITWARM.EXE' if args.warm else 'JITPM.EXE' if args.pm else 'JITBENCH.EXE'
-    build(args.out or pathlib.Path(name), args.pm, args.warm)
+    if args.ab:
+        name = 'JITAB.EXE'
+    build(args.out or pathlib.Path(name), args.pm, args.warm, args.ab)

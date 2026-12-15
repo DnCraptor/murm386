@@ -8,7 +8,8 @@ from unicorn import x86_const as X
 from build import build, expected
 
 
-def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
+def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False):
+    warm = warm or ab
     diagnostic = diagnostic or warm
     base = seg << 4
     u = Uc(UC_ARCH_X86, UC_MODE_32)
@@ -46,6 +47,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
     config = original
     configs = []
     reads = []
+    modes = []
     samples = []
     passes = 0
     # Model cumulative counters near wrap, sampled before and after PE.
@@ -67,13 +69,22 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
             cpu.reg_write(X.UC_X86_REG_SI, actual)
             if configs and config != original:
                 samples.append((config, state[1]))
+        elif ax == 0xe305:
+            assert ab and cpu.reg_read(X.UC_X86_REG_DX) == 0x4142
+            if fault == 'unsupported' or (fault == 'late_select' and len(modes) == 3):
+                cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
+                return
+            modes.append(cpu.reg_read(X.UC_X86_REG_DI))
+            config = (cpu.reg_read(X.UC_X86_REG_BX), cpu.reg_read(X.UC_X86_REG_CX))
+            configs.append(config)
+            cpu.reg_write(X.UC_X86_REG_AX, 0x4142)
         elif ax == 0xe304:
             assert warm
             k = cpu.reg_read(X.UC_X86_REG_BX)
             assert 0 <= k < len(step)
             reads.append(k)
             if (not stats or (fault == 'counter' and len(reads) == 8) or
-                    (fault == 'last_counter' and len(reads) == 1 + 11*2*len(step))):
+                    (fault == 'last_counter' and len(reads) == 1 + (20 if ab else 11)*2*len(step))):
                 cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
                 return
             if k == 0 and len(reads) > 1 and (len(reads)-2)//5 % 2:
@@ -107,27 +118,40 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
     u.emu_start(0, 0, count=5000000)
     text = ''.join(output)
     if diagnostic:
+        if ab and (fault == 'unsupported' or not stats):
+            assert not configs and config == original and exit_code == [2]
+            assert 'requires XLAT_PM32_POLL_AB' in text
+            return
         assert config == original and configs[-1] == original, configs
         if fault:
-            assert exit_code == [2 if fault in ('alloc', 'counter', 'last_counter') else 1] and 'FAIL' in text, text
+            assert exit_code == [2 if fault in ('alloc', 'counter', 'last_counter', 'late_select') else 1] and 'FAIL' in text, text
         elif warm:
             assert exit_code == [0] and not state[0], (text, state)
             a, off, b = (512, 384), (512, 0), (1280, 1024)
-            assert configs == [a, off, b, original], configs
-            assert text.startswith('JITWARM 1.1 ')
             group = [1, 2, 3, 4, 5]
-            expected_configs = [a]*len(group) + [off] + [b]*len(group)
+            if ab:
+                assert modes == [0, 1, 1, 0] and configs == [a]*4 + [original]
+                assert text.startswith('JITAB 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
+                expected_configs, order = [a]*20, group*4
+            else:
+                assert configs == [a, off, b, original], configs
+                assert text.startswith('JITWARM 1.1 ')
+                expected_configs = [a]*len(group) + [off] + [b]*len(group)
+                order = group + [1] + group
             assert [c for c, _ in samples] == expected_configs
             assert [t for _, t in samples] == [43*7*i for i in range(1, len(expected_configs)+1)]
             assert reads == [0] + (list(range(5))*2*len(expected_configs) if stats else []), reads
             extra = [12, 3, 2, 208, 409] if stats else []
-            for row, (size, cap), num in zip(text.splitlines()[2:-1], expected_configs,
-                                             group + [1] + group, strict=True):
+            for index, (row, (size, cap), num) in enumerate(zip(
+                    text.splitlines()[2:-1], expected_configs, order, strict=True)):
                 assert len(row) <= 79
+                if ab:
+                    assert row[:2] == ('A1', 'B1', 'B2', 'A2')[index//5]
+                    row = row[2:]
                 assert list(map(int, row.split())) == [
                     min(cap, size-180), num, 84, 84, 84, 7*1193182//65536] + (extra if cap else [0]*len(extra)), text
             assert text.strip().endswith('OK  JITMEM restored')
-            print(hex(seg), 'JITWARM eleven passes, stats', stats, 'restored OK')
+            print(hex(seg), 'JITAB twenty passes, stats' if ab else 'JITWARM eleven passes, stats', stats, 'restored OK')
             return
         else:
             assert exit_code == [0] and not state[0], (text, state)
@@ -136,7 +160,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
                 assert list(map(int, row.split())) == [
                     size, cap, min(cap, size-180), 84, 84, 84, 252, 7*1193182//65536], text
             assert text.strip().endswith('OK  JITMEM restored')
-        print(hex(seg), 'JITWARM' if warm else 'JITPM', fault or 'all five rows', 'restored OK')
+        print(hex(seg), 'JITAB' if ab else 'JITWARM' if warm else 'JITPM', fault or 'all five rows', 'restored OK')
         return
     assert exit_code == [int(bool(fault))], (text, exit_code, state)
     if fault:
@@ -184,3 +208,14 @@ if __name__ == '__main__':
             verify(warm, addr, warm=True, stats=stats)
     for failure in ('pm', 'skip', 'alloc', 'counter', 'last_counter'):
         verify(warm, 0x1234, failure, warm=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp)/'JITAB.EXE'
+        build(path, ab=True)
+        ab = path.read_bytes()
+    assert ab[lo:hi] == warm[lo:hi]
+    for addr in (0xd74, 0x2345):
+        verify(ab, addr, ab=True)
+    verify(ab, 0x1234, ab=True, stats=False)
+    for failure in ('unsupported', 'late_select', 'pm', 'skip', 'alloc', 'counter', 'last_counter'):
+        verify(ab, 0x1234, failure, ab=True)

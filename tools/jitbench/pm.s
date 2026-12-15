@@ -38,9 +38,21 @@ configure:
     mov si,[stage]
     mov bx,[limits+si]
     mov cx,[limits+si+2]
+.ifdef JITAB
+    /* Four groups in one process. E305h releases the cache on every
+     * selection, including between the two B groups. */
+    movzx di,byte ptr [ab_mode+si]
+    mov dx,0x4142
+    mov ax,0xe305
+    int 0x2f
+    jc ab_refused
+    cmp ax,0x4142
+    jne api_failure
+.else
     mov ax,0xe302
     int 0x2f
     jc api_failure
+.endif
 .ifdef JITWARM
 reuse_cache:
     inc byte ptr [pass_no]
@@ -71,6 +83,13 @@ bench_report:
     jnz api_failure
     /* Print actual KiB separately. A PSRAM allocation can shrink. */
 .ifdef JITWARM
+.ifdef JITAB
+    push si
+    mov si,[stage]
+    lea dx,[si+ab_label]
+    call puts
+    pop si
+.endif
     movzx eax,si
     call number
     movzx eax,byte ptr [pass_no]
@@ -154,7 +173,20 @@ pm_fail:
     int 0x21
 
 .ifdef JITWARM
+.ifdef JITAB
+ab_refused:
+    cmp word ptr [stage],0
+    jne api_failure
+ab_unsupported:
+    mov dx,OFFSET FLAT:ab_error
+    jmp pm_fail
+ab_error: .ascii "JITAB requires XLAT_PM32_POLL_AB=ON\r\n$"
+ab_label: .ascii "A1$ B1$ B2$ A2$ "
+ab_mode: .long 0,1,1,0
+limits: .word 512,384, 512,384, 512,384, 512,384
+.else
 limits: .word 512,384, 512,0, 1280,1024
+.endif
 .else
 limits: .word 512,384, 512,0, 512,64, 1280,1024, 512,384
 .endif

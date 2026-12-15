@@ -4,6 +4,10 @@
 #include "pm32_decode.h"
 #include "xlat.h"
 
+#if XLAT_PM32_POLL_AB
+/* Core 0 only. Select after a JITMEM reset, before compiling a new group. */
+extern bool pm32_poll_baseline;
+#endif
 #define PM32_LINK_SLOTS 256u
 #define PM32_PAGE_SHIFT 12u
 #define PM32_BLOCK_INSNS 16u
