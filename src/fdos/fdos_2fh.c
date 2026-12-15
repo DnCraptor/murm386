@@ -13,6 +13,9 @@
 #include "xlat/workload.h"
 #if XLAT
 #include "xlat/xlat.h"
+#if XLAT_PM32
+#include "xlat/pm32_cache.h"
+#endif
 #endif
 
 #define XMS_VERSION 0x00
@@ -1092,6 +1095,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *   AX=E302h  set, KiB: BX=arena (0: no JIT memory), CX=PM32 cap
  *             (0: PM32 off). CF=1 AX=0001h: out of range.
  *   AX=E303h  restore the build defaults; BX, CX = them (KiB).
+ *   AX=E304h  PM32 counter BX in DX:AX, CF=1 if unsupported.
  * The JIT block is returned to the pool at once (or when the native call
  * in progress returns); the next hot spot allocates the new sizes.
  */
@@ -1133,6 +1137,25 @@ static bool jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+#if XLAT_PM32
+    case 0x04: {
+        /* Read cumulative counters between runs, with no reset or new
+         * instrumentation in the dispatcher. See tools/jitmem/README.md. */
+        uint32_t value;
+        switch (CPU_BX) {
+        case 0: value = pm32_stats.translations; break;
+        case 1: value = pm32_stats.evicted; break;
+        case 2: value = pm32_stats.invalid; break;
+        case 3: value = pm32_stats.compile_us; break;
+        case 4: value = pm32_stats.insns; break;
+        default: cf = 1; return true;
+        }
+        CPU_AX = (UWORD)value;
+        CPU_DX = (UWORD)(value >> 16);
+        cf = 0;
+        break;
+    }
+#endif
     default:
         cf = 1;
         break;

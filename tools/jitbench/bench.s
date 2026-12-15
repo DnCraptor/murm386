@@ -156,14 +156,19 @@ sample:
     call number
     add si,4
     loop sample
+.ifndef JITWARM
     mov eax,ebp
     call number
+.endif
     mov eax,ebp
     mov ecx,1193182
     mul ecx
     mov ecx,3*WINDOW*65536
     div ecx
     call number
+.ifdef JITWARM
+    call warm_stats
+.endif
     mov dx,OFFSET FLAT:msg_newline
     call puts
 .ifdef JITPM
@@ -174,7 +179,7 @@ sample:
     mov dx,OFFSET FLAT:msg_ok
     call puts
     jmp report_exit
-/* Reserve nine columns for the eight-field diagnostic on an 80-column display. */
+/* JITPM and JITWARM must fit an 80-column text display. */
 .ifdef JITPM
 .equ FIELD,9
 .else
@@ -182,7 +187,11 @@ sample:
 .endif
 number:
     pushad
+.ifdef JITWARM
+    mov di,OFFSET FLAT:decimal_buffer+10
+.else
     mov di,OFFSET FLAT:decimal_buffer+FIELD
+.endif
     mov byte ptr [di],'$'
     mov ebx,10
 1:
@@ -194,8 +203,14 @@ number:
     test eax,eax
     jne 1b
 2:
+.ifdef JITWARM
+    /* Pad to seven digits while reserving room for a full dword. */
+    cmp di,OFFSET FLAT:decimal_buffer+3
+    jbe 3f
+.else
     cmp di,OFFSET FLAT:decimal_buffer
     je 3f
+.endif
     dec di
     mov byte ptr [di],' '
     jmp 2b

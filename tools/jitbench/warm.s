@@ -1,0 +1,67 @@
+/* JITWARM uses the same image layout through pm_wide as JITPM.
+ * E304h is optional. Sample in real mode only, outside the benchmark. */
+.equ pass_no,results+6
+.equ stats,results+7
+.equ before,results+8
+.equ after,results+28
+.code16
+warm_heading:
+    mov dx,OFFSET FLAT:warm_title
+    call puts
+    xor bx,bx
+    mov ax,0xe304
+    int 0x2f
+    jc 1f
+    mov byte ptr [stats],1
+    mov dx,OFFSET FLAT:stat_labels
+    call puts
+1:
+    mov dx,OFFSET FLAT:msg_newline
+    jmp puts
+
+snapshot:
+    cmp byte ptr [stats],0
+    je 2f
+    xor bx,bx
+1:
+    mov ax,0xe304
+    int 0x2f
+    jc api_failure
+    mov [di],ax
+    mov [di+2],dx
+    add di,4
+    inc bx
+    cmp bx,5
+    jb 1b
+2:
+    ret
+
+warm_stats:
+    cmp byte ptr [stats],0
+    je 2f
+    /* EBP is the sum of S1..S3. Counters include all six warm ticks. */
+    add ebp,[wide_counts]
+    xor si,si
+1:
+    mov eax,[after+si]
+    sub eax,[before+si]
+    call number
+    add si,4
+    cmp si,12
+    jb 1b
+    mov eax,[after+12]
+    sub eax,[before+12]
+    xor edx,edx
+    mov ecx,1000
+    div ecx
+    call number
+    mov eax,[after+16]
+    sub eax,[before+16]
+    xor edx,edx
+    div ebp
+    call number
+2:
+    ret
+
+warm_title: .ascii "JITWARM 1.0  PM32 x64   6 warm + 3 x 12 ticks per pass\r\n    KiB   Pass     S1     S2     S3     /s$"
+stat_labels: .ascii "    New  Evict    Inv CompMS Nat/ch$"

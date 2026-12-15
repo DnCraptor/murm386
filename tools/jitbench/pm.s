@@ -11,6 +11,10 @@ run_all:
 
 .code16
 bench_rm:
+.ifdef JITWARM
+    cmp byte ptr [pass_no],0
+    jne reuse_cache
+.endif
     cmp word ptr [stage],0
     jne configure
     mov ax,0xe300
@@ -24,8 +28,12 @@ bench_rm:
     jc no_api
     mov [original],bx
     mov [original+2],cx
+.ifdef JITWARM
+    call warm_heading
+.else
     mov dx,OFFSET FLAT:pm_heading
     call puts
+.endif
 configure:
     mov si,[stage]
     mov bx,[limits+si]
@@ -33,6 +41,12 @@ configure:
     mov ax,0xe302
     int 0x2f
     jc api_failure
+.ifdef JITWARM
+reuse_cache:
+    inc byte ptr [pass_no]
+    mov di,OFFSET FLAT:before
+    call snapshot
+.endif
     xor eax,eax
     mov [wide_counts],eax
     mov [wide_counts+4],eax
@@ -41,6 +55,10 @@ configure:
     ret
 
 bench_report:
+.ifdef JITWARM
+    mov di,OFFSET FLAT:after
+    call snapshot
+.endif
     mov ax,0xe301
     int 0x2f
     jc api_failure
@@ -52,12 +70,19 @@ bench_report:
     test al,1
     jnz api_failure
     /* Print actual KiB separately. A PSRAM allocation can shrink. */
+.ifdef JITWARM
+    movzx eax,si
+    call number
+    movzx eax,byte ptr [pass_no]
+    call number
+.else
     movzx eax,bx
     call number
     movzx eax,cx
     call number
     movzx eax,si
     call number
+.endif
     test cx,cx
     jz check_off
     test si,si
@@ -76,6 +101,15 @@ check_samples:
     loop 1b
     mov si,OFFSET FLAT:wide_counts+4
     call print_samples
+.ifdef JITWARM
+    mov di,[stage]
+    cmp word ptr [limits+di+2],0
+    je next_cap
+    cmp byte ptr [pass_no],3
+    jb image_start
+next_cap:
+    mov byte ptr [pass_no],0
+.endif
     add word ptr [stage],4
     cmp word ptr [stage],limits_end-limits
     jb image_start
@@ -119,9 +153,15 @@ pm_fail:
     mov ax,0x4c02
     int 0x21
 
+.ifdef JITWARM
+limits: .word 512,384, 512,0, 1280,1024
+.else
 limits: .word 512,384, 512,0, 512,64, 1280,1024, 512,384
+.endif
 limits_end:
+.ifndef JITWARM
 pm_heading: .ascii "JITPM 1.0  PM32 x64     Arena / cap / actual PM32 in KiB\r\n    Arena      Cap   Actual       S1       S2       S3    Total Chunks/s\r\n$"
+.endif
 pm_ok: .ascii "OK  JITMEM restored\r\n$"
 api_error: .ascii "JITPM requires murm386 JITMEM\r\n$"
 config_error: .ascii "JITPM FAIL: PM32 configuration/allocation\r\n$"

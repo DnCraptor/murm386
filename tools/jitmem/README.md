@@ -35,6 +35,14 @@ Exit code: 0 done, 1 bad arguments or out of range, 2 no JIT control
 | E301h | | KiB: BX arena, CX PM32 cap (configured); DX arena, SI PM32 (allocated now); DI largest free block of the native pool; AL bit 0: release deferred |
 | E302h | BX arena, CX PM32 cap, KiB | CF=0, or CF=1 AX=0001h out of range |
 | E303h | | build defaults restored; BX, CX = them |
+| E304h | BX counter number | CF=0, DX:AX unsigned PM32 counter, or CF=1 when unavailable |
+
+E304h is an optional read-only query on JIT32 builds. BX selects successful
+translations (0), evictions (1), source invalidations (2), compiler time
+in microseconds (3) or guest instructions executed by PM32 JIT (4).
+Subtract successive readings modulo 2^32. The request preserves BX,
+leaves the counters intact and does not reconfigure the cache.
+[JITWARM](../jitbench/JITWARM.md) uses this query between passes.
 
 Firmware: `xlat_set_arenas()`, `xlat_get_arenas()`,
 `xlat_default_arenas()` (src/fdos/xlat/xlat.h), handler `jit_2fh()` in
