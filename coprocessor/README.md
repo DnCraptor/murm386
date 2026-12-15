@@ -779,9 +779,15 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   weapons, "Строить модули" (its first time). The original's other
   windows and lists are drawn at once there too. The language's window
   (0x1575a) is not used here.
-- [ ] The UFOs: the end of an infiltration (a
-  country's pact), the start of a retaliation after an X-COM success (a flag the
-  original keeps for the session).
+- [ ] To check on the device: an infiltration's end as the original's
+  0x168f0 (gs_ufo.c): the zone's country (by its list: the first still a
+  member, else the last) signs a pact and leaves at the month's end, 150
+  to its and the zone's alien activity, an alien base in the zone; the
+  mission begins again while the zone has another country to win.
+- [ ] The UFOs: the start of a retaliation after an X-COM success (a flag
+  the original keeps for the session): its code not found yet (the
+  missions' retaliation record is written only by the month's end,
+  0x227d3).
 - [ ] To check on the device: IGLOB.DAT's counts made again from LOC.DAT
   before each writing (gs_save.c, the original's 0x15920): crafts out,
   refuelling, repaired, those out with the UFOs and landing sites, the
@@ -857,13 +863,18 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   the status "ГОТОВ" in 0x8b, weapons/crew/HWPs counts in 0x8b when not
   0, "Отмена"; only a ready craft gets a target from it (a craft in
   flight gets its orders by a click on it on the globe).
-- [ ] The globe: the original turns it by steps of its zoom; here by the
-  same step at every zoom.
+- [ ] To check on the device: the globe turned as the original's
+  (0x29077): while an arrow is held, once a clock step (the original's
+  loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The original wraps
+  its tilt at 2820 (0xB04); the native globe stops at the poles.
 - [ ] The state written to MISSDAT before a battle.
 - [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
   the Russian release's font (its high codes), and its own cursor.
-- [ ] The saved games list: the time, day and year columns are placed
-  from one screen of the original; check other values against it.
+- [ ] To check on the device: the saved games list as the original's
+  0x139d0: rows of 12 from 32, the dots from the name to 195, the hour,
+  ':', the minute (a 0 before it under 10), the day and its suffix, the
+  month, the year, each number with the original's 2-pixel gap after a
+  group's last digit.
 - [ ] The markers' blink: 200 ms by turns here; the original's timing.
 - [ ] The globe's shading towards its rim differs from the original's.
 - [ ] To check on the device: the hour's transfers and manufacture as the

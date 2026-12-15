@@ -38,8 +38,10 @@
  * the mind shields + 1 (XBASES.DAT: the zone's base known, the next
  * retaliation UFO, a battleship, flies straight at it).
  *
- * Not yet: the end of an infiltration (a country's pact), IGLOB.DAT's
- * counts of UFOs. (The hyperwave decoder's longer window: gs_craft.c.)
+ * An infiltration's last wave (0x168f0): a country of its zone signs a pact
+ * (it leaves at the month's end), 150 to the activity there, an alien base
+ * built in the zone; with more countries to win the mission begins again.
+ * IGLOB.DAT's counts: gs_save.c; the hyperwave decoder's window: gs_craft.c.
  */
 #include "gs.h"
 
@@ -52,7 +54,7 @@ enum {
     MONTH_SIZE = 124, COUNTRY_SLOTS = 16, REGION_SLOTS = 15,
     MISSIONS = 7, WAVES = 8, MISSION_KINDS = 8, RACE_STEPS = 5, LOCS = 50, CRAFTS = 50,
     LOC_UFO = 1, LOC_XBASE = 3, LOC_ABASE = 4,
-    SUPPLY = 7, RETALIATION = 6, TERROR = 5, TERROR_SHIP = 10, ALIEN_BASE = 4, RESEARCH = 0,
+    SUPPLY = 7, RETALIATION = 6, INFILTRATION = 3, TERROR = 5, TERROR_SHIP = 10, ALIEN_BASE = 4, RESEARCH = 0,
 };
 
 static uint8_t plans[PLANS * PLAN_SIZE];
@@ -374,6 +376,36 @@ static void build_alien_base(int zone, int race, int month)
     gs_ufo_activity(lon, lat, 50, month);
 }
 
+/* an infiltration's last wave sent (0x168f0): a country of the zone signs
+ * a pact (DIPLOM.DAT 0x1E; it leaves at the month's end): the first of the
+ * zone's list still a member, the mission then begun again for the next
+ * one; the list's last one signs anyhow and the mission ends. 150 to the
+ * aliens' activity of that country and of the zone, this month. Zones 1, 2
+ * and 11 have no country to win. */
+static void infiltrated(int z, uint8_t *rec, int month)
+{
+    static const int8_t order[ZONES][6] = {
+        {0, 15, -1}, {-1}, {-1}, {10, -1}, {2, 3, 4, 5, 6, -1}, {12, 14, -1},
+        {13, -1}, {9, -1}, {7, 8, -1}, {1, -1}, {11, -1}, {-1},
+    };
+    int k = 0;
+    if (order[z][0] < 0)
+        return;
+    while (order[z][k + 1] >= 0 &&
+           !get16(gs_state[GS_F_DIPLOM].data + order[z][k] * 36 + 2))
+        ++k;
+    const int c = order[z][k];
+    gs_put16(gs_state[GS_F_DIPLOM].data + c * 36 + 0x1e, 1);
+    if (order[z][k + 1] >= 0) { /* begun again from its first wave */
+        const int t = (uint16_t)wave(INFILTRATION, 0, 3);
+        gs_put16(rec, 0);
+        gs_put16(rec + 4, (unsigned)(gs_rand(t) + t / 2));
+    }
+    uint8_t *row = gs_state[GS_F_ALIEN].data + month * 124;
+    gs_put32(row + c * 4, (uint32_t)(gs_le32(row + c * 4) + 150));
+    gs_put32(row + (16 + z) * 4, (uint32_t)(gs_le32(row + (16 + z) * 4) + 150));
+}
+
 void gs_missions_half_hour(int month)
 {
     if (!loaded)
@@ -400,7 +432,9 @@ void gs_missions_half_hour(int month)
             if (next == WAVES || wave(m, next, 1) == -1) { /* the last wave sent */
                 gs_put16(rec, 0xffff);
                 gs_put16(rec + 4, 0);
-                if (m == ALIEN_BASE)
+                if (m == INFILTRATION)
+                    infiltrated(z, rec, month);
+                if (m == ALIEN_BASE || m == INFILTRATION) /* its base too (0x16ed8) */
                     build_alien_base(z, get16(rec + 6), month);
             }
         }

@@ -26,8 +26,10 @@
 #define TEXT_COLOR 244 /* the sidebar's light blue */
 #define CLOCK_MS 80    /* a step of the clock */
 #define BLINK_MS 200   /* the markers' blink */
-#define ROTATE_LON 46  /* 0.10 rad a step, in 1/8 degree */
-#define ROTATE_LAT 28  /* 0.06 rad */
+/* the globe's turn while an arrow is held: once a step of the clock (the
+ * original's loop, 0x29077..0x2930b), by the zoom: 120, 90, 60, 45, 30, 15
+ * (1/8 degree) at the radii 90..720 */
+static const int16_t rotate_steps[6] = {120, 90, 60, 45, 30, 15};
 
 typedef struct {
     int16_t x, y, w, h;
@@ -184,6 +186,7 @@ static int run_geoscape(gs_time *now, bool new_game)
     uint32_t clock_at = plat_ms();
     bool globe_dirty = true;
     unsigned blink = 0;
+    uint32_t turned_at = 0; /* the globe's last turn */
     int targeting = -1; /* the craft whose target is being chosen */
     bool placing_base = false; /* a new base's place being chosen (0x6d40c 2) */
     int saved_zoom = -1; /* the zoom before an interception */
@@ -422,20 +425,22 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         /* rotation while an arrow is held */
         const bool held = (in.buttons & GS_MOUSE_LEFT) != 0;
+        const int step = rotate_steps[globe.zoom < 0 ? 0 : globe.zoom > 5 ? 5 : globe.zoom];
         int dlon = 0, dlat = 0;
         if (in.keys[GS_KEY_LEFT] || (held && inside(&btn_left, in.mouse_x, in.mouse_y)))
-            dlon -= ROTATE_LON;
+            dlon -= step;
         if (in.keys[GS_KEY_RIGHT] || (held && inside(&btn_right, in.mouse_x, in.mouse_y)))
-            dlon += ROTATE_LON;
+            dlon += step;
         if (in.keys[GS_KEY_UP] || (held && inside(&btn_up, in.mouse_x, in.mouse_y)))
-            dlat -= ROTATE_LAT;
+            dlat -= step;
         if (in.keys[GS_KEY_DOWN] || (held && inside(&btn_down, in.mouse_x, in.mouse_y)))
-            dlat += ROTATE_LAT;
-        if (dlon || dlat) {
-            /* the zoomed-in globe turns slower */
-            const int div = globe.zoom + 1;
-            globe.cen_lon = gs_wrap(globe.cen_lon + dlon / div);
-            globe.cen_lat += dlat / div;
+            dlat += step;
+        if (!dlon && !dlat) {
+            turned_at = plat_ms() - CLOCK_MS; /* the next press turns at once */
+        } else if ((int32_t)(plat_ms() - turned_at) >= CLOCK_MS) {
+            turned_at = plat_ms();
+            globe.cen_lon = gs_wrap(globe.cen_lon + dlon);
+            globe.cen_lat += dlat;
             if (globe.cen_lat < -720) globe.cen_lat = -720;
             if (globe.cen_lat > 720) globe.cen_lat = 720;
             globe_dirty = true;

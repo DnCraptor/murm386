@@ -129,33 +129,47 @@ static void read_save_info(int slot, save_info *s)
 }
 
 /* a row's time and date, as the original lists them */
-static void draw_when(int ty, int hour, int minute, int day, int month, int year)
+/* a number as the original's 0x390a0/0x38f90 draw it: 2 pixels after each
+ * digit that ends a group of three (0x6d444), the last one too */
+static int number_gaps(int x, int y, int v)
 {
-    char s[16];
-    snprintf(s, sizeof(s), "%d", hour);
-    int x = 195;
-    gs_draw_text(&gs_small, x, ty, 138, s);
-    x += gs_text_width(&gs_small, s) + 2;
-    gs_draw_text(&gs_small, x, ty, 138, ":");
-    snprintf(s, sizeof(s), "%02d", minute);
-    gs_draw_text(&gs_small, x + 2, ty, 138, s);
-    snprintf(s, sizeof(s), "%d", day);
-    gs_draw_text(&gs_small, 225, ty, 138, s);
-    gs_draw_text(&gs_small, 227 + gs_text_width(&gs_small, s), ty, 138, gs_ui_day_suffix(day));
-    gs_draw_text(&gs_small, 255, ty, 138, gs_str(&gs_text, STR_JANUARY + month));
-    /* the year with a gap after its thousands */
-    snprintf(s, sizeof(s), "%d", year);
-    const char first[2] = {s[0], 0};
-    gs_draw_text(&gs_small, 285, ty, 138, first);
-    gs_draw_text(&gs_small, 291, ty, 138, s + 1);
+    char s[12];
+    snprintf(s, sizeof(s), "%d", v);
+    const int n = (int)strlen(s);
+    for (int i = 0; i < n; ++i) {
+        const char d[2] = {s[i], 0};
+        gs_draw_text(&gs_small, x, y, 138, d);
+        x += gs_text_width(&gs_small, d);
+        if ((n - i) % 3 == 1)
+            x += 2;
+    }
+    return x;
 }
 
-/* a row's name (with the leader up to the time, 142 and 143 by turns) */
+/* a row's time and date as the original's 0x13acd: the hour at 195, ':',
+ * the minute (a 0 before it under 10), the day at 225 and its suffix, the
+ * month's name at 255, the year at 285 */
+static void draw_when(int ty, int hour, int minute, int day, int month, int year)
+{
+    int x = number_gaps(195, ty, hour);
+    gs_draw_text(&gs_small, x, ty, 138, ":");
+    x += gs_text_width(&gs_small, ":");
+    if (minute < 10)
+        x = number_gaps(x, ty, 0);
+    number_gaps(x, ty, minute);
+    x = number_gaps(225, ty, day);
+    gs_draw_text(&gs_small, x, ty, 138, gs_ui_day_suffix(day));
+    gs_draw_text(&gs_small, 255, ty, 138, gs_str(&gs_text, STR_JANUARY + month));
+    number_gaps(285, ty, year);
+}
+
+/* a row's name and the dots after it up to the time (0x275e0) */
 static void draw_name(int ty, const char *name)
 {
     gs_draw_text(&gs_small, 36, ty, 138, name);
-    for (int x = 36 + gs_text_width(&gs_small, name) + 1; x < 195; ++x)
-        gs_fb[(ty + 7) * GS_W + x] = (uint8_t)(142 + (x & 1));
+    const int dot = gs_text_width(&gs_small, ".");
+    for (int x = 36 + gs_text_width(&gs_small, name); x < 195 && dot > 0; x += dot)
+        gs_draw_text(&gs_small, x, ty, 138, ".");
 }
 
 /* the window's picture back over a rectangle */
@@ -291,7 +305,7 @@ static int saves_list(gs_input *in, unsigned *prev, bool save, const gs_time *no
         gs_draw_text(&gs_small, 195, 24, 239, gs_str(&gs_text, STR_TIME));
         gs_draw_text(&gs_small, 225, 24, 239, gs_str(&gs_text, STR_DATE));
         for (int i = 0; i < SAVE_SLOTS; ++i) {
-            const int y = 32 + 14 * i;
+            const int y = 32 + 12 * i; /* rows of 12 (0x13c2f) */
             snprintf(s, sizeof(s), "%d", i + 1);
             gs_ui_button(10, y, 24, 12, s, 134);
             read_save_info(i, &saves[i]);
@@ -310,14 +324,14 @@ static int saves_list(gs_input *in, unsigned *prev, bool save, const gs_time *no
                 break;
             }
             for (int i = 0; i < SAVE_SLOTS; ++i)
-                if ((save || saves[i].used) && gs_ui_inside(10, 32 + 14 * i, 24, 12, in))
+                if ((save || saves[i].used) && gs_ui_inside(10, 32 + 12 * i, 24, 12, in))
                     slot = i;
         }
         if (slot < 0 || !save)
             return slot;
         /* the name in the row, Cancel gone meanwhile */
         restore(120, 172, 80, 16);
-        if (edit_name(in, 32 + 14 * slot + 2, now, name))
+        if (edit_name(in, 32 + 12 * slot + 2, now, name))
             return slot;
     }
 }
