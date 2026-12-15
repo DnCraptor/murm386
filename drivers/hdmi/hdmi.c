@@ -1578,6 +1578,8 @@ static inline bool hdmi_init() {
  * Keep the pair indexed by active-line parity, including on recovery. */
 static hstx_video_packet_t hstx_lines[2];
 static uint32_t hstx_single_palette[256], hstx_pair_palette[256];
+// The outputs are boot-exclusive: VGA can reuse the digital pair LUT.
+#define hstx_vga_svga_palette hstx_pair_palette
 // A VGA word represents one color; pair indices encode two 4-bit colors.
 static uint32_t hstx_vga_planar_palette[16];
 static uint32_t hstx_mono_palette[4] = {
@@ -1600,6 +1602,15 @@ static inline __attribute__((always_inline)) uint32_t hstx_vga_steps(uint32_t va
 static inline __attribute__((always_inline)) uint32_t hstx_rgb888_to_vga(uint32_t rgb) {
     return hstx_vga_steps(rgb & 0xffu) | hstx_vga_steps(rgb >> 8 & 0xffu) << 2 |
            hstx_vga_steps(rgb >> 16 & 0xffu) << 4;
+}
+
+// Solid RGB222: no subpixel PWM, so ADC sampling phase cannot change the code.
+// Quantize to the nearest of 0, 85, 170, 255, then repeat all four bytes.
+static inline __attribute__((always_inline)) uint32_t hstx_rgb888_to_vga_flat(
+        uint8_t r, uint8_t g, uint8_t b) {
+    const uint32_t c = ((r + 42u) / 85u << 4) |
+                       ((g + 42u) / 85u << 2) | ((b + 42u) / 85u);
+    return c * 0x01010101u;
 }
 
 #if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
@@ -1669,14 +1680,14 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render_800)(uint32_t 
         uint32_t *out = packet->payload.vga;
         for (unsigned x = 0; x < 100u; ++x) {
             const uint32_t p = ega_pack8_from_planes(src[(off + x) & 0xffffu]);
-            *out++ = hstx_vga_planar_palette[p >> 28];
-            *out++ = hstx_vga_planar_palette[(p >> 24) & 15u];
-            *out++ = hstx_vga_planar_palette[(p >> 20) & 15u];
-            *out++ = hstx_vga_planar_palette[(p >> 16) & 15u];
-            *out++ = hstx_vga_planar_palette[(p >> 12) & 15u];
-            *out++ = hstx_vga_planar_palette[(p >> 8) & 15u];
-            *out++ = hstx_vga_planar_palette[(p >> 4) & 15u];
-            *out++ = hstx_vga_planar_palette[p & 15u];
+            *out++ = hstx_vga_svga_palette[p >> 28];
+            *out++ = hstx_vga_svga_palette[(p >> 24) & 15u];
+            *out++ = hstx_vga_svga_palette[(p >> 20) & 15u];
+            *out++ = hstx_vga_svga_palette[(p >> 16) & 15u];
+            *out++ = hstx_vga_svga_palette[(p >> 12) & 15u];
+            *out++ = hstx_vga_svga_palette[(p >> 8) & 15u];
+            *out++ = hstx_vga_svga_palette[(p >> 4) & 15u];
+            *out++ = hstx_vga_svga_palette[p & 15u];
         }
         return packet;
     }
@@ -1910,10 +1921,13 @@ void graphics_set_palette_hdmi2(
 ) {
 #if defined(M2P2_HSTX_AUDIO)
     if (hstx_video_is_vga()) {
-        // Only the diagonal pairs are needed to cache the 16 colors.
-        if ((i >> 4) == (i & 15u))
+        // Cache both versions at the same time, so mode switches need no
+        // palette rebuild on the DMA core. The 800x600 path uses solid RGB222.
+        if ((i >> 4) == (i & 15u)) {
             hstx_vga_planar_palette[i >> 4] =
                 hstx_rgb888_to_vga((uint32_t)R1 << 16 | (uint32_t)G1 << 8 | B1);
+            hstx_vga_svga_palette[i >> 4] = hstx_rgb888_to_vga_flat(R1, G1, B1);
+        }
         return;
     }
     hstx_pair_palette[i] = hdmi_bgr555(R1, G1, B1) | (hdmi_bgr555(R2, G2, B2) << 16);
