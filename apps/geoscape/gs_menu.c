@@ -172,14 +172,8 @@ static void draw_name(int ty, const char *name)
         gs_draw_text(&gs_small, x, ty, 138, ".");
 }
 
-/* the window's picture back over a rectangle */
-static void restore(int x, int y, int w, int h)
-{
-    for (int j = y; j < y + h; ++j)
-        memcpy(gs_fb + j * GS_W + x, gs_back + j * GS_W + x, (size_t)w);
-}
-
-/* Linux key codes to the characters the original takes for a name */
+/* Linux key codes to the characters of a name: the Latin letters (the
+ * Russian font's ЙЦУКЕН letters) and digits the original takes */
 char gs_key_char(int key, bool shift)
 {
     static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
@@ -200,6 +194,14 @@ char gs_key_char(int key, bool shift)
         c = row3[key - 44];
     if (shift && c >= 'a' && c <= 'z')
         c = (char)(c - 32);
+    /* the Russian release's own letters (its font's 0x80..0x8B, small and
+     * capital by turns) on their ЙЦУКЕН keys: [ х, ] ъ, ; ж, ' э, , б, . ю */
+    static const struct { uint8_t key, code; } ru[6] = {
+        {26, 0x84}, {27, 0x86}, {39, 0x82}, {40, 0x88}, {51, 0x80}, {52, 0x8a},
+    };
+    for (int i = 0; i < 6; ++i)
+        if (key == ru[i].key)
+            c = (char)(ru[i].code + (shift ? 1 : 0));
     return c;
 }
 
@@ -208,43 +210,6 @@ char gs_key_char(int key, bool shift)
 #define KEY_KP_ENTER 96
 #define KEY_LSHIFT 42
 #define KEY_RSHIFT 54
-#define NAME_MAX 22
-
-/* The name of a saved game typed in its row: true on Enter, false on Esc. */
-static bool edit_name(gs_input *in, int ty, const gs_time *now, char *name)
-{
-    size_t len = 0;
-    name[0] = 0;
-    for (;;) {
-        restore(36, ty, 320 - 5 - 36, 10);
-        char shown[NAME_MAX + 2];
-        const bool cursor = (plat_ms() / 300) & 1;
-        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
-        gs_draw_text(&gs_small, 36, ty, 138, shown);
-        for (int x = 36 + gs_text_width(&gs_small, name) + 1 + gs_small.w; x < 195; ++x)
-            gs_fb[(ty + 7) * GS_W + x] = (uint8_t)(142 + (x & 1));
-        draw_when(ty, now->hour, now->minute, now->day, now->month, now->year);
-        plat_poll(in);
-        gs_ui_present(in);
-        const bool shift = in->keys[KEY_LSHIFT] || in->keys[KEY_RSHIFT];
-        for (int i = 0; i < in->pressed_count; ++i) {
-            const int k = in->pressed[i];
-            if (k == GS_KEY_ESC)
-                return false;
-            if ((k == KEY_ENTER || k == KEY_KP_ENTER) && len)
-                return true;
-            if (k == KEY_BACKSPACE && len)
-                name[--len] = 0;
-            const char c = gs_key_char(k, shift);
-            if (c && len < NAME_MAX && gs_text_width(&gs_small, name) < 140) {
-                name[len++] = c;
-                name[len] = 0;
-            }
-        }
-        if (!plat_running())
-            return false;
-    }
-}
 
 /*
  * "Base name?" over the globe, as the original asks it for a new base: the
@@ -329,10 +294,35 @@ static int saves_list(gs_input *in, unsigned *prev, bool save, const gs_time *no
         }
         if (slot < 0 || !save)
             return slot;
-        /* the name in the row, Cancel gone meanwhile */
-        restore(120, 172, 80, 16);
-        if (edit_name(in, 32 + 12 * slot + 2, now, name))
-            return slot;
+        /* as the original (0x13850): the slot takes the game's date, the
+         * window and the list drawn again without Cancel, then its name
+         * (the old one to start from) typed by 0x3dfb0 at y 20 + 14 per
+         * slot from the first, 26 at most, small, in 0x8b */
+        saves[slot].used = true;
+        saves[slot].year = now->year;
+        saves[slot].month = now->month;
+        saves[slot].day = now->day;
+        saves[slot].hour = now->hour;
+        saves[slot].minute = now->minute;
+        clear();
+        gs_ui_window(0, 0, 320, 200, 136);
+        gs_ui_text_center(&gs_big, 0, 320, 8, 239, gs_str(&gs_text, STR_SAVE_TITLE));
+        gs_draw_text(&gs_small, 36, 24, 239, gs_str(&gs_text, STR_NAME));
+        gs_draw_text(&gs_small, 195, 24, 239, gs_str(&gs_text, STR_TIME));
+        gs_draw_text(&gs_small, 225, 24, 239, gs_str(&gs_text, STR_DATE));
+        for (int i = 0; i < SAVE_SLOTS; ++i) {
+            const int y = 32 + 12 * i;
+            snprintf(s, sizeof(s), "%d", i + 1);
+            gs_ui_button(10, y, 24, 12, s, 134);
+            if (!saves[i].used)
+                continue;
+            const save_info *v = &saves[i];
+            draw_name(y + 2, v->name);
+            draw_when(y + 2, v->hour, v->minute, v->day, v->month, v->year);
+        }
+        snprintf(name, 27, "%s", saves[slot].name);
+        gs_ui_edit(in, name, 26, 36, 20 + 14 * (slot + 1), false, 0x8b);
+        return slot;
     }
 }
 

@@ -868,8 +868,18 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The original wraps
   its tilt at 2820 (0xB04); the native globe stops at the poles.
 - [ ] The state written to MISSDAT before a battle.
-- [ ] Typing a saved game's name: the keys that give Б, Ж, Х, Э, Ю, Ъ in
-  the Russian release's font (its high codes), and its own cursor.
+- [ ] To check on the device: a saved game's name typed as the original's
+  0x13850: the slot takes the game's date, the list is drawn again
+  without Cancel, the old name is edited by 0x3dfb0 (gs_ui_edit: small,
+  0x8b, 26 at most, its blinking '*', Enter) at y 20 + 14 per slot from
+  the first. The list's rows are 12 apart (0x139d0), so from the second
+  slot on the name typed stands lower than its row, as the original's
+  code places it: to be compared with the original in DOSBox. No Esc
+  there, as in the original.
+- [ ] To check on the device: the Russian font's own letters typed on
+  their ЙЦУКЕН keys (gs_key_char): [ х, ] ъ, ; ж, ' э, , б, . ю, with
+  Shift their capitals (codes 0x80..0x8B). The original takes them only
+  as its keyboard driver gives them; this mapping is the native port's.
 - [ ] To check on the device: the saved games list as the original's
   0x139d0: rows of 12 from 32, the dots from the name to 195, the hour,
   ':', the minute (a 0 before it under 10), the day and its suffix, the
