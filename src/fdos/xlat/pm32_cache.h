@@ -63,6 +63,14 @@ static inline bool pm32_cache_resume_hint(uint32_t ip)
 {
     return pm32_cache_resume_hint_mode(ip,false);
 }
+/* A translated caller with an untranslated callee can re-enter on
+ * every RET. Count branch exits of up to one block's worth of guest
+ * instructions towards the cut limit. Periodic probes remain enabled.
+ * Keep the old threshold for side exits and all other exit kinds. */
+static inline bool pm32_rearm_cuts(uint32_t used,uint32_t exit_kind)
+{
+    return used>=8u && (used>PM32_BLOCK_INSNS || exit_kind!=XLAT_EXIT_BRANCH);
+}
 bool pm32_cache_has_entry(uint32_t ip);
 uint32_t pm32_cache_entry(void);
 uint32_t pm32_cache_arena_size(void);

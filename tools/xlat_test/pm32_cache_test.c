@@ -92,6 +92,17 @@ static void program(uint32_t ip,unsigned value)
 }
 int main(void)
 {
+    /* JITPM x64 returns to a 12 or 13 instruction path through the
+     * caller. A missing CALL target must not reset the cut counter. */
+    assert(!pm32_rearm_cuts(12,XLAT_EXIT_BRANCH));
+    assert(!pm32_rearm_cuts(13,XLAT_EXIT_BRANCH));
+    assert(!pm32_rearm_cuts(PM32_BLOCK_INSNS,XLAT_EXIT_BRANCH));
+    assert(pm32_rearm_cuts(PM32_BLOCK_INSNS+1u,XLAT_EXIT_BRANCH));
+    for(unsigned k=XLAT_EXIT_BUDGET;k<=XLAT_EXIT_STOP;k++) {
+        assert(!pm32_rearm_cuts(0,k));
+        assert(!pm32_rearm_cuts(7,k));
+        assert(pm32_rearm_cuts(8,k));
+    }
     rt.x.mem=ram; pm32_runtime_set_memory(&rt,0xa0000u,sizeof(ram));
     rt.x.gpr=gpr; rt.x.intr=&irq; rt.x.clock=&clock_word; rt.x.eflags=0x202u;
     rt.condition=cond; rt.resolve=resolve;

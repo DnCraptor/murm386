@@ -34,3 +34,22 @@ handled error exits and reads them back. It cannot restore the previous
 compiled code. A hard stop can leave temporary limits until reset.
 The Unicorn tests stub the firmware API and timer and verify the original
 kernel offsets, reporting, error exits and restoration.
+
+## FCOM reference before the PM32 cut change
+
+[One run of JITPM 1.0](jitpm-1.0.csv) completed with JITMEM restored.
+The two 336 KiB rows averaged 4402 chunks in 36 ticks, 28.3% below the
+6139 chunks with PM32 JIT disabled. Both reference rows improved from
+S1 to S3. The 1024 KiB row also improved but finished below either
+reference. These short samples include ongoing compilation.
+
+A translated loop may call a function still running in XRIP. Every RET
+can then interrupt XRIP to execute just 12 or 13 guest instructions
+before the next CALL misses in this kernel. The previous threshold of
+eight reset the consecutive miss counter each time. The experiment
+counts branch exits after at most 16 instructions towards the existing
+limit of four. XRIP still checks for translated code every 128 instructions
+and early entry is available again on a new burst or a productive run.
+
+Repeat the same JITPM.EXE from FCOM. Compare both 336 KiB totals and
+their S1 to S3 trends. Use the zero-cap row as the interpreter control.

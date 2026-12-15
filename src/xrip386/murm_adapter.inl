@@ -1305,9 +1305,7 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
             if (used < 8u) ++pm32_stats.short_runs;
         }
 #endif
-        /* Avoid alternating tiny native and interpreter runs. This is a
-         * conservative short-chain heuristic, not an assumed cycle cost. */
-        if (used >= 8u)
+        if (pm32_rearm_cuts(used, pm32_state.x.exit_kind))
             xlat_cut_misses = 0;
         else if (xlat_cut_misses < XLAT_CUT_MISSES && (used || !at_start))
             ++xlat_cut_misses;
