@@ -757,6 +757,7 @@ static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,u
 }
 #define COLD_GUARD 0u
 #define COLD_BUDGET 1u
+#define COLD_ROTATE 2u
 #define COLD_TOKEN 0x80000000u
 #define COLD_NO_RET UINT16_MAX
 /* Region emission only; the cold pass itself and oversized buffers stay
@@ -1614,9 +1615,10 @@ static void light_block(arm_emit_t *e,unsigned cost)
 {
     load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost); store(e,A_R0,XOFF(budget));
 }
+static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,unsigned prev,bool dead);
 /* After every block: the rare paths, in recording order. Each one is
  * entered by a conditional branch from hot code with unchanged state. */
-static void emit_cold(compiler_t *c)
+static void emit_cold(compiler_t *c,const pm32_graph_t *g)
 {
     arm_emit_t *e=&c->e;
     c->cold=true;
@@ -1625,6 +1627,15 @@ static void emit_cold(compiler_t *c)
         if(s->kind==COLD_BUDGET) {
             for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
             budget_exit(e,s->ip);
+            continue;
+        }
+        if(s->kind==COLD_ROTATE) {
+            /* Failed RAM preflight. Replay both operations with the normal
+             * flags, VGA callbacks, side exit EIP and instruction debit. */
+            for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
+            scalar_body(e,s->move,false);
+            emit_insn(c,&g->nodes[s->resume],s->remaining,0,false);
+            patch(e,arm_branch_slot(e),s->ret,C_AL);
             continue;
         }
         guard_hot_t h={.n=s->n,.address_bad=s->address_bad};
@@ -2177,6 +2188,40 @@ static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned i,un
     return false;
 }
 
+/* ROL/ROR r32,imm immediately before an ALU that replaces all flags.
+ * For memory operands, check direct RAM first without changing any guest
+ * state. The effective address must not depend on the rotated register.
+ * A failed check takes the original pair, including the rotate flags. */
+static unsigned rotate_pair(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *block,unsigned left)
+{
+    const pm32_insn_t *r=&g->nodes[block[0]].insn;
+    if(r->op!=PM32_SHIFT||left<2||r->sub>1||r->a.kind!=PM32_REG||r->a.width!=32||
+       r->a.reg==4||r->b.kind!=PM32_IMM||!(r->b.imm&31u)) return 0;
+    const pm32_insn_t *a=&g->nodes[block[1]].insn;
+    if(a->op!=PM32_ALU||a->sub==2||a->sub==3) return 0; /* ADC/SBB use CF */
+    const unsigned n=r->b.imm&31u;
+    const int reg=hostreg(r->a.reg);
+    const bool ma=a->a.kind==PM32_MEM;
+    pm32_native_cold_t *s=NULL;
+    if(ma||a->b.kind==PM32_MEM) {
+        if(a->ea.base==r->a.reg||a->ea.index==r->a.reg) return 0;
+        s=cold_stub(e,COLD_ROTATE);
+        if(!s) return 0;
+        effective(e,a); add_segment(e,a->ea.seg);
+        guard_hot_t h;
+        guard_checks(e,a->a.width/8u,ma&&a->sub!=7&&a->sub!=8,&h,false);
+        if(h.n>PM32_COLD_SLOTS) { e->full=true; return 0; }
+        s->move=r; s->resume=block[1]; s->remaining=(uint8_t)(left-1u);
+        s->n=(uint8_t)h.n;
+        for(unsigned k=0;k<h.n;k++) { s->slot[k]=(uint16_t)h.bad[k]; s->cc[k]=(uint8_t)h.cc[k]; }
+    }
+    arm_shift_imm(e,SH_ROR,reg,reg,r->sub?n:32u-n);
+    if(!s) return 1; /* Keep ordinary flag elision and Jcc fusion on the ALU. */
+    scalar_body(e,a,false);
+    s->ret=(uint16_t)e->pos;
+    return 2;
+}
+
 bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
                       pm32_native_workspace_t *ws,pm32_native_region_t *out)
 {
@@ -2237,7 +2282,8 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         else begin_block(&c.e,g->nodes[i].insn.ip,n,head==HEAD_LEAF);
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {
-            const unsigned k=stack_group(&c.e,g,ws->block,j,n);
+            unsigned k=stack_group(&c.e,g,ws->block,j,n);
+            if(!k) k=rotate_pair(&c.e,g,ws->block+j,n-j);
             if(k) { j+=k; prev=0; }
             else {
                 prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block,j,n));
@@ -2254,7 +2300,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         }
     }
     flush_fall(&c,PM32_NO_EDGE);
-    emit_cold(&c);
+    emit_cold(&c,g);
     for(unsigned k=0;k<nlight&&!c.e.full;k++) {
         pm32_native_entry_t *en=&out->entries[ws->light_entry[k]];
         const uint32_t stub=c.e.pos;

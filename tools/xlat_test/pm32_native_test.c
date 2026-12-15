@@ -1563,6 +1563,34 @@ static void native_check(void)
     intr=0;clock_value=0;rt.x.budget=3;run(a,entry);
     CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
     CHECK(regs[0]==9&&regs[4]==0x140004&&rd32(0x140000)==a+5);
+    /* ROL EAX,3 / ADD [EBX],EAX. Direct RAM, code-page refusal and VGA
+     * must each execute the rotate once, including its CF/OF on refusal. */
+    {
+        const uint8_t pair[]={0xc1,0xc0,3,0x01,0x03,0xf1};
+        reset();entry=compile(pair,sizeof(pair),BASE);
+        regs[0]=0x20000000;regs[3]=0x5ffe;wr32(regs[3],0xffffffff);run(BASE,entry);
+        CHECK(regs[0]==1&&rd32(regs[3])==0&&rt.x.ip==BASE+5&&rt.x.budget==98);
+        CHECK((resolve(&rt.x)&0x8d5u)==0x55u);
+        pages[6]=1;regs[0]=0x20000000;rt.x.budget=100;run(BASE,entry);
+        CHECK(regs[0]==1&&!rd32(regs[3])&&rt.x.ip==BASE+3&&rt.x.budget==99);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&(resolve(&rt.x)&0x8d5u)==0x855u);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[3]=0xa1000;regs[0]=0x20000000;rt.x.budget=100;
+        vga_reads=vga_writes=0;memset(vga_probe_mem+0x1000,0,4);run(BASE,entry);
+        CHECK(vga_reads==1&&vga_writes==1&&vga_probe_mem[0x1000]==1);
+        CHECK(regs[0]==1&&rt.x.ip==BASE+5&&rt.x.budget==98);
+        /* ROR EDX,33 / XOR EAX,[EBX] exercises a masked count and a load. */
+        const uint8_t read_pair[]={0xc1,0xca,33,0x33,0x03,0xf1};
+        reset();entry=compile(read_pair,sizeof(read_pair),BASE);
+        regs[2]=3;regs[0]=7;regs[3]=0x4800;wr32(regs[3],2);run(BASE,entry);
+        CHECK(regs[2]==0x80000001&&regs[0]==5&&rt.x.budget==98);
+        /* The address must see the new EAX. ADC must consume the new CF. */
+        const uint8_t alias[]={0xd1,0xc0,0x01,0x08,0xd1,0xca,0x11,0xcb,0xf1};
+        reset();entry=compile(alias,sizeof(alias),BASE);
+        regs[0]=0x3000;regs[1]=4;regs[2]=1;wr32(0x3000,3);wr32(0x6000,10);
+        run(BASE,entry);
+        CHECK(rd32(0x3000)==3&&rd32(0x6000)==14&&regs[3]==5&&rt.x.budget==96);
+    }
     /* Grouped stack operations preserve order, flags, unaligned ESP and
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xf1};
