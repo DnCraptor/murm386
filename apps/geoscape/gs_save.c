@@ -4,7 +4,8 @@
  * A saved game is the 27 files of GAME_N (or MISSDAT) as the original
  * writes them; they are held in memory as they are and written back so.
  * IGLOB.DAT (int32 each): month (0..11), weekday (0 = Sunday), day, hour,
- * minute, second; SAVEINFO.DAT: 0x02 the name, 0x1C year, month, day, hour,
+ * minute, second, then the counts made again before each writing
+ * (iglob_counts); SAVEINFO.DAT: 0x02 the name, 0x1C year, month, day, hour,
  * minute (uint16), 0x26 the battle flag; UIGLOB.DAT 0x16: the year.
  *
  * UP.DAT (12 bytes an entry of the UFOpaedia) is 1356 bytes in this release
@@ -123,10 +124,51 @@ bool gs_state_blank(void)
     return true;
 }
 
+/* IGLOB.DAT's counts, made again from LOC.DAT before each writing, as the
+ * original's 0x15920 does: crafts out (not in a base) 0x1C, refuelling
+ * 0x20, repaired 0x24; those out and the UFOs and landing sites 0x2C; the
+ * terror missions' UFOs and sites (mission 6, not a battleship) 0x30; the
+ * alien bases with bit 0 of their LOC 0x10 0x34 */
+static void iglob_counts(void)
+{
+    const uint8_t *loc = gs_state[GS_F_LOC].data, *crafts = gs_state[GS_F_CRAFT].data;
+    uint8_t *ig = gs_state[GS_F_IGLOB].data;
+    if (!loc || !crafts || !ig || gs_state[GS_F_IGLOB].size < 0x38)
+        return;
+    int32_t out = 0, refuel = 0, repair = 0, moving = 0, terror = 0, bases = 0;
+    for (int l = 0; l < 50; ++l) {
+        const uint8_t *e = loc + l * 20;
+        const uint8_t *c = crafts + e[1] * 104;
+        if (e[0] == 2 && e[1] < 50) {
+            const int status = (int16_t)gs_le16u(c + 0x2a);
+            if (status == 1 && !(c[0x64] & 1)) {
+                ++out;
+                ++moving;
+            }
+            repair += status == 2;
+            refuel += status == 3;
+        }
+        if ((e[0] == 1 || e[0] == 6) && e[1] < 50) {
+            ++moving;
+            if ((int16_t)gs_le16u(c + 0x1c) == 6 && c[0] != 0x0b)
+                ++terror;
+        }
+        bases += e[0] == 4 && (e[0x10] & 1);
+    }
+    gs_put32(ig + 0x1c, (uint32_t)out);
+    gs_put32(ig + 0x20, (uint32_t)refuel);
+    gs_put32(ig + 0x24, (uint32_t)repair);
+    gs_put32(ig + 0x2c, (uint32_t)moving);
+    gs_put32(ig + 0x30, (uint32_t)terror);
+    gs_put32(ig + 0x34, (uint32_t)bases);
+}
+
 bool gs_state_save(const char *dir)
 {
     char path[80];
     bool ok = gs_state_loaded();
+    if (ok)
+        iglob_counts(); /* 0x14818 */
     for (int i = 0; ok && i < GS_F_COUNT; ++i) {
         snprintf(path, sizeof(path), "%s/%s", dir, gs_state_names[i]);
         FILE *f = fopen(path, "wb");

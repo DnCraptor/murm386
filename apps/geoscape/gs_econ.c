@@ -19,7 +19,7 @@
  * told ("Не хватает специальных материалов / денег для производства",
  * "Завершено производство:").
  *
- * Not done here: IGLOB.DAT's count of crafts.
+ * IGLOB.DAT's counts are made again when the state is written (gs_save.c).
  */
 #include "gs.h"
 

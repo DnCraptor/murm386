@@ -331,7 +331,8 @@ bool gs_ufo_next_stage(int loc);     /* at the end of a stage of its flight plan
                                         a terror ship made a terror site */
 int gs_ufo_city(int loc);            /* a terror site's city: its name's string, -1 */
 void gs_ufo_activity(int lon, int lat, int points, int month); /* ALIEN.DAT */
-int gs_craft_intercept(gs_input *in);    /* the craft chosen, or -1 */
+int gs_craft_intercept(gs_input *in, int base_loc); /* all (-1) or a base's: the craft chosen, or -1 */
+void gs_craft_site_info(gs_input *in, int l);        /* a site, an alien base, a waypoint (0x399a0) */
 void gs_craft_target_banner(int craft);
 bool gs_craft_target_cydonia(gs_input *in, int craft, int x, int y); /* asked: true to go */
 void gs_craft_cydonia_briefing(gs_input *in, int stage, int craft_loc);

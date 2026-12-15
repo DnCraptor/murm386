@@ -781,8 +781,13 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   (0x1575a) is not used here.
 - [ ] The UFOs: the end of an infiltration (a
   country's pact), the start of a retaliation after an X-COM success (a flag the
-  original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
-  for the original's own loading of a saved game.
+  original keeps for the session).
+- [ ] To check on the device: IGLOB.DAT's counts made again from LOC.DAT
+  before each writing (gs_save.c, the original's 0x15920): crafts out,
+  refuelling, repaired, those out with the UFOs and landing sites, the
+  terror missions', the alien bases. They agree with the original's
+  GAME_1, GAME_2 and GAME_6 here; GAME_3 holds others (written by
+  TACTICAL or an earlier native build?).
 - [ ] To check on the device: a base's defence as the original's code
   runs it (gs_ufo.c, gs_basedef.c, gs_battle.c): retaliation UFOs finding
   an X-COM base within 80 (XBASES.DAT), the next one flying at it; at the
@@ -842,7 +847,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   as the original's (0x438ff, 0x427c6): BACK15 with BACKPALS 8, 0x86
   throughout; low fuel's window in 0x86 with the name and the words in
   0x8b centred on 128.
-- [ ] The crafts: a click on a base or a site on the globe.
+- [ ] To check on the device: a click on the globe by the object's kind
+  as the original's (0x39926): a UFO, a crash or landing site: its
+  window; a craft: its orders; a base: "Запустите перехватчик" with that
+  base's crafts; an alien base, a terror site or a waypoint: its name
+  and the crafts heading there (0x399a0), OK.
+- [ ] To check on the device: "Запустите перехватчик" as the original's
+  list (0x39db0): the crafts in the LOCs' order, scrolled past its rows,
+  the status "ГОТОВ" in 0x8b, weapons/crew/HWPs counts in 0x8b when not
+  0, "Отмена"; only a ready craft gets a target from it (a craft in
+  flight gets its orders by a click on it on the globe).
 - [ ] The globe: the original turns it by steps of its zoom; here by the
   same step at every zoom.
 - [ ] The state written to MISSDAT before a battle.
@@ -1040,7 +1054,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   stopped without a psionic laboratory, the radars counted again; the
   aliens' knowledge of the base forgotten. Tested here on files made by
   hand, not by TACTICAL.
-- [ ] Back from TACTICAL: IGLOB.DAT's counts of UFOs and crafts. The debriefing's dots are spaced by 2 pixels here, by the
+- [ ] Back from TACTICAL: the debriefing's dots are spaced by 2 pixels here, by the
   original's own kerning there; the promotions' rows are placed from y 40
   by 8 (the original's list widget not read through).
 - [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the

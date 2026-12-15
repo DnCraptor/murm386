@@ -13,10 +13,11 @@
  * without a psionic laboratory (0x33ad0); the radars are counted again
  * (0x205e0).
  *
- * Not done here: the sounds, IGLOB.DAT's counts of UFOs, the end of the
- * game with the last base lost (0x22450: back to the menu instead), the
- * base shown in the bases' screens (none yet), the language 1's suffix to
- * the base's name.
+ * The last base lost ends the game (gs_end.c, from gs_main.c); IGLOB.DAT's
+ * counts are made again when the state is written (gs_save.c).
+ *
+ * Not done here: the sounds, the base shown in the bases' screens, the
+ * language 1's suffix to the base's name.
  */
 #include "gs.h"
 

@@ -70,6 +70,7 @@
 #define STR_AT 195
 #define STR_CRAFT_NAME 569 /* .. 573 by type */
 #define STR_WEAPONS_CREW 799
+#define STR_HEADING_THERE 798 /* "НАЦЕЛИТЬ НА:" */
 #define STR_LOW_FUEL 802
 #define STR_UFO_N 235
 #define STR_CRAFT_LABEL 236   /* "КОРАБЛЬ>" */
@@ -799,62 +800,119 @@ static void with_back15(bool on)
     gs_ui_palette(on ? 7 : 0); /* the original's 8th (0x427c6, 0x43946) */
 }
 
-int gs_craft_intercept(gs_input *in)
-{
-    static const box cancel = {16, 146, 288, 16};
-    int rows[8], n = 0;
-    for (int c = 0; c < CRAFTS && n < 8; ++c)
-        if (craft(c)[0] < XCOM_TYPES)
-            rows[n++] = c;
+#define STR_CANCEL_LIST 71 /* "Отмена", the list's */
 
-    with_back12(true);
-    gs_ui_window_open(150, 30, 20, 140, 0, 30, 320, 140, 20, 242); /* 0x39e17 */
-    gs_ui_text_center(&gs_big, 10, 300, 46, 239, gs_str(&gs_text, STR_LAUNCH));
-    gs_draw_text(&gs_small, 14, 70, 133, gs_str(&gs_text, STR_CRAFT));
-    gs_draw_text(&gs_small, 100, 70, 133, gs_str(&gs_text, STR_STATUS));
-    gs_draw_text(&gs_small, 165, 70, 133, gs_str(&gs_text, STR_BASE));
-    text_lines(&gs_small, 242, 0, 62, 8, 133, gs_str(&gs_text, STR_WEAPONS_CREW), false);
-    for (int r = 0; r < n; ++r) {
-        const uint8_t *p = craft(rows[r]);
-        const int y = 78 + 8 * r, l = craft_loc(rows[r]);
-        char s[40];
-        craft_name(rows[r], s, sizeof(s));
-        gs_draw_text(&gs_small, 14, y, 239, s);
-        const unsigned status = gs_le16u(p + 0x2a);
-        gs_draw_text(&gs_small, 100, y, 138, gs_str(&gs_text, STR_READY + (status < 5 ? status : 0)));
-        const int base_loc = (int)gs_le16u(p + 0x1a);
-        if (base_loc < LOCS && loc(base_loc)[0] == LOC_XBASE) {
-            char name[17];
-            memcpy(name, gs_state[GS_F_BASE].data + loc(base_loc)[1] * BASE_SIZE, 16);
-            name[16] = 0;
-            gs_draw_text(&gs_small, 165, y, 239, name);
-        }
-        int crew = 0, hwp = 0;
+static void loc_name(int l, char *out, size_t size);
+
+static void intercept_header(const gs_list *l) /* 0x39f0a */
+{
+    gs_ui_text_center(&gs_big, 0, 320, l->y + 16, ink(0xf0), gs_str(&gs_text, STR_LAUNCH));
+    gs_draw_text(&gs_small, l->x + 14, l->y + 40, ink(0x86), gs_str(&gs_text, STR_CRAFT));
+    gs_draw_text(&gs_small, l->x + 100, l->y + 40, ink(0x86), gs_str(&gs_text, STR_STATUS));
+    gs_draw_text(&gs_small, l->x + 165, l->y + 40, ink(0x86), gs_str(&gs_text, STR_BASE));
+    text_lines(&gs_small, l->x + 242, 0, l->y + 32, 8, ink(0x86), gs_str(&gs_text, STR_WEAPONS_CREW), false);
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, STR_CANCEL_LIST), 0x86);
+}
+
+/* a number in 0x8b when not 0, else in the list's colour (0x3a1ce) */
+static int count_at(int x, int y, int v)
+{
+    char s[12];
+    snprintf(s, sizeof(s), "%d", v);
+    gs_draw_text(&gs_small, x, y, ink(v ? 0x8b : 0xf0), s);
+    return x + gs_text_width(&gs_small, s);
+}
+
+static void intercept_row(const gs_list *l, int item, int y) /* 0x3a034 */
+{
+    const int c = loc(item)[1];
+    const uint8_t *p = craft(c);
+    char s[40];
+    craft_name(c, s, sizeof(s));
+    gs_draw_text(&gs_small, l->x + 14, y, ink(0xf0), s);
+    const unsigned status = gs_le16u(p + 0x2a);
+    if (status <= 4)
+        gs_draw_text(&gs_small, l->x + 100, y, ink(status ? 0xf0 : 0x8b), gs_str(&gs_text, STR_READY + status));
+    const int base_loc = get16(p + 0x1a);
+    if (base_loc >= 0 && base_loc < LOCS && loc(base_loc)[0] == LOC_XBASE) {
+        char name[17];
+        memcpy(name, gs_state[GS_F_BASE].data + loc(base_loc)[1] * BASE_SIZE, 16);
+        name[16] = 0;
+        gs_draw_text(&gs_small, l->x + 165, y, ink(0xf0), name);
+    }
+    uint8_t t[TYPE_SIZE];
+    const bool carries = p[0] < TYPES && gs_org_read(0x6211a + p[0] * TYPE_SIZE, t, sizeof(t)) &&
+                         get16(t + 0x18);
+    int crew = 0, hwp = 0;
+    if (carries) {
         for (int i = 0; i < SOLDIERS; ++i) {
             const uint8_t *s0 = gs_state[GS_F_SOLDIER].data + i * SOLDIER_SIZE;
-            if (gs_le16u(s0) != 0xffff && l >= 0 && (int)gs_le16u(s0 + 4) == l)
+            if (get16(s0) != -1 && get16(s0 + 4) == item)
                 ++crew;
         }
         for (int i = 0; i < 5; ++i)
             hwp += p[0x2c + i];
-        snprintf(s, sizeof(s), "%d/%d/%d", (p[1] != 0xff) + (p[5] != 0xff), crew, hwp);
-        gs_draw_text(&gs_small, 250, y, 239, s);
     }
-    gs_ui_button(cancel.x, cancel.y, cancel.w, cancel.h, gs_str(&gs_text, STR_CANCEL), 134);
+    int x = count_at(l->x + 250, y, ((int8_t)p[1] != -1) + ((int8_t)p[5] != -1));
+    gs_draw_text(&gs_small, x, y, ink(0xf0), "/");
+    x = count_at(x + gs_text_width(&gs_small, "/"), y, crew);
+    gs_draw_text(&gs_small, x, y, ink(0xf0), "/");
+    count_at(x + gs_text_width(&gs_small, "/"), y, hwp);
+}
 
-    unsigned prev = ~0u;
-    int chosen = -1;
-    while (wait_click(in, &prev)) {
-        if (in_box(&cancel, in))
-            break;
-        const int r = (in->mouse_y - 78) / 8;
-        if (in->mouse_y >= 78 && r < n && in->mouse_x >= 8 && in->mouse_x < 312) {
-            chosen = rows[r];
-            break;
-        }
+/* "Запустите перехватчик" as the original's list (0x39d00, 0x39db0): the
+ * crafts in the LOCs' order (all, or base_loc's), opened in steps; a row
+ * picked: its craft, else -1 */
+int gs_craft_intercept(gs_input *in, int base_loc)
+{
+    int16_t items[LOCS];
+    int n = 0;
+    for (int l = 0; l < LOCS; ++l) {
+        const uint8_t *e = loc(l);
+        if (e[0] != LOC_CRAFT || e[0x0e] || e[1] >= CRAFTS || get16(craft(e[1]) + 0x2a) == -1)
+            continue;
+        if (base_loc >= 0 && get16(craft(e[1]) + 0x1a) != base_loc)
+            continue;
+        items[n++] = (int16_t)l;
     }
+    int first = 0;
+    with_back12(true);
+    const gs_list l = {.x = 0, .y = 30, .w = 320, .h = 140, .color = 0xf0, .row_h = 8,
+                       .top = 40, .bottom = 116, .count = n, .items = items,
+                       .header = intercept_header, .row = intercept_row, .buttons = 1,
+                       .button = {{16, 146, 288, 16}}, .open_steps = 20, .open_x = 150,
+                       .open_y = 30, .open_w = 20, .open_h = 140};
+    const gs_list_pick p = gs_ui_list(in, &l, &first);
     with_back12(false);
-    return chosen;
+    return p.button || p.item < 0 ? -1 : loc(p.item)[1];
+}
+
+/* a site, an alien base or a waypoint clicked on the globe (0x399a0): its
+ * name and the crafts heading there, OK */
+void gs_craft_site_info(gs_input *in, int l)
+{
+    static const box ok = {48, 135, 160, 16};
+    char s[48];
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0);
+    gs_ui_window(32, 40, 192, 120, 0x8b + 2);
+    loc_name(l, s, sizeof(s));
+    gs_ui_text_center(&gs_big, 0, 256, 54, ink(0x8b), s);
+    gs_ui_text_center(&gs_small, 0, 256, 74, ink(0xf0), gs_str(&gs_text, STR_HEADING_THERE));
+    int y = 84;
+    for (int k = 0; k < LOCS && y < 128; ++k) {
+        const uint8_t *e = loc(k);
+        if (e[0] != LOC_CRAFT || e[1] >= CRAFTS || get16(craft(e[1]) + 0x10) != l)
+            continue;
+        craft_name(e[1], s, sizeof(s));
+        gs_ui_text_center(&gs_small, 0, 256, y, ink(0xf0), s);
+        y += 8;
+    }
+    gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 0x86);
+    unsigned prev = ~0u;
+    while (wait_click(in, &prev) && !in_box(&ok, in)) {
+    }
 }
 
 static void wrapped(int x, int y, int right, int step, uint8_t color, const char *s);

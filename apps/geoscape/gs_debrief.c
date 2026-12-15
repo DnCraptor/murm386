@@ -16,7 +16,7 @@
  * Its first stage won (0x14ac3): the second stage written (gs_battle.c,
  * 0x35490), its briefing, and back to TACTICAL (gs_cydonia_next()).
  *
- * Not done here: IGLOB.DAT's counts.
+ * IGLOB.DAT's counts are made again when the state is written (gs_save.c).
  * Not as in the original: the random numbers.
  */
 #include "gs.h"

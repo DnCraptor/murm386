@@ -268,13 +268,11 @@ static int run_geoscape(gs_time *now, bool new_game)
             continue;
         }
 
-        /* Intercept: a craft in its base gets a target, one in flight orders */
+        /* Intercept: a ready craft gets a target, as the original (0x39d32) */
         if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_intercept, in.mouse_x, in.mouse_y)) {
             press_button(&btn_intercept);
-            const int c = gs_craft_intercept(&in);
+            const int c = gs_craft_intercept(&in, -1);
             if (gs_craft_ready(c))
-                targeting = c;
-            else if (gs_craft_flying(c) && gs_craft_orders(&in, c) == GS_CRAFT_TARGET)
                 targeting = c;
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
@@ -518,17 +516,28 @@ static int run_geoscape(gs_time *now, bool new_game)
             }
             globe_dirty = true;
         } else if (!new_game && (clicked & GS_MOUSE_LEFT) && in.mouse_x < GS_GLOBE_W) {
-            /* an object on the globe: a UFO's window, a craft's orders */
+            /* an object on the globe, by its kind (0x39926): a UFO's or a
+             * site's window, a craft's orders, a base's crafts to launch, an
+             * alien base's, a terror site's or a waypoint's window */
             int found[8];
             const int n = gs_pick(&globe, in.mouse_x, in.mouse_y, false, found);
             const int l = gs_pick_one(&in, found, n);
             const int c = gs_loc_craft(l);
+            const int kind = l >= 0 ? gs_loc_kind(l) : 0;
             if (c >= 0) {
                 if (gs_craft_orders(&in, c) == GS_CRAFT_TARGET)
                     targeting = c;
-            } else if (l >= 0 && gs_loc_is_ufo(l) && gs_ufo_info(&in, l)) {
-                gs_loc_pos(l, &globe.cen_lon, &globe.cen_lat);
-                speed = 0;
+            } else if (kind == 1 || kind == 5 || kind == 6) {
+                if (gs_ufo_info(&in, l)) {
+                    gs_loc_pos(l, &globe.cen_lon, &globe.cen_lat);
+                    speed = 0;
+                }
+            } else if (kind == 3) {
+                const int b = gs_craft_intercept(&in, l);
+                if (gs_craft_ready(b))
+                    targeting = b;
+            } else if (kind == 4 || kind == 7 || kind == 8) {
+                gs_craft_site_info(&in, l);
             }
             if (n) {
                 memcpy(gs_fb, geobord, GS_W * GS_H);
