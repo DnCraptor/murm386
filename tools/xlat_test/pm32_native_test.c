@@ -886,13 +886,14 @@ static void compiler_check(void)
     CHECK(region.count==3&&region.entries[0].eip==BASE&&region.entries[0].offset==0);
     CHECK(!pm32_emit_region(code,4,&graph,&scratch,&region)&&!region.count&&!region.size);
 #if !defined(PM32_LIGHT_HEADS) || PM32_LIGHT_HEADS
-    /* Only the local CALL can enter the leaf body directly. Its public
-     * entry must point at the checked stub, the continuation at its head. */
+    /* The local CALL reaches a separate register-only copy. External
+     * entry still has a checked RET before the caller's continuation. */
     static const uint8_t short_call[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x83,0xc0,2,0xc3};
     CHECK(pm32_discover_fill(short_call,sizeof short_call,BASE,BASE,&graph,NULL,NULL,NULL,NULL));
     CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
     CHECK(region.count==3&&graph.nodes[0].taken<graph.count&&graph.nodes[0].fall<graph.count);
-    CHECK(region.entries[1].eip==BASE+8&&region.entries[1].offset!=scratch.label[graph.nodes[0].taken]);
+    CHECK(region.entries[1].eip==BASE+8&&region.entries[1].offset>scratch.label[graph.nodes[0].taken]);
+    CHECK(region.entries[1].offset<region.entries[2].offset);
     CHECK(region.entries[2].eip==BASE+5&&region.entries[2].offset==scratch.label[graph.nodes[0].fall]);
 #endif
     /* NOPs generate no body code but break stack groups. Both versions
@@ -1563,6 +1564,29 @@ static void native_check(void)
     intr=0;clock_value=0;rt.x.budget=3;run(a,entry);
     CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
     CHECK(regs[0]==9&&regs[4]==0x140004&&rd32(0x140000)==a+5);
+    /* Register leaf reads ESP after the CALL. A suspended call must resume
+     * via the public entry and observe a changed return address. */
+    {
+        const uint8_t read_sp[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x89,0xe0,0xc3};
+        reset();rt.x.seg_base[PM32_SS]=0x1000;entry=compile(read_sp,sizeof read_sp,a);
+        regs[1]=0x12345678;regs[4]=0x140001;run(a,entry);
+        CHECK(regs[0]==0x13fffe&&regs[4]==0x140001&&rd32(0x140ffd)==a+5);
+        CHECK(rt.x.ip==regs[1]&&rt.x.budget==95);
+        rt.x.budget=1;run(a,entry);
+        CHECK(rt.x.ip==a+8&&rt.x.budget==0&&regs[4]==0x13fffd);
+        wr32(0x140ffd,0x87654321u);rt.x.budget=100;
+        run(a+8,links[pm32_link_slot(a+8)].code);
+        CHECK(rt.x.ip==0x87654321u&&regs[0]==0x13fffd&&regs[4]==0x140001);
+        /* These two leaves must pop the actual target, even on local entry. */
+        const uint8_t replace[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x89,0x04,0x24,0xc3};
+        reset();entry=compile(replace,sizeof replace,a);
+        regs[0]=0x76543210;regs[4]=0x140000;run(a,entry);
+        CHECK(rt.x.ip==0x76543210&&regs[4]==0x140000&&rt.x.budget==97);
+        const uint8_t adjust[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x83,0xc4,4,0xc3};
+        reset();entry=compile(adjust,sizeof adjust,a);
+        regs[4]=0x140000;wr32(0x140000,0x76543210);run(a,entry);
+        CHECK(rt.x.ip==0x76543210&&regs[4]==0x140004&&rt.x.budget==97);
+    }
     /* ROL EAX,3 / ADD [EBX],EAX. Direct RAM, code-page refusal and VGA
      * must each execute the rotate once, including its CF/OF on refusal. */
     {

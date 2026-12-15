@@ -1560,16 +1560,39 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost,bool local_leaf)
     patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
     exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
 }
+/* A local CALL already pushed the return EIP to checked RAM. A short
+ * register-only leaf cannot change that slot or ESP. Limit duplication
+ * to three instructions plus a plain RET. Keep any helper or memory
+ * operand on the normal path. */
+static bool register_leaf(const pm32_graph_t *g,const uint16_t *block,unsigned n,
+                          const pm32_node_t *call)
+{
+    if(n>4||call->insn.width!=32||call->fall==PM32_NO_EDGE) return false;
+    const pm32_node_t *ret=&g->nodes[block[n-1]];
+    if(ret->insn.op!=PM32_RET||ret->insn.width!=32||ret->insn.a.imm||
+       ret->taken!=call->fall) return false;
+    for(unsigned j=0;j+1<n;j++) {
+        const pm32_insn_t *in=&g->nodes[block[j]].insn;
+        if(in->op==PM32_NOP) continue;
+        if(in->a.kind!=PM32_REG||in->a.reg==4||in->a.width!=32||
+           in->b.kind==PM32_MEM) return false;
+        switch(in->op) {
+        case PM32_MOV: case PM32_ALU: case PM32_INCDEC: case PM32_NOT: case PM32_NEG: break;
+        default: return false;
+        }
+    }
+    return true;
+}
 /* A block whose only predecessor is a branch or a straight fall inside
  * the region: any cycle through it also passes a block with two or more
  * predecessors (or the root), whose head checks IRQ and clock. It only
  * debits its cost (in limited mode the budget may go negative by at most
- * one acyclic path; the next full head exits). Its exported entry is a
- * cold stub (entry_stub) with the checks of a full head, so an outside
+ * one acyclic path; the next full head exits). Exported entries use a
+ * cold stub (entry_stub) or a separate checked copy, so an outside
  * entry cannot bypass them. Return sites (CALL falls), strings and the
  * root keep full heads, being re-entered from outside most often. */
-typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF } head_kind_t;
-static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
+typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF, HEAD_REGISTER_LEAF } head_kind_t;
+static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i,unsigned n)
 {
     if(!PM32_LIGHT_HEADS||!i||ws->preds[i]!=1||g->nodes[i].insn.op==PM32_STRING) return HEAD_FULL;
     for(unsigned k=0;k<g->count;k++) {
@@ -1582,7 +1605,7 @@ static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_
             /* Only local_leaf in pm32_decode.c adds a CALL edge. Poll
              * IRQ/time after at most eight straight-line instructions
              * including RET. CALL.fall + RET.taken keep that head full. */
-            if(op==PM32_CALL) return HEAD_LEAF;
+            if(op==PM32_CALL) return register_leaf(g,ws->block,n,p)?HEAD_REGISTER_LEAF:HEAD_LEAF;
             return op==PM32_JMP?HEAD_LIGHT:HEAD_FULL;
         }
         return is_control(op)?HEAD_FULL:HEAD_LIGHT;
@@ -2300,8 +2323,18 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             if(is_control(p->insn.op)||p->fall==PM32_NO_EDGE) break;
             j=p->fall;
         } while(n<PM32_BLOCK_INSNS&&!ws->leader[j]&&!ws->emitted[j]&&supported(&g->nodes[j].insn));
-        const head_kind_t head=block_head(g,ws,i);
-        if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
+        const head_kind_t head=block_head(g,ws,i,n);
+        if(head==HEAD_REGISTER_LEAF) {
+            /* Only the internal CALL reaches this copy. Charge the leaf
+             * after the push so a budget exit exposes the real stack.
+             * External entry (including resume) starts below with the
+             * ordinary checks, body and stack-based RET. */
+            begin_block(&c.e,g->nodes[i].insn.ip,n,true);
+            for(unsigned k=0;k+1<n;k++)
+                emit_insn(&c,&g->nodes[ws->block[k]],n-k,0,flags_dead(g,ws->block+k,1,n-k));
+            load(&c.e,A_R0,XOFF(sp)); arm_addw(&c.e,A_R0,A_R0,4); store(&c.e,A_R0,XOFF(sp));
+            edge_cc(&c,g->nodes[ws->block[n-1]].taken,C_AL);
+        } else if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
         out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
         if(head==HEAD_LIGHT) light_block(&c.e,n);
         else begin_block(&c.e,g->nodes[i].insn.ip,n,head==HEAD_LEAF);
