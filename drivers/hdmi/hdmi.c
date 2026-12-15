@@ -1598,8 +1598,23 @@ static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
     if (current_mode == 2 && frank_scanout_mode() == 8u) return true;
 #endif
     return osd_is_visible() || current_mode == 1 ||
-        (current_mode == 2 && (gfx_submode == 2 || gfx_submode == 4 || gfx_submode == 8));
+        (current_mode == 2 && (gfx_submode == 2 || gfx_submode == 4 ||
+                               gfx_submode == 7 || gfx_submode == 8));
 #endif
+}
+
+/* Both native indexed scanout and VBE 100h use the same full-width palette
+ * expansion. Keep one kernel and the existing DMA payloads. */
+static void __attribute__((noinline)) __time_critical_func(hstx_render_indexed_line)(
+        hstx_video_packet_t *packet, const uint8_t *src, bool vga_output) {
+    if (vga_output) {
+        for (unsigned x = 0; x < 640u; ++x)
+            packet->payload.vga[x] = hstx_single_palette[src[x]];
+    } else {
+        for (unsigned x = 0; x < 320u; ++x)
+            packet->payload.pairs[x] = (hstx_single_palette[src[2u*x]] & 0xffffu) |
+                                       (hstx_single_palette[src[2u*x+1u]] & 0xffff0000u);
+    }
 }
 
 void __time_critical_func(hdmi_hstx_prepare_lines)(const hstx_timing_t *timing) {
@@ -1675,34 +1690,24 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
             if (vga_output && !hstx_video_vga_is_wide()) return NULL;
             const uint8_t *src = frank_indexed_row(gfx_buffer, line);
             if (!src) { frank_indexed_row_done(line); return NULL; }
-            if (vga_output) {
-                for (unsigned x = 0; x < 640u; ++x)
-                    packet->payload.vga[x] = hstx_single_palette[src[x]];
-            } else {
-                for (unsigned x = 0; x < 320u; ++x)
-                    packet->payload.pairs[x] = (hstx_single_palette[src[2*x]] & 0xffffu) |
-                                               (hstx_single_palette[src[2*x+1]] & 0xffff0000u);
-            }
+            hstx_render_indexed_line(packet, src, vga_output);
             frank_indexed_row_done(line);
             return packet;
         }
     }
 #endif
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
-    // VBE 100h: unlike the PIO byte stream, HSTX TMDS can carry two
-    // independent BGR555 pixels in each payload word. Keep all 640 pixels.
-    if (!vga_output && vga_state && current_mode == 2 && gfx_submode == 7 &&
+#if defined(VGA256)
+    // VBE 100h: full-width indexed scanout on both HSTX outputs.
+    if (vga_state && current_mode == 2 && gfx_submode == 7 &&
             video_profile_is_vga256() && !osd_is_visible() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         pre_render_line();
         const uint32_t row = line - (uint32_t)active_start;
-        if (row >= (uint32_t)gfx_height || gfx_width != 640)
+        if (row >= (uint32_t)gfx_height || gfx_width != 640 ||
+                (vga_output && !hstx_video_vga_is_wide()))
             return NULL;
         const uint8_t *src = gfx_buffer + row * 640u;
-        uint32_t *out = packet->payload.pairs;
-        for (unsigned x = 0; x < 320u; ++x)
-            out[x] = (hstx_single_palette[src[2u*x]] & 0xffffu) |
-                     (hstx_single_palette[src[2u*x+1u]] & 0xffff0000u);
+        hstx_render_indexed_line(packet, src, vga_output);
         return packet;
     }
 #endif
