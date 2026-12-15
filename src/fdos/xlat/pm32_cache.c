@@ -69,7 +69,7 @@ typedef struct {
 #if XLAT_LOG
     uint32_t root;          /* compiled entry EIP, for PM32X */
 #endif
-    uint8_t sram_slot, heat, segmented;
+    uint8_t sram_slot, heat, segmented, has_call_ret;
 #if XLAT_MPU
     uint8_t mpu_slot, mpu_heat;
     uint32_t mpu_token;
@@ -917,6 +917,50 @@ static bool published(void *context,uint32_t ip)
     (void)context;
     return find_entry(ip)!=NULL;
 }
+/* Starting in the middle of a loop can leave its CALL and RET linked
+ * through the dispatcher on every iteration. Only look beyond a published
+ * entry in a region containing a CALL or RET. The first such cut must be
+ * strictly above the unpublished root, so zero means no speculation. */
+#define LOOP_INSNS 32u
+#define LOOP_BYTES 128u
+static bool loop_stop(void *context,uint32_t ip)
+{
+    uint32_t *cut=context;
+    const pm32_graph_t *g=&cache->graph;
+    if(!*cut) {
+        const index_t *e=find_entry(ip);
+        if(!e) return false;
+        if(!cache->regions[e->slot].has_call_ret) return true;
+    }
+    if(g->count>=LOOP_INSNS||ip-g->start[0]>=LOOP_BYTES) return true;
+    if(!*cut) *cut=ip;
+    return false;
+}
+/* local_leaf appends a single straight-line continuation. Require its
+ * conditional back edge to reach the CALL via forward steps in the graph.
+ * Keep an existing complete loop shared across different entry points. */
+static bool closed_call_loop(const pm32_graph_t *g,uint32_t cut)
+{
+    const pm32_node_t *end=&g->nodes[g->count-1u];
+    if((end->insn.op!=PM32_JCC&&end->insn.op!=PM32_LOOP)||
+       end->taken==PM32_NO_EDGE||cut<end->insn.target) return false;
+    for(unsigned i=0;i<g->count;i++)
+        if(g->start[i]-g->start[0]>LOOP_BYTES-g->len[i]) return false;
+    uint16_t i=end->taken;
+    while(g->start[i]<end->insn.ip) {
+        const pm32_node_t *p=&g->nodes[i];
+        if(p->insn.op==PM32_CALL) {
+            if(p->taken==PM32_NO_EDGE||p->fall==PM32_NO_EDGE) return false;
+            const index_t *head=find_entry(end->insn.target), *leaf=find_entry(p->insn.target);
+            const index_t *back=find_entry(g->start[p->fall]);
+            return !head||!leaf||!back||head->serial!=leaf->serial||head->serial!=back->serial;
+        }
+        const uint16_t next=p->insn.op==PM32_JMP?p->taken:p->fall;
+        if(next==PM32_NO_EDGE||g->start[next]<=g->start[i]) break;
+        i=next;
+    }
+    return false;
+}
 /* Is ip inside the source span of a live region of the current model? */
 static bool covered(uint32_t ip)
 {
@@ -983,11 +1027,14 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     window_fill_t window={cache->snapshot,rt->x.mem+base,n,0};
     PM32_PHASE(0);
     ST_PM32_SET(reject,ST_RJ_DISCOVER);
-    /* End the region at code already published by another live region:
-     * the branch exit links to it. Translating it again per root multiplied
-     * the native footprint (XIP cache misses) and the arena churn. */
-    const bool discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,published,NULL,
-                                             fill_window,&window);
+    /* Reuse the same graph and source snapshot. On a rejected candidate
+     * repeat discovery with the original strict published-entry boundary. */
+    uint32_t cut=0;
+    bool discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,loop_stop,&cut,
+                                       fill_window,&window);
+    if(cut&&(!discovered||!closed_call_loop(&cache->graph,cut)))
+        discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,published,NULL,
+                                      fill_window,&window);
     PM32_PHASE(1);
     if(!discovered) return false;
     ST_PM32_SET(reject,ST_RJ_EMIT);
@@ -995,9 +1042,11 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     PM32_PHASE(2);
     if(!emitted) return false;
     ST_PM32_SET(reject,ST_RJ_CHANGED);
+    bool has_call_ret=false;
     uint32_t lo=ip,hi=ip;
     for(unsigned i=0;i<cache->graph.count;i++) {
         const pm32_insn_t *in=&cache->graph.nodes[i].insn;
+        if(in->op==PM32_CALL||in->op==PM32_RET) has_call_ret=true;
         if(in->ip<lo)lo=in->ip;
         if(in->ip+in->len>hi)hi=in->ip+in->len;
     }
@@ -1031,7 +1080,8 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     xlat_sync_code(cache->arena+at,cache->output.size);
     region_t *r=&cache->regions[slot];
     *r=(region_t){.serial=++cache->serial,.offset=at,.end=at+need,
-                  .lo=lo,.len=len,.source=at+source_off,.segmented=cache->segmented};
+                  .lo=lo,.len=len,.source=at+source_off,.segmented=cache->segmented,
+                  .has_call_ret=has_call_ret};
 #if XLAT_LOG
     r->root=ip;
     {

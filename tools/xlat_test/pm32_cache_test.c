@@ -584,6 +584,46 @@ int main(void)
     ram[caller+8]=0x48;
     assert(!enter(caller,false));
     assert(!pm32_cache_has_entry(caller+5) && !pm32_cache_has_entry(caller+8));
+    /* Compile the leaf first, then its caller. A local loop must still
+     * cover both pages and validate the callee as part of the caller. */
+    pm32_cache_flush();
+    memcpy(ram+caller,local,sizeof local);
+    warm(caller+8); pm32_cache_end();
+    warm(caller);
+    assert(rt.write_pages[caller>>12] && rt.write_pages[(caller+8)>>12]);
+    pm32_cache_end();
+    assert(pm32_cache_has_entry(caller+5));
+    ram[caller+8]=0x48;
+    assert(!enter(caller,false));
+    assert(!pm32_cache_has_entry(caller+5));
+    /* A new entry before an already complete loop should link to it. */
+    pm32_cache_flush();
+    memcpy(ram+caller,local,sizeof local);
+    ram[caller-1]=0x90;
+    const uint32_t complete=warm(caller); pm32_cache_end();
+    warm(caller-1); pm32_cache_end();
+    assert(enter(caller,false)==complete); pm32_cache_end();
+    /* Last byte of the RET inside and just outside the 128-byte limit. */
+    for(unsigned off=126;off<=127;off++) {
+        pm32_cache_flush();
+        memcpy(ram+caller,local,sizeof local);
+        ram[caller+1]=(uint8_t)(off-5u);
+        ram[caller+off]=0x40; ram[caller+off+1]=0xc3;
+        warm(caller+off); pm32_cache_end();
+        warm(caller); pm32_cache_end();
+        assert(pm32_cache_has_entry(caller+5)==(off==126));
+    }
+    /* A straight continuation has no back edge. The existing leaf stays
+     * independent, so changing it cannot invalidate the caller. */
+    pm32_cache_flush();
+    memcpy(ram+caller,local,sizeof local);
+    ram[caller+5]=0xc3;
+    const uint32_t separate=warm(caller+8); pm32_cache_end();
+    warm(caller); pm32_cache_end();
+    assert(enter(caller+8,false)==separate); pm32_cache_end();
+    ram[caller+8]=0x48;
+    assert(enter(caller,false)); pm32_cache_end();
+    assert(!enter(caller+8,false));
     assert(pm32_cache_release());
 #if RUN_NATIVE
     munmap(storage,storage_size);
