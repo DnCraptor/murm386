@@ -567,7 +567,7 @@ bool hstx_video_start(void) {
         gpio_set_function(pin, GPIO_FUNC_HSTX);
         if (vga_output) {
             gpio_set_slew_rate(pin, GPIO_SLEW_RATE_FAST);
-            gpio_set_drive_strength(pin, GPIO_DRIVE_STRENGTH_12MA);
+            gpio_set_drive_strength(pin, GPIO_DRIVE_STRENGTH_4MA);
         }
     }
     pins_owned = true;

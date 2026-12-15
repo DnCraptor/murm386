@@ -1144,11 +1144,10 @@ static void vga_hw_new_frame_deferred(void) {
         }
 
         // Restore the full DAC LUT on transitions out of CGA, even if
-        // only the graphics geometry changed (no DAC write).
+        // only the graphics geometry changed (no DAC write). The paired
+        // planar modes use their own palette on both PIO DVI and HSTX.
         if (refresh_palette) {
-#if !defined(M2P2_HSTX_AUDIO)
             if (SELECT_VGA || (gfx_submode != 2 && gfx_submode != 9))
-#endif
                 vga_hw_set_palette(vga_get_palette(vga_state));
         }
 
@@ -1885,6 +1884,11 @@ void vga_hw_set_palette(const uint8_t *palette_data) {
 // Update EGA 16-color palette from AC palette registers
 // palette16_data is 48 bytes (16 entries × 3 bytes RGB, each 0-63)
 void vga_hw_set_palette16(const uint8_t *palette16_data) {
+#if defined(M2P2_HSTX_AUDIO)
+    const bool diagonal_only = hstx_video_is_vga();
+#else
+    const bool diagonal_only = false;
+#endif
     for (int i = 0; i < 16; i++) {
         uint8_t r6 = palette16_data[i * 3 + 0];
         uint8_t g6 = palette16_data[i * 3 + 1];
@@ -1893,7 +1897,8 @@ void vga_hw_set_palette16(const uint8_t *palette16_data) {
             ega_palette[i] = vga_color_to_output(r6, g6, b6);
         } else {
             if (gfx_submode == 2 || gfx_submode == 9) {
-                for (int j = 0; j < 16; j++) {
+                // Analog HSTX caches only diagonal pairs, one word per colour.
+                for (int j = diagonal_only ? i : 0; j < (diagonal_only ? i + 1 : 16); j++) {
                     uint8_t rj = palette16_data[j * 3 + 0];
                     uint8_t gj = palette16_data[j * 3 + 1];
                     uint8_t bj = palette16_data[j * 3 + 2];

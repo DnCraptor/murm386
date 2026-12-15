@@ -876,6 +876,8 @@ static void __time_critical_func(render_gfx_line_ega640)(uint32_t line, uint8_t 
     int words_to_render = gfx_width8;
     if (words_to_render > 80) words_to_render = 80; // Cap at 640px
 
+    // Both callers provide word-aligned rows (PIO DMA or HSTX indices).
+    hdmi_text_word *out = (hdmi_text_word *)output_buffer;
     // 640-wide mode: no horizontal doubling
     for (register int i = 0; i < words_to_render; i++) {
         register uint32_t eight_pixels = ega_pack8_from_planes(src32[i]);
@@ -883,11 +885,13 @@ static void __time_critical_func(render_gfx_line_ega640)(uint32_t line, uint8_t 
         if (panning > 0) {
             eight_pixels = (eight_pixels << shift1) | (ega_pack8_from_planes(src32[i+1]) >> shift2);
         }
-        // Pixel pairs through the pair palette (see obp)
-        obp ( (eight_pixels >> 24) );
-        obp ( (eight_pixels >> 16) );
-        obp ( (eight_pixels >> 8) );
-        obp ( eight_pixels );
+        // Same four-byte pair remap as the 800-pixel PIO renderer.
+        uint32_t w = __builtin_bswap32(eight_pixels);
+#if !defined(M2P2_HSTX_AUDIO)
+        uint32_t t = w & (w << 1) & (w << 2) & (w << 3) & (w << 4) & (w << 5) & 0x80808080u;
+        w ^= t >> 1;
+#endif
+        *out++ = w;
     }
 }
 
