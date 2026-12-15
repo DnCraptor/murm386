@@ -45,3 +45,12 @@ The second command also needs Unicorn 2.1. It executes the MZ body with
 stubbed DOS and port I/O and synthetic BIOS tick updates at two load
 addresses, checks tick wrap, and injects failures. It tests the code and
 accounting only. Measure actual speed and interrupt delivery on RP2350.
+
+## Reference before changing RM16 SRAM admission
+
+[Hardware results](baseline-1.0.csv) from 2026-12-15, JITBENCH 1.0,
+three separate launches per shell, all OK. Use FCOM as the primary
+reference and compare VC launches separately. Each run exits back to
+its launcher. The PM32 arena loan ends at process exit. S1 through S3
+belong to one launch. On all six runs PM32 x64 slows down within the
+row, so keep the individual samples when comparing firmware builds.

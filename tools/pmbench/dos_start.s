@@ -249,7 +249,9 @@ report_exit:
     mov al,byte ptr [failed]
     mov ah,0x4c
     int 0x21
+.ifndef JITPM
 report_abort:
+.endif
     mov dx,OFFSET FLAT:msg_fault
     call puts
     mov ax,0x4c03

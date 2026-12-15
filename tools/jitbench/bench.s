@@ -96,7 +96,9 @@ missed\bits:
 .endm
 
 .code16
+.ifndef JITPM
 bench_rm:
+.endif
     xor ax,ax
     mov es,ax
     sti
@@ -112,9 +114,12 @@ bad16:
 /* Keep the two code modes on different guest pages. */
 .zero 4096
 .code32
+.ifndef JITPM
 run_all:
+.endif
     lea edi,[ebx+results+32]
     row 32,1,eax,ebx,ecx,edx,esp,ebp,esi,edi,[0x46c]
+pm_wide:
     row 32,64,eax,ebx,ecx,edx,esp,ebp,esi,edi,[0x46c]
     ret
     edge 32,eax,ebp,esi,edi
@@ -123,7 +128,9 @@ bad32:
     ret
 
 .code16
+.ifndef JITPM
 bench_report:
+.endif
     mov si,OFFSET FLAT:results
     mov cx,16
 1:
@@ -140,6 +147,7 @@ next_row:
     call puts
     add di,9
     add si,4
+print_samples:
     xor ebp,ebp
     mov cx,3
 sample:
@@ -158,15 +166,23 @@ sample:
     call number
     mov dx,OFFSET FLAT:msg_newline
     call puts
+.ifdef JITPM
+    ret
+.endif
     cmp si,OFFSET FLAT:results+64
     jb next_row
     mov dx,OFFSET FLAT:msg_ok
     call puts
     jmp report_exit
-/* Right-align each count in ten columns, outside the timed region. */
+/* Reserve nine columns for the eight-field diagnostic on an 80-column display. */
+.ifdef JITPM
+.equ FIELD,9
+.else
+.equ FIELD,10
+.endif
 number:
     pushad
-    mov di,OFFSET FLAT:decimal_buffer+10
+    mov di,OFFSET FLAT:decimal_buffer+FIELD
     mov byte ptr [di],'$'
     mov ebx,10
 1:

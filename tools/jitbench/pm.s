@@ -1,0 +1,128 @@
+/* JITPM. Keep the JITBENCH 1.0 kernel at its original offsets.
+ * Each real-mode configuration change releases the old cache. */
+.equ original,results
+.equ stage,results+4
+.equ wide_counts,results+48
+
+.code32
+run_all:
+    lea edi,[ebx+wide_counts]
+    jmp pm_wide
+
+.code16
+bench_rm:
+    cmp word ptr [stage],0
+    jne configure
+    mov ax,0xe300
+    int 0x2f
+    cmp al,0xff
+    jne no_api
+    cmp bx,0x4a54
+    jne no_api
+    mov ax,0xe301
+    int 0x2f
+    jc no_api
+    mov [original],bx
+    mov [original+2],cx
+    mov dx,OFFSET FLAT:pm_heading
+    call puts
+configure:
+    mov si,[stage]
+    mov bx,[limits+si]
+    mov cx,[limits+si+2]
+    mov ax,0xe302
+    int 0x2f
+    jc api_failure
+    xor eax,eax
+    mov [wide_counts],eax
+    mov [wide_counts+4],eax
+    mov [wide_counts+8],eax
+    mov [wide_counts+12],eax
+    ret
+
+bench_report:
+    mov ax,0xe301
+    int 0x2f
+    jc api_failure
+    mov di,[stage]
+    cmp bx,[limits+di]
+    jne api_failure
+    cmp cx,[limits+di+2]
+    jne api_failure
+    test al,1
+    jnz api_failure
+    /* Print actual KiB separately. A PSRAM allocation can shrink. */
+    movzx eax,bx
+    call number
+    movzx eax,cx
+    call number
+    movzx eax,si
+    call number
+    test cx,cx
+    jz check_off
+    test si,si
+    jz api_failure
+    jmp check_samples
+check_off:
+    test si,si
+    jnz api_failure
+check_samples:
+    mov si,OFFSET FLAT:wide_counts
+    mov cx,4
+1:
+    cmp dword ptr [si],0
+    je invalid_pm
+    add si,4
+    loop 1b
+    mov si,OFFSET FLAT:wide_counts+4
+    call print_samples
+    add word ptr [stage],4
+    cmp word ptr [stage],limits_end-limits
+    jb image_start
+    call restore
+    mov dx,OFFSET FLAT:pm_ok
+    call puts
+    jmp report_exit
+
+restore:
+    mov bx,[original]
+    mov cx,[original+2]
+    mov ax,0xe302
+    int 0x2f
+    jc restore_error
+    mov ax,0xe301
+    int 0x2f
+    jc restore_error
+    cmp bx,[original]
+    jne restore_error
+    cmp cx,[original+2]
+    jne restore_error
+    ret
+invalid_pm:
+    call restore
+    jmp bench_invalid
+report_abort:
+    call restore
+    mov dx,OFFSET FLAT:msg_fault
+    jmp pm_fail
+api_failure:
+    call restore
+    mov dx,OFFSET FLAT:config_error
+    jmp pm_fail
+no_api:
+    mov dx,OFFSET FLAT:api_error
+    jmp pm_fail
+restore_error:
+    mov dx,OFFSET FLAT:restore_msg
+pm_fail:
+    call puts
+    mov ax,0x4c02
+    int 0x21
+
+limits: .word 512,384, 512,0, 512,64, 1280,1024, 512,384
+limits_end:
+pm_heading: .ascii "JITPM 1.0  PM32 x64     Arena / cap / actual PM32 in KiB\r\n    Arena      Cap   Actual       S1       S2       S3    Total Chunks/s\r\n$"
+pm_ok: .ascii "OK  JITMEM restored\r\n$"
+api_error: .ascii "JITPM requires murm386 JITMEM\r\n$"
+config_error: .ascii "JITPM FAIL: PM32 configuration/allocation\r\n$"
+restore_msg: .ascii "JITPM FAIL: could not restore JITMEM\r\n$"

@@ -29,15 +29,20 @@ def expected(bits):
     return a, b, x
 
 
-def build(out):
+def build(out, pm=False):
     src = '.intel_syntax noprefix\n.section .text\n.code16\n.equ JITBENCH,1\n'
     # The shared loader reserves PASSES * 8 bytes. Four rows of four dwords.
     src += '.equ PASSES,8\n'
     for width in (16, 32):
         for key, val in zip('ABX', expected(width)):
             src += f'.equ {key}{width},{val}\n'
+    if pm:
+        src += '.equ JITPM,1\n'
     src += (PM / 'dos_start.s').read_text() + '\n'
-    src += (HERE / 'bench.s').read_text() + '\nimage_end:\n'
+    src += (HERE / 'bench.s').read_text() + '\n'
+    if pm:
+        src += (HERE / 'pm.s').read_text() + '\n'
+    src += 'image_end:\n'
     with tempfile.TemporaryDirectory() as d:
         assemble(src, out, False, pathlib.Path(d))
     if out.stat().st_size > 65536 + 32:
@@ -46,5 +51,7 @@ def build(out):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out', type=pathlib.Path, default=pathlib.Path('JITBENCH.EXE'))
-    build(parser.parse_args().out)
+    parser.add_argument('--pm', action='store_true', help='run PM32 x64 with several JITMEM caps')
+    parser.add_argument('--out', type=pathlib.Path)
+    args = parser.parse_args()
+    build(args.out or pathlib.Path('JITPM.EXE' if args.pm else 'JITBENCH.EXE'), args.pm)

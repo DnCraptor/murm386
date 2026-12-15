@@ -1356,7 +1356,7 @@ static void sram_forget(unsigned k)
 /* Admission is paid for by actual native execution, not by dispatch count.
  * Units of credit are guest execution us: each promotion us costs 32.
  * Keep at most 1 ms of accumulated promotion credit. New translations
- * still get an L1 copy without this gate. */
+ * requested at runtime may only use free space without this gate. */
 #define SRAM_PROMOTE_RATIO 32u
 #define SRAM_CREDIT_MAX (32 * 1024)
 #define SRAM_HEAT_MIN 512u
@@ -1430,10 +1430,9 @@ static void sram_retarget(unsigned k, uint32_t old_base)
     st->sram_link_checks += checks;
 }
 
-/* FIFO ring for L1. Startup never overwrites a prepared L1 copy;
- * subsequent new translations still displace old L1 copies directly. */
-static bool sram_mirror(unsigned k, bool startup, bool promote,
-                        const volatile uint32_t *clock)
+/* Only a promotion backed by execution history may wrap the FIFO or
+ * evict a resident. A first runtime publication may use the free tail. */
+static bool sram_mirror(unsigned k, const volatile uint32_t *clock, bool promote)
 {
     region_t *r = &st->region[k];
     const uint32_t len = (uint32_t)ALIGN8(r->code_len);
@@ -1444,7 +1443,7 @@ static bool sram_mirror(unsigned k, bool startup, bool promote,
         return false;
     uint32_t at = st->sram_head;
     if (len > XLAT_SRAM_ARENA_SIZE - at) {
-        if (startup)
+        if (!promote)
             return false;
         at = st->sram_start;
     }
@@ -1458,7 +1457,7 @@ static bool sram_mirror(unsigned k, bool startup, bool promote,
             region_t *old = &st->region[v];
             if (old->sram_off < at + len &&
                 at < old->sram_off + (uint32_t)ALIGN8(old->code_len)) {
-                if (startup)
+                if (!promote)
                     return false;
                 const uint32_t old_base = (uint32_t)(uintptr_t)(sram_arena + old->sram_off);
                 sram_forget(v);
@@ -1509,6 +1508,16 @@ static bool sram_mirror(unsigned k, bool startup, bool promote,
             r->sram_cost = spent;
     }
     return ok;
+}
+
+/* Keep promotion accounting out of the SRAM dispatch loop. */
+static __attribute__((noinline)) int32_t sram_promote(unsigned k,
+                                                     const volatile uint32_t *clock,
+                                                     int32_t credit)
+{
+    const uint32_t before = st->sram_promote_us;
+    sram_mirror(k, clock, true);
+    return sram_credit_debit(credit, st->sram_promote_us - before);
 }
 #endif
 
@@ -2039,7 +2048,11 @@ static int publish_region(const xlat_rt_t *rt, uint16_t ip, int trace_min,
     }
     xlat_sync_code(st->arena.base + out->code_off, out->code_len);
 #if XLAT_SRAM_ARENA_SIZE
-    sram_mirror((unsigned)idx, startup, false, rt->clock);
+    /* EXEC explores both sides of branches, including bytes never run
+     * in real mode. Keep all prepared entries executable in PSRAM.
+     * xlat_run can promote them once they actually execute. */
+    if (!startup)
+        sram_mirror((unsigned)idx, rt->clock, false);
 #else
     (void)startup;
 #endif
@@ -2857,10 +2870,8 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             sram_admit(r, sram_credit) && !*rt->intr &&
             (!rt->wall_deadline ||
              (int32_t)(rt->wall_deadline - *rt->clock) > (int32_t)(sram_estimate(r) + 16u))) {
-            const uint32_t before = st->sram_promote_us;
             promoted = true; /* at most one attempt per outer burst */
-            sram_mirror(e->region, false, true, rt->clock);
-            sram_credit = sram_credit_debit(sram_credit, st->sram_promote_us - before);
+            sram_credit = sram_promote(e->region, rt->clock, sram_credit);
             if (flush_pending || *rt->intr || (rt->wall_deadline &&
                 (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
                 break;
