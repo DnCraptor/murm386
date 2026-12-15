@@ -885,6 +885,16 @@ static void compiler_check(void)
      * exported entry is a cold stub with the full checks. */
     CHECK(region.count==3&&region.entries[0].eip==BASE&&region.entries[0].offset==0);
     CHECK(!pm32_emit_region(code,4,&graph,&scratch,&region)&&!region.count&&!region.size);
+#if !defined(PM32_LIGHT_HEADS) || PM32_LIGHT_HEADS
+    /* Only the local CALL can enter the leaf body directly. Its public
+     * entry must point at the checked stub, the continuation at its head. */
+    static const uint8_t short_call[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x83,0xc0,2,0xc3};
+    CHECK(pm32_discover_fill(short_call,sizeof short_call,BASE,BASE,&graph,NULL,NULL,NULL,NULL));
+    CHECK(pm32_emit_region(code,CAP,&graph,&scratch,&region));
+    CHECK(region.count==3&&graph.nodes[0].taken<graph.count&&graph.nodes[0].fall<graph.count);
+    CHECK(region.entries[1].eip==BASE+8&&region.entries[1].offset!=scratch.label[graph.nodes[0].taken]);
+    CHECK(region.entries[2].eip==BASE+5&&region.entries[2].offset==scratch.label[graph.nodes[0].fall]);
+#endif
     /* NOPs generate no body code but break stack groups. Both versions
      * have the same four stack operations and the same number of blocks. */
     static const uint8_t grouped[]={0x50,0x51,0x52,0x53,0xf1};
@@ -1530,6 +1540,29 @@ static void native_check(void)
     CHECK(rt.x.ip==regs[1]&&rt.x.budget==95&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
     wr32(0x140000,0x87654321u);run(a+8,leaf);
     CHECK(regs[0]==5&&regs[4]==0x140004&&rt.x.ip==0x87654321u&&rt.x.budget==93);
+    /* Enter the exported leaf directly. No debit, ADD or pop is allowed
+     * on pending IRQ, expired deadline or exhausted budget. */
+    for(unsigned stop=0;stop<3;stop++) {
+        intr=stop==0;clock_value=stop==1?rt.x.wall_deadline:0;
+        rt.x.budget=stop==2?0:100;
+        run(a+8,leaf);
+        CHECK(rt.x.ip==a+8&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+        CHECK(regs[0]==5&&regs[4]==0x140004&&rt.x.budget==(stop==2?0:100));
+    }
+    /* One instruction short. Commit only the CALL, then resume the leaf
+     * through its public entry with the same insufficient budget. */
+    rt.x.budget=2;run(a,entry);
+    CHECK(rt.x.ip==a+8&&rt.x.budget==1&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+    CHECK(regs[0]==5&&regs[4]==0x140000&&rd32(0x140000)==a+5);
+    run(a+8,leaf);
+    CHECK(rt.x.ip==a+8&&rt.x.budget==1&&regs[0]==5&&regs[4]==0x140000);
+    rt.x.budget=2;run(a+8,leaf);
+    CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+    CHECK(regs[0]==7&&regs[4]==0x140004);
+    /* Exactly enough for CALL, ADD and RET. Stop before the INC. */
+    intr=0;clock_value=0;rt.x.budget=3;run(a,entry);
+    CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+    CHECK(regs[0]==9&&regs[4]==0x140004&&rd32(0x140000)==a+5);
     /* Grouped stack operations preserve order, flags, unaligned ESP and
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xf1};

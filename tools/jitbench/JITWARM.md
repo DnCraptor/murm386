@@ -50,5 +50,20 @@ the kernel. A flat speed with low New and CompMS suggests steady execution.
 Continued compilation or eviction means the later passes still include
 cache maintenance. Without E304h only the six timing columns appear.
 
+The initial BIOS tick wait in `bench.s` repeats MOV, CMP and JE without
+completing a chunk. When translated, these instructions add to the E304h
+delta. Nat/ch can therefore exceed the instruction count of a single
+chunk. Use /s for speed comparisons.
+
+## Reference before the local CALL entry optimization
+
+In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at
+336 KiB and 6919 at 1024 KiB, versus 3198 with PM32 disabled. Each last
+pass added two regions and reported 3 ms of compilation. Both Evict and
+Inv stayed zero across all passes. This run does not establish a cache
+capacity bottleneck. The [following JITPM run](jitpm-pre-leaf-1.0.csv)
+started each row with an empty cache and measured 2624 and 2685 chunks/s
+at 336 KiB. Compare those rows separately from the warm passes.
+
 Run `python3 tools/jitbench/test.py` with Unicorn installed to exercise
 both display modes, counter wraparound, configuration order and recovery.

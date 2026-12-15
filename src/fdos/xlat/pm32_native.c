@@ -1529,16 +1529,24 @@ static void dynamic_edge(arm_emit_t *e,int v)
 {
     store(e,v,XOFF(ip)); arm_mov32(e,A_R0,XLAT_EXIT_BRANCH); store(e,A_R0,XOFF(exit_kind)); tail(e,POFF(dispatch));
 }
-static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
+static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost,bool local_leaf)
 {
     /* SUBS performs both the check and the debit. Publish the new budget
-     * only after all three guards have passed. */
+     * only after the required checks have passed. */
     load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost); uint32_t short_budget=arm_branch_slot(e);
+    pm32_native_cold_t *s=cold_stub(e,COLD_BUDGET);
+    if(local_leaf&&s) {
+        /* Keep the exact budget boundary at CALL even in limited mode.
+         * With no cold slot available, use the full inline checks below. */
+        s->ip=ip; s->n=1;
+        s->slot[0]=(uint16_t)short_budget; s->cc[0]=C_LT;
+        store(e,A_R0,XOFF(budget));
+        return;
+    }
     load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0); uint32_t irq=arm_branch_slot(e);
     load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
     dp(e,DP_SUB,1,A_R1,A_R1,A_R2); uint32_t time=arm_branch_slot(e);
     store(e,A_R0,XOFF(budget));
-    pm32_native_cold_t *s=cold_stub(e,COLD_BUDGET);
     if(s) {
         s->ip=ip; s->n=3;
         s->slot[0]=(uint16_t)short_budget; s->cc[0]=C_LT;
@@ -1558,17 +1566,26 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost)
  * cold stub (entry_stub) with the checks of a full head, so an outside
  * entry cannot bypass them. Return sites (CALL falls), strings and the
  * root keep full heads, being re-entered from outside most often. */
-static bool light_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
+typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF } head_kind_t;
+static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
 {
-    if(!i||ws->preds[i]!=1||g->nodes[i].insn.op==PM32_STRING) return false;
+    if(!PM32_LIGHT_HEADS||!i||ws->preds[i]!=1||g->nodes[i].insn.op==PM32_STRING) return HEAD_FULL;
     for(unsigned k=0;k<g->count;k++) {
         const pm32_node_t *p=&g->nodes[k];
+        if(p->taken!=i&&p->fall!=i) continue;
+        if(!supported(&p->insn)) return HEAD_FULL;
         const unsigned op=p->insn.op;
-        if(!supported(&p->insn)) { if(p->taken==i||p->fall==i) return false; continue; }
-        if(p->taken==i) return op==PM32_JCC||op==PM32_LOOP||op==PM32_JMP;
-        if(p->fall==i) return !is_control(op)||op==PM32_JCC||op==PM32_LOOP;
+        if(op==PM32_JCC||op==PM32_LOOP) return HEAD_LIGHT;
+        if(p->taken==i) {
+            /* Only local_leaf in pm32_decode.c adds a CALL edge. Poll
+             * IRQ/time after at most eight straight-line instructions
+             * including RET. CALL.fall + RET.taken keep that head full. */
+            if(op==PM32_CALL) return HEAD_LEAF;
+            return op==PM32_JMP?HEAD_LIGHT:HEAD_FULL;
+        }
+        return is_control(op)?HEAD_FULL:HEAD_LIGHT;
     }
-    return false;
+    return HEAD_FULL;
 }
 /* Outside entry of a light block (cold area): the IRQ/clock/budget checks
  * of a full head, then the block's own debit. Same entry semantics as a
@@ -2213,14 +2230,11 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             if(is_control(p->insn.op)||p->fall==PM32_NO_EDGE) break;
             j=p->fall;
         } while(n<PM32_BLOCK_INSNS&&!ws->leader[j]&&!ws->emitted[j]&&supported(&g->nodes[j].insn));
-        if(PM32_LIGHT_HEADS&&light_head(g,ws,i)) {
-            ws->light_entry[nlight++]=(uint8_t)count;
-            out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
-            light_block(&c.e,n);
-        } else {
-            out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
-            begin_block(&c.e,g->nodes[i].insn.ip,n);
-        }
+        const head_kind_t head=block_head(g,ws,i);
+        if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
+        out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
+        if(head==HEAD_LIGHT) light_block(&c.e,n);
+        else begin_block(&c.e,g->nodes[i].insn.ip,n,head==HEAD_LEAF);
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {
             const unsigned k=stack_group(&c.e,g,ws->block,j,n);
