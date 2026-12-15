@@ -63,6 +63,15 @@ completing a chunk. When translated, these instructions add to the E304h
 delta. Nat/ch can therefore exceed the instruction count of a single
 chunk. Use /s for speed comparisons.
 
+## JITWARM 1.1 reference before the loop probe
+
+[One run with local CALL loop discovery](jitwarm-pre-loop-probe-1.1.csv)
+reached 9813 chunks/s at 336 KiB and 10058 at 1024 KiB on pass 5.
+The interpreter control measured 3117 chunks/s. Both groups added one
+region on pass 4 and none on pass 5. Neither group reported evictions
+or invalidations. For this run, use pass 5 for steady throughput and
+compare the sums of CompMS separately (394 ms and 373 ms respectively).
+
 ## Reference before the local CALL entry optimization
 
 In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at

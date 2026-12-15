@@ -917,23 +917,47 @@ static bool published(void *context,uint32_t ip)
     (void)context;
     return find_entry(ip)!=NULL;
 }
+typedef struct { uint8_t *snap; const uint8_t *live; uint32_t size, filled, cut; } window_fill_t;
+static void fill_window(void *context,uint32_t off,uint32_t n);
 /* Starting in the middle of a loop can leave its CALL and RET linked
  * through the dispatcher on every iteration. Only look beyond a published
  * entry in a region containing a CALL or RET. The first such cut must be
  * strictly above the unpublished root, so zero means no speculation. */
 #define LOOP_INSNS 32u
 #define LOOP_BYTES 128u
+/* A closed loop needs a near CALL and its target inside the same
+ * window. E8 inside an operand can only cause extra discovery. The
+ * decoder and closed_call_loop still validate every accepted join. */
+static bool possible_local_call(window_fill_t *w,uint32_t root)
+{
+    const uint32_t off=root&(PAGE_SIZE-1u);
+    uint32_t len=w->size-off;
+    if(len>LOOP_BYTES) len=LOOP_BYTES;
+    fill_window(w,off,len);
+    const uint8_t *p=w->snap+off;
+    for(uint32_t i=0;i+5u<=len;i++) {
+        if(p[i]!=0xe8) continue;
+        const uint32_t rel=(uint32_t)p[i+1]|(uint32_t)p[i+2]<<8|
+                           (uint32_t)p[i+3]<<16|(uint32_t)p[i+4]<<24;
+        if(i+5u+rel<len) return true; /* unsigned wrap for backward calls */
+    }
+    return false;
+}
 static bool loop_stop(void *context,uint32_t ip)
 {
-    uint32_t *cut=context;
+    window_fill_t *w=context;
     const pm32_graph_t *g=&cache->graph;
-    if(!*cut) {
+    if(!w->cut) {
         const index_t *e=find_entry(ip);
         if(!e) return false;
         if(!cache->regions[e->slot].has_call_ret) return true;
     }
     if(g->count>=LOOP_INSNS||ip-g->start[0]>=LOOP_BYTES) return true;
-    if(!*cut) *cut=ip;
+    if(!w->cut) {
+        /* Avoid decoding a long prefix twice when a join cannot succeed. */
+        if(g->count>LOOP_INSNS/2u&&!possible_local_call(w,g->start[0])) return true;
+        w->cut=ip;
+    }
     return false;
 }
 /* local_leaf appends a single straight-line continuation. Require its
@@ -972,7 +996,6 @@ static bool covered(uint32_t ip)
 }
 #define FILL_CHUNK 256u
 _Static_assert(WINDOW<=32u*FILL_CHUNK,"window_fill_t.filled has 32 chunks");
-typedef struct { uint8_t *snap; const uint8_t *live; uint32_t size, filled; } window_fill_t;
 static void fill_window(void *context,uint32_t off,uint32_t n)
 {
     window_fill_t *w=context;
@@ -1024,14 +1047,14 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
      * (copying the whole 8 KiB window cost 0.7 ms of PSRAM bandwidth per
      * compilation; a region reads about 150 bytes). The rest of [lo, hi),
      * which the source recheck and the stored copy cover, is filled below. */
-    window_fill_t window={cache->snapshot,rt->x.mem+base,n,0};
+    window_fill_t window={cache->snapshot,rt->x.mem+base,n,0,0};
     PM32_PHASE(0);
     ST_PM32_SET(reject,ST_RJ_DISCOVER);
     /* Reuse the same graph and source snapshot. On a rejected candidate
      * repeat discovery with the original strict published-entry boundary. */
-    uint32_t cut=0;
-    bool discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,loop_stop,&cut,
+    bool discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,loop_stop,&window,
                                        fill_window,&window);
+    const uint32_t cut=window.cut;
     if(cut&&(!discovered||!closed_call_loop(&cache->graph,cut)))
         discovered=pm32_discover_fill(cache->snapshot,n,base,ip,&cache->graph,published,NULL,
                                       fill_window,&window);

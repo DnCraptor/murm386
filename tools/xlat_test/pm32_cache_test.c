@@ -613,6 +613,30 @@ int main(void)
         warm(caller); pm32_cache_end();
         assert(pm32_cache_has_entry(caller+5)==(off==126));
     }
+    /* A distant caller owns the leaf. Keep both forward and backward
+     * CALLs in the loop even when the owner extends beyond the window.
+     * Place the CALL across a snapshot chunk boundary. */
+    for(unsigned backward=0;backward<2;backward++) {
+        pm32_cache_flush();
+        const uint32_t start=0x1520ea, loop=start+20, other=start+160;
+        const uint32_t leaf=backward?start+2:loop+8;
+        const uint8_t distant[]={0xe8,(uint8_t)(leaf-(other+5u)),0xff,0xff,0xff,0xc3};
+        memset(ram+start,0x90,20);
+        memcpy(ram+loop,local,sizeof local);
+        if(backward) {
+            const uint8_t skip[]={0xeb,2,0x40,0xc3};
+            memcpy(ram+start,skip,sizeof skip);
+            memset(ram+loop+1,0xff,4);
+            ram[loop+1]=(uint8_t)(leaf-(loop+5u));
+            ram[loop+7]=(uint8_t)(start-(loop+8u)); /* branch back over leaf */
+        }
+        memcpy(ram+other,distant,sizeof distant);
+        warm(other); pm32_cache_end();
+        assert(pm32_cache_has_entry(leaf));
+        warm(start); pm32_cache_end();
+        assert(pm32_cache_has_entry(loop+5));
+        assert(enter(leaf,false)); pm32_cache_end();
+    }
     /* A straight continuation has no back edge. The existing leaf stays
      * independent, so changing it cannot invalidate the caller. */
     pm32_cache_flush();
