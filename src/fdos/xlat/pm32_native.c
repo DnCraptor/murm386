@@ -1592,9 +1592,13 @@ static bool register_leaf(const pm32_graph_t *g,const uint16_t *block,unsigned n
  * entry cannot bypass them. Return sites (CALL falls), strings and the
  * root keep full heads, being re-entered from outside most often. */
 typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF, HEAD_REGISTER_LEAF } head_kind_t;
+static bool light_candidate(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
+{
+    return PM32_LIGHT_HEADS&&i&&ws->preds[i]==1&&g->nodes[i].insn.op!=PM32_STRING;
+}
 static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i,unsigned n)
 {
-    if(!PM32_LIGHT_HEADS||!i||ws->preds[i]!=1||g->nodes[i].insn.op==PM32_STRING) return HEAD_FULL;
+    if(!light_candidate(g,ws,i)) return HEAD_FULL;
     for(unsigned k=0;k<g->count;k++) {
         const pm32_node_t *p=&g->nodes[k];
         if(p->taken!=i&&p->fall!=i) continue;
@@ -2215,6 +2219,37 @@ static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned next
     return false;
 }
 
+/* An internal Jcc edge to a light head only debits the budget. Its
+ * first instruction must replace every arithmetic flag before it can
+ * fault, consume carry or return to the dispatcher. */
+static bool overwrites_flags(const pm32_graph_t *g,const pm32_native_workspace_t *ws,uint16_t i)
+{
+    if(i==PM32_NO_EDGE||!light_candidate(g,ws,i)) return false;
+    const pm32_insn_t *in=&g->nodes[i].insn;
+    if(in->a.kind!=PM32_REG||in->b.kind==PM32_MEM||!supported(in)) return false;
+    return in->op==PM32_NEG||(in->op==PM32_ALU&&in->sub!=2&&in->sub!=3);
+}
+
+/* CMP / TEST followed by a direct condition can keep the flags in ARM
+ * NZCV alone when neither successor can observe the x86 flags. */
+static unsigned branch_compare(compiler_t *c,const pm32_graph_t *g,const uint16_t *block)
+{
+    const pm32_insn_t *in=&g->nodes[block[0]].insn;
+    if(in->op!=PM32_ALU||(in->sub!=7&&in->sub!=8)||in->a.kind!=PM32_REG||
+       in->a.width!=32||in->a.reg==4||in->b.kind==PM32_MEM) return 0;
+    const pm32_node_t *j=&g->nodes[block[1]];
+    const unsigned kind=in->sub==7?FK_SUB:FK_LOGIC;
+    if(j->insn.op!=PM32_JCC||fused(j->insn.sub,kind)<0||
+       !overwrites_flags(g,c->ws,j->taken)||!overwrites_flags(g,c->ws,j->fall)) return 0;
+    const int op=in->sub==7?DP_SUB:DP_AND, ra=hostreg(in->a.reg);
+    if(in->b.kind==PM32_IMM) {
+        if(!arm_dp_imm(&c->e,op,1,A_PC,ra,in->b.imm)) return 0;
+    } else if(in->b.kind==PM32_REG&&in->b.reg!=4)
+        dp(&c->e,op,1,A_PC,ra,hostreg(in->b.reg));
+    else return 0;
+    return kind;
+}
+
 /* A direct read-modify-write leaves the stored value in R1. Only reuse
  * it for an immediate reload of the exact same operand in this block.
  * The store changes no address register. MOV may itself replace one. */
@@ -2344,6 +2379,10 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             if(!k) k=alu_group(&c.e,g,ws->block+j,n-j);
             if(k) { j+=k; prev=0; }
             else {
+                if(n-j==2) {
+                    const unsigned kind=branch_compare(&c,g,ws->block+j);
+                    if(kind) { prev=kind; ++j; continue; }
+                }
                 prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block+j,1,n-j));
                 ++j;
             }

@@ -1644,6 +1644,31 @@ static void native_check(void)
         run(BASE,entry);
         CHECK(regs[2]==42&&regs[1]==0x12340002&&rt.x.budget==96);
     }
+    /* Both Jcc successors immediately replace the flags. Exercise the
+     * immediate TEST and register CMP paths with both outcomes. */
+    {
+        const uint8_t test[]={0xf7,0xc3,4,0,0,0,0x74,4,0x29,0xd0,0xff,0xe7,0x01,0xd0,0xff,0xe7};
+        const uint8_t cmp[]={0x39,0xd8,0x72,4,0x29,0xd0,0xff,0xe7,0x01,0xd0,0xff,0xe7};
+        for(unsigned k=0;k<2;k++) for(unsigned take=0;take<2;take++) {
+            reset();entry=k?compile(cmp,sizeof(cmp),BASE):compile(test,sizeof(test),BASE);
+            regs[0]=1;regs[2]=2;regs[3]=k?(take?2:1):(take?0:4);regs[7]=0x87654321u;
+            run(BASE,entry);
+            CHECK(rt.x.ip==regs[7]&&rt.x.budget==96);
+            CHECK(regs[0]==(take?3u:0xffffffffu));
+            CHECK((resolve(&rt.x)&0x8d5u)==(take?4u:0x95u));
+        }
+        /* CMP EAX,EBX / JB with ADC on the taken edge needs the borrow.
+         * A shared target can also exit for budget before replacing it. */
+        const uint8_t carry[]={0x39,0xd8,0x72,4,0x29,0xd0,0xff,0xe7,0x11,0xd0,0xff,0xe7};
+        reset();entry=compile(carry,sizeof(carry),BASE);
+        regs[3]=1;regs[7]=0x87654321u;run(BASE,entry);
+        CHECK(regs[0]==1&&rt.x.ip==regs[7]);
+        const uint8_t shared[]={0x39,0xd8,0x72,2,0x29,0xd0,0x01,0xd0,0xff,0xe7};
+        reset();entry=compile(shared,sizeof(shared),BASE);
+        regs[3]=1;regs[2]=7;rt.x.budget=2;run(BASE,entry);
+        CHECK(rt.x.ip==BASE+6&&rt.x.exit_kind==XLAT_EXIT_BUDGET&&regs[0]==0);
+        CHECK((resolve(&rt.x)&0x8d5u)==0x95u);
+    }
     /* Grouped stack operations preserve order, flags, unaligned ESP and
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xf1};
