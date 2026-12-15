@@ -194,6 +194,13 @@ static unsigned index_hash(uint32_t ip)
 {
     return ((ip^(ip>>9)^(ip>>18)^(ip>>27))&((INDEX_SLOTS/INDEX_WAYS)-1u))*INDEX_WAYS;
 }
+/* Spread colliding keys over independent alternate sets. The odd
+ * displacement always selects a different set, including for EIP 0. */
+static unsigned index_alternate(uint32_t key,unsigned primary)
+{
+    const unsigned mix=(key*2654435761u)>>23;
+    return primary^(((mix|1u)*INDEX_WAYS)&(INDEX_SLOTS-1u));
+}
 static unsigned hot_hash(uint32_t ip)
 {
     return (ip^(ip>>10)^(ip>>20))&(HOT_SLOTS-1u);
@@ -422,7 +429,14 @@ static uint32_t model_key(uint32_t ip,bool segmented)
 static index_t *find_entry_mode(uint32_t ip,bool segmented)
 {
     const uint32_t key=model_key(ip,segmented);
-    index_t *set=&cache->index[index_hash(key)];
+    const unsigned primary=index_hash(key);
+    index_t *set=&cache->index[primary];
+    for(unsigned i=0;i<INDEX_WAYS;i++)
+        if(set[i].ip==key && index_live(&set[i])) return &set[i];
+    /* A spill requires a previously full primary set. Only clear_cache
+     * zeroes index serials, even when a region is invalidated or evicted. */
+    if(!set[INDEX_WAYS-1u].serial) return NULL;
+    set=&cache->index[index_alternate(key,primary)];
     for(unsigned i=0;i<INDEX_WAYS;i++)
         if(set[i].ip==key && index_live(&set[i])) return &set[i];
     return NULL;
@@ -497,12 +511,19 @@ static void put_entry(index_t value)
 {
     publish_hint(value.ip,cache->segmented);
     value.ip=model_key(value.ip,cache->segmented);
-    index_t *set=&cache->index[index_hash(value.ip)], *free_slot=NULL, *oldest=set;
-    for(unsigned i=0;i<INDEX_WAYS;i++) {
-        index_t *e=&set[i];
-        if(e->ip==value.ip && index_live(e)) { *e=value; return; }
-        if(!index_live(e) && !free_slot) free_slot=e;
-        if(e->serial<oldest->serial) oldest=e;
+    const unsigned primary=index_hash(value.ip);
+    index_t *set=&cache->index[primary], *free_slot=NULL, *oldest=set;
+    for(unsigned probe=0;probe<2;probe++) {
+        if(probe) set=&cache->index[index_alternate(value.ip,primary)];
+        for(unsigned i=0;i<INDEX_WAYS;i++) {
+            index_t *e=&set[i];
+            /* Fill in order. A never-used slot ends the search, but a
+             * stale region can precede a live copy of this key. */
+            if(!e->serial) { *(free_slot?free_slot:e)=value; return; }
+            if(e->ip==value.ip) { *e=value; return; }
+            if(!free_slot && !index_live(e)) free_slot=e;
+            if(e->serial<oldest->serial) oldest=e;
+        }
     }
 #if XLAT_LOG
     if(!free_slot) ++pm32_stats.index_replaced;

@@ -421,6 +421,34 @@ int main(void)
     }
     assert(pm32_stats.pass_reuses>=reuse_before+590u);
     assert(pm32_stats.evicted>evict_before);
+    /* The two low 9-bit groups cancel in the primary index hash.
+     * Five or more roots here used to hide live entries without any
+     * region eviction. All eight must remain usable without compiling. */
+    pm32_cache_flush();
+    pm32_cache_credit(32768u);
+    const uint32_t collision=0x180000u, stride=0x201u;
+    const uint32_t initial_evictions=pm32_stats.evicted;
+    for(unsigned i=0;i<8;i++) {
+        const uint32_t ip=collision+i*stride;
+        program(ip,i); warm(ip); pm32_cache_end();
+    }
+    assert(pm32_stats.evicted==initial_evictions);
+    for(unsigned i=0;i<8;i++) {
+        assert(enter(collision+i*stride,false)); pm32_cache_end();
+    }
+    /* A stale primary slot must not end the search. Validate the
+     * alternate entry against guest writes and reuse the vacant slot. */
+    const uint32_t alternate=collision+4u*stride;
+    ram[collision+1u]^=1u;
+    assert(!enter(collision,false));
+    assert(enter(alternate,false)); pm32_cache_end();
+    ram[alternate+1u]^=1u;
+    assert(!enter(alternate,false));
+    warm(alternate); pm32_cache_end();
+    warm(collision); pm32_cache_end();
+    for(unsigned i=0;i<8;i++) {
+        assert(enter(collision+i*stride,false)); pm32_cache_end();
+    }
     /* Both models coexist; EIP-only links must not survive a switch.
      * Alternate real entries, including native continuations, without
      * recompilation, and revalidate both variants after guest mutation. */
