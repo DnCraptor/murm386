@@ -72,6 +72,16 @@ region on pass 4 and none on pass 5. Neither group reported evictions
 or invalidations. For this run, use pass 5 for steady throughput and
 compare the sums of CompMS separately (394 ms and 373 ms respectively).
 
+## JITWARM 1.1 reference for the PM32 block entry change
+
+[The next run in the loop probe series](jitwarm-loop-probe-1.1.csv)
+measured 10263 chunks/s at 336 KiB and 10646 at 1024 KiB on pass 5.
+Both rows reported zero New, Evict, Inv and CompMS. The interpreter
+measured 3121 chunks/s. Across all five passes the two groups added
+151 and 153 regions and reported 344 and 351 ms of compilation.
+The two runs compiled different numbers of regions. A single pair
+of runs cannot isolate the effect of the probe on steady throughput.
+
 ## Reference before the local CALL entry optimization
 
 In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at

@@ -288,6 +288,38 @@ static void shared_ip(arm_emit_t *e,unsigned at)
 }
 static void page_checks(arm_emit_t *e,unsigned bytes,uint32_t *slot);
 static void direct_pointer(arm_emit_t *e);
+/* Full block heads and outside entries use the same three checks.
+ * Read the budget and IRQ pointer together on the 32-bit ABI. The
+ * volatile IRQ byte is still read only after the budget check passes.
+ * Cost zero is an entry stub: the body performs its own debit. */
+typedef struct { uint32_t budget, irq, time; } poll_slots_t;
+static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *e,unsigned cost)
+{
+    poll_slots_t slots;
+    const bool pair=XOFF(intr)==XOFF(budget)+4u && sizeof(void *)==4u;
+    if(pair) {
+        _Static_assert(XOFF(budget)%4u==0 && XOFF(budget)<=1020u,"LDRD budget offset");
+        arm_e32(e,0xe9dbu,(uint16_t)(0x0100u|XOFF(budget)/4u)); /* LDRD r0,r1,[r11,#budget] */
+    } else load(e,A_R0,XOFF(budget));
+    if(cost) imm(e,DP_SUB,1,A_R0,A_R0,cost);
+    else cmpi(e,A_R0,0);
+    slots.budget=arm_branch_slot(e);
+    if(!pair) load(e,A_R1,XOFF(intr));
+    arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
+    slots.irq=arm_branch_slot(e);
+    load(e,A_R1,XOFF(clock)); load(e,A_R2,XOFF(wall_deadline));
+    arm_ls_imm(e,LS_LDR,A_R1,A_R1,0);
+    dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
+    slots.time=arm_branch_slot(e);
+    return slots;
+}
+static inline __attribute__((always_inline)) void patch_poll(arm_emit_t *e,poll_slots_t slots,uint32_t target,int budget_cc)
+{
+    patch(e,slots.budget,target,budget_cc);
+    patch(e,slots.irq,target,C_NE);
+    patch(e,slots.time,target,C_PL);
+}
+
 static void emit_shared(compiler_t *c)
 {
     arm_emit_t *e=&c->e;
@@ -400,16 +432,9 @@ static void emit_shared(compiler_t *c)
              * B.W body. The checks of a full head without the debit (the
              * light head debits); refused: the budget exit at ip (SH_BUDGET
              * reads the same halfwords). r0-r2 scratch. */
-            load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,0);
-            const uint32_t no_budget=arm_branch_slot(e);
-            load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
-            const uint32_t irq=arm_branch_slot(e);
-            load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
-            dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
-            const uint32_t time=arm_branch_slot(e);
+            const poll_slots_t slots=emit_poll(e,0);
             imm(e,DP_ADD,0,A_LR,A_LR,4u); arm_bx(e,A_LR);
-            patch(e,no_budget,at[SH_BUDGET],C_LE); patch(e,irq,at[SH_BUDGET],C_NE);
-            patch(e,time,at[SH_BUDGET],C_PL);
+            patch_poll(e,slots,at[SH_BUDGET],C_LE);
             break;
         }
         default:
@@ -1536,31 +1561,27 @@ static void dynamic_edge(arm_emit_t *e,int v)
 }
 static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost,bool local_leaf)
 {
-    /* SUBS performs both the check and the debit. Publish the new budget
-     * only after the required checks have passed. */
-    load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost); uint32_t short_budget=arm_branch_slot(e);
     pm32_native_cold_t *s=cold_stub(e,COLD_BUDGET);
     if(local_leaf&&s) {
         /* Keep the exact budget boundary at CALL even in limited mode.
          * With no cold slot available, use the full inline checks below. */
+        load(e,A_R0,XOFF(budget)); imm(e,DP_SUB,1,A_R0,A_R0,cost);
         s->ip=ip; s->n=1;
-        s->slot[0]=(uint16_t)short_budget; s->cc[0]=C_LT;
+        s->slot[0]=(uint16_t)arm_branch_slot(e); s->cc[0]=C_LT;
         store(e,A_R0,XOFF(budget));
         return;
     }
-    load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0); uint32_t irq=arm_branch_slot(e);
-    load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
-    dp(e,DP_SUB,1,A_R1,A_R1,A_R2); uint32_t time=arm_branch_slot(e);
+    const poll_slots_t slots=emit_poll(e,cost);
     store(e,A_R0,XOFF(budget));
     if(s) {
         s->ip=ip; s->n=3;
-        s->slot[0]=(uint16_t)short_budget; s->cc[0]=C_LT;
-        s->slot[1]=(uint16_t)irq; s->cc[1]=C_NE;
-        s->slot[2]=(uint16_t)time; s->cc[2]=C_PL;
+        s->slot[0]=(uint16_t)slots.budget; s->cc[0]=C_LT;
+        s->slot[1]=(uint16_t)slots.irq; s->cc[1]=C_NE;
+        s->slot[2]=(uint16_t)slots.time; s->cc[2]=C_PL;
         return;
     }
     uint32_t run=arm_branch_slot(e);
-    patch(e,short_budget,e->pos,C_LT); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
+    patch_poll(e,slots,e->pos,C_LT);
     exit_at(e,ip,XLAT_EXIT_BUDGET); patch(e,run,e->pos,C_AL);
 }
 /* A local CALL already pushed the return EIP to checked RAM. A short
@@ -1631,15 +1652,9 @@ static void entry_stub(compiler_t *c,uint32_t ip,uint32_t body)
         patch(e,arm_branch_slot(e),body,C_AL);
         return;
     }
-    load(e,A_R0,XOFF(budget)); cmpi(e,A_R0,0);
-    const uint32_t no_budget=arm_branch_slot(e);
-    load(e,A_R1,XOFF(intr)); arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
-    const uint32_t irq=arm_branch_slot(e);
-    load(e,A_R1,XOFF(clock)); arm_ls_imm(e,LS_LDR,A_R1,A_R1,0); load(e,A_R2,XOFF(wall_deadline));
-    dp(e,DP_SUB,1,A_R1,A_R1,A_R2);
-    const uint32_t time=arm_branch_slot(e);
+    const poll_slots_t slots=emit_poll(e,0);
     patch(e,arm_branch_slot(e),body,C_AL);
-    patch(e,no_budget,e->pos,C_LE); patch(e,irq,e->pos,C_NE); patch(e,time,e->pos,C_PL);
+    patch_poll(e,slots,e->pos,C_LE);
     exit_at(e,ip,XLAT_EXIT_BUDGET);
 }
 static void light_block(arm_emit_t *e,unsigned cost)

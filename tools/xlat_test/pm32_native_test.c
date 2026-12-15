@@ -1564,6 +1564,30 @@ static void native_check(void)
     intr=0;clock_value=0;rt.x.budget=3;run(a,entry);
     CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
     CHECK(regs[0]==9&&regs[4]==0x140004&&rd32(0x140000)==a+5);
+    /* Reuse the same full head and exported branch target after changing
+     * both polling pointers. Neither refusal may consume guest budget. */
+    {
+        const uint8_t branch[]={0x74,2,0x40,0xf1,0x42,0xf1};
+        reset();entry=compile(branch,sizeof branch,a);
+        const uint32_t target=links[pm32_link_slot(a+4)].code;
+        CHECK(target);
+        uint8_t pending=1;
+        uint32_t now=UINT32_MAX;
+        rt.x.intr=&pending; rt.x.clock=&now; rt.x.wall_deadline=1;
+        for(unsigned stop=0;stop<3;stop++) {
+            pending=stop==0; now=stop==1?1u:UINT32_MAX;
+            const int32_t budget=stop==2?0:1;
+            rt.x.budget=budget;
+            run(a,entry);
+            CHECK(rt.x.ip==a&&rt.x.budget==budget&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+            run(a+4,target);
+            CHECK(rt.x.ip==a+4&&rt.x.budget==budget&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+            CHECK(!regs[0]&&!regs[2]);
+        }
+        rt.x.budget=1; run(a+4,target);
+        CHECK(regs[2]==1&&rt.x.ip==a+5&&rt.x.budget==0);
+        reset();
+    }
     /* Register leaf reads ESP after the CALL. A suspended call must resume
      * via the public entry and observe a changed return address. */
     {
