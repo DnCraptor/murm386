@@ -1099,7 +1099,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  * The JIT block is returned to the pool at once (or when the native call
  * in progress returns); the next hot spot allocates the new sizes.
  */
-static bool jit_2fh(CPU *cpu)
+static void jit_2fh(CPU *cpu)
 {
     xlat_arena_info_t info;
     switch (CPU_AL) {
@@ -1148,7 +1148,7 @@ static bool jit_2fh(CPU *cpu)
         case 2: value = pm32_stats.invalid; break;
         case 3: value = pm32_stats.compile_us; break;
         case 4: value = pm32_stats.insns; break;
-        default: cf = 1; return true;
+        default: cf = 1; return;
         }
         CPU_AX = (UWORD)value;
         CPU_DX = (UWORD)(value >> 16);
@@ -1160,7 +1160,6 @@ static bool jit_2fh(CPU *cpu)
         cf = 1;
         break;
     }
-    return true;
 }
 #endif
 
@@ -1818,8 +1817,14 @@ bool fdos_2fh(CPU* cpu) {
     }
 #if XLAT
     else
-    if (CPU_AH == 0xE3)
-        return jit_2fh(cpu);
+    if (CPU_AH == 0xE3) {
+        /* IRET restores the caller's FLAGS from SS:SP+4. Publish only
+         * the JITMEM status bit, including errors and unknown selectors. */
+        jit_2fh(cpu);
+        const uint32_t addr = stk_lin(CPU_SS, CPU_SP, 4);
+        write86(addr, (read86(addr) & 0xfeu) | cf);
+        return true;
+    }
 #endif
     else { 
         /// TODO:
