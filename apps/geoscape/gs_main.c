@@ -285,7 +285,7 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         /* the clock (stopped while the first base is placed) */
         const uint32_t ms = plat_ms();
-        gs_craft_event events[8];
+        gs_craft_event events[32]; /* the original tells each at once: room for a busy hour */
         int n_events = 0;
         while ((int32_t)(ms - clock_at) >= CLOCK_MS && !n_events) {
             clock_at += CLOCK_MS;
@@ -293,7 +293,7 @@ static int run_geoscape(gs_time *now, bool new_game)
                 continue;
             const int before = now->minute;
             bool moved;
-            n_events = gs_craft_run(now, speed_steps[speed], events, 8, &moved);
+            n_events = gs_craft_run(now, speed_steps[speed], events, 32, &moved);
             if (now->minute != before || speed_steps[speed] > 12 || moved)
                 globe_dirty = true;
         }

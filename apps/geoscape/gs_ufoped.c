@@ -529,9 +529,13 @@ void gs_ufopaedia(gs_input *in)
 {
     if (!gs_state_loaded())
         return;
+    bool opened = false;
     while (plat_running()) {
         back("GEOGRAPH/BACK01.SCR");
         gs_ui_palette(0);
+        if (!opened) /* the first time: opened to 32,20 256x160 (0x442c4) */
+            gs_ui_window_open(128, 90, 32, 20, 32, 20, 256, 160, 20, 0xf0 + 2);
+        opened = true;
         gs_ui_window(32, 10, 256, 180, 0xf0 + 2);
         centred_at(&gs_big, 160, 33, 0x8b, gs_str(&gs_text, 401));
         for (int k = 0; k < 10; ++k)

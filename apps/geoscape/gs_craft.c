@@ -792,7 +792,7 @@ static void with_back12(bool on)
 static void with_back15(bool on)
 {
     gs_ui_back(on ? "GEOGRAPH/BACK15.SCR" : "GEOGRAPH/BACK01.SCR");
-    gs_ui_palette(on ? 4 : 0);
+    gs_ui_palette(on ? 7 : 0); /* the original's 8th (0x427c6, 0x43946) */
 }
 
 int gs_craft_intercept(gs_input *in)
@@ -1118,7 +1118,7 @@ int gs_pick_one(gs_input *in, const int *found, int n)
     char names[8][40];
     const int top = 94 - 10 * n;
     with_back15(true);
-    gs_ui_window(60, top, 136, 20 * n + 12, 242);
+    gs_ui_window_open(60, 94, 136, 12, 60, top, 136, 20 * n + 12, 20, 0x86 + 2); /* 0x427fc */
     for (int i = 0; i < n; ++i) {
         b[i] = (box){70, top + 8 + 20 * i, 116, 16};
         loc_name(found[i], names[i], sizeof(names[i]));
@@ -1169,7 +1169,7 @@ bool gs_craft_site(gs_input *in, const gs_craft_event *ev)
     char s[48];
     gs_ui_back("GEOGRAPH/BACK15.SCR");
     gs_ui_palette(3); /* the original's 4th: its numbers count from 1 */
-    gs_ui_window(20, 20, 216, 160, 0x88);
+    gs_ui_window_open(112, 90, 32, 20, 20, 20, 216, 160, 20, 0x88); /* 0x40e98 */
     craft_name(ev->craft, s, sizeof(s));
     gs_ui_text_center(&gs_big, 20, 216, 40, TEXT_YELLOW, s);
     text_lines(&gs_big, 20, 216, 56, 16, TEXT_TEAL, gs_str(&gs_text, STR_READY_FOR), true);
@@ -1199,7 +1199,7 @@ bool gs_craft_terror(gs_input *in, const gs_craft_event *ev)
     static const box centre = {28, 140, 200, 16}, cancel = {28, 160, 200, 16};
     gs_ui_back("GEOGRAPH/BACK03.SCR");
     gs_ui_palette(3); /* the original's 4th */
-    gs_ui_window(0, 0, 256, 200, 0x88);
+    gs_ui_window_open(112, 90, 32, 20, 0, 0, 256, 200, 20, 0x88); /* 0x167c6 */
     gs_ui_text_center(&gs_big, 0, 256, 56, TEXT_TEAL, gs_str(&gs_text, STR_TERRORISE));
     gs_ui_text_center(&gs_big, 0, 256, 80, TEXT_TEAL, gs_str(&gs_text, gs_ufo_city(ev->item)));
     gs_ui_button(centre.x, centre.y, centre.w, centre.h, gs_str(&gs_text, STR_CENTRE_SITE), 0x86);
@@ -1321,10 +1321,10 @@ static void ufo_lost(gs_input *in, const gs_craft_event *ev)
     static const int labels[3] = {STR_RETURN, STR_PATROL, STR_LAST_KNOWN};
     char s[40];
     snprintf(s, sizeof(s), "%s%d", gs_str(&gs_text, STR_UFO_N), ev->id);
-    with_back15(true);
-    gs_ui_window(32, 48, 192, 104, 242);
-    gs_ui_text_center(&gs_big, 32, 192, 72, 239, s);
-    gs_ui_text_center(&gs_big, 32, 192, 88, 239, gs_str(&gs_text, STR_UFO_LOST));
+    with_back15(true); /* as the original's 0x438ff: 0x86 throughout */
+    gs_ui_window(32, 48, 192, 104, 0x86 + 2);
+    gs_ui_text_center(&gs_big, 32, 192, 72, ink(0x86), s);
+    gs_ui_text_center(&gs_big, 32, 192, 88, ink(0x86), gs_str(&gs_text, STR_UFO_LOST));
     gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 134);
     unsigned prev = ~0u;
     while (wait_click(in, &prev) && !in_box(&ok, in)) {
@@ -1529,11 +1529,13 @@ bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
     craft_name(ev->craft, name, sizeof(name));
     with_back12(true);
     if (ev->kind == GS_CRAFT_EV_LOW_FUEL) {
-        /* as the original: 16,40,224,120; OK 30,120 and OK - 5 secs 136,120 (90x18) */
+        /* as the original's 0x2ae58: 16,40,224,120 in 0x86 opened from
+         * 144,90; the name and the words in 0x8b centred on 128; OK 30,120
+         * and OK - 5 secs 136,120 (90x18) */
         static const box ok = {30, 120, 90, 18}, five = {136, 120, 90, 18};
-        gs_ui_window(16, 40, 224, 120, 242);
-        gs_ui_text_center(&gs_big, 21, 214, 60, 239, name);
-        text_lines(&gs_small, 21, 214, 78, 10, 239, gs_str(&gs_text, STR_LOW_FUEL), true);
+        gs_ui_window_open(144, 90, 32, 20, 16, 40, 224, 120, 20, 0x86 + 2);
+        gs_ui_text_center(&gs_big, 0, 256, 60, ink(0x8b), name);
+        text_lines(&gs_small, 0, 256, 90, 8, ink(0x8b), gs_str(&gs_text, STR_LOW_FUEL), true);
         return two_buttons(in, &ok, &five);
     }
     /* not enough of an item: 0,20,256,160; OK 48,150 and OK - 5 secs 172,150 (100x18) */

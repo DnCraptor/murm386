@@ -553,7 +553,9 @@ static void transfers(gs_input *in, int base_loc)
     const gs_list l = {.x = 16, .y = 10, .w = 288, .h = 180, .color = 0xf7, .row_h = 8,
                        .top = 32, .bottom = 156, .count = n, .items = items,
                        .header = transfers_header, .row = transfers_row,
-                       .buttons = 1, .button = {{24, 166, 272, 16}}};
+                       .buttons = 1, .button = {{24, 166, 272, 16}},
+                       .open_steps = 20, .open_x = 144, .open_y = 90, .open_w = 32,
+                       .open_h = 20}; /* opened in steps (0x1dc24) */
     int first = 0;
     gs_ui_list(in, &l, &first);
 }
@@ -2134,7 +2136,7 @@ bool gs_base_new(gs_input *in, int lon, int lat, int month)
     /* its name */
     gs_ui_back("GEOGRAPH/BACK01.SCR");
     gs_ui_palette(0);
-    gs_ui_window(32, 60, 192, 80, 0x86 + 2);
+    gs_ui_window_open(96, 90, 32, 20, 32, 60, 192, 80, 20, 0x86 + 2); /* 0x1e69a */
     const char *q = gs_str(&gs_text, 145);
     gs_draw_text(&gs_big, 128 - gs_text_width(&gs_big, q) / 2, 76, ink(0x86), q);
     b[0] = 0;

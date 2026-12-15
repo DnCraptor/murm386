@@ -23,7 +23,8 @@
  * "Новое исследование" and "Производить" open the base's research and
  * manufacture.
  *
- * Not done here: the windows' opening animation.
+ * The facility's window opens in steps as the original's (0x2a668); the
+ * research windows are drawn at once, as there.
  */
 #include "gs.h"
 
@@ -475,7 +476,7 @@ bool gs_day_show(gs_input *in)
                      gs_str(&gs_text, STR_DONE));
             gs_ui_back("GEOGRAPH/BACK17.SCR");
             gs_ui_palette(6); /* the original's 7th */
-            gs_ui_window(32, 20, 256, 160, 0xf0 + 2);
+            gs_ui_window_open(112, 90, 32, 20, 32, 20, 256, 160, 20, 0xf0 + 2); /* 0x2a668 */
             gs_ui_text_block(&gs_big, 160, 240, 90, 16, ink(0xf0), s);
             gs_ui_button(100, 154, 120, 18, gs_str(&gs_text, STR_OK), 0x86);
             gs_ui_wait_button(in, 100, 154, 120, 18);

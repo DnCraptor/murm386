@@ -19,7 +19,8 @@
  * HWPs on and off within its room, 80 items, the HWPs' ammunition) and its
  * soldiers' armour (0x3fe50).
  *
- * Not done here: the lists' opening animation (0x24ae0).
+ * The windows opened in steps as the original's (0x24ae0): the craft's
+ * window each time it is drawn, the armour's, the weapons' list.
  */
 #include "gs.h"
 
@@ -209,7 +210,7 @@ static void armour(gs_input *in, int idx, int s)
     uint8_t *so = soldier(s);
     gs_ui_back("GEOGRAPH/BACK14.SCR");
     gs_ui_palette(4); /* the original's 5th */
-    gs_ui_window(64, 40, 192, 120, 0xdb + 2);
+    gs_ui_window_open(128, 90, 32, 20, 64, 40, 192, 120, 20, 0xdb + 2); /* 0x3fefb */
     centred(&gs_small, 48, 0xd6, gs_str(&gs_text, 350));
     name_of(so, name, sizeof(name));
     centred(&gs_small, 56, 0xd6, name);
@@ -430,7 +431,9 @@ static void weapon(gs_input *in, int idx, int l, int pod)
     const gs_list wl = {.x = 50, .y = 20, .w = 220, .h = 160, .color = 0xf7, .row_h = 8,
                         .top = 40, .bottom = 136, .count = n, .items = items,
                         .header = weapons_header, .row = weapons_row, .buttons = 1,
-                        .button = {{90, 156, 140, 16}}, .ctx = &c};
+                        .button = {{90, 156, 140, 16}}, .ctx = &c,
+                        .open_steps = 20, .open_x = 50, .open_y = 64, .open_w = 220,
+                        .open_h = 18}; /* opened in steps (0x3fad5) */
     const gs_list_pick p = gs_ui_list(in, &wl, &first);
     if (p.button || p.item < 0 || !get16(stores(idx, p.item)))
         return;
@@ -773,7 +776,8 @@ static void craft(gs_input *in, int idx, int base_loc, int l)
         char s[40];
         gs_ui_back("GEOGRAPH/BACK14.SCR");
         gs_ui_palette(3); /* the original's 4th */
-        gs_ui_window(0, 0, 320, 200, 0xdb + 2);
+        /* opened again at each drawing, as the original's loop does (0x3e2cd) */
+        gs_ui_window_open(128, 90, 32, 20, 0, 0, 320, 200, 20, 0xdb + 2);
         centred(&gs_big, 8, 0xdb, craft_name(l, s, sizeof(s)));
         int x = text_at(&gs_small, 24, 24, 0xdb, gs_str(&gs_text, 645));
         x = number_at(&gs_small, x, 24, 0xd1, get16(t + 0x0c) ? get16(cr + 0x0a) * 100 / get16(t + 0x0c) : 0);

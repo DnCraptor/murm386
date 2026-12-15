@@ -61,7 +61,7 @@ static int main_menu(gs_input *in, unsigned *prev)
 
     gs_ui_palette(0);
     clear();
-    gs_ui_window(32, 20, 256, 160, 136);
+    gs_ui_window_open(144, 90, 32, 20, 32, 20, 256, 160, 20, 136); /* 0x13399 */
     snprintf(title, sizeof(title), "%s", gs_str(&gs_text, STR_TITLE));
     char *sub = strchr(title, 2);
     if (sub)
@@ -88,7 +88,7 @@ static int difficulty_menu(gs_input *in, unsigned *prev)
 {
     gs_ui_palette(0);
     clear();
-    gs_ui_window(64, 10, 192, 180, 136);
+    gs_ui_window_open(64, 90, 192, 20, 64, 10, 192, 180, 20, 136); /* 0x13490 */
     gs_ui_text_center(&gs_small, 64, 192, 30, 138, gs_str(&gs_text, STR_DIFFICULTY));
     for (int i = 0; i < 5; ++i)
         gs_ui_button(80, 55 + 25 * i, 160, 18, gs_str(&gs_text, STR_BEGINNER + i), 134);
@@ -284,7 +284,7 @@ static int saves_list(gs_input *in, unsigned *prev, bool save, const gs_time *no
     gs_ui_palette(6);
     for (;;) {
         clear();
-        gs_ui_window(0, 0, 320, 200, 136);
+        gs_ui_window_open(144, 90, 32, 20, 0, 0, 320, 200, 20, 136); /* 0x1363a, 0x137d7 */
         gs_ui_text_center(&gs_big, 0, 320, 8, 239,
                           gs_str(&gs_text, save ? STR_SAVE_TITLE : STR_LOAD_TITLE));
         gs_draw_text(&gs_small, 36, 24, 239, gs_str(&gs_text, STR_NAME));
@@ -346,7 +346,7 @@ int gs_menu_options(void)
     in.mouse_x = GS_W / 2;
     in.mouse_y = GS_H / 2;
 
-    gs_ui_window(20, 20, 216, 160, 242);
+    gs_ui_window_open(112, 90, 32, 20, 20, 20, 216, 160, 20, 242); /* 0x3b83b */
     gs_ui_text_center(&gs_big, 20, 216, 32, 239, gs_str(&gs_text, STR_OPTIONS));
     for (int i = 0; i < 4; ++i)
         gs_ui_button(38, ys[i], 180, 20, gs_str(&gs_text, labels[i]), 240);

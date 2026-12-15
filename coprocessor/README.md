@@ -769,11 +769,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   the craft's type, race, mission, zone), opened in 20 steps from 112,90
   (gs_ui_window_open, 0x24ae0), labels in 0x86 with dots to the values in
   0x8b. Tested here with a UFO made by hand.
-- [ ] The window opening in steps (0x24ae0) is done for the "UFO seen"
-  window, "Запустите перехватчик" (0x39e17) and the facilities' list of
-  "Строить модули" (0x18ef9, its first time); the original opens other
-  windows so too (its 0x24ae0 callers and the lists whose 0x6d3dc is
-  set), still drawn at once here.
+- [ ] To check on the device: the windows opened in steps as the
+  original's (gs_ui_window_open, 0x24ae0, each from its own small window):
+  the menu, the difficulty, the games' list (load/save), Options, "UFO
+  seen", the list of objects, "Запустите перехватчик", low fuel, a craft
+  ready for landing, a terror site, a new base's name, a facility built,
+  the craft's window (at each drawing), the armour, the UFOpaedia (its
+  first time); the lists: "Прибытие", the base's transfers, the craft's
+  weapons, "Строить модули" (its first time). The original's other
+  windows and lists are drawn at once there too. The language's window
+  (0x1575a) is not used here.
 - [ ] The UFOs: the end of an infiltration (a
   country's pact), the start of a retaliation after an X-COM success (a flag the
   original keeps for the session), IGLOB.DAT's counts of UFOs and crafts
@@ -833,13 +838,11 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] Battles: Cydonia (its two stages). The terrain under a site found on WORLD.DAT's polygons here, the
   original by drawing them: a point on a polygon's edge may fall on the
   other side.
-- [ ] The other BACK15 windows (UFO seen, lost, the list of objects) use
-  BACKPALS.DAT entry 4: the original counts its palettes from 1, so its
-  entries there are to be read again from its code.
-- [ ] The crafts: the crew and weapons screens; a
-  click on a base or a site on the globe. Not taken from the original:
-  the colours and the background (BACK15) of the list of objects and of
-  the "lost" window.
+- [ ] To check on the device: the "lost" window and the list of objects
+  as the original's (0x438ff, 0x427c6): BACK15 with BACKPALS 8, 0x86
+  throughout; low fuel's window in 0x86 with the name and the words in
+  0x8b centred on 128.
+- [ ] The crafts: a click on a base or a site on the globe.
 - [ ] The globe: the original turns it by steps of its zoom; here by the
   same step at every zoom.
 - [ ] The state written to MISSDAT before a battle.
@@ -857,9 +860,11 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   and cost (the funds, the month's spending), "Завершено производство:" /
   "Не хватает специальных материалов (денег) для производства". Tested
   here on files made by hand.
-- [ ] "Прибытие": the list's scrolling past 13 rows (its arrows) and the
-  windows' opening animation (0x24ae0) are not done; more than 8 messages
-  in one hour are dropped (the events' array), their changes still made.
+- [ ] To check on the device: "Прибытие" as the original's list (0x2e900):
+  all the hour's arrivals (up to TRANSFER.DAT's 100), scrolled by the
+  list's arrows. Tested here with 25 transfers arriving at once.
+- [ ] More than 32 messages in one hour are dropped (the events' array),
+  their changes still made; the original tells each at once.
 - [ ] To check on the device: the day's facilities, research and wounds as
   the original's code runs them (gs_day.c): "Производство <facility> в
   <base> завершено", the radars counted again; "Исследование завершено"
@@ -904,8 +909,8 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   with a laboratory put in by hand.
 - [ ] To check on the device: the sidebar's Funding ("Международные
   отношения", gs_funding): each country's funding this month and its last
-  change, the dots, the total, as the original's code draws them (its
-  opening animation not done).
+  change, the dots, the total, as the original's code draws them (drawn
+  at once, as there).
 - [ ] To check on the device: the sidebar's Bases as the original's code
   draws it (gs_base.c): the 6x6 squares from BASEBITS.PCK (frames by
   shape, corridors, pictures, days left, hangars and their crafts), the

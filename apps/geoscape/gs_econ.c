@@ -19,8 +19,7 @@
  * told ("Не хватает специальных материалов / денег для производства",
  * "Завершено производство:").
  *
- * Not done here: the list's scrolling past its 13 rows, the window's
- * opening animation (0x24ae0), IGLOB.DAT's count of crafts.
+ * Not done here: IGLOB.DAT's count of crafts.
  */
 #include "gs.h"
 
@@ -31,7 +30,7 @@ enum {
     LOC_SIZE = 20, CRAFT_SIZE = 104, SOLDIER_SIZE = 68, BASE_SIZE = 292,
     BPROD_SIZE = 350, TRANSFER_SIZE = 8, ASTORE_SIZE = 12, PRODUCT_SIZE = 18,
     TYPE_SIZE = 28,
-    LOCS = 50, CRAFTS = 50, BASES = 8, TRANSFERS = 100, PRODUCTS = 35, ROWS = 13,
+    LOCS = 50, CRAFTS = 50, BASES = 8, TRANSFERS = 100, PRODUCTS = 35,
     LOC_CRAFT = 2, LOC_XBASE = 3,
 };
 
@@ -50,9 +49,11 @@ static uint8_t *transfer(int i) { return gs_state[GS_F_TRANSFER].data + i * TRAN
 static const uint8_t *product(int i) { return gs_state[GS_F_PRODUCT].data + i * PRODUCT_SIZE; }
 
 /* the transfers listed this hour, as they were */
-static uint8_t arrivals[ROWS][TRANSFER_SIZE];
-static uint8_t arrival_type[ROWS]; /* a moved craft's type */
-static int arrival_id[ROWS];       /* its number */
+/* the transfers arrived this hour, as the original lists them from
+ * TRANSFER.DAT (all 100 may) */
+static uint8_t arrivals[TRANSFERS][TRANSFER_SIZE];
+static uint8_t arrival_type[TRANSFERS]; /* a moved craft's type */
+static int16_t arrival_id[TRANSFERS];   /* its number */
 static int n_arrivals;
 
 /* a new craft at the base (0x2a320) */
@@ -141,13 +142,13 @@ static int transfers(gs_craft_event *ev, int n, int max)
     n_arrivals = 0;
     for (int i = 0; i < TRANSFERS; ++i) {
         const uint8_t *t = transfer(i);
-        if (!get16(t + 6) || t[2] != 1 || n_arrivals == ROWS)
+        if (!get16(t + 6) || t[2] != 1)
             continue;
         memcpy(arrivals[n_arrivals], t, TRANSFER_SIZE);
         if (t[3] == 1 && t[0] != 0xff) {
             const uint8_t *e = loc(get16(t + 4));
             arrival_type[n_arrivals] = craft(e[1])[0];
-            arrival_id[n_arrivals] = get16(e + 0x0a);
+            arrival_id[n_arrivals] = (int16_t)get16(e + 0x0a);
         }
         ++n_arrivals;
     }
@@ -267,65 +268,73 @@ static void base_name(int idx, char *s, size_t size)
     snprintf(s, size, "%.16s", (const char *)base(idx));
 }
 
-/* "Прибытие" (0x2e900 in the original's list window 0x24c00): true for
- * OK - 5 сек */
+static void arrivals_header(const gs_list *l) /* 0x2ea23 */
+{
+    const uint8_t color = ink(0x86);
+    gs_ui_text_center(&gs_big, 0, 320, l->y + 8, color, gs_str(&gs_text, STR_ARRIVALS));
+    gs_draw_text(&gs_small, l->x + 10, l->y + 24, color, gs_str(&gs_text, STR_ITEM));
+    gs_draw_text(&gs_small, l->x + 150, l->y + 24, color, gs_str(&gs_text, STR_COUNT));
+    gs_draw_text(&gs_small, l->x + 205, l->y + 24, color, gs_str(&gs_text, STR_DESTINATION));
+    for (int i = 0; i < 2; ++i)
+        gs_ui_button(l->button[i].x, l->button[i].y, l->button[i].w, l->button[i].h,
+                     gs_str(&gs_text, i ? STR_OK_5 : STR_OK), 0x86);
+}
+
+static void arrivals_row(const gs_list *l, int r, int ry) /* 0x2eb7b */
+{
+    const uint8_t row_color = ink(0x8b);
+    const int x = l->x;
+    char s[40];
+    const uint8_t *t = arrivals[r];
+    const int what = get16(t + 4);
+    if (t[3] == 0)
+        gs_draw_text(&gs_small, x + 10, ry, row_color, item_name(what));
+    if (t[3] == 1) {
+        const int type = t[0] != 0xff ? (int8_t)arrival_type[r] : what;
+        const char *name = item_name(0xc8 + type);
+        gs_draw_text(&gs_small, x + 10, ry, row_color, name);
+        if (t[0] != 0xff) {
+            snprintf(s, sizeof(s), "-%d", arrival_id[r]);
+            gs_draw_text(&gs_small, x + 10 + gs_text_width(&gs_small, name), ry, row_color, s);
+        }
+    }
+    if (t[3] == 2) {
+        snprintf(s, sizeof(s), "%.25s",
+                 (const char *)gs_state[GS_F_SOLDIER].data + what * SOLDIER_SIZE + 0x10);
+        gs_draw_text(&gs_small, x + 10, ry, row_color, s);
+    }
+    if (t[3] == 3)
+        gs_draw_text(&gs_small, x + 10, ry, row_color, gs_str(&gs_text, STR_SCIENTISTS));
+    if (t[3] == 4)
+        gs_draw_text(&gs_small, x + 10, ry, row_color, gs_str(&gs_text, STR_ENGINEERS));
+    snprintf(s, sizeof(s), "%d", get16(t + 6));
+    gs_draw_text(&gs_small, x + 175, ry, row_color, s);
+    base_name(loc(t[1])[1], s, sizeof(s));
+    gs_draw_text(&gs_small, x + 200, ry, row_color, s);
+}
+
+/* "Прибытие" (0x2e900 in the original's list window 0x24c00, from 0x29cb5):
+ * the arrived transfers, scrolled by the list's arrows, the window opened
+ * in steps at each showing; true for OK - 5 сек */
 bool gs_econ_arrivals(gs_input *in)
 {
-    const int x = 0, y = 10, w = 320, h = 180, top = 32, bottom = 156;
-    const uint8_t color = ink(0x86), row_color = ink(0x8b);
-    char s[40];
-    gs_ui_back("GEOGRAPH/BACK13.SCR");
-    gs_ui_palette(6); /* the original's 7th */
-    gs_ui_window(x, y, w, h, 0x86 + 2);
-    gs_ui_text_center(&gs_big, 0, 320, y + 8, color, gs_str(&gs_text, STR_ARRIVALS));
-    gs_draw_text(&gs_small, x + 10, y + 24, color, gs_str(&gs_text, STR_ITEM));
-    gs_draw_text(&gs_small, x + 150, y + 24, color, gs_str(&gs_text, STR_COUNT));
-    gs_draw_text(&gs_small, x + 205, y + 24, color, gs_str(&gs_text, STR_DESTINATION));
-    const int bw = w / 2 - 12, by = y + bottom;
-    gs_ui_button(x + 8, by, bw, 16, gs_str(&gs_text, STR_OK), 0x86);
-    gs_ui_button(x + w / 2, by, bw, 16, gs_str(&gs_text, STR_OK_5), 0x86);
-    int ry = y + 8 + top;
-    for (int r = 0; r < n_arrivals; ++r, ry += 8) {
-        const uint8_t *t = arrivals[r];
-        const int what = get16(t + 4);
-        if (t[3] == 0)
-            gs_draw_text(&gs_small, x + 10, ry, row_color, item_name(what));
-        if (t[3] == 1) {
-            const int type = t[0] != 0xff ? (int8_t)arrival_type[r] : what;
-            const char *name = item_name(0xc8 + type);
-            gs_draw_text(&gs_small, x + 10, ry, row_color, name);
-            if (t[0] != 0xff) {
-                snprintf(s, sizeof(s), "-%d", arrival_id[r]);
-                gs_draw_text(&gs_small, x + 10 + gs_text_width(&gs_small, name), ry, row_color, s);
-            }
-        }
-        if (t[3] == 2) {
-            snprintf(s, sizeof(s), "%.25s",
-                     (const char *)gs_state[GS_F_SOLDIER].data + what * SOLDIER_SIZE + 0x10);
-            gs_draw_text(&gs_small, x + 10, ry, row_color, s);
-        }
-        if (t[3] == 3)
-            gs_draw_text(&gs_small, x + 10, ry, row_color, gs_str(&gs_text, STR_SCIENTISTS));
-        if (t[3] == 4)
-            gs_draw_text(&gs_small, x + 10, ry, row_color, gs_str(&gs_text, STR_ENGINEERS));
-        snprintf(s, sizeof(s), "%d", get16(t + 6));
-        gs_draw_text(&gs_small, x + 175, ry, row_color, s);
-        base_name(loc(t[1])[1], s, sizeof(s));
-        gs_draw_text(&gs_small, x + 200, ry, row_color, s);
-    }
+    int16_t items[TRANSFERS];
+    for (int r = 0; r < n_arrivals; ++r)
+        items[r] = (int16_t)r;
+    int first = 0;
     bool five = false;
-    unsigned prev = ~0u;
     while (plat_running()) {
-        plat_poll(in);
-        gs_ui_present(in);
-        const unsigned clicked = in->buttons & ~prev;
-        prev = in->buttons;
-        if (!(clicked & GS_MOUSE_LEFT) || in->mouse_y < by || in->mouse_y >= by + 16)
-            continue;
-        if (in->mouse_x >= x + 8 && in->mouse_x < x + 8 + bw)
-            break;
-        if (in->mouse_x >= x + w / 2 && in->mouse_x < x + w / 2 + bw) {
-            five = true;
+        gs_ui_back("GEOGRAPH/BACK13.SCR");
+        gs_ui_palette(6); /* the original's 7th */
+        const gs_list l = {.x = 0, .y = 10, .w = 320, .h = 180, .color = 0x86, .row_h = 8,
+                           .top = 32, .bottom = 156, .count = n_arrivals, .items = items,
+                           .header = arrivals_header, .row = arrivals_row, .buttons = 2,
+                           .button = {{8, 166, 148, 16}, {160, 166, 148, 16}},
+                           .open_steps = 20, .open_x = 144, .open_y = 90, .open_w = 32,
+                           .open_h = 20};
+        const gs_list_pick p = gs_ui_list(in, &l, &first);
+        if (p.button) {
+            five = p.button == 2;
             break;
         }
     }

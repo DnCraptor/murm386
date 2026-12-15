@@ -585,7 +585,7 @@ static int dots_to(int x, int to, int y, int color)
 }
 
 /* "Международные отношения": the countries' funding this month and its last
- * change (the original's 0x3b490; its opening animation not done) */
+ * change (the original's 0x3b490, drawn at once as there) */
 void gs_funding(gs_input *in, int month)
 {
     char s[24];
