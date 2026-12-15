@@ -909,7 +909,10 @@ static unsigned alu(arm_emit_t *e,const pm32_insn_t *in,bool dead)
         else { arm_mov32(e,A_R1,0); cmp(e,A_R1,A_R12); }
     }
     if(!write&&dead) return 0;
-    if(dead&&ha) { dp(e,ops[sub],0,hostreg(in->a.reg),ra,rb); return 0; }
+    /* No ARM condition can consume a dead result's flags (return 0).
+     * Request the narrow flag-setting forms, except for ADD which also
+     * has a narrow non-flag-setting form for high registers. */
+    if(dead&&ha) { dp(e,ops[sub],sub!=0,hostreg(in->a.reg),ra,rb); return 0; }
     dp(e,ops[sub],!dead,A_R1,ra,rb);
     if(!dead) lazy(e,kind,w,inc,ra,rb);
     if(write) { if(sh) arm_lsr(e,A_R1,A_R1,sh); putop(e,&in->a,A_R1); }
@@ -1661,6 +1664,7 @@ static void emit_cold(compiler_t *c,const pm32_graph_t *g)
             /* Replay the original operations on a failed RAM check. VGA
              * must perform the second read, including its latch effects. */
             for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
+            if(s->prefix!=PM32_NO_EDGE) alu(e,&g->nodes[s->prefix].insn,false);
             if(s->move) scalar_body(e,s->move,false);
             const pm32_node_t *alu_node=&g->nodes[s->resume];
             emit_insn(c,alu_node,s->remaining,0,false);
@@ -2267,6 +2271,15 @@ static bool same_reload(const pm32_insn_t *a,const pm32_insn_t *m)
 static unsigned alu_group(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *block,unsigned left)
 {
     if(left<2) return 0;
+    /* A register ALU just before ROL/ROR normally has to produce flags
+     * because the rotate preserves SF/ZF/PF/AF. The next full ALU kills
+     * them on success. On a failed guard replay both before the access. */
+    const pm32_insn_t *before=&g->nodes[block[0]].insn;
+    const bool prefix=left>=3&&before->op==PM32_ALU&&before->sub<7&&
+        before->a.kind==PM32_REG&&before->a.width==32&&before->a.reg!=4&&
+        before->b.kind!=PM32_MEM&&g->nodes[block[1]].insn.op==PM32_SHIFT;
+    const uint16_t prefix_node=prefix?block[0]:PM32_NO_EDGE;
+    if(prefix) { ++block; --left; }
     const pm32_insn_t *first=&g->nodes[block[0]].insn;
     const bool rotate=first->op==PM32_SHIFT;
     if(rotate&&(first->sub>1||first->a.kind!=PM32_REG||first->a.width!=32||
@@ -2281,28 +2294,31 @@ static unsigned alu_group(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *bl
     pm32_native_cold_t *s=NULL;
     if(ma||a->b.kind==PM32_MEM) {
         if(rotate&&(a->ea.base==first->a.reg||a->ea.index==first->a.reg)) return 0;
+        if(prefix&&(a->ea.base==before->a.reg||a->ea.index==before->a.reg)) return 0;
         s=cold_stub(e,reload?COLD_RELOAD:COLD_ROTATE);
         if(!s) return 0;
         effective(e,a); add_segment(e,a->ea.seg);
         guard_hot_t h;
         guard_checks(e,a->a.width/8u,write,&h,false);
         if(h.n>PM32_COLD_SLOTS) { e->full=true; return 0; }
+        s->prefix=prefix_node;
         s->move=rotate?first:NULL; s->resume=block[rotate]; s->remaining=(uint8_t)(left-rotate);
         s->n=(uint8_t)h.n;
         for(unsigned k=0;k<h.n;k++) { s->slot[k]=(uint16_t)h.bad[k]; s->cc[k]=(uint8_t)h.cc[k]; }
     }
+    if(prefix) alu(e,before,true);
     if(rotate) {
         const unsigned n=first->b.imm&31u;
         const int reg=hostreg(first->a.reg);
         arm_shift_imm(e,SH_ROR,reg,reg,first->sub?n:32u-n);
     }
-    if(!s) return 1; /* Keep ordinary flag elision and Jcc fusion on the ALU. */
+    if(!s) return 1u+prefix; /* Keep ordinary flag elision and Jcc fusion on the ALU. */
     /* A forwarded MOV cannot fault. Only the direct path may look past it
      * for a flag overwrite. The fallback always emits the full ALU flags. */
     scalar_body(e,a,reload&&flags_dead(g,block+rotate,2,left-rotate));
     if(reload) putop(e,&g->nodes[block[next]].insn.a,A_R1);
     s->ret=(uint16_t)e->pos;
-    return next+reload;
+    return prefix+next+reload;
 }
 
 bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,

@@ -1644,6 +1644,33 @@ static void native_check(void)
         run(BASE,entry);
         CHECK(regs[2]==42&&regs[1]==0x12340002&&rt.x.budget==96);
     }
+    /* XOR / ROL / ADD / MOV. On refusal the XOR and rotate must run
+     * exactly once, leaving XOR's ZF/PF and the rotate's CF/OF. */
+    {
+        const uint8_t seq[]={0x31,0xc8,0xc1,0xc0,3,0x01,0x03,0x8b,0x13,0xf1};
+        reset();entry=compile(seq,sizeof(seq),BASE);
+        regs[3]=0x5ffe;regs[0]=0x20000001;regs[1]=1;wr32(regs[3],41);
+        run(BASE,entry);
+        CHECK(regs[0]==1&&regs[2]==42&&rd32(regs[3])==42&&rt.x.budget==96);
+        pages[6]=1;regs[0]=1;rt.x.budget=100;run(BASE,entry);
+        CHECK(!regs[0]&&regs[2]==42&&rd32(regs[3])==42&&rt.x.budget==98);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE+5);
+        CHECK((resolve(&rt.x)&0x8d5u)==0x44u);
+        regs[0]=0x20000001;rt.x.budget=100;run(BASE,entry);
+        CHECK(regs[0]==1&&rt.x.ip==BASE+5&&(resolve(&rt.x)&0x8d5u)==0x805u);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[3]=0xa1000;regs[0]=0x20000001;rt.x.budget=100;
+        vga_reads=vga_writes=0;memset(vga_probe_mem+0x1000,0,4);run(BASE,entry);
+        CHECK(vga_reads==2&&vga_writes==1&&regs[0]==1&&regs[2]==1&&rt.x.budget==96);
+        /* ADD EBX,ECX changes the address. The old page is writable,
+         * the new one is protected. The guard cannot precede the ADD. */
+        const uint8_t alias[]={0x01,0xcb,0xd1,0xc8,0x01,0x03,0xf1};
+        reset();entry=compile(alias,sizeof(alias),BASE);
+        regs[3]=0x3000;regs[1]=0x1000;regs[0]=4;pages[4]=1;wr32(0x3000,7);
+        run(BASE,entry);
+        CHECK(regs[3]==0x4000&&regs[0]==2&&rd32(0x3000)==7&&rt.x.ip==BASE+4);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.budget==98);
+    }
     /* Both Jcc successors immediately replace the flags. Exercise the
      * immediate TEST and register CMP paths with both outcomes. */
     {

@@ -134,7 +134,8 @@ typedef struct {
  * exit or a block's budget exit. The hot code keeps only its checks and
  * conditional branches (slot[]), so straight-line x86 stays dense in XIP.
  * A full table falls back to inline emission. For a guarded ALU group,
- * move holds an optional rotate, resume is the ALU node index, ret is
+ * prefix and move identify an optional register ALU and rotate.
+ * resume is the memory ALU node index, ret is
  * the offset after the group and remaining includes the ALU. */
 #ifndef PM32_COLD_STUBS /* tests: a tiny table exercises the inline fallback */
 #define PM32_COLD_STUBS 160u
@@ -142,7 +143,10 @@ typedef struct {
 #define PM32_COLD_SLOTS 5u
 typedef struct {
     const pm32_insn_t *move;    /* guard: VGA-capable instruction or NULL */
-    uint32_t ip;
+    union {
+        uint32_t ip;            /* guard or budget exit */
+        uint32_t prefix;        /* ALU group: register ALU node or PM32_NO_EDGE */
+    };
     uint16_t ret;               /* guard with move: successor of the access */
     uint16_t resume;            /* guard: hot code after the direct pointer */
     uint16_t slot[PM32_COLD_SLOTS];
