@@ -2071,11 +2071,17 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         if(in->op==PM32_CALL_IND) { if(!ma) getop(e,&in->a,A_R3); store(e,A_R3,XOFF(ip)); }
         arm_mov32(e,A_R3,in->ip+in->len); stack_write(e,in->width,in->ip,left);
         if(in->op==PM32_CALL_IND) { load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1); }
-        else edge(c,PM32_NO_EDGE,in->target);
+        else fall_edge(c,node->taken,in->target);
         break;
     case PM32_RET:
         stack_read(e,in->width,in->ip,left,false);
         if(in->a.imm) { load(e,A_R0,XOFF(sp)); arm_addw(e,A_R0,A_R0,in->a.imm); store(e,A_R0,XOFF(sp)); }
+        /* The leaf is an exported entry and may have other callers.
+         * Always pop the real EIP. A mismatch uses normal dispatch. */
+        if(node->taken!=PM32_NO_EDGE) {
+            arm_mov32(e,A_R0,in->target); cmp(e,A_R3,A_R0);
+            edge_cc(c,node->taken,C_EQ);
+        }
         dynamic_edge(e,A_R3); break;
     case PM32_JMP_IND: if(!ma) getop(e,&in->a,A_R3); dynamic_edge(e,A_R3); break;
     case PM32_JMP: fall_edge(c,node->taken,in->target); break;

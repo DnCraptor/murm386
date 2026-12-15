@@ -58,6 +58,11 @@ bool plat_running(void);
 /* the OPL2 (AdLib) when the machine has one: a register and its value */
 bool plat_opl(void);
 void plat_opl_write(uint8_t reg, uint8_t val);
+/* the sound effects' bytes (unsigned 8-bit, mono) at rate on the Sound
+ * Blaster at port and its DMA channel, taken from gs_sound_mix() as they
+ * are played; false without one */
+bool plat_pcm_start(unsigned rate, unsigned port, unsigned dma);
+void plat_pcm_stop(void);
 
 /* resources: gs_res.c */
 /* BIGLETS.DAT / SMALLSET.DAT: a glyph's advance is its width plus adv
@@ -113,6 +118,10 @@ bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in);
 void gs_ui_text_block(const gs_font *f, int cx, int w, int cy, int step, uint8_t color,
                       const char *s);
 void gs_ui_wait_button(gs_input *in, int x, int y, int w, int h); /* or Esc */
+/* the click of a button pressed (gs_ui_button's since the last window),
+ * from plat_poll(); none kept on the geoscape itself */
+void gs_ui_clicks(const gs_input *in);
+void gs_ui_buttons_clear(void);
 
 /* the original's list window (0x24c00): a window, its header and buttons
  * (drawn by header), the rows from y + top + 8 by row_h up to y + bottom - 16
@@ -313,7 +322,7 @@ bool gs_ufo_init(void);
 void gs_ufo_difficulty(int difficulty); /* this session's, 0 after a battle */
 int gs_difficulty(void);
 void gs_xcom_score(int lon, int lat, int points, int month); /* XCOM.DAT */
-void gs_mission_after_battle(const uint8_t *ufo);            /* a UFO brought down */
+void gs_mission_after_battle(const uint8_t *ufo, const uint8_t *craft); /* a UFO brought down */
 void gs_mission_start(void);
 void gs_mission_first_base(int lon, int lat);
 void gs_missions_half_hour(int month);
@@ -422,6 +431,19 @@ int gs_globe_radius(int zoom);
 bool gs_music_play(int track);
 void gs_music_stop(void);
 void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */
+
+/* sound effects: gs_sound.c, SOUND/SOUND2.CAT (the original's numbers) */
+#define GS_SND_WINDOW 0      /* a window opened: one of 3 at random */
+#define GS_SND_BUTTON 1      /* a button pressed */
+#define GS_SND_WEAPON 3      /* + the craft weapon's type: fired */
+#define GS_SND_UFO_HIT 9     /* a shot on the UFO */
+#define GS_SND_UFO_DOWN 10   /* the UFO destroyed or coming down */
+#define GS_SND_CRAFT_HIT 11  /* the UFO's shot on the craft */
+#define GS_SND_CRAFT_LOST 12
+void gs_sound_init(void);
+void gs_sound_play(int effect);
+void gs_sound_mix(uint8_t *out, unsigned n);
+void gs_sound_stop(void);
 
 /* the geoscape: gs_main.c */
 int gs_main(int argc, char **argv);

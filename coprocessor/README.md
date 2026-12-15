@@ -784,10 +784,14 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   member, else the last) signs a pact and leaves at the month's end, 150
   to its and the zone's alien activity, an alien base in the zone; the
   mission begins again while the zone has another country to win.
-- [ ] The UFOs: the start of a retaliation after an X-COM success (a flag
-  the original keeps for the session): its code not found yet (the
-  missions' retaliation record is written only by the month's end,
-  0x227d3).
+- [ ] To check on the device: a UFO brought down in an interception as
+  the original's 0x17360 (from 0x2f097): its mission ends unless
+  rand(100) <= 40 + 4 * difficulty (a retaliation never), and then half the
+  times starts in another zone (30 tries, the zone's ACTS weight not 0);
+  a retaliation starts when rand(100) > 96 - 4 * difficulty, in the UFO's
+  zone when rand(100) <= 50 - 6 * difficulty, else in the zone of the
+  craft's base, unless one runs there (its first UFO after the wave's
+  time, the UFO's race). OpenXcom does the same from its DogfightState.
 - [ ] To check on the device: IGLOB.DAT's counts made again from LOC.DAT
   before each writing (gs_save.c, the original's 0x15920): crafts out,
   refuelling, repaired, those out with the UFOs and landing sites, the
@@ -804,8 +808,8 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   no soldier fit at home, "Пришельцы разрушили незащищенную базу" and the
   base lost (its crafts, soldiers, research, manufacture, transfers and
   aliens with it). The waits are timed as the original's retrace waits
-  (70 a second). Not done: the sounds; the last base lost ends the game
-  without the original's closing screens (0x22450), back to the menu.
+  (70 a second), the sounds as the original's (below); the last base lost
+  ends the game with the original's closing screens (gs_end.c).
 - [ ] To check on the device: as the original's code does them
   (gs_craft.c): a click on the globe (the objects about it, a list when
   several), a UFO's window, a craft's window (status, base, speeds,
@@ -819,9 +823,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   held to the UFO's; the globe zoomed and centred on the craft and the
   interception music while they last; a UFO brought down on land left as
   a crash site, at sea lost (land tested on WORLD.DAT's polygons here).
-- [ ] The interception: its sounds, the radar's rows the original leaves
-  over the UFO's picture (redrawn whole here), the hyperwave decoder's
-  report in the window.
+- [ ] The interception: the radar's rows the original leaves over the UFO's
+  picture (redrawn whole here), the hyperwave decoder's report in the
+  window.
 - [ ] To check on the device: a battle at a crash or landing site as the
   original's code sets it up (gs_battle.c, gs_craft.c): "Начать задание?"
   when a craft with soldiers or tanks aboard reaches the site, the map's
@@ -867,7 +871,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   (0x29077): while an arrow is held, once a clock step (the original's
   loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The original wraps
   its tilt at 2820 (0xB04); the native globe stops at the poles.
-- [ ] The state written to MISSDAT before a battle.
 - [ ] To check on the device: a saved game's name typed as the original's
   0x13850: the slot takes the game's date, the list is drawn again
   without Cancel, the old name is edited by 0x3dfb0 (gs_ui_edit: small,
@@ -1002,8 +1005,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   counted as the original, by craft -2, never), its confirmation, then
   each on its way for the distance * 5 / 1000 + 6 hours; the list again
   for more.
-- [ ] Typing a base's name: the keys give Latin letters only (as for a new
-  base), not the Cyrillic ones of the punctuation keys.
 - [ ] To check on the device: the bases' "Исследование" (gs_work.c,
   0x19140): the projects, their scientists and progress; "Новый проект"
   (the topics with their item in the stores or their live alien in
@@ -1078,8 +1079,23 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] Back from TACTICAL: the debriefing's dots are spaced by 2 pixels here, by the
   original's own kerning there; the promotions' rows are placed from y 40
   by 8 (the original's list widget not read through).
-- [ ] Sound: the `SOUND/*.CAT` effects (SB16); the `ADLIB.CAT` music on the
-  OPL2 (gs_music.c) is unchecked on the device, the Roland (`ROLAND.CAT`)
-  choice of `SOUND.CFG` is not done.
+- [ ] To check on the device: the sound effects (gs_sound.c) as the
+  original's driver plays them: `SOUND/SOUND2.CAT`'s samples (6-bit, at
+  8010 Hz, the DSP's time constant 132) on 4 voices in turn, added (a silent
+  voice 20h), effect 0 one of the samples 1..3 at random, the effects'
+  numbers mapped by the original's table (0x68E73). Played: a window
+  opened (0x24ae0), a button pressed (the buttons drawn since the last
+  window, as 0x39280 keeps them for 0x394c0; none on the geoscape's own
+  side buttons, as the original), an interception's shots, hits, the UFO's
+  and the craft's ends, a base's defences firing, hitting and the UFO's
+  end. On the emulated Sound Blaster as the native DOOM's
+  `fx_native.c` drives it: an auto-initialized DMA ring of 4 KB in
+  conventional memory, filled 512 bytes ahead from the polls, 140 times a
+  second. The port and the DMA channel from `SOUND.CFG` when it names the
+  Sound Blaster, else 220h and 1 (murm386's); played whenever the
+  emulator has a Sound Blaster, also when `SOUND.CFG` chose none (as the
+  music, which does not read it).
+- [ ] Sound: the `ADLIB.CAT` music on the OPL2 (gs_music.c) is unchecked on
+  the device; the Roland (`ROLAND.CAT`) choice of `SOUND.CFG` is not done.
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.

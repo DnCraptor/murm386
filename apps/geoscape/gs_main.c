@@ -195,6 +195,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         gs_music_play(GS_MUSIC_INTERCEPT);
 
     while (plat_running()) {
+        gs_ui_buttons_clear(); /* no button of a window closed clicks here */
         plat_poll(&in);
         const unsigned clicked = in.buttons & ~prev_buttons;
         prev_buttons = in.buttons;
@@ -613,6 +614,7 @@ static int run_geoscape(gs_time *now, bool new_game)
 static int leave(int code)
 {
     gs_music_stop();
+    gs_sound_stop();
     if (code == GS_EXIT_QUIT)
         gs_state_quit();
     plat_shutdown(code == GS_EXIT_QUIT);
@@ -631,6 +633,7 @@ int gs_main(int argc, char **argv)
         puts("GEOSCAPE: no video.");
         return GS_EXIT_QUIT;
     }
+    gs_sound_init();
 
     bool from_tactical = argc > 1 && argv[1][0] == '1';
     for (;;) {

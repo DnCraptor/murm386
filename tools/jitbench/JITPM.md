@@ -53,3 +53,17 @@ and early entry is available again on a new burst or a productive run.
 
 Repeat the same JITPM.EXE from FCOM. Compare both 336 KiB totals and
 their S1 to S3 trends. Use the zero-cap row as the interpreter control.
+
+## FCOM reference after the PM32 cut change
+
+[One run with the short-branch change](jitpm-short-branches-1.0.csv)
+completed with JITMEM restored. The two 336 KiB rows averaged 4288
+chunks in 36 ticks, down 2.6% from 4402. The 64 KiB row gained 40.9%
+and the 1024 KiB row gained 8.1%. The zero-cap control gained 0.4%.
+One run per version cannot establish a stable ranking of the cache sizes.
+
+The next experiment compiles one nearby short function together with
+its caller. The generated RET still reads the guest stack and compares
+the actual EIP with the expected continuation before taking the local
+branch. Repeat the same JITPM.EXE with unchanged settings. Compare the
+two 336 KiB rows first and retain the zero-cap row as a timing control.

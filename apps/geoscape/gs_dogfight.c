@@ -34,7 +34,9 @@
  * the UFO and shot shapes of GEOSCAPE.ORG, on the radar's colours 0x70..
  * 0x7F that turn each frame, as the original does.
  *
- * Not yet: the sounds, the hyperwave decoder's message, a landed UFO.
+ * The sounds as the original's (gs_sound.c): a weapon's as it fires, a hit
+ * on either side, the UFO's end, the craft's.
+ * Not yet: the hyperwave decoder's message.
  */
 #include "gs.h"
 
@@ -217,6 +219,7 @@ static void craft_hits(uint8_t *s, int w)
     const int chance = (int16_t)(accuracy / (size ? size : 1)) * 3 + accuracy;
     if (gs_rand(100) >= chance)
         return;
+    int sound = GS_SND_UFO_HIT;
     const int damage = get16(wr + 6);
     put16(s + 0x16, 6);
     put16(s + 0x18, 50);
@@ -226,6 +229,7 @@ static void craft_hits(uint8_t *s, int w)
     int down = 0;
     if (get16(u + 0x0a) >= get16(ut + 0x0c)) { /* destroyed */
         down = 0x58 + get16(s + 0x0c) * 2;
+        sound = GS_SND_UFO_DOWN;
         put16(s + 0x16, 7);
         put16(s + 0x18, 50);
         gs_xcom_score(get16(loc(u_loc) + 2), get16(loc(u_loc) + 4), score, month);
@@ -234,6 +238,7 @@ static void craft_hits(uint8_t *s, int w)
         followers_home(u_loc);
     } else if (get16(u + 0x0a) > get16(ut + 0x0c) / 2) { /* coming down */
         down = 0x58 + get16(s + 0x0c) * 2;
+        sound = GS_SND_UFO_DOWN;
         put16(s + 0x16, 8);
         put16(s + 0x18, 50);
         gs_xcom_score(get16(loc(u_loc) + 2), get16(loc(u_loc) + 4), score / 2, month);
@@ -244,6 +249,7 @@ static void craft_hits(uint8_t *s, int w)
                 put16(slot(i) + 0x68, 8);
                 put16(slot(i) + 0x6a, down);
             }
+    gs_sound_play(sound);
 }
 
 /* the UFO's shot at the craft */
@@ -256,14 +262,18 @@ static void ufo_fires(uint8_t *s)
     if (gs_rand(100) <= 40)
         return;
     const int damage = gs_rand((uint16_t)get16(type_of(u[0]) + 0x16));
-    if (!damage)
+    if (!damage) { /* a hit for nothing still sounds (0x30c18) */
+        gs_sound_play(GS_SND_CRAFT_HIT);
         return;
+    }
     put16(p + 0x0a, get16(p + 0x0a) + damage);
     put16(s + 0x16, 11);
     if (get16(p + 0x0a) > get16(ct + 0x0c) / 2 && get16(s + 0x1a) <= 2)
         put16(s + 0x1a, 0);
-    if (get16(p + 0x0a) <= get16(ct + 0x0c))
+    if (get16(p + 0x0a) <= get16(ct + 0x0c)) {
+        gs_sound_play(GS_SND_CRAFT_HIT);
         return;
+    }
     /* lost */
     const int l = get16(s + 6);
     put16(p + 0x0a, get16(ct + 0x0c));
@@ -274,6 +284,7 @@ static void ufo_fires(uint8_t *s)
     p[0] = 0xff;
     gs_xcom_score(get16(loc(get16(s + 0x0a)) + 2), get16(loc(get16(s + 0x0a)) + 4),
                   get16(ct + 2), month);
+    gs_sound_play(GS_SND_CRAFT_LOST);
 }
 
 static int attack_distance(uint8_t *s)
@@ -358,6 +369,7 @@ static void tick(uint8_t *s, int index, int ufo_turn)
                 if (get16(q))
                     continue;
                 put16(ammo, get16(ammo) - 1);
+                gs_sound_play(GS_SND_WEAPON + t);
                 put16(q, t < 4 ? 1 : 16);
                 put16(s + 0x64 + w * 2, reload[t * 3 + mode]);
                 break;
@@ -466,7 +478,7 @@ static void ends(void)
                         put16(u + 0x0e, 0);
                     }
                 }
-                gs_mission_after_battle(u);
+                gs_mission_after_battle(u, s_craft(s));
             }
         }
         if (get16(s + 0x6e)) {

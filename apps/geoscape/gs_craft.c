@@ -8,8 +8,8 @@
  * 110,8,60,12), "Target: waypoint" (16,64,224,72, OK 68,104 and Cancel
  * 138,104, 50x12), the craft at its destination (16,16,224,168, four big
  * lines from y 48, "Patrolling" y 120, OK 58,144 and Redirect 58,160,
- * 140x12). The craft's own window (return to base, new target, patrol) is
- * placed as OpenXcom places it, not yet checked against the original.
+ * 140x12). The craft's own window (0x3abe0: return to base, new target,
+ * patrol, cancel at 32,116.. by 16, 192x12, 86h) as the original's.
  *
  * Flight as the original's (its GEOSCAPE.EXE read), for crafts and UFOs:
  * each 5-second step an entry moving (LOC 0x10 flag 2) counts down LOC 0x06
@@ -34,7 +34,6 @@
  * once), "not enough" told once (0x64 bits 2, 3, 4).
  * The low-fuel and "not enough" windows are placed as the original's code
  * places them (16,40,224,120 and 0,20,256,160, OK and OK - 5 secs).
- * Not yet: the crafts' targets other than a waypoint (UFOs, sites).
  */
 #include "gs.h"
 

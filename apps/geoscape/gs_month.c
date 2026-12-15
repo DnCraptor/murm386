@@ -36,7 +36,7 @@
  * their psionic strength (once known), skill and the month's gain, a click
  * putting one into training or out of it, up to the base's places.
  *
- * Not done here: the end of the game's screens (0x22450: back to the menu instead); the two months'
+ * The game lost at the month's end: gs_end.c (0x22450). The two months'
  * flags of a bad rating and of debt are kept for the session, as the
  * original keeps them.
  */

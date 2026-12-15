@@ -24,6 +24,7 @@ add_executable(geoscape
     gs_save.c
     gs_globe.c
     gs_music.c
+    gs_sound.c
     gs_new.c
     gs_craft.c
     gs_ufo.c

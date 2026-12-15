@@ -544,6 +544,25 @@ int main(void)
     free(storage);
 #endif
     storage=NULL;
+    /* Local leaf across a page boundary. Mutating only the callee
+     * invalidates the caller and both secondary entries together. */
+    const uint32_t caller=0x13fff8;
+    const uint8_t local[]={0xe8,3,0,0,0,0x49,0x75,0xf8,0x40,0xc3};
+    memcpy(ram+caller,local,sizeof local);
+    warm(caller);
+    assert(rt.write_pages[caller>>12] && rt.write_pages[(caller+8)>>12]);
+    pm32_cache_end();
+    assert(pm32_cache_has_entry(caller+5) && pm32_cache_has_entry(caller+8));
+    ram[caller+8]=0x48;
+    assert(!enter(caller,false));
+    assert(!pm32_cache_has_entry(caller+5) && !pm32_cache_has_entry(caller+8));
+    assert(pm32_cache_release());
+#if RUN_NATIVE
+    munmap(storage,storage_size);
+#else
+    free(storage);
+#endif
+    storage=NULL;
     puts("PM32 admission, continuation, and external-writer boundary OK");
     return 0;
 }

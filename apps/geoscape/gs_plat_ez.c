@@ -6,11 +6,17 @@
  * palette through the DAC ports, the mouse through INT 33h, the keyboard
  * from the native key queue, the time from the TSR0 tick (44100 Hz), the
  * music's steps from the same tick, the OPL2 through ports 388h/389h.
+ * The sound effects on the emulated Sound Blaster as the native DOOM's
+ * (apps/doom/fx_native.c) play: an auto-initialized 8-bit DMA ring in
+ * conventional memory filled ahead of the DMA's place, its blocks moved
+ * by the polls (murm386 serves the DMA request at the mask's write; no
+ * interrupt enters this code).
  */
 #include "gs.h"
 
 #include "conio.h"
 #include "dos.h"
+#include "dos_mem.h"
 #include "dos_guest_ptr.h"
 #include "dos_video.h"
 #include "dos_yield.h"
@@ -85,6 +91,7 @@ bool plat_init(void)
 
 void plat_shutdown(bool to_dos)
 {
+    plat_pcm_stop();
     if (tsr_installed) {
         set_tsr0_callback(previous_tsr0);
         tsr_installed = false;
@@ -107,6 +114,157 @@ void plat_shutdown(bool to_dos)
     graphics_mode = false;
 }
 
+/* ------------------------------------------------- the Sound Blaster */
+
+#define PCM_RING 4096u /* a power of 2 */
+#define PCM_BLOCK 256u
+#define PCM_LEAD 512u
+
+static unsigned sb_port, sb_dma;
+static uint8_t *pcm_alloc, *pcm_ring;
+static uint32_t pcm_read, pcm_write, pcm_polled;
+static bool pcm_on;
+
+static const uint8_t dma_page[4] = {0x87, 0x83, 0x81, 0x82};
+
+static bool dsp_write(uint8_t v)
+{
+    for (unsigned i = 0; i < 0x10000u; ++i)
+        if (!(inp((uint16_t)(sb_port + 0x0c)) & 0x80)) {
+            outp((uint16_t)(sb_port + 0x0c), v);
+            return true;
+        }
+    return false;
+}
+
+static bool dsp_reset(void)
+{
+    outp((uint16_t)(sb_port + 0x06), 1);
+    for (volatile unsigned d = 0; d < 128u; ++d)
+        ;
+    outp((uint16_t)(sb_port + 0x06), 0);
+    for (unsigned i = 0; i < 0x10000u; ++i)
+        if ((inp((uint16_t)(sb_port + 0x0e)) & 0x80) && inp((uint16_t)(sb_port + 0x0a)) == 0xaa)
+            return true;
+    return false;
+}
+
+/* where the DMA reads in the ring */
+static uint32_t dma_place(void)
+{
+    outp(0x0c, 0);
+    const unsigned lo = inp((uint16_t)(sb_dma * 2 + 1));
+    const unsigned count = lo | (unsigned)inp((uint16_t)(sb_dma * 2 + 1)) << 8;
+    return count >= PCM_RING ? pcm_read : (PCM_RING - 1u - count) & (PCM_RING - 1u);
+}
+
+static void pcm_fill(void)
+{
+    uint8_t block[PCM_BLOCK];
+    (void)inp((uint16_t)(sb_port + 0x0e)); /* the 8-bit interrupt acknowledged */
+    const uint32_t at = dma_place();
+    const uint32_t moved = (at - pcm_read) & (PCM_RING - 1u);
+    uint32_t ahead = (pcm_write - pcm_read) & (PCM_RING - 1u);
+    pcm_read = at;
+    if (moved > ahead) { /* behind: on from the DMA's place */
+        pcm_write = at;
+        ahead = 0;
+    } else {
+        ahead -= moved;
+    }
+    while (ahead < PCM_LEAD) {
+        gs_sound_mix(block, PCM_BLOCK);
+        for (unsigned i = 0; i < PCM_BLOCK; ++i)
+            pcm_ring[(pcm_write + i) & (PCM_RING - 1u)] = block[i];
+        pcm_write = (pcm_write + PCM_BLOCK) & (PCM_RING - 1u);
+        ahead += PCM_BLOCK;
+    }
+}
+
+/* served 140 times a second as the native DOOM's, at most 4 at once */
+static void pcm_poll(void)
+{
+    if (!pcm_on)
+        return;
+    const uint32_t now = ticks;
+    uint32_t due = (now - pcm_polled) / (TSR0_HZ / 140u);
+    if (!due)
+        return;
+    pcm_polled = now;
+    if (due > 4)
+        due = 4;
+    while (due--) {
+        pcm_fill();
+        outp(0x0a, (uint8_t)sb_dma); /* the channel unmasked: its request served */
+    }
+}
+
+bool plat_pcm_start(unsigned rate, unsigned port, unsigned dma)
+{
+    if (pcm_on || !(sound_hw_mask() & SOUND_HW_SB16) || dma > 3 || dma == 2 || !rate)
+        return false;
+    sb_port = port;
+    sb_dma = dma;
+    if (!dsp_reset())
+        return false;
+    /* not across a 64 KB page: the ring at the next page if it would be */
+    pcm_alloc = dos_alloc_low(PCM_RING * 2u - 1u);
+    if (!pcm_alloc)
+        return false;
+    pcm_ring = pcm_alloc;
+    if (((uintptr_t)pcm_ring & 0xffffu) > 0x10000u - PCM_RING)
+        pcm_ring = (uint8_t *)(((uintptr_t)pcm_ring + 0xffffu) & ~(uintptr_t)0xffffu);
+    const uint32_t linear = dos_ptr_linear(pcm_ring);
+    if (linear == UINT32_MAX) {
+        dos_free_low(pcm_alloc);
+        pcm_alloc = pcm_ring = NULL;
+        return false;
+    }
+    for (unsigned i = 0; i < PCM_RING; ++i)
+        pcm_ring[i] = 0x80;
+
+    const unsigned count = PCM_RING - 1u;
+    outp(0x0a, (uint8_t)(4 | dma));
+    outp(0x0c, 0);
+    outp(0x0b, (uint8_t)(0x58 | dma)); /* single, auto-initialized, read */
+    outp((uint16_t)(dma * 2), (uint8_t)linear);
+    outp((uint16_t)(dma * 2), (uint8_t)(linear >> 8));
+    outp(dma_page[dma], (uint8_t)(linear >> 16));
+    outp((uint16_t)(dma * 2 + 1), (uint8_t)count);
+    outp((uint16_t)(dma * 2 + 1), (uint8_t)(count >> 8));
+    outp(0x0a, (uint8_t)dma);
+
+    const unsigned tc = 256u - 1000000u / rate, block = PCM_BLOCK - 1u;
+    if (!dsp_write(0x40) || !dsp_write((uint8_t)tc) || !dsp_write(0x48) ||
+        !dsp_write((uint8_t)block) || !dsp_write((uint8_t)(block >> 8)) || !dsp_write(0xd1) ||
+        !dsp_write(0x1c)) {
+        outp(0x0a, (uint8_t)(4 | dma));
+        dos_free_low(pcm_alloc);
+        pcm_alloc = pcm_ring = NULL;
+        return false;
+    }
+    pcm_read = 0;
+    pcm_write = PCM_LEAD;
+    pcm_polled = ticks;
+    pcm_on = true;
+    return true;
+}
+
+void plat_pcm_stop(void)
+{
+    if (!pcm_on)
+        return;
+    pcm_on = false;
+    dsp_write(0xda); /* out of the auto-initialized mode */
+    dsp_write(0xd0);
+    dsp_write(0xd3);
+    outp(0x0a, (uint8_t)(4 | sb_dma));
+    dos_free_low(pcm_alloc);
+    pcm_alloc = pcm_ring = NULL;
+}
+
+/* -------------------------------------------------------------- video */
+
 void plat_set_palette(const uint8_t *rgb6, int first, int count)
 {
     outp(0x3c8, (uint8_t)first);
@@ -119,6 +277,7 @@ void plat_present(const uint8_t *fb)
     const dos_video_raw_api *raw = dos_video_raw();
     raw->write(0, fb, GS_W * GS_H);
     dos_yield();
+    pcm_poll();
 }
 
 /* A BIOS key (set 1 scan code in AH, ASCII in AL) as the Linux key code
@@ -193,6 +352,8 @@ void plat_poll(gs_input *in)
         if (in->mouse_y >= GS_H) in->mouse_y = GS_H - 1;
         in->buttons = (r.w.bx & 1 ? GS_MOUSE_LEFT : 0) | (r.w.bx & 2 ? GS_MOUSE_RIGHT : 0);
     }
+    gs_ui_clicks(in);
+    pcm_poll();
 }
 
 uint32_t plat_ms(void)

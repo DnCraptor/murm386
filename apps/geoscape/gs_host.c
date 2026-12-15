@@ -3,7 +3,8 @@
  * chosen frames as raw dumps (768 bytes of palette, then 320x200 pixels).
  *
  *   cc -O2 -o gs_host gs_main.c gs_menu.c gs_ui.c gs_res.c gs_save.c gs_globe.c \
- *      gs_music.c gs_new.c gs_craft.c gs_ufo.c gs_dogfight.c gs_battle.c gs_debrief.c gs_host.c -lm
+ *      gs_music.c gs_sound.c gs_new.c gs_craft.c gs_ufo.c gs_dogfight.c gs_battle.c gs_debrief.c ...
+ *      gs_host.c -lm
  *   cd <the game's directory> && GS_DUMP=1,29 path/to/gs_host 1
  *
  * writes frame001.raw and frame029.raw there. GS_SCRIPT replaces the script:
@@ -41,7 +42,11 @@ static const step script[] = {
 };
 
 bool plat_init(void) { return true; }
-void plat_shutdown(bool to_dos) { (void)to_dos; }
+void plat_shutdown(bool to_dos)
+{
+    (void)to_dos;
+    plat_pcm_stop();
+}
 
 void plat_set_palette(const uint8_t *rgb6, int first, int count)
 {
@@ -49,8 +54,38 @@ void plat_set_palette(const uint8_t *rgb6, int first, int count)
         pal[first * 3 + i] = (uint8_t)(rgb6[i] << 2 | rgb6[i] >> 4);
 }
 
+/* the sound effects into GS_WAV (raw unsigned 8-bit), a frame's worth at
+ * each frame */
+static FILE *pcm;
+static unsigned pcm_rate;
+
+bool plat_pcm_start(unsigned rate, unsigned port, unsigned dma)
+{
+    (void)port;
+    (void)dma;
+    const char *path = getenv("GS_WAV");
+    pcm = path ? fopen(path, "wb") : NULL;
+    pcm_rate = rate;
+    return pcm != NULL;
+}
+
+void plat_pcm_stop(void)
+{
+    if (pcm)
+        fclose(pcm);
+    pcm = NULL;
+}
+
 void plat_present(const uint8_t *fb)
 {
+    if (pcm) {
+        uint8_t buf[2048];
+        unsigned n = pcm_rate * 40u / 1000u;
+        if (n > sizeof(buf))
+            n = sizeof(buf);
+        gs_sound_mix(buf, n);
+        fwrite(buf, 1, n, pcm);
+    }
     const char *list = getenv("GS_DUMP");
     char name[32];
     snprintf(name, sizeof(name), ",%d,", frame);
@@ -107,6 +142,7 @@ void plat_poll(gs_input *in)
     in->mouse_x = cur.x;
     in->mouse_y = cur.y;
     in->buttons = cur.buttons;
+    gs_ui_clicks(in);
 }
 
 uint32_t plat_ms(void) { return (uint32_t)frame * 40u; }

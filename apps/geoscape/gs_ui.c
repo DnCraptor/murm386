@@ -87,8 +87,34 @@ void gs_ui_palette(int backpal)
     plat_set_palette(gs_palette, 0, 256);
 }
 
+/* the buttons drawn since the last window: the original's 0x39280 keeps
+ * them (0x6EE18, 0x61E2A their number) for 0x394c0, which sounds the click
+ * of the one pressed */
+#define BUTTONS 32
+static struct {
+    int16_t x, y, w, h;
+} buttons[BUTTONS];
+static int button_count;
+
+void gs_ui_buttons_clear(void) { button_count = 0; }
+
+void gs_ui_clicks(const gs_input *in)
+{
+    static unsigned prev;
+    const unsigned clicked = in->buttons & ~prev;
+    prev = in->buttons;
+    if (!(clicked & GS_MOUSE_LEFT))
+        return;
+    for (int i = 0; i < button_count; ++i)
+        if (gs_ui_inside(buttons[i].x, buttons[i].y, buttons[i].w, buttons[i].h, in)) {
+            gs_sound_play(GS_SND_BUTTON);
+            return;
+        }
+}
+
 void gs_ui_window(int x, int y, int w, int h, int border)
 {
+    button_count = 0;
     static const int8_t frame[5] = {0, -1, -2, -1, 0};
     for (int j = 0; j < h; ++j) {
         uint8_t *row = gs_fb + (y + j) * GS_W;
@@ -107,6 +133,7 @@ void gs_ui_window(int x, int y, int w, int h, int border)
 void gs_ui_window_open(int x0, int y0, int w0, int h0, int x, int y, int w, int h, int steps,
                        int border)
 {
+    gs_sound_play(GS_SND_WINDOW);
     for (int k = 0; k <= steps; ++k) {
         gs_ui_window(x0 + (x - x0) * k / steps, y0 + (y - y0) * k / steps,
                      w0 + (w - w0) * k / steps, h0 + (h - h0) * k / steps, border);
@@ -122,6 +149,17 @@ void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, con
 
 void gs_ui_button(int x, int y, int w, int h, const char *label, int base)
 {
+    int i = 0;
+    while (i < button_count && (buttons[i].x != x || buttons[i].y != y))
+        ++i;
+    if (i < BUTTONS) {
+        buttons[i].x = (int16_t)x;
+        buttons[i].y = (int16_t)y;
+        buttons[i].w = (int16_t)w;
+        buttons[i].h = (int16_t)h;
+        if (i == button_count)
+            ++button_count;
+    }
     for (int j = 0; j < h; ++j) {
         uint8_t *row = gs_fb + (y + j) * GS_W + x;
         for (int i = 0; i < w; ++i) {

@@ -420,12 +420,76 @@ bool pm32_discover_until(const uint8_t *bytes,size_t available,uint32_t base,uin
     const discover_stop_t stop={stop_fn,context,NULL,NULL};
     return discover(bytes,available,base,entry,g,&stop);
 }
+/* Only extend straight-line integer code. In particular, do not enter a
+ * second function or follow arbitrary branches from the continuation. */
+static bool leaf_op(unsigned op)
+{
+    switch(op) {
+    case PM32_MOV:case PM32_MOVZX:case PM32_MOVSX:case PM32_LEA:
+    case PM32_ALU:case PM32_INCDEC:case PM32_NOT:case PM32_NEG:case PM32_NOP:
+        return true;
+    default:return false;
+    }
+}
+#define LEAF_INSNS 8u
+#define LEAF_DISTANCE 256u
+/* Speculate only in unused graph slots. No existing edge is changed until
+ * both the leaf and its return site pass the normal discovery checks. */
+static bool local_leaf(const uint8_t *bytes,size_t size,uint32_t base,pm32_graph_t *g,
+                       const discover_stop_t *stop,pm32_node_t *call)
+{
+    const uint16_t first=g->count;
+    const uint32_t ret=call->insn.ip+call->insn.len;
+    uint32_t ip=call->insn.target;
+    if(call->insn.width!=32 || ip==ret ||
+       (ip>ret ? ip-ret : ret-ip)>LEAF_DISTANCE) return false;
+    for(unsigned n=0;n<LEAF_INSNS;n++) {
+        const uint16_t i=discover_one(bytes,size,base,ip,g,stop);
+        if(i!=first+n) break; /* external edge, overlap or shared code */
+        pm32_node_t *p=&g->nodes[i];
+        if(leaf_op(p->insn.op)) {
+            p->fall=i+1u;
+            ip+=p->insn.len;
+            continue;
+        }
+        if(p->insn.op!=PM32_RET || p->insn.width!=32 || p->insn.a.imm) break;
+        const uint16_t back=discover_one(bytes,size,base,ret,g,stop);
+        if(back==PM32_NO_EDGE || (back>=first && back<=i)) break;
+        call->taken=first;
+        call->fall=back;
+        p->taken=back;
+        p->insn.target=ret; /* prediction only, checked after the pop */
+        /* Add at most one short return block. A branch back into the
+         * caller stays local. Other targets use ordinary dispatch. */
+        if(back<first) return true; /* already part of the caller */
+        for(uint16_t j=back;j<g->count;j++) {
+            pm32_node_t *q=&g->nodes[j];
+            unsigned op=q->insn.op;
+            if(op==PM32_JCC || op==PM32_LOOP || op==PM32_JMP) {
+                for(uint16_t k=0;k<first;k++)
+                    if(g->start[k]==q->insn.target) { q->taken=k; break; }
+                break;
+            }
+            if(!leaf_op(op) || j+1u-back>=LEAF_INSNS) break;
+            q->fall=discover_one(bytes,size,base,q->insn.ip+q->insn.len,g,stop);
+            if(q->fall!=j+1u) break;
+        }
+        return true;
+    }
+    g->count=first;
+    return false;
+}
 bool pm32_discover_fill(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
                         pm32_discover_stop_fn stop_fn,void *context,
                         pm32_discover_fill_fn fill,void *fill_context)
 {
     const discover_stop_t stop={stop_fn,context,fill,fill_context};
-    return discover(bytes,available,base,entry,g,&stop);
+    if(!discover(bytes,available,base,entry,g,&stop)) return false;
+    for(unsigned i=0;i<g->count;i++) {
+        pm32_node_t *p=&g->nodes[i];
+        if(p->insn.op==PM32_CALL && local_leaf(bytes,available,base,g,&stop,p)) break;
+    }
+    return true;
 }
 static bool discover(const uint8_t *bytes,size_t available,uint32_t base,uint32_t entry,pm32_graph_t *g,
                      const discover_stop_t *stop)

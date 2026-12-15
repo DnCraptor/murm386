@@ -16,7 +16,10 @@
  * The last base lost ends the game (gs_end.c, from gs_main.c); IGLOB.DAT's
  * counts are made again when the state is written (gs_save.c).
  *
- * Not done here: the sounds, the base shown in the bases' screens, the
+ * The sounds as the original's: each defence's own as it fires, a hit's,
+ * the UFO's end three times.
+ *
+ * Not done here: the base shown in the bases' screens, the
  * language 1's suffix to the base's name.
  */
 #include "gs.h"
@@ -35,7 +38,7 @@ enum {
 /* facilities */
 enum {
     F_LIFT = 0, F_LAB = 2, F_WORKSHOP = 3, F_SMALL_RADAR = 4, F_LARGE_RADAR = 5,
-    F_GRAV_SHIELD = 12, F_PSI_LAB = 14, F_HYPERWAVE = 15, F_HANGAR = 16,
+    F_MISSILES = 6, F_LASER = 9, F_PLASMA = 10, F_FUSION = 11, F_GRAV_SHIELD = 12, F_PSI_LAB = 14, F_HYPERWAVE = 15, F_HANGAR = 16,
 };
 
 enum {
@@ -136,10 +139,12 @@ static int defences(gs_input *in, int base_loc, int ufo_loc)
             wait_retraces(in, 50);
             gs_draw_text(&gs_small, 150, y, color, gs_str(&gs_text, STR_FIRING));
             gs_ui_present(in);
+            gs_sound_play(t == F_MISSILES ? 3 : t == F_LASER ? 7 : t == F_PLASMA ? 8 : t == F_FUSION ? 6 : -1);
             wait_retraces(in, 50);
             if (gs_rand(100) < f[0x0a]) {
                 gs_draw_text(&gs_small, 220, y, color, gs_str(&gs_text, STR_HIT));
                 gs_ui_present(in);
+                gs_sound_play(GS_SND_UFO_HIT);
                 wait_retraces(in, 50);
                 const int damage = gs_rand(power) + power / 2;
                 gs_put16(u + 0x0a, (unsigned)(get16(u + 0x0a) + damage));
@@ -147,8 +152,11 @@ static int defences(gs_input *in, int base_loc, int ufo_loc)
                     y += 8;
                     gs_draw_text(&gs_small, 16, y, color, gs_str(&gs_text, STR_UFO_DESTROYED));
                     gs_ui_present(in);
+                    gs_sound_play(GS_SND_UFO_DOWN);
                     wait_retraces(in, 20);
+                    gs_sound_play(GS_SND_UFO_DOWN);
                     wait_retraces(in, 20);
+                    gs_sound_play(GS_SND_UFO_DOWN);
                     result = -1;
                     break;
                 }

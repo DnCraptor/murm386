@@ -38,6 +38,10 @@
  * the mind shields + 1 (XBASES.DAT: the zone's base known, the next
  * retaliation UFO, a battleship, flies straight at it).
  *
+ * A UFO brought down in an interception (0x17360): its mission may end and
+ * start again elsewhere, and a retaliation may start in its zone or the
+ * zone of the craft's base (gs_mission_after_battle).
+ *
  * An infiltration's last wave (0x168f0): a country of its zone signs a pact
  * (it leaves at the month's end), 150 to the activity there, an alien base
  * built in the zone; with more countries to win the mission begins again.
@@ -726,29 +730,45 @@ int gs_loc_craft(int l)
 
 bool gs_loc_is_ufo(int l) { return l >= 0 && l < LOCS && loc(l)[0] == LOC_UFO; }
 
-/* a UFO brought down: its mission may end (40% and 4% a difficulty step it
- * goes on), then half the times starts again in another zone */
-void gs_mission_after_battle(const uint8_t *u)
+/* a UFO brought down (0x17360): its mission may end (40% and 4% a
+ * difficulty step it goes on), then half the times starts again in another
+ * zone; and the aliens may answer it (4% and 4% a difficulty step) with a
+ * retaliation, in the UFO's zone (50% less 6% a step) or else in the zone of
+ * the craft's base, unless one runs there */
+void gs_mission_after_battle(const uint8_t *u, const uint8_t *craft_rec)
 {
     if (!loaded)
         return;
     const int m = get16(u + 0x1c), z = get16(u + 0x1e);
     if (m < 0 || m >= MISSIONS || z < 0 || z >= ZONES)
         return;
-    if (gs_rand(100) <= 40 + difficulty * 4 || m == RETALIATION)
-        return;
-    gs_put16(mission(z, m), 0xffff);
-    if (gs_rand(100) <= 50)
-        return;
-    for (int i = 0; i < 30; ++i) {
-        const int z2 = gs_rand(11);
-        if (!gs_state[GS_F_ACTS].data[z2 * MISSIONS + m] || get16(mission(z2, m)) != -1)
-            continue;
-        uint8_t *rec = mission(z2, m);
-        gs_put16(rec, 0);
-        gs_put16(rec + 2, 0);
-        gs_put16(rec + 4, (unsigned)wave(m, 0, 3));
-        gs_put16(rec + 6, (unsigned)get16(u + 0x24));
-        break;
+    if (gs_rand(100) > 40 + difficulty * 4 && m != RETALIATION) {
+        gs_put16(mission(z, m), 0xffff);
+        if (gs_rand(100) > 50)
+            for (int i = 0; i < 30; ++i) {
+                const int z2 = gs_rand(11);
+                if (!gs_state[GS_F_ACTS].data[z2 * MISSIONS + m] || get16(mission(z2, m)) != -1)
+                    continue;
+                uint8_t *rec = mission(z2, m);
+                gs_put16(rec, 0);
+                gs_put16(rec + 2, 0);
+                gs_put16(rec + 4, (unsigned)wave(m, 0, 3));
+                gs_put16(rec + 6, (unsigned)get16(u + 0x24));
+                break;
+            }
     }
+    if (gs_rand(100) <= 96 - difficulty * 4)
+        return;
+    int zone = z;
+    if (gs_rand(100) > 50 - difficulty * 6 && craft_rec) {
+        const int b = get16(craft_rec + 0x1a);
+        zone = b >= 0 && b < LOCS ? region_of(get16(loc(b) + 2), get16(loc(b) + 4)) : -1;
+    }
+    if (zone < 0 || zone >= ZONES || get16(mission(zone, RETALIATION)) != -1)
+        return;
+    uint8_t *rec = mission(zone, RETALIATION);
+    gs_put16(rec, 0);
+    gs_put16(rec + 2, 0);
+    gs_put16(rec + 4, (unsigned)wave(RETALIATION, 0, 3));
+    gs_put16(rec + 6, (unsigned)get16(u + 0x24));
 }

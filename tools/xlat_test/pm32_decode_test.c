@@ -251,6 +251,28 @@ static void check_graph(void)
     const uint8_t call[]={0xe8,1,0,0,0,0x90,0xc3};
     assert(pm32_discover(call,sizeof call,0x200000,0x200000,&g)&&g.count==1);
     assert(g.nodes[0].insn.target==0x200006&&g.nodes[0].taken==PM32_NO_EDGE&&g.nodes[0].fall==PM32_NO_EDGE);
+    /* Only the cache path joins the local procedure. The conditional
+     * return block closes the loop without expanding the other successor. */
+    const uint32_t base=0x200000;
+    const uint8_t local[]={0xe8,5,0,0,0,0x49,0x75,0xf8,0x90,0xc3,0x40,0xc3};
+    assert(pm32_discover_fill(local,sizeof local,base,base,&g,NULL,NULL,NULL,NULL));
+    assert(g.count==5 && g.nodes[0].taken==1 && g.nodes[0].fall==3);
+    assert(g.nodes[1].fall==2 && g.nodes[2].insn.op==PM32_RET);
+    assert(g.nodes[2].taken==3 && g.nodes[2].insn.target==base+5);
+    assert(g.nodes[3].fall==4 && g.nodes[4].taken==0 && g.nodes[4].fall==PM32_NO_EDGE);
+    /* A truncated, published or non-leaf target leaves no partial edges. */
+    const unsigned offsets[]={5,10,11};
+    for(unsigned k=0;k<sizeof offsets/sizeof offsets[0];k++) {
+        uint32_t published=base+offsets[k];
+        assert(pm32_discover_fill(local,sizeof local,base,base,&g,stop_ip,&published,NULL,NULL));
+        assert(g.count==1 && g.nodes[0].taken==PM32_NO_EDGE && g.nodes[0].fall==PM32_NO_EDGE);
+    }
+    assert(pm32_discover_fill(local,sizeof local-1,base,base,&g,NULL,NULL,NULL,NULL));
+    assert(g.count==1 && g.nodes[0].taken==PM32_NO_EDGE);
+    const uint8_t nested[]={0xe8,1,0,0,0,0xc3,0xe8,0,0,0,0,0xc3};
+    assert(pm32_discover_fill(nested,sizeof nested,base,base,&g,NULL,NULL,NULL,NULL)&&g.count==1);
+    const uint8_t narrow[]={0x66,0xe8,1,0,0xc3,0x40,0xc3};
+    assert(pm32_discover_fill(narrow,sizeof narrow,0,0,&g,NULL,NULL,NULL,NULL)&&g.count==1);
     const uint8_t overlap[]={0xb8,0,0,0,0,0xeb,0xfb};
     assert(pm32_discover(overlap,sizeof overlap,0x200000,0x200000,&g)&&g.count==2&&g.nodes[1].taken==PM32_NO_EDGE);
     uint8_t nop[200];memset(nop,0x90,sizeof nop);

@@ -942,7 +942,7 @@ static uint32_t compile(const uint8_t *p,unsigned n,uint32_t ip)
 {
     CHECK(ip<MEM_SIZE&&n<=MEM_SIZE-ip); memcpy(mem+ip,p,n);
     for(unsigned i=ip>>PM32_PAGE_SHIFT;i<=(ip+n-1)>>PM32_PAGE_SHIFT;i++)pages[i]=1;
-    CHECK(pm32_discover(mem+ip,n,ip,ip,&graph));
+    CHECK(pm32_discover_fill(mem+ip,n,ip,ip,&graph,NULL,NULL,NULL,NULL));
     /* The cache emits into MAX_CODE (24 KiB); cold stubs need a 16-bit
      * buffer. Keep regions out of line, as on the device. */
     const uint32_t cap=CAP*4u-next<CAP?CAP*4u-next:CAP;
@@ -1518,6 +1518,18 @@ static void native_check(void)
     reset();entry=compile(call,sizeof(call),a);compile(callee,sizeof(callee),b);compile(cont,sizeof(cont),a+5);
     regs[1]=0xe0123456u;regs[4]=0x140000;run(a,entry);
     CHECK(regs[0]==42&&regs[4]==0x140000&&rd32(0x13fffc)==a+5&&rt.x.ip==regs[1]&&rt.x.budget==95);
+    /* With no external links, the local CALL and predicted RET must
+     * still complete. A different caller must return to its own EIP. */
+    const uint8_t local[]={0xe8,3,0,0,0,0x40,0xff,0xe1,0x83,0xc0,2,0xc3};
+    reset();entry=compile(local,sizeof local,a);
+    const uint32_t leaf=links[pm32_link_slot(a+8)].code;
+    CHECK(leaf);
+    memset(links,0,sizeof(links));
+    regs[1]=0x12345678;regs[4]=0x140000;run(a,entry);
+    CHECK(regs[0]==3&&regs[4]==0x140000&&rd32(0x13fffc)==a+5);
+    CHECK(rt.x.ip==regs[1]&&rt.x.budget==95&&rt.x.exit_kind==XLAT_EXIT_BRANCH);
+    wr32(0x140000,0x87654321u);run(a+8,leaf);
+    CHECK(regs[0]==5&&regs[4]==0x140004&&rt.x.ip==0x87654321u&&rt.x.budget==93);
     /* Grouped stack operations preserve order, flags, unaligned ESP and
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xf1};
