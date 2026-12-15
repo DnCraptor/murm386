@@ -18,6 +18,7 @@
 
 #include "vga.h"
 #include "../../src/vbe_truecolor.h"
+#include "../../src/vbe_indexed.h"
 #include "vga_osd.h"
 #include "vga_hw.h"
 #include "vga_text_attr.h"
@@ -900,11 +901,11 @@ static void __time_critical_func(render_gfx_line_ega640)(uint32_t line, uint8_t 
 // every second source pixel avoids overrunning the 320-byte DMA line buffer.
 static void __time_critical_func(render_gfx_line_vbe8)(uint32_t line,
                                                         uint8_t *output_buffer) {
-    if (line >= (uint32_t)gfx_height || gfx_width != 640) {
+    const uint8_t *src = vbe_indexed100_row(vga_state, line);
+    if (!src) {
         nf_memset(output_buffer, 0, SCREEN_WIDTH);
         return;
     }
-    const uint8_t *src = gfx_buffer + line * 640u;
     for (int i = 0; i < SCREEN_WIDTH; ++i)
         ob(src[i << 1]);
 }
@@ -1780,10 +1781,9 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         pre_render_line();
         const uint32_t row = line - (uint32_t)active_start;
-        if (row >= (uint32_t)gfx_height || gfx_width != 640 ||
-                (vga_output && !hstx_video_vga_is_wide()))
-            return NULL;
-        const uint8_t *src = gfx_buffer + row * 640u;
+        if (vga_output && !hstx_video_vga_is_wide()) return NULL;
+        const uint8_t *src = vbe_indexed100_row(vga_state, row);
+        if (!src) return NULL;
         hstx_render_indexed_line(packet, src, vga_output);
         return packet;
     }

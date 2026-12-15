@@ -12,6 +12,7 @@
 
 #include "../../src/video_profile.h"
 #include "../../src/vbe_truecolor.h"
+#include "../../src/vbe_indexed.h"
 #include "../video_timing.h"
 #include "../../src/compat/frank/scanout.h"
 #include "../../src/compat/frank/text_overlay.h"
@@ -475,12 +476,12 @@ static void __time_critical_func(render_gfx_line_vbe8)(uint32_t line,
                                                         uint32_t *output_buffer) {
     uint32_t *out32 = (uint32_t *)((uint8_t *)output_buffer + SHIFT_PICTURE);
 
-    if (line >= (uint32_t)gfx_height || gfx_width != 640) {
+    const uint8_t *src = vbe_indexed100_row(vga_state, line);
+    if (!src) {
         nf_memset(out32, TMPL_LINE, 640);
         return;
     }
 
-    const uint8_t *src = gfx_buffer + line * 640u;
     bool swap_phase = (line & 1u) != 0;
 
     /*
