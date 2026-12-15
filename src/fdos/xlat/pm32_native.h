@@ -133,9 +133,9 @@ typedef struct {
 /* Out-of-line cold path, emitted after all blocks: a guard's VGA/side
  * exit or a block's budget exit. The hot code keeps only its checks and
  * conditional branches (slot[]), so straight-line x86 stays dense in XIP.
- * A full table falls back to inline emission. For a guarded rotate pair,
- * move is the rotate, resume is the ALU node index, ret its successor
- * offset and remaining includes the ALU. */
+ * A full table falls back to inline emission. For a guarded ALU group,
+ * move holds an optional rotate, resume is the ALU node index, ret is
+ * the offset after the group and remaining includes the ALU. */
 #ifndef PM32_COLD_STUBS /* tests: a tiny table exercises the inline fallback */
 #define PM32_COLD_STUBS 160u
 #endif

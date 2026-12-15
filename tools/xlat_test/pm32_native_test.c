@@ -1591,6 +1591,35 @@ static void native_check(void)
         run(BASE,entry);
         CHECK(rd32(0x3000)==3&&rd32(0x6000)==14&&regs[3]==5&&rt.x.budget==96);
     }
+    /* Reload after a RAM update, with and without an adjacent rotate.
+     * VGA reads are observable and cannot be replaced by the store value. */
+    {
+        const uint8_t reload[]={0xc1,0xc0,3,0x01,0x03,0x8b,0x13,0xf1};
+        reset();entry=compile(reload,sizeof(reload),BASE);
+        regs[0]=0x20000000;regs[3]=0x5ffe;wr32(regs[3],0xffffffff);regs[2]=7;
+        run(BASE,entry);
+        CHECK(!regs[2]&&!rd32(regs[3])&&rt.x.ip==BASE+7&&rt.x.budget==97);
+        CHECK((resolve(&rt.x)&0x8d5u)==0x55u);
+        pages[6]=1;regs[0]=0x20000000;regs[2]=7;rt.x.budget=100;run(BASE,entry);
+        CHECK(regs[0]==1&&regs[2]==7&&!rd32(regs[3])&&rt.x.budget==99);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==BASE+3);
+        rt.vga_read=vga_probe_read;rt.vga_write=vga_probe_write;
+        regs[3]=0xa1000;regs[0]=0x20000000;rt.x.budget=100;
+        vga_reads=vga_writes=0;memset(vga_probe_mem+0x1000,0,4);run(BASE,entry);
+        CHECK(vga_reads==2&&vga_writes==1&&regs[2]==1&&rt.x.budget==97);
+        /* ADD [EBX],EAX / MOV EBX,[EBX] / ADC ECX,0. Keep the carry
+         * and use the old address even though MOV replaces its base. */
+        const uint8_t carry[]={0x01,0x03,0x8b,0x1b,0x83,0xd1,0,0xf1};
+        reset();entry=compile(carry,sizeof(carry),BASE);
+        regs[3]=0x4500;regs[0]=6;wr32(regs[3],0xffffffffu);run(BASE,entry);
+        CHECK(regs[3]==5&&rd32(0x4500)==5&&regs[1]==1&&rt.x.budget==97);
+        /* Same displacement, different segment. Same address, wider load. */
+        const uint8_t other[]={0x01,0x03,0x64,0x8b,0x13,0x00,0x03,0x8b,0x0b,0xf1};
+        reset();rt.fs_gs_base[0]=0x100000;entry=compile(other,sizeof(other),BASE);
+        regs[3]=0x4500;regs[0]=1;wr32(0x4500,0x12340000);wr32(0x104500,42);
+        run(BASE,entry);
+        CHECK(regs[2]==42&&regs[1]==0x12340002&&rt.x.budget==96);
+    }
     /* Grouped stack operations preserve order, flags, unaligned ESP and
      * instruction debit. A failed combined guard changes no guest state. */
     const uint8_t grouped[]={0x50,0x51,0x6a,0xff,0x5a,0x5b,0x5e,0xf1};

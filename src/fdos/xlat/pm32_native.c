@@ -758,6 +758,7 @@ static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,u
 #define COLD_GUARD 0u
 #define COLD_BUDGET 1u
 #define COLD_ROTATE 2u
+#define COLD_RELOAD 3u
 #define COLD_TOKEN 0x80000000u
 #define COLD_NO_RET UINT16_MAX
 /* Region emission only; the cold pass itself and oversized buffers stay
@@ -1629,12 +1630,15 @@ static void emit_cold(compiler_t *c,const pm32_graph_t *g)
             budget_exit(e,s->ip);
             continue;
         }
-        if(s->kind==COLD_ROTATE) {
-            /* Failed RAM preflight. Replay both operations with the normal
-             * flags, VGA callbacks, side exit EIP and instruction debit. */
+        if(s->kind==COLD_ROTATE||s->kind==COLD_RELOAD) {
+            /* Replay the original operations on a failed RAM check. VGA
+             * must perform the second read, including its latch effects. */
             for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
-            scalar_body(e,s->move,false);
-            emit_insn(c,&g->nodes[s->resume],s->remaining,0,false);
+            if(s->move) scalar_body(e,s->move,false);
+            const pm32_node_t *alu_node=&g->nodes[s->resume];
+            emit_insn(c,alu_node,s->remaining,0,false);
+            if(s->kind==COLD_RELOAD)
+                emit_insn(c,&g->nodes[alu_node->fall],s->remaining-1u,0,false);
             patch(e,arm_branch_slot(e),s->ret,C_AL);
             continue;
         }
@@ -2166,14 +2170,14 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
 /* No flag-elision across an operation that can side-exit, a helper,
  * a control edge, a budget/IRQ check or a flag consumer. A following
  * register-only full ALU makes the preceding arithmetic flags dead. */
-static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned i,unsigned n)
+static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned next,unsigned n)
 {
-    const pm32_insn_t *p=&g->nodes[block[i]].insn;
+    const pm32_insn_t *p=&g->nodes[block[0]].insn;
     if(p->op!=PM32_ALU&&p->op!=PM32_INCDEC&&p->op!=PM32_NEG) return false;
     /* INC/DEC after INC/DEC: CF passes through both unchanged, so the
      * later one rebuilds the same flags from the state before the first. */
     const bool incdec=p->op==PM32_INCDEC;
-    for(unsigned j=i+1;j<n;j++) {
+    for(unsigned j=next;j<n;j++) {
         p=&g->nodes[block[j]].insn;
         if(p->op!=PM32_LEA&&(p->a.kind==PM32_MEM||p->b.kind==PM32_MEM)) return false;
         if(p->op==PM32_NEG) return true;
@@ -2188,38 +2192,59 @@ static bool flags_dead(const pm32_graph_t *g,const uint16_t *block,unsigned i,un
     return false;
 }
 
-/* ROL/ROR r32,imm immediately before an ALU that replaces all flags.
- * For memory operands, check direct RAM first without changing any guest
- * state. The effective address must not depend on the rotated register.
- * A failed check takes the original pair, including the rotate flags. */
-static unsigned rotate_pair(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *block,unsigned left)
+/* A direct read-modify-write leaves the stored value in R1. Only reuse
+ * it for an immediate reload of the exact same operand in this block.
+ * The store changes no address register. MOV may itself replace one. */
+static bool same_reload(const pm32_insn_t *a,const pm32_insn_t *m)
 {
-    const pm32_insn_t *r=&g->nodes[block[0]].insn;
-    if(r->op!=PM32_SHIFT||left<2||r->sub>1||r->a.kind!=PM32_REG||r->a.width!=32||
-       r->a.reg==4||r->b.kind!=PM32_IMM||!(r->b.imm&31u)) return 0;
-    const pm32_insn_t *a=&g->nodes[block[1]].insn;
-    if(a->op!=PM32_ALU||a->sub==2||a->sub==3) return 0; /* ADC/SBB use CF */
-    const unsigned n=r->b.imm&31u;
-    const int reg=hostreg(r->a.reg);
+    return m->op==PM32_MOV&&m->a.kind==PM32_REG&&m->b.kind==PM32_MEM&&
+           m->b.width==a->a.width&&m->addr_width==a->addr_width&&
+           m->ea.seg==a->ea.seg&&m->ea.base==a->ea.base&&m->ea.index==a->ea.index&&
+           m->ea.scale==a->ea.scale&&m->ea.disp==a->ea.disp;
+}
+
+/* A memory ALU can have a preceding rotate, a following reload or both.
+ * Check RAM before changing guest state. A rotate must not change the
+ * address or supply carry to the ALU. */
+static unsigned alu_group(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *block,unsigned left)
+{
+    if(left<2) return 0;
+    const pm32_insn_t *first=&g->nodes[block[0]].insn;
+    const bool rotate=first->op==PM32_SHIFT;
+    if(rotate&&(first->sub>1||first->a.kind!=PM32_REG||first->a.width!=32||
+       first->a.reg==4||first->b.kind!=PM32_IMM||!(first->b.imm&31u))) return 0;
+    const pm32_insn_t *a=&g->nodes[block[rotate]].insn;
+    if(a->op!=PM32_ALU||(rotate&&(a->sub==2||a->sub==3))) return 0;
     const bool ma=a->a.kind==PM32_MEM;
+    const bool write=ma&&a->sub!=7&&a->sub!=8;
+    const unsigned next=rotate+1u;
+    const bool reload=write&&left>next&&same_reload(a,&g->nodes[block[next]].insn);
+    if(!rotate&&!reload) return 0;
     pm32_native_cold_t *s=NULL;
     if(ma||a->b.kind==PM32_MEM) {
-        if(a->ea.base==r->a.reg||a->ea.index==r->a.reg) return 0;
-        s=cold_stub(e,COLD_ROTATE);
+        if(rotate&&(a->ea.base==first->a.reg||a->ea.index==first->a.reg)) return 0;
+        s=cold_stub(e,reload?COLD_RELOAD:COLD_ROTATE);
         if(!s) return 0;
         effective(e,a); add_segment(e,a->ea.seg);
         guard_hot_t h;
-        guard_checks(e,a->a.width/8u,ma&&a->sub!=7&&a->sub!=8,&h,false);
+        guard_checks(e,a->a.width/8u,write,&h,false);
         if(h.n>PM32_COLD_SLOTS) { e->full=true; return 0; }
-        s->move=r; s->resume=block[1]; s->remaining=(uint8_t)(left-1u);
+        s->move=rotate?first:NULL; s->resume=block[rotate]; s->remaining=(uint8_t)(left-rotate);
         s->n=(uint8_t)h.n;
         for(unsigned k=0;k<h.n;k++) { s->slot[k]=(uint16_t)h.bad[k]; s->cc[k]=(uint8_t)h.cc[k]; }
     }
-    arm_shift_imm(e,SH_ROR,reg,reg,r->sub?n:32u-n);
+    if(rotate) {
+        const unsigned n=first->b.imm&31u;
+        const int reg=hostreg(first->a.reg);
+        arm_shift_imm(e,SH_ROR,reg,reg,first->sub?n:32u-n);
+    }
     if(!s) return 1; /* Keep ordinary flag elision and Jcc fusion on the ALU. */
-    scalar_body(e,a,false);
+    /* A forwarded MOV cannot fault. Only the direct path may look past it
+     * for a flag overwrite. The fallback always emits the full ALU flags. */
+    scalar_body(e,a,reload&&flags_dead(g,block+rotate,2,left-rotate));
+    if(reload) putop(e,&g->nodes[block[next]].insn.a,A_R1);
     s->ret=(uint16_t)e->pos;
-    return 2;
+    return next+reload;
 }
 
 bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
@@ -2283,10 +2308,10 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {
             unsigned k=stack_group(&c.e,g,ws->block,j,n);
-            if(!k) k=rotate_pair(&c.e,g,ws->block+j,n-j);
+            if(!k) k=alu_group(&c.e,g,ws->block+j,n-j);
             if(k) { j+=k; prev=0; }
             else {
-                prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block,j,n));
+                prev=emit_insn(&c,&g->nodes[ws->block[j]],n-j,prev,flags_dead(g,ws->block+j,1,n-j));
                 ++j;
             }
         }
