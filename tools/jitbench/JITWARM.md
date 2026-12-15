@@ -1,4 +1,4 @@
-# JITWARM 1.0
+# JITWARM 1.1
 
 Build with `python3 tools/jitbench/build.py --warm`. Run JITWARM.EXE
 once from FCOM under the same [conditions as JITPM](JITPM.md). Keep
@@ -15,24 +15,32 @@ distinguish a short peak from sustained throughput.
 
 | Arena KiB | PM32 cap KiB | Passes |
 |---:|---:|---:|
-| 512 | 384 | 1, 2, 3 |
+| 512 | 384 | 1, 2, 3, 4, 5 |
 | 512 | 0 | 1 (interpreter control) |
-| 1280 | 1024 | 1, 2, 3 |
+| 1280 | 1024 | 1, 2, 3, 4, 5 |
 
 The test issues E302h only before each group and on restoration.
 It keeps the same DOS process and code addresses across all passes.
 It returns to real mode between passes to read counters and print the
 row. The firmware remains free to compile, invalidate or evict code.
 Each pass runs the original PM32 x64 kernel with six warm-up ticks and
-three consecutive 12-tick samples. Seven passes take about 16.15 s plus
+three consecutive 12-tick samples. Eleven passes take about 25.38 s plus
 synchronization, configuration and output. The normal and handled error
 paths restore both configured limits. Previously compiled code is lost.
 
 ## Reading the screen
 
 KiB is the actual PM32 allocation. S1, S2 and S3 count completed chunks.
-The /s column uses only their combined 36 ticks. Compare the speed of
-passes 2 and 3 within each group with the zero-cap control.
+The /s column uses only their combined 36 ticks. Version 1.1 adds two passes to
+each enabled group. It preserves the PM32 kernel, its offsets, the
+measurement intervals and the interpreter control.
+
+In [two 1.0 runs after local CALL loop discovery](jitwarm-call-loop-1.0.csv),
+pass 3 still compiled 34 to 40 regions. Throughput increased from S1 to
+S3 by 18% to 44%. Compare passes 4 and 5 at the same allocation. Check
+New, Evict, Inv and CompMS alongside the three samples. A rising last
+row with continuing compilation still includes warm-up. Keep the entire
+run when reporting results.
 
 Firmware with INT 2Fh E304h adds five columns. All are per-pass deltas
 and include synchronization, warm-up and timer handling in PM32.

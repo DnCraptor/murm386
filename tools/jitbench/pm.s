@@ -105,7 +105,7 @@ check_samples:
     mov di,[stage]
     cmp word ptr [limits+di+2],0
     je next_cap
-    cmp byte ptr [pass_no],3
+    cmp byte ptr [pass_no],5
     jb image_start
 next_cap:
     mov byte ptr [pass_no],0

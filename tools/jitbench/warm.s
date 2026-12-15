@@ -63,5 +63,5 @@ warm_stats:
 2:
     ret
 
-warm_title: .ascii "JITWARM 1.0  PM32 x64   6 warm + 3 x 12 ticks per pass\r\n    KiB   Pass     S1     S2     S3     /s$"
+warm_title: .ascii "JITWARM 1.1  PM32 x64   6 warm + 3 x 12 ticks per pass\r\n    KiB   Pass     S1     S2     S3     /s$"
 stat_labels: .ascii "    New  Evict    Inv CompMS Nat/ch$"

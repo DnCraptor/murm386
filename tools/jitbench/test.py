@@ -72,7 +72,8 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
             k = cpu.reg_read(X.UC_X86_REG_BX)
             assert 0 <= k < len(step)
             reads.append(k)
-            if not stats or (fault == 'counter' and len(reads) == 8):
+            if (not stats or (fault == 'counter' and len(reads) == 8) or
+                    (fault == 'last_counter' and len(reads) == 1 + 11*2*len(step))):
                 cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
                 return
             if k == 0 and len(reads) > 1 and (len(reads)-2)//5 % 2:
@@ -108,23 +109,25 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True):
     if diagnostic:
         assert config == original and configs[-1] == original, configs
         if fault:
-            assert exit_code == [2 if fault in ('alloc', 'counter') else 1] and 'FAIL' in text, text
+            assert exit_code == [2 if fault in ('alloc', 'counter', 'last_counter') else 1] and 'FAIL' in text, text
         elif warm:
             assert exit_code == [0] and not state[0], (text, state)
             a, off, b = (512, 384), (512, 0), (1280, 1024)
             assert configs == [a, off, b, original], configs
-            expected_configs = [a]*3 + [off] + [b]*3
+            assert text.startswith('JITWARM 1.1 ')
+            group = [1, 2, 3, 4, 5]
+            expected_configs = [a]*len(group) + [off] + [b]*len(group)
             assert [c for c, _ in samples] == expected_configs
-            assert [t for _, t in samples] == [43*7*i for i in range(1, 8)]
-            assert reads == [0] + (list(range(5))*14 if stats else []), reads
+            assert [t for _, t in samples] == [43*7*i for i in range(1, len(expected_configs)+1)]
+            assert reads == [0] + (list(range(5))*2*len(expected_configs) if stats else []), reads
             extra = [12, 3, 2, 208, 409] if stats else []
             for row, (size, cap), num in zip(text.splitlines()[2:-1], expected_configs,
-                                             [1, 2, 3, 1, 1, 2, 3], strict=True):
+                                             group + [1] + group, strict=True):
                 assert len(row) <= 79
                 assert list(map(int, row.split())) == [
                     min(cap, size-180), num, 84, 84, 84, 7*1193182//65536] + (extra if cap else [0]*len(extra)), text
             assert text.strip().endswith('OK  JITMEM restored')
-            print(hex(seg), 'JITWARM seven passes, stats', stats, 'restored OK')
+            print(hex(seg), 'JITWARM eleven passes, stats', stats, 'restored OK')
             return
         else:
             assert exit_code == [0] and not state[0], (text, state)
@@ -179,5 +182,5 @@ if __name__ == '__main__':
     for addr in (0xd74, 0x2345):
         for stats in (False, True):
             verify(warm, addr, warm=True, stats=stats)
-    for failure in ('pm', 'skip', 'alloc', 'counter'):
+    for failure in ('pm', 'skip', 'alloc', 'counter', 'last_counter'):
         verify(warm, 0x1234, failure, warm=True)
