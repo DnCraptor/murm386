@@ -43,9 +43,11 @@ static const rect speed_buttons[6] = {
 /* 5 s steps a clock tick: 5 Secs, 1 Min, 5 Mins, 30 Mins, 1 Hour, 1 Day */
 static const int16_t speed_steps[6] = {1, 12, 60, 360, 720, 17280};
 
-static const rect btn_left = {259, 176, 12, 10}, btn_right = {283, 176, 12, 10};
-static const rect btn_up = {271, 162, 13, 12}, btn_down = {271, 187, 13, 12};
-static const rect btn_zoom_in = {295, 156, 23, 23}, btn_zoom_out = {300, 182, 13, 17};
+/* the globe's arrows and zoom as the original tests them (0x29040..,
+ * 0x29323..) */
+static const rect btn_left = {259, 176, 10, 11}, btn_right = {286, 176, 10, 11};
+static const rect btn_up = {271, 162, 13, 11}, btn_down = {271, 188, 13, 12};
+static const rect btn_zoom_in = {296, 156, 21, 21}, btn_zoom_out = {300, 182, 13, 17};
 static const rect btn_intercept = {257, 0, 63, 11};
 static const rect btn_options = {257, 48, 63, 11};
 static const rect btn_funding = {257, 60, 63, 11};
@@ -63,13 +65,14 @@ static bool inside(const rect *r, int x, int y)
     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
+/* a sidebar button pressed, as the original's 0x29b34 and 0x39810: every
+ * pixel of it 1F1h less itself, the label too */
 static void press_button(const rect *r)
 {
     for (int y = r->y; y < r->y + r->h; ++y)
         for (int x = r->x; x < r->x + r->w; ++x) {
             uint8_t *p = gs_fb + y * GS_W + x;
-            if (*p >= 246 && *p <= 251)
-                *p = (uint8_t)(497 - *p);
+            *p = (uint8_t)(497 - *p);
         }
 }
 
@@ -109,6 +112,29 @@ static void draw_new_base_banner(void)
 {
     gs_ui_window(0, 0, GS_GLOBE_W, 28, 242);
     gs_draw_text(&gs_small, 8, 10, 239, gs_str(&gs_text, STR_NEW_BASE));
+}
+
+/* the side's top buttons as the original's 0x397a0 finds them: x from 257,
+ * the row y / 12 */
+static bool side_hit(const rect *r, int x, int y)
+{
+    return x >= 257 && y >= 0 && y / 12 == r->y / 12;
+}
+
+/* pressed as there: shown, 10 retraces, then until the button is let go;
+ * Funding (the 6th) is not pressed */
+static void side_press(const rect *r, gs_input *in)
+{
+    press_button(r);
+    plat_present(gs_fb);
+    const uint32_t until = plat_ms() + 10 * 1000 / 70;
+    do
+        plat_present(gs_fb);
+    while (plat_running() && (int32_t)(plat_ms() - until) < 0);
+    while (plat_running() && (in->buttons & GS_MOUSE_LEFT)) {
+        plat_poll(in);
+        plat_present(gs_fb);
+    }
 }
 
 static bool key_pressed(const gs_input *in, int key)
@@ -210,8 +236,8 @@ static int run_geoscape(gs_time *now, bool new_game)
             globe_dirty = true;
 
         /* Options */
-        if ((clicked & GS_MOUSE_LEFT) && inside(&btn_options, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_options); /* held down while its window is open */
+        if ((clicked & GS_MOUSE_LEFT) && side_hit(&btn_options, in.mouse_x, in.mouse_y)) {
+            side_press(&btn_options, &in); /* held down while its window is open */
             const int r = options(now, new_game);
             if (r == GS_RUN_LOADED) {
                 new_game = false;
@@ -228,8 +254,8 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Bases */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_bases, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_bases);
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_bases, in.mouse_x, in.mouse_y)) {
+            side_press(&btn_bases, &in);
             placing_base = gs_bases(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
@@ -240,8 +266,8 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Graphs */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_graphs, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_graphs);
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_graphs, in.mouse_x, in.mouse_y)) {
+            side_press(&btn_graphs, &in);
             gs_graphs(&in, now->month, now->year);
             gs_ui_palette(0);
             memcpy(gs_fb, geobord, GS_W * GS_H);
@@ -252,8 +278,8 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* UFOpaedia */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_ufopaedia, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_ufopaedia);
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_ufopaedia, in.mouse_x, in.mouse_y)) {
+            side_press(&btn_ufopaedia, &in);
             gs_ufopaedia(&in);
             gs_ui_palette(0);
             memcpy(gs_fb, geobord, GS_W * GS_H);
@@ -264,8 +290,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Funding */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_funding, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_funding);
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_funding, in.mouse_x, in.mouse_y)) {
             gs_funding(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
@@ -275,8 +300,8 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Intercept: a ready craft gets a target, as the original (0x39d32) */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && inside(&btn_intercept, in.mouse_x, in.mouse_y)) {
-            press_button(&btn_intercept);
+        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_intercept, in.mouse_x, in.mouse_y)) {
+            side_press(&btn_intercept, &in);
             const int c = gs_craft_intercept(&in, -1);
             if (gs_craft_ready(c))
                 targeting = c;
@@ -411,15 +436,18 @@ static int run_geoscape(gs_time *now, bool new_game)
             markers_dirty = true;
         }
 
-        /* the sidebar's buttons */
-        if (clicked & GS_MOUSE_LEFT) {
-            for (int i = 0; i < 6; ++i)
-                if (inside(&speed_buttons[i], in.mouse_x, in.mouse_y))
-                    speed = i;
-            if (inside(&btn_zoom_in, in.mouse_x, in.mouse_y) && globe.zoom < 5)
-                ++globe.zoom, globe_dirty = true;
-            if (inside(&btn_zoom_out, in.mouse_x, in.mouse_y) && globe.zoom > 0)
-                --globe.zoom, globe_dirty = true;
+        /* the sidebar's buttons as the original takes a click of either
+           button (0x2930b): the zoom (the right one to the end), the speeds
+           by rows of 14 from y 112 and halves at x 289 */
+        if (clicked & (GS_MOUSE_LEFT | GS_MOUSE_RIGHT)) {
+            const bool right = (clicked & GS_MOUSE_RIGHT) != 0;
+            const int mx = in.mouse_x, my = in.mouse_y;
+            if (mx >= 257 && my >= 112 && my < 152)
+                speed = (my - 112) / 14 * 2 + (mx >= 289);
+            if (inside(&btn_zoom_in, mx, my) && globe.zoom < 5)
+                globe.zoom = right ? 5 : globe.zoom + 1, globe_dirty = true;
+            if (inside(&btn_zoom_out, mx, my) && globe.zoom > 0)
+                globe.zoom = right ? 0 : globe.zoom - 1, globe_dirty = true;
         }
         if ((key_pressed(&in, GS_KEY_EQUAL) || key_pressed(&in, GS_KEY_KP_PLUS) ||
              key_pressed(&in, GS_KEY_PAGEUP)) && globe.zoom < 5)

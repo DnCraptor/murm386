@@ -17,6 +17,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
 ## TODO
 
+- [ ] To check on the device: the geoscape's side as the original's loop
+  takes it (0x2930b, 0x397a0, 0x29b34): the six top buttons by the row
+  y / 12 from x 257 (the gaps between them too), pressed as there (every
+  pixel 1F1h less itself, the label too), shown 10 retraces and held until
+  the button is let go before their window (Funding not pressed); the
+  speeds by rows of 14 from y 112, halves at x 289, the pressed one
+  inverted whole; the zoom by either mouse button, the right one to the
+  nearest or the farthest at once; the arrows' places as the original
+  tests them (left 259..268, right 286..295 at y 176..186, up 162..172,
+  down 188..199 at x 271..283, zoom in 296..316 x 156..176).
 - [ ] To check on the device: a button as the original's 0x39280 draws
   it: two rings, the top row and the left column light (b, b+1), the
   right column and the bottom row dark (b+4, b+3), so the corner at the
