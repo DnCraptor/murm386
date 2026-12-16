@@ -39,8 +39,8 @@ configure:
     mov bx,[limits+si]
     mov cx,[limits+si+2]
 .ifdef JITAB
-    /* Four groups in one process. E305h releases the cache on every
-     * selection, including between the two B groups. */
+    /* E305h releases the cache on every selection, even when the
+     * two middle groups use the same mode. */
     movzx di,byte ptr [ab_mode+si]
     mov dx,ab_signature
     mov ax,0xe305
@@ -207,7 +207,9 @@ pre_error:
     call restore
     mov dx,OFFSET FLAT:pre_msg
     jmp pm_fail
-.ifdef JITRET
+.ifdef JITCLK
+pre_msg: .ascii "JITCLK FAIL: preset unavailable or lost\r\n$"
+.elseif ab_signature == 0x5254
 pre_msg: .ascii "JITRET FAIL: preset unavailable or lost\r\n$"
 .elseif ab_signature == 0x5350
 pre_msg: .ascii "JITSP FAIL: preset unavailable or lost\r\n$"
@@ -221,16 +223,26 @@ ab_refused:
 ab_unsupported:
     mov dx,OFFSET FLAT:ab_error
     jmp pm_fail
-.ifdef JITRET
+.ifdef JITCLK
+ab_error: .ascii "JITCLK requires XLAT_PM32_POLL_AB=ON with CK support\r\n$"
+.elseif ab_signature == 0x5254
 ab_error: .ascii "JITRET requires XLAT_PM32_POLL_AB=ON with RT support\r\n$"
 .elseif ab_signature == 0x5350
 ab_error: .ascii "JITSP requires XLAT_PM32_POLL_AB=ON with SP support\r\n$"
 .else
 ab_error: .ascii "JITAB requires XLAT_PM32_POLL_AB=ON\r\n$"
 .endif
+.ifdef JITCLK
+ab_label: .ascii "A1$ B1$ C1$ C2$ B2$ A2$ "
+ab_mode: .long 0,1,2,2,1,0
+.else
 ab_label: .ascii "A1$ B1$ B2$ A2$ "
 ab_mode: .long 0,1,1,0
-limits: .word 512,384, 512,384, 512,384, 512,384
+.endif
+limits:
+    .rept (limits-ab_mode)/4
+    .word 512,384
+    .endr
 .else
 limits: .word 512,384, 512,0, 1280,1024
 .endif

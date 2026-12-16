@@ -62,3 +62,36 @@ head. The other edge leaves the region. The return-site budget check
 and the full checks for independent entry remain in place. A test raises
 IRQ with the CALL stack write and verifies where each variant stops.
 This experiment is disabled on normal builds and after JITMEM restore.
+
+## JITRET result at CS 1756
+
+[The 12 measured rows](jitret-1.0.csv) all had 336 KiB, Pre 65, Nat/ch
+512 and zero New, Evict and Inv. A averaged 13,744.0 chunks/s and B
+14,274.3 (+3.86%). B1/A1 gained 3.85% and B2/A2 gained 3.87%.
+The lowest B was 14,216, above the highest A of 13,773. The previous
+JITSP B used the same policy as JITRET A and averaged 14,214.5.
+The change in baseline between runs makes the within-run comparisons
+more useful for judging the effect of the polling policy.
+
+## JITCLK 1.0
+
+Build the diagnostic firmware with XLAT_PM32_POLL_AB enabled and run
+`python3 tools/jitbench/build.py --clk`. Run JITCLK.EXE once from FCOM.
+Keep the whole screen including CS and the JITMEM restoration message.
+The six groups A1 B1 C1 C2 B2 A2 each have three passes, about 42 seconds
+in total plus setup and synchronization. Each group starts with a fresh
+cache and the same 128 preset addresses as JITRET. Check the same KiB,
+Pre and Nat/ch across groups and zero New, Evict and Inv.
+
+INT 2Fh AX=E305h with DX=434Bh selects the internal return-site checks.
+
+| DI | Group | Budget | IRQ | Clock |
+|---:|:---:|:---:|:---:|:---:|
+| 0 | A | yes | yes | yes |
+| 1 | B | yes | deferred | deferred |
+| 2 | C | yes | yes | deferred |
+
+The same two-instruction restriction applies in B and C. Independent
+entries always poll all three. A full cold table falls back to the full
+inline poll. Compare C with A to measure the effect of deferring the
+clock check alone, and C with B for the cost of retaining the IRQ check.

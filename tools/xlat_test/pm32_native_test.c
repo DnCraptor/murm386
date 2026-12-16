@@ -928,7 +928,7 @@ static void compiler_check(void)
     printf("PM32 generator fuzz: %u emitted graphs / 200000 inputs OK\n",built);
 }
 #if RUN_NATIVE
-static uint8_t mem[MEM_SIZE], pages[MEM_SIZE>>PM32_PAGE_SHIFT];
+static _Alignas(4) uint8_t mem[MEM_SIZE], pages[MEM_SIZE>>PM32_PAGE_SHIFT];
 static uint32_t regs[8];
 static pm32_link_t links[PM32_LINK_SLOTS];
 static pm32_runtime_t rt;
@@ -1595,8 +1595,9 @@ static void native_check(void)
      * internal back edge and the independently exported return site. */
     {
         const uint8_t loop[]={0xe8,3,0,0,0,0x49,0x75,0xf8,0x40,0xc3};
-        for(unsigned b=0;b<2;b++) {
-            pm32_ab_mode=b?PM32_AB_RETURN:PM32_AB_DEFAULT;
+        const uint8_t modes[]={PM32_AB_DEFAULT,PM32_AB_RETURN,PM32_AB_RETURN_IRQ};
+        for(unsigned variant=0;variant<sizeof modes;variant++) {
+            pm32_ab_mode=modes[variant];
             reset();entry=compile(loop,sizeof loop,a);
             const uint32_t tail=links[pm32_link_slot(a+5)].code;
             CHECK(tail);
@@ -1614,21 +1615,28 @@ static void native_check(void)
                 CHECK(rt.x.ip==a+5&&rt.x.budget==left&&regs[1]==2);
                 CHECK(rt.x.exit_kind==XLAT_EXIT_BUDGET);
             }
-            /* The guest return slot doubles as the test IRQ byte.
-             * CALL raises it after the initial poll, before RET. */
-            mem[0x13fffc]=0;rt.x.intr=mem+0x13fffc;
-            regs[0]=0;regs[1]=2;rt.x.budget=100;run(a,entry);
-            CHECK(mem[0x13fffc]&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
-            if(rt.x.ip==a+8) {
-                /* A full cold table forces an inline poll before INC. */
-                CHECK(PM32_COLD_STUBS<8&&!regs[0]&&regs[1]==2);
-                CHECK(regs[4]==0x13fffc&&rt.x.budget==99);
-            } else {
-                CHECK(regs[0]==1&&regs[4]==0x140000);
-                const bool delayed=rt.x.ip==a;
-                CHECK((b||!delayed)&&(!b||delayed||PM32_COLD_STUBS<8));
-                CHECK(rt.x.ip==(delayed?a:a+5)&&regs[1]==(delayed?1u:2u));
-                CHECK(rt.x.budget==(delayed?95:97));
+            /* CALL writes a+5 after the initial poll. Use its low byte
+             * as an IRQ flag, then the aligned word as an expired clock. */
+            for(unsigned timer=0;timer<2;timer++) {
+                const uint32_t slot=0x13fffc;
+                wr32(slot,0);intr=0;clock_value=0;
+                rt.x.intr=timer?&intr:mem+slot;
+                rt.x.clock=timer?(const volatile uint32_t *)(const void *)(mem+slot):&clock_value;
+                regs[0]=0;regs[1]=2;regs[4]=slot+4;rt.x.budget=100;run(a,entry);
+                CHECK(rd32(slot)==a+5&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+                if(rt.x.ip==a+8) {
+                    /* A full cold table forces an inline poll before INC. */
+                    CHECK(PM32_COLD_STUBS<8&&!regs[0]&&regs[1]==2);
+                    CHECK(regs[4]==slot&&rt.x.budget==99);
+                } else {
+                    CHECK(regs[0]==1&&regs[4]==slot+4);
+                    const bool defer=pm32_ab_mode==PM32_AB_RETURN||
+                                     (timer&&pm32_ab_mode==PM32_AB_RETURN_IRQ);
+                    const bool delayed=rt.x.ip==a;
+                    CHECK(delayed==defer||(!delayed&&PM32_COLD_STUBS<8));
+                    CHECK(rt.x.ip==(delayed?a:a+5)&&regs[1]==(delayed?1u:2u));
+                    CHECK(rt.x.budget==(delayed?95:97));
+                }
             }
         }
         pm32_ab_mode=PM32_AB_DEFAULT;

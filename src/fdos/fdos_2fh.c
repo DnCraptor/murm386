@@ -1140,12 +1140,14 @@ static void jit_2fh(CPU *cpu)
     /* E305h is a diagnostic E302h. DX='AB', DI=0 for the old LDR pair
      * or 1 for LDRD. DX='SP' keeps LDRD and switches only the local
      * CALL stack update. DX='RT' compares return-site polling with paired
-     * ESP in both groups. Release previous code even for B/B. */
+     * ESP in both groups. DX='CK' adds DI=2 to retain the IRQ poll.
+     * Release previous code even between identical modes. */
     case 0x05:
 #endif
     case 0x02:
 #if XLAT_PM32 && XLAT_PM32_POLL_AB
-        if (CPU_AL == 5 && ((CPU_DX != 0x4142 && CPU_DX != 0x5350 && CPU_DX != 0x5254) || CPU_DI > 1)) {
+        if (CPU_AL == 5 && (CPU_DX == 0x434b ? CPU_DI > 2 :
+                (CPU_DX != 0x4142 && CPU_DX != 0x5350 && CPU_DX != 0x5254) || CPU_DI > 1)) {
             cf = 1;
             return;
         }
@@ -1154,8 +1156,9 @@ static void jit_2fh(CPU *cpu)
 #if XLAT_PM32 && XLAT_PM32_POLL_AB
             pm32_ab_mode = PM32_AB_DEFAULT;
             if (CPU_AL == 5) {
-                if (CPU_DX == 0x5254) {
-                    if (CPU_DI) pm32_ab_mode = PM32_AB_RETURN;
+                if (CPU_DX == 0x5254 || CPU_DX == 0x434b) {
+                    if (CPU_DI == 1) pm32_ab_mode = PM32_AB_RETURN;
+                    if (CPU_DI == 2) pm32_ab_mode = PM32_AB_RETURN_IRQ;
                 } else if (!CPU_DI) {
                     pm32_ab_mode = CPU_DX == 0x5350 ? PM32_AB_OLD_SP : PM32_AB_OLD_POLL;
                 }

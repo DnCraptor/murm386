@@ -297,7 +297,7 @@ static void direct_pointer(arm_emit_t *e);
 uint8_t pm32_ab_mode;
 #endif
 typedef struct { uint32_t budget, irq, time; } poll_slots_t;
-static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *e,unsigned cost)
+static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *e,unsigned cost,bool clock_poll)
 {
     poll_slots_t slots;
 #if XLAT_PM32_POLL_AB
@@ -316,6 +316,7 @@ static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *
     if(!pair) load(e,A_R1,XOFF(intr));
     arm_ls_imm(e,LS_LDRB,A_R1,A_R1,0); cmpi(e,A_R1,0);
     slots.irq=arm_branch_slot(e);
+    if(!clock_poll) { slots.time=0; return slots; }
     /* Reproduce both original instruction streams, including the order
      * of the clock and deadline loads. No extra generated branch. */
     load(e,A_R1,XOFF(clock));
@@ -445,7 +446,7 @@ static void emit_shared(compiler_t *c)
              * B.W body. The checks of a full head without the debit (the
              * light head debits); refused: the budget exit at ip (SH_BUDGET
              * reads the same halfwords). r0-r2 scratch. */
-            const poll_slots_t slots=emit_poll(e,0);
+            const poll_slots_t slots=emit_poll(e,0,true);
             imm(e,DP_ADD,0,A_LR,A_LR,4u); arm_bx(e,A_LR);
             patch_poll(e,slots,at[SH_BUDGET],C_LE);
             break;
@@ -1585,7 +1586,7 @@ static void begin_block(arm_emit_t *e,uint32_t ip,unsigned cost,bool local_leaf)
         store(e,A_R0,XOFF(budget));
         return;
     }
-    const poll_slots_t slots=emit_poll(e,cost);
+    const poll_slots_t slots=emit_poll(e,cost,true);
     store(e,A_R0,XOFF(budget));
     if(s) {
         s->ip=ip; s->n=3;
@@ -1629,14 +1630,26 @@ static bool register_leaf(const pm32_graph_t *g,const uint16_t *block,unsigned n
  * cold stub (entry_stub) or a separate checked copy, so an outside
  * entry cannot bypass them. Return sites (CALL falls), strings and the
  * root keep full heads, being re-entered from outside most often. */
-typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF, HEAD_REGISTER_LEAF } head_kind_t;
+typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF, HEAD_REGISTER_LEAF, HEAD_RETURN_IRQ } head_kind_t;
 static bool light_candidate(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
 {
     return PM32_LIGHT_HEADS&&i&&ws->preds[i]==1&&g->nodes[i].insn.op!=PM32_STRING;
 }
 #if XLAT_PM32_POLL_AB
-/* Diagnostic B only. A two-instruction counter tail after a local
- * register leaf may postpone IRQ/time sampling until the loop head
+/* Keep the original budget and IRQ branches. Only the internal
+ * edge can omit the clock. A full cold table uses a full inline poll. */
+static void return_irq_block(arm_emit_t *e,uint32_t ip,unsigned cost)
+{
+    pm32_native_cold_t *s=cold_stub(e,COLD_BUDGET);
+    if(!s) { begin_block(e,ip,cost,false); return; }
+    const poll_slots_t slots=emit_poll(e,cost,false);
+    store(e,A_R0,XOFF(budget));
+    s->ip=ip; s->n=2;
+    s->slot[0]=(uint16_t)slots.budget; s->cc[0]=C_LT;
+    s->slot[1]=(uint16_t)slots.irq; s->cc[1]=C_NE;
+}
+/* A two-instruction counter tail after a local register leaf may
+ * postpone time (B and C) and IRQ (B only) until the loop head
  * (taken) or the dispatcher (fall). Both paths still check the budget
  * at the return EIP. An independent entry must use the full stub. */
 static bool short_return(const pm32_graph_t *g,const pm32_native_workspace_t *ws,
@@ -1671,7 +1684,8 @@ static bool short_return(const pm32_graph_t *g,const pm32_native_workspace_t *ws
 static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i,unsigned n)
 {
 #if XLAT_PM32_POLL_AB
-    if(pm32_ab_mode==PM32_AB_RETURN&&short_return(g,ws,i,n)) return HEAD_LEAF;
+    if((pm32_ab_mode==PM32_AB_RETURN||pm32_ab_mode==PM32_AB_RETURN_IRQ)&&short_return(g,ws,i,n))
+        return pm32_ab_mode==PM32_AB_RETURN ? HEAD_LEAF : HEAD_RETURN_IRQ;
 #endif
     if(!light_candidate(g,ws,i)) return HEAD_FULL;
     for(unsigned k=0;k<g->count;k++) {
@@ -1703,7 +1717,7 @@ static void entry_stub(compiler_t *c,uint32_t ip,uint32_t body)
         patch(e,arm_branch_slot(e),body,C_AL);
         return;
     }
-    const poll_slots_t slots=emit_poll(e,0);
+    const poll_slots_t slots=emit_poll(e,0,true);
     patch(e,arm_branch_slot(e),body,C_AL);
     patch_poll(e,slots,e->pos,C_LE);
     exit_at(e,ip,XLAT_EXIT_BUDGET);
@@ -2495,6 +2509,9 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         } else if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
         out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
         if(head==HEAD_LIGHT) light_block(&c.e,n);
+#if XLAT_PM32_POLL_AB
+        else if(head==HEAD_RETURN_IRQ) return_irq_block(&c.e,g->nodes[i].insn.ip,n);
+#endif
         else begin_block(&c.e,g->nodes[i].insn.ip,n,head==HEAD_LEAF);
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {

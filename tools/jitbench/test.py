@@ -8,10 +8,10 @@ from unicorn import x86_const as X
 from build import build, expected
 
 
-def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False, pre=False, sp_test=False, ret=False):
-    pre = pre or sp_test or ret
-    signature = 0x5254 if ret else 0x5350 if sp_test else 0x4142
-    name = 'JITRET' if ret else 'JITSP' if sp_test else 'JITPRE' if pre else 'JITAB' if ab else 'JITWARM' if warm else 'JITPM'
+def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False, pre=False, sp_test=False, ret=False, clk=False):
+    pre = pre or sp_test or ret or clk
+    signature = 0x434b if clk else 0x5254 if ret else 0x5350 if sp_test else 0x4142
+    name = 'JITCLK' if clk else 'JITRET' if ret else 'JITSP' if sp_test else 'JITPRE' if pre else 'JITAB' if ab else 'JITWARM' if warm else 'JITPM'
     ab = ab or pre
     warm = warm or ab
     diagnostic = diagnostic or warm
@@ -51,6 +51,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
     config = original
     configs = []
     reads = []
+    labels = ('A1', 'B1', 'C1', 'C2', 'B2', 'A2') if clk else ('A1', 'B1', 'B2', 'A2')
     modes = []
     roots = []
     if pre:
@@ -108,7 +109,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             assert 0 <= k < len(step)
             reads.append(k)
             if (not stats or (fault == 'counter' and len(reads) == 8) or
-                    (fault == 'last_counter' and len(reads) == 1 + (12 if pre else 20 if ab else 11)*2*len(step))):
+                    (fault == 'last_counter' and len(reads) == 1 + (3*len(labels) if pre else 20 if ab else 11)*2*len(step))):
                 cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
                 return
             if k == 0 and len(reads) > 1 and (len(reads)-2)//5 % 2:
@@ -154,9 +155,11 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             a, off, b = (512, 384), (512, 0), (1280, 1024)
             group = [1, 2, 3] if pre else [1, 2, 3, 4, 5]
             if ab:
-                assert modes == [0, 1, 1, 0] and configs == [a]*4 + [original]
+                assert modes == [ord(label[0])-ord('A') for label in labels]
+                assert configs == [a]*len(labels) + [original]
+                assert len(text.splitlines()) <= 23 and len(text.splitlines()[0]) <= 79
                 assert text.startswith(name + ' 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
-                expected_configs, order = [a]*(4*len(group)), group*4
+                expected_configs, order = [a]*(len(labels)*len(group)), group*len(labels)
             else:
                 assert configs == [a, off, b, original], configs
                 assert text.startswith('JITWARM 1.1 ')
@@ -172,7 +175,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
                     text.splitlines()[2:-1], expected_configs, order, strict=True)):
                 assert len(row) <= 79
                 if ab:
-                    assert row[:2] == ('A1', 'B1', 'B2', 'A2')[index//len(group)]
+                    assert row[:2] == labels[index//len(group)]
                     row = row[2:]
                 assert list(map(int, row.split())) == [
                     min(cap, size-180), num, 84, 84, 84, 7*1193182//65536] + (extra if cap else [0]*len(extra)), text
@@ -276,3 +279,13 @@ if __name__ == '__main__':
         verify(ret_image, addr, ret=True)
     for failure in ('unsupported', 'preset', 'lost', 'late_select', 'pm', 'skip', 'last_counter'):
         verify(ret_image, 0x1234, failure, ret=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp)/'JITCLK.EXE'
+        build(path, clk=True)
+        clk_image = path.read_bytes()
+    assert clk_image[lo:hi] == pre[lo:hi] and clk_image[-256:] == pre[-256:]
+    for addr in (0x6dc, 0x2345):
+        verify(clk_image, addr, clk=True)
+    for failure in ('unsupported', 'counter', 'signature', 'alloc', 'preset', 'lost', 'late_select', 'pm', 'skip', 'last_counter'):
+        verify(clk_image, 0x1234, failure, clk=True)
