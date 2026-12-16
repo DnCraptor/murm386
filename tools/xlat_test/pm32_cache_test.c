@@ -591,6 +591,50 @@ int main(void)
     free(storage);
 #endif
     storage=NULL;
+    /* A native branch runs out of compile credit. The next interpreter
+     * sample is in the middle of a different block. Only the queued EIP
+     * should compile, and it must never be returned for that other PC. */
+    program(a,1); program(b,2); program(c,3);
+    compile_cost_us=100;
+    warm(a); pm32_cache_end();
+    const uint32_t queued_before=pm32_stats.translations;
+    for(unsigned j=0;j<PM32_HOT_THRESHOLD;j++) {
+        assert(enter(a,false)); pm32_cache_end();
+        rt.x.ip=b; allow=true;
+        assert(!pm32_cache_continue(&rt,&allow) && allow);
+    }
+    assert(!pm32_cache_has_entry(b));
+    program(b,4); /* data changed while the address was pending */
+    pm32_cache_credit(900u);
+    for(unsigned j=0;j<PM32_HOT_THRESHOLD;j++) assert(!enter(c,true));
+    assert(rt.x.ip==c && !pm32_cache_entry() && !pm32_cache_has_entry(c));
+    assert(pm32_stats.translations==queued_before+1 && pm32_cache_has_entry(b));
+    assert(enter(b,false)); pm32_cache_end();
+    program(b,5);
+    assert(!enter(b,false) && !pm32_cache_has_entry(b));
+    assert(!enter(c,true)); /* deferred work was charged, too */
+    pm32_cache_credit(900u);
+    compile_cost_us=0;
+    warm(c); pm32_cache_end();
+
+    /* An unavailable compiler slot also defers. A flush or memory model
+     * change must forget it, even with the same backing and guest EIP. */
+    for(unsigned mode=0;mode<2;mode++) {
+        pm32_cache_flush();
+        warm(a); pm32_cache_end();
+        for(unsigned j=0;j<PM32_HOT_THRESHOLD;j++) {
+            assert(enter(a,false)); pm32_cache_end();
+            rt.x.ip=b; allow=false;
+            assert(!pm32_cache_continue(&rt,&allow));
+        }
+        if(mode) rt.x.seg_base[PM32_DS]=0x100000u;
+        else pm32_cache_flush();
+        warm(c); pm32_cache_end();
+        assert(!pm32_cache_has_entry(b));
+        rt.x.seg_base[PM32_DS]=0;
+    }
+    pm32_cache_flush();
+    puts("PM32 deferred branch admission, source, credit and reset OK");
     /* Local leaf across a page boundary. Mutating only the callee
      * invalidates the caller and both secondary entries together. */
     const uint32_t caller=0x13fff8;

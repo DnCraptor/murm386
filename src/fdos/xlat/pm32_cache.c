@@ -131,6 +131,7 @@ typedef struct {
 #endif
     unsigned n_pages, n_links;
     bool rm16_dirty, segmented;
+    uint8_t sram_next; /* two mirror slots, fits alongside the flags */
 #if XLAT_PM32_POLL_AB
     bool preset;
 #endif
@@ -153,7 +154,7 @@ typedef struct {
     uint32_t sram_slot_size;
     uint32_t sram_serial[SRAM_SLOTS];
     uint16_t sram_region[SRAM_SLOTS];
-    unsigned sram_next;
+    uint32_t pending_exit; /* guest EIP + 1, never a native pointer */
     _Alignas(4) uint8_t arena[];
 } cache_t;
 static cache_t *cache;
@@ -249,6 +250,7 @@ static void clear_cache(void)
     cache->n_pages=cache->n_links=0;
     xlat_memset(cache->sram_serial,0,sizeof(cache->sram_serial));
     cache->sram_next=0;
+    cache->pending_exit=0;
     cache->rm16_dirty=true;
     cache->n_order=0;
     cache->serial=cache->pass=0;
@@ -1188,6 +1190,7 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         /* No live native frame here. Published EIP-only links cannot cross
          * model boundaries, but indexed code, heat and SRAM copies can. */
         clear_published_links();
+        cache->pending_exit=0;
         cache->segmented=segmented;
         continuation=false;
     }
@@ -1203,6 +1206,13 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         if(h->ip!=key) *h=(hot_t){.ip=key};
         if(h->wait) { --h->wait; ST_PM32_SET(why,ST_WHY_WAIT); return 0; }
         if(h->hits<HOT_THRESHOLD) ++h->hits;
+        /* A native branch actually reached this address. If the compiler
+         * is throttled, save the first such miss rather than losing the
+         * whole block prefix to an arbitrary later interpreter sample.
+         * One slot, no source bytes or host pointers across passes. */
+        if(continuation && !cache->pending_exit && h->hits>=HOT_THRESHOLD &&
+           compile_allowed && (!*compile_allowed||cache->compile_credit<0))
+            cache->pending_exit=rt->x.ip+1u;
         /* Guest IF does not matter: code that only runs in IRQ handlers
          * (interrupt gates, IF=0 throughout) must be compiled too. The
          * credit bounds the compiler share as everywhere else. */
@@ -1216,7 +1226,21 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         /* Earn credit only from executed guest CPU work, not from wall
          * time spent in video, sound, I/O or a stopped emulator. */
         if(cache->compile_credit<0) { ST_PM32_SET(why,ST_WHY_CREDIT); return 0; }
-        if(h->covered<COVERED_HITS&&covered(rt->x.ip)) {
+        uint32_t root_ip=rt->x.ip;
+        const uint32_t pending=cache->pending_exit;
+        cache->pending_exit=0;
+        /* A current native continuation wins. A queued target was already
+         * admitted before deferral. Recheck the index and the model's
+         * direct range, and compile only from a fresh snapshot. */
+        const bool deferred=!continuation && pending && direct(rt,pending-1u,1) && !find_entry(pending-1u);
+        if(deferred) {
+            root_ip=pending-1u;
+            const uint32_t saved_key=model_key(root_ip,segmented);
+            h=&cache->hot[hot_hash(saved_key)];
+            if(h->ip!=saved_key) *h=(hot_t){.ip=saved_key};
+        }
+        if(!continuation && !deferred &&
+           h->covered<COVERED_HITS&&covered(root_ip)) {
             ++h->covered; h->wait=COVERED_WAIT;
 #if XLAT_LOG
             ++pm32_stats.covered_skips;
@@ -1236,7 +1260,7 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
 #else
         if(continuation) clear_published_links();
 #endif
-        const bool ok=compile(rt,rt->x.ip);
+        const bool ok=compile(rt,root_ip);
         const uint32_t elapsed=*rt->x.clock-start;
         int64_t credit=(int64_t)cache->compile_credit-(int64_t)elapsed*COMPILE_IDLE_MULTIPLIER;
         cache->compile_credit=credit<INT32_MIN?INT32_MIN:(int32_t)credit;
@@ -1245,15 +1269,18 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
         {
             unsigned live=0;
             for(unsigned i=0;i<cache->n_order;i++) live+=cache->regions[cache->order[i]].serial!=0;
-            const index_t *built=ok?find_entry(rt->x.ip):NULL;
+            const index_t *built=ok?find_entry(root_ip):NULL;
             const region_t *br=built?&cache->regions[built->slot]:NULL;
-            ST_REC(ST_PM32_COMPILE,ok?0u:ST_PM32_GET(reject),3u,rt->x.ip,
+            ST_REC(ST_PM32_COMPILE,ok?0u:ST_PM32_GET(reject),3u,root_ip,
                    ok?cache->output.size:0u,elapsed,br?br->len:0u,
                    ST_PM32_GET(victims)|ST_PM32_GET(compact)<<8|ST_PM32_GET(space)<<12|live<<16);
         }
 #endif
         if(!ok) { h->wait=32; ++pm32_stats.rejected; ST_PM32_SET(why,ST_WHY_REJECT); return 0; }
+        /* Dispatch only the actual guest PC, even if the deferred
+         * translation also published other entries. */
         root=find_entry(rt->x.ip);
+        if(!root) return 0;
     }
 #if XLAT_MPU
     if(cache->mpu_epoch!=pm32_mpu_fault_epoch) {

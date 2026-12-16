@@ -142,6 +142,25 @@ each (about 28 seconds plus setup). Keep the complete screen.
   the first native pass. E307h returns the preset count in BX. Both return
   AX=5052h with CF clear on success. The test restores JITMEM as in JITAB.
 
+## JITPRE result and ordinary PM32 compilation
+
+[The first JITPRE run](jitpre-1.0.csv) at CS 1756 used 336 KiB and
+65 preset regions throughout. New, Evict and Inv stayed zero. Averaging
+the six printed rates for each template gives 13,827.5 chunks/s for A
+and 13,988.8 for B (+1.17%). All six B rates exceed all six A rates.
+This compares the complete templates, including code placement.
+
+Prepared B averaged 33.7% above the faster final B pass of JITAB
+(10,462). JITPRE also disables new translations and changes the set of
+compiled regions. This difference cannot be attributed to compilation
+order alone or used as a speedup estimate for regular applications.
+
+To test deferred PM32 branch compilation, run JITWARM 1.1 (JITWRM11.EXE)
+on regular unpaged JIT32 with the diagnostic option off. Compare passes
+4 and 5 at both arena sizes with the [ordinary baseline](jitwarm-block-entry-1.1.csv).
+Sum New across each group to see how many regions were compiled. JITPRE
+bypasses the admission decision under test.
+
 ## Reference before the local CALL entry optimization
 
 In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at
