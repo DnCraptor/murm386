@@ -46,6 +46,13 @@ for arena in 32768 262144; do
         "$out-pm32-cache-host"
     done
 done
+# Exercise the opt-in preset without changing the normal cache matrix.
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DXLAT_HOST_TEST -DXLAT_PM32=1 \
+    -DXLAT_PM32_POLL_AB=1 -Isrc/fdos/xlat -Isrc \
+    tools/xlat_test/pm32_cache_test.c src/fdos/xlat/pm32_cache.c \
+    src/fdos/xlat/pm32_native.c src/fdos/xlat/pm32_decode.c src/fdos/xlat/arm_emit.c \
+    -o "$out-pm32-cache-host"
+"$out-pm32-cache-host"
 "$out-pm32-native-host"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
     tools/xlat_test/pcsample_test.c -o "$out-pcsample"

@@ -115,6 +115,33 @@ restore B. JITAB restores the saved limits via E302h on completion and
 handled failures after selection. A forced stop can leave the test
 configuration active until reset.
 
+## JITPRE 1.0 with fixed compilation order
+
+In the [JITAB run at CS 1756](jitab-1.0.csv), A1/A2 ended at 9788/9782
+chunks/s and B1/B2 at 10462/8138. All four groups had 336 KiB, no
+evictions and no invalidations. Both B groups had already reached
+their respective plateaus by pass four. Their spread exceeds the
+difference between the two templates in either pair.
+
+Build the diagnostic firmware as for JITAB above, including the E306h
+and E307h support in this revision. Run `python3 tools/jitbench/build.py --pre`
+and start `JITPRE` once from FCOM. The same four groups run three passes
+each (about 28 seconds plus setup). Keep the complete screen.
+
+* Before timing, each fresh group requests the start of each of 64 banks
+  and its loop exit in address order. Existing entries need no new region.
+  The addresses come from assembler labels outside the timed byte stream.
+* A preset cache accepts no new translations on misses. Normal validation,
+  SRAM promotion, interrupts and fallback to the interpreter remain active.
+  The two templates still differ in size and clock load order.
+* Pre replaces CompMS and counts regions built at setup. Compare equal Pre
+  and KiB with New, Evict and Inv all zero. A lost preset aborts the run.
+  JITPRE measures prepared code. It does not measure normal warm-up speed.
+* In an AB diagnostic build, INT 2Fh with DX=5052h and AX=E306h requests
+  one flat PM32 entry at real-mode DS:SI in direct conventional RAM before
+  the first native pass. E307h returns the preset count in BX. Both return
+  AX=5052h with CF clear on success. The test restores JITMEM as in JITAB.
+
 ## Reference before the local CALL entry optimization
 
 In [one JITWARM run](jitwarm-1.0.csv), pass 3 reached 6474 chunks/s at

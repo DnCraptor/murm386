@@ -48,6 +48,20 @@ configure:
     jc ab_refused
     cmp ax,0x4142
     jne api_failure
+.ifdef JITPRE
+    mov bx,OFFSET FLAT:pre_roots
+1:
+    mov si,[bx]
+    mov dx,0x5052
+    mov ax,0xe306
+    int 0x2f
+    jc pre_error
+    cmp ax,0x5052
+    jne pre_error
+    add bx,2
+    cmp bx,OFFSET FLAT:pre_end
+    jb 1b
+.endif
 .else
     mov ax,0xe302
     int 0x2f
@@ -70,6 +84,16 @@ bench_report:
 .ifdef JITWARM
     mov di,OFFSET FLAT:after
     call snapshot
+.ifdef JITPRE
+    mov dx,0x5052
+    mov ax,0xe307
+    int 0x2f
+    jc pre_error
+    cmp ax,0x5052
+    jne pre_error
+    movzx eax,bx
+    mov [after+12],eax
+.endif
 .endif
     mov ax,0xe301
     int 0x2f
@@ -124,7 +148,11 @@ check_samples:
     mov di,[stage]
     cmp word ptr [limits+di+2],0
     je next_cap
+.ifdef JITPRE
+    cmp byte ptr [pass_no],3
+.else
     cmp byte ptr [pass_no],5
+.endif
     jb image_start
 next_cap:
     mov byte ptr [pass_no],0
@@ -174,6 +202,13 @@ pm_fail:
 
 .ifdef JITWARM
 .ifdef JITAB
+.ifdef JITPRE
+pre_error:
+    call restore
+    mov dx,OFFSET FLAT:pre_msg
+    jmp pm_fail
+pre_msg: .ascii "JITPRE FAIL: preset unavailable or lost (requires JITPRE firmware)\r\n$"
+.endif
 ab_refused:
     cmp word ptr [stage],0
     jne api_failure

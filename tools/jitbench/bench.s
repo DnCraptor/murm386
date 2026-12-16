@@ -6,7 +6,26 @@
 .equ WINDOW,12
 .equ TOTAL,WARM+3*WINDOW
 
-.macro kernel bits,a,b,c,d,sp,bp
+.ifdef JITPRE
+/* Append offsets in a separate subsection. The timed bytes, including
+ * all short/near branches, stay at exactly the JITAB addresses. */
+.subsection 1
+pre_roots:
+.previous
+.endif
+.macro preset bits,banks
+.ifdef JITPRE
+.if (\bits == 32) && (\banks == 64)
+8:
+    .subsection 1
+    .word 8b
+    .previous
+.endif
+.endif
+.endm
+
+.macro kernel bits,a,b,c,d,sp,bp,banks
+    preset \bits,\banks
     push \bp
     mov \bp,\sp
     push 7
@@ -30,6 +49,7 @@
     call 4f
     dec \c
     jnz 1b
+    preset \bits,\banks
     pop \d
     pop \bp
     cmp \a,A\bits
@@ -56,7 +76,7 @@ sync\@:
     mov \si,\a
 again\@:
     .rept \banks
-        kernel \bits,\a,\b,\c,\d,\sp,\bp
+        kernel \bits,\a,\b,\c,\d,\sp,\bp,\banks
         inc dword ptr [\di]
         mov \a,\timer
         cmp \a,\si

@@ -1121,6 +1121,22 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
 #if XLAT_PM32 && XLAT_PM32_POLL_AB
+    /* E306h: one flat PM32 entry at DS:SI. E307h: detect a lost
+     * preset even if no new region was compiled after a cache flush. */
+    case 0x06:
+    case 0x07:
+        if (CPU_DX != 0x5052 ||
+            (CPU_AL == 6 && !pm32_preset_low(((uint32_t)CPU_DS << 4) + CPU_SI))) {
+            cf = 1;
+            return;
+        }
+        if (CPU_AL == 7) {
+            CPU_BX = (UWORD)pm32_cache_preset_count();
+            if (!CPU_BX) { cf = 1; return; }
+        }
+        CPU_AX = 0x5052;
+        cf = 0;
+        break;
     /* E305h is a diagnostic E302h. DX='AB', DI=0 for the old LDR pair
      * or 1 for LDRD. Always release the previous code, even for B/B. */
     case 0x05:

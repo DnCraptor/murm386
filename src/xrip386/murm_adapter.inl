@@ -687,6 +687,17 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
 /* PM32 never reloads real-mode selectors. The currently implemented XRIP
  * ordinary memory semantics use segment bases, not cached access limits. */
 static pm32_runtime_t pm32_state PM32_SRAM_DATA(runtime) = {0};
+#if XLAT_PM32_POLL_AB
+bool pm32_preset_low(uint32_t ip)
+{
+    if(protected_mode || !fast_memory || ip>=fast_memory_size ||
+       xlat_stack_free()<XLAT_STACK_NEEDED+512u) return false;
+    pm32_state.x.mem=fast_memory;
+    pm32_runtime_set_memory(&pm32_state,fast_memory_size,PM32_EXT_BASE+extended_memory_size);
+    pm32_state.x.clock=&timer_hw->timerawl;
+    return pm32_cache_preset(&pm32_state,ip);
+}
+#endif
 static bool pm32_compile_allowed;
 /* Protected-mode port access cannot call check_io_permission here: it can
  * fault, and a native frame has not installed XRIP's fault point. Refuse

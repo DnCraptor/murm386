@@ -106,6 +106,25 @@ int main(void)
     rt.x.mem=ram; pm32_runtime_set_memory(&rt,0xa0000u,sizeof(ram));
     rt.x.gpr=gpr; rt.x.intr=&irq; rt.x.clock=&clock_word; rt.x.eflags=0x202u;
     rt.condition=cond; rt.resolve=resolve;
+#if XLAT_PM32_POLL_AB
+    const uint32_t low=0x24100u;
+    program(low,1); program(low+256,2);
+    assert(!pm32_cache_preset(&rt,rt.x.mem_size));
+    assert(!pm32_cache_preset_count());
+    assert(pm32_cache_preset(&rt,low) && pm32_cache_preset(&rt,low));
+    assert(pm32_cache_preset_count()==1);
+    assert(!pm32_cache_probe(ram,rt.x.mem_size,rt.ext_end,low+256,true));
+    assert(!enter(low+256,true) && enter(low,false));
+    assert(!pm32_cache_preset(&rt,low+256));
+    pm32_cache_end();
+    assert(!pm32_cache_preset(&rt,low+256));
+    program(low,3);
+    assert(!enter(low,true) && pm32_stats.invalid==1);
+    assert(!enter(low,true) && pm32_stats.translations==1);
+    pm32_cache_flush();
+    assert(!pm32_cache_preset_count());
+    memset(&pm32_stats,0,sizeof(pm32_stats));
+#endif
     const uint32_t a=0x120100,b=0x223200,c=0x33affe;
     program(a,1); program(b,2); program(c,3);
     /* Both pages must be protected for a source crossing 4 KiB. */

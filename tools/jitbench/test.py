@@ -8,7 +8,8 @@ from unicorn import x86_const as X
 from build import build, expected
 
 
-def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False):
+def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False, pre=False):
+    ab = ab or pre
     warm = warm or ab
     diagnostic = diagnostic or warm
     base = seg << 4
@@ -48,10 +49,17 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
     configs = []
     reads = []
     modes = []
+    roots = []
+    if pre:
+        marker = bytes.fromhex('55 89 e5 6a 07 b8 21 03 00 00')
+        banks = [i for i in range(len(body)) if body.startswith(marker, i)][1:]
+        assert len(banks) == 64
+        expected_roots = [i+offset for i in banks for offset in (0, 57)]
+        assert all(body[i+57:i+59] == b'\x5a\x5d' for i in banks)
     samples = []
     passes = 0
     # Model cumulative counters near wrap, sampled before and after PE.
-    step = (12, 3, 2, 208765, 294*409)
+    step = (0, 0, 0, 0, 294*409) if pre else (12, 3, 2, 208765, 294*409)
 
     def jitmem(cpu):
         nonlocal config, passes
@@ -78,13 +86,26 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             config = (cpu.reg_read(X.UC_X86_REG_BX), cpu.reg_read(X.UC_X86_REG_CX))
             configs.append(config)
             cpu.reg_write(X.UC_X86_REG_AX, 0x4142)
+        elif ax in (0xe306, 0xe307):
+            assert pre and cpu.reg_read(X.UC_X86_REG_DX) == 0x5052
+            if ax == 0xe306:
+                assert cpu.reg_read(X.UC_X86_REG_DS) == seg
+                assert len(samples) == (len(modes)-1)*3
+                roots.append(cpu.reg_read(X.UC_X86_REG_SI))
+            else:
+                assert roots == expected_roots*len(modes)
+                cpu.reg_write(X.UC_X86_REG_BX, 65)
+            if (fault == 'preset' and len(roots) == 7) or (fault == 'lost' and ax == 0xe307):
+                cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
+                return
+            cpu.reg_write(X.UC_X86_REG_AX, 0 if fault == 'signature' else 0x5052)
         elif ax == 0xe304:
             assert warm
             k = cpu.reg_read(X.UC_X86_REG_BX)
             assert 0 <= k < len(step)
             reads.append(k)
             if (not stats or (fault == 'counter' and len(reads) == 8) or
-                    (fault == 'last_counter' and len(reads) == 1 + (20 if ab else 11)*2*len(step))):
+                    (fault == 'last_counter' and len(reads) == 1 + (12 if pre else 20 if ab else 11)*2*len(step))):
                 cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
                 return
             if k == 0 and len(reads) > 1 and (len(reads)-2)//5 % 2:
@@ -124,15 +145,15 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             return
         assert config == original and configs[-1] == original, configs
         if fault:
-            assert exit_code == [2 if fault in ('alloc', 'counter', 'last_counter', 'late_select') else 1] and 'FAIL' in text, text
+            assert exit_code == [2 if fault in ('alloc', 'counter', 'last_counter', 'late_select', 'preset', 'lost', 'signature') else 1] and 'FAIL' in text, text
         elif warm:
             assert exit_code == [0] and not state[0], (text, state)
             a, off, b = (512, 384), (512, 0), (1280, 1024)
-            group = [1, 2, 3, 4, 5]
+            group = [1, 2, 3] if pre else [1, 2, 3, 4, 5]
             if ab:
                 assert modes == [0, 1, 1, 0] and configs == [a]*4 + [original]
-                assert text.startswith('JITAB 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
-                expected_configs, order = [a]*20, group*4
+                assert text.startswith('JITPRE 1.0 ' if pre else 'JITAB 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
+                expected_configs, order = [a]*(4*len(group)), group*4
             else:
                 assert configs == [a, off, b, original], configs
                 assert text.startswith('JITWARM 1.1 ')
@@ -142,16 +163,18 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             assert [t for _, t in samples] == [43*7*i for i in range(1, len(expected_configs)+1)]
             assert reads == [0] + (list(range(5))*2*len(expected_configs) if stats else []), reads
             extra = [12, 3, 2, 208, 409] if stats else []
+            if pre:
+                extra = [0, 0, 0, 65, 409]
             for index, (row, (size, cap), num) in enumerate(zip(
                     text.splitlines()[2:-1], expected_configs, order, strict=True)):
                 assert len(row) <= 79
                 if ab:
-                    assert row[:2] == ('A1', 'B1', 'B2', 'A2')[index//5]
+                    assert row[:2] == ('A1', 'B1', 'B2', 'A2')[index//len(group)]
                     row = row[2:]
                 assert list(map(int, row.split())) == [
                     min(cap, size-180), num, 84, 84, 84, 7*1193182//65536] + (extra if cap else [0]*len(extra)), text
             assert text.strip().endswith('OK  JITMEM restored')
-            print(hex(seg), 'JITAB twenty passes, stats' if ab else 'JITWARM eleven passes, stats', stats, 'restored OK')
+            print(hex(seg), 'JITPRE twelve passes, stats' if pre else 'JITAB twenty passes, stats' if ab else 'JITWARM eleven passes, stats', stats, 'restored OK')
             return
         else:
             assert exit_code == [0] and not state[0], (text, state)
@@ -160,7 +183,8 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
                 assert list(map(int, row.split())) == [
                     size, cap, min(cap, size-180), 84, 84, 84, 252, 7*1193182//65536], text
             assert text.strip().endswith('OK  JITMEM restored')
-        print(hex(seg), 'JITAB' if ab else 'JITWARM' if warm else 'JITPM', fault or 'all five rows', 'restored OK')
+        name = 'JITPRE' if pre else 'JITAB' if ab else 'JITWARM' if warm else 'JITPM'
+        print(hex(seg), name, fault or 'all five rows', 'restored OK')
         return
     assert exit_code == [int(bool(fault))], (text, exit_code, state)
     if fault:
@@ -219,3 +243,14 @@ if __name__ == '__main__':
     verify(ab, 0x1234, ab=True, stats=False)
     for failure in ('unsupported', 'late_select', 'pm', 'skip', 'alloc', 'counter', 'last_counter'):
         verify(ab, 0x1234, failure, ab=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp)/'JITPRE.EXE'
+        build(path, pre=True)
+        pre = path.read_bytes()
+    assert pre[lo:hi] == ab[lo:hi]
+    for addr in (0x6dc, 0xd74, 0x2345):
+        verify(pre, addr, pre=True)
+    for failure in ('preset', 'lost', 'signature', 'unsupported', 'late_select', 'pm', 'skip', 'alloc',
+                    'counter', 'last_counter'):
+        verify(pre, 0x1234, failure, pre=True)

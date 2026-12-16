@@ -131,6 +131,9 @@ typedef struct {
 #endif
     unsigned n_pages, n_links;
     bool rm16_dirty, segmented;
+#if XLAT_PM32_POLL_AB
+    bool preset;
+#endif
     pm32_graph_t graph;
     pm32_native_workspace_t ws;
     pm32_native_region_t output;
@@ -249,6 +252,9 @@ static void clear_cache(void)
     cache->rm16_dirty=true;
     cache->n_order=0;
     cache->serial=cache->pass=0;
+#if XLAT_PM32_POLL_AB
+    cache->preset=false;
+#endif
 }
 void pm32_cache_flush(void)
 {
@@ -494,6 +500,9 @@ bool pm32_cache_probe_mode(const uint8_t *mem,uint32_t low_end,uint32_t ext_end,
     const uint32_t flag=segmented?PM32_HINT_SEGMENTED:PM32_HINT_FLAT;
     if((tag&PM32_HINT_IP_MASK)==ip+1u&&(tag&flag)) return true;
     if(find_entry_mode(ip,segmented)) { publish_hint(ip,segmented); return true; }
+#if XLAT_PM32_POLL_AB
+    if(cache->preset) return false;
+#endif
     const uint32_t key=model_key(ip,segmented);
     hot_t *h=&cache->hot[hot_hash(key)];
     if(h->ip!=key) *h=(hot_t){.ip=key};
@@ -1127,6 +1136,38 @@ static bool compile(pm32_runtime_t *rt,uint32_t ip)
     ST_PM32_SET(reject,ST_RJ_OK);
     return true;
 }
+#if XLAT_PM32_POLL_AB
+/* Diagnostic only. Build one flat entry per real-mode request, before
+ * the first native pass. Keep normal source checks, IRQs and time limits
+ * on execution. No credit from guest execution is needed during setup. */
+bool pm32_cache_preset(pm32_runtime_t *rt,uint32_t ip)
+{
+    if(active||disabled||flush_pending||!rt||!rt->x.mem||!rt->x.clock||
+       ip>=rt->x.mem_size||rt->x.mem_size>0xa0000u||
+       rt->ext_end<PM32_EXT_BASE||rt->ext_end>PM32_MAX_PHYS||!ready()) return false;
+    if(cache->pass||(!cache->preset&&cache->serial)) return false;
+    if(!cache->preset) {
+        cache->mem=rt->x.mem;
+        cache->low_end=rt->x.mem_size;
+        cache->ext_end=rt->ext_end;
+        cache->segmented=false;
+        cache->preset=true;
+    }
+    if(cache->mem!=rt->x.mem||cache->low_end!=rt->x.mem_size||
+       cache->ext_end!=rt->ext_end||cache->segmented) return false;
+    if(find_entry(ip)) return true;
+    const uint32_t start=*rt->x.clock;
+    const uint32_t evicted=pm32_stats.evicted;
+    const bool ok=compile(rt,ip);
+    pm32_stats.compile_us+=*rt->x.clock-start;
+    return ok&&pm32_stats.evicted==evicted&&find_entry(ip);
+}
+
+uint32_t pm32_cache_preset_count(void)
+{
+    return cache&&cache->preset&&!flush_pending ? cache->serial : 0;
+}
+#endif
 static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation)
 {
     ST_PM32_SET(why,ST_WHY_PRECOND);
@@ -1153,6 +1194,9 @@ static uint32_t begin(pm32_runtime_t *rt,bool *compile_allowed,bool continuation
     /* Do not clear 2 KiB of links or rebuild the page map on a cold miss. */
     index_t *root=find_entry(rt->x.ip);
     if(!root) {
+#if XLAT_PM32_POLL_AB
+        if(cache->preset) return 0;
+#endif
         const uint32_t key=model_key(rt->x.ip,segmented);
         drop_hint(rt->x.ip,segmented);
         hot_t *h=&cache->hot[hot_hash(key)];

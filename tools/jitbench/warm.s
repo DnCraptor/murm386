@@ -61,10 +61,12 @@ warm_stats:
     cmp si,12
     jb 1b
     mov eax,[after+12]
+.ifndef JITPRE
     sub eax,[before+12]
     xor edx,edx
     mov ecx,1000
     div ecx
+.endif
     call number
     mov eax,[after+16]
     sub eax,[before+16]
@@ -75,9 +77,17 @@ warm_stats:
     ret
 
 .ifdef JITAB
+.ifdef JITPRE
+ab_title: .ascii "JITPRE 1.0 PM32 x64   A=LDR+LDR  B=LDRD   CS (decimal)$"
+.else
 ab_title: .ascii "JITAB 1.0  PM32 x64   A=LDR+LDR  B=LDRD   CS (decimal)$"
+.endif
 warm_title: .ascii "\r\nID    KiB   Pass     S1     S2     S3     /s$"
 .else
 warm_title: .ascii "JITWARM 1.1  PM32 x64   6 warm + 3 x 12 ticks per pass\r\n    KiB   Pass     S1     S2     S3     /s$"
 .endif
+.ifdef JITPRE
+stat_labels: .ascii "    New  Evict    Inv    Pre Nat/ch$"
+.else
 stat_labels: .ascii "    New  Evict    Inv CompMS Nat/ch$"
+.endif

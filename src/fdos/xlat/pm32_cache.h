@@ -22,6 +22,11 @@ void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size);
 uint8_t *xlat_pm32_sram(uint32_t *size);
 /* Credit actual guest execution time; do not charge host idle time. */
 void pm32_cache_credit(uint32_t us);
+#if XLAT_PM32_POLL_AB
+bool pm32_cache_preset(pm32_runtime_t *rt,uint32_t ip);
+uint32_t pm32_cache_preset_count(void);
+bool pm32_preset_low(uint32_t ip);
+#endif
 void xlat_sync_code(void *start, uint32_t len);
 /* Returns a live Thumb entry (zero on miss/refusal). If nonzero, end() is
  * mandatory, even when the deadline/IRQ prevents actual execution. */

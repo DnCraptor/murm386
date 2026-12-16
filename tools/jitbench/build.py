@@ -29,7 +29,8 @@ def expected(bits):
     return a, b, x
 
 
-def build(out, pm=False, warm=False, ab=False):
+def build(out, pm=False, warm=False, ab=False, pre=False):
+    ab = ab or pre
     warm = warm or ab
     pm = pm or warm
     src = '.intel_syntax noprefix\n.section .text\n.code16\n.equ JITBENCH,1\n'
@@ -38,6 +39,8 @@ def build(out, pm=False, warm=False, ab=False):
     for width in (16, 32):
         for key, val in zip('ABX', expected(width)):
             src += f'.equ {key}{width},{val}\n'
+    if pre:
+        src += '.equ JITPRE,1\n'
     if ab:
         src += '.equ JITAB,1\n'
     if warm:
@@ -50,6 +53,8 @@ def build(out, pm=False, warm=False, ab=False):
         src += (HERE / 'pm.s').read_text() + '\n'
     if warm:
         src += (HERE / 'warm.s').read_text() + '\n'
+    if pre:
+        src += '.subsection 1\npre_end:\n'
     src += 'image_end:\n'
     with tempfile.TemporaryDirectory() as d:
         assemble(src, out, False, pathlib.Path(d))
@@ -63,9 +68,12 @@ if __name__ == '__main__':
     modes.add_argument('--warm', action='store_true', help='repeat PM32 x64 without resetting each cache')
     modes.add_argument('--pm', action='store_true', help='run PM32 x64 with several JITMEM caps')
     modes.add_argument('--ab', action='store_true', help='compare PM32 poll templates in ABBA order')
+    modes.add_argument('--pre', action='store_true', help='ABBA with fixed PM32 roots and no runtime compilation')
     parser.add_argument('--out', type=pathlib.Path)
     args = parser.parse_args()
     name = 'JITWARM.EXE' if args.warm else 'JITPM.EXE' if args.pm else 'JITBENCH.EXE'
     if args.ab:
         name = 'JITAB.EXE'
-    build(args.out or pathlib.Path(name), args.pm, args.warm, args.ab)
+    if args.pre:
+        name = 'JITPRE.EXE'
+    build(args.out or pathlib.Path(name), args.pm, args.warm, args.ab, args.pre)
