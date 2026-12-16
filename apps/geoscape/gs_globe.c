@@ -5,7 +5,7 @@
  * 1/8 degree, a triangle when the 4th longitude is -1; the texture; 0).
  * GEOGRAPH/TEXTURE.DAT: 39 textures of 32x32, 13 terrains at 3 zoom levels,
  * tiled in screen space. An orthographic projection on the game's own Q10
- * sine/cosine tables, then the day and night shading pixel by pixel.
+ * sine/cosine tables; the day and night as the original's (below).
  */
 #include "gs.h"
 
@@ -14,7 +14,6 @@
 
 #define OCEAN_COLOR 192 /* palette block 12: the ocean's 32 shades */
 #define TEXTURES_PER_ZOOM 13
-#define NOISE_SIZE 64
 
 typedef struct {
     int16_t lon[4], lat[4];
@@ -24,41 +23,6 @@ typedef struct {
 static polygon *polys;
 static int poly_count;
 static uint8_t *textures;
-static uint8_t noise[NOISE_SIZE * NOISE_SIZE];
-static int8_t shade_gradient[240];
-
-static void init_shading(void)
-{
-    /* the terminator's gradient, a shade for (|earth - sun|^2 - 2) * 125 */
-    for (int i = 0; i < 240; ++i) {
-        int j = i - 120;
-        if (j < -66) j = -16;
-        else if (j < -48) j = -15;
-        else if (j < -33) j = -14;
-        else if (j < -22) j = -13;
-        else if (j < -15) j = -12;
-        else if (j < -11) j = -11;
-        else if (j < -9) j = -10;
-        if (j > 120) j = 19;
-        else if (j > 98) j = 18;
-        else if (j > 86) j = 17;
-        else if (j > 74) j = 16;
-        else if (j > 54) j = 15;
-        else if (j > 38) j = 14;
-        else if (j > 26) j = 13;
-        else if (j > 18) j = 12;
-        else if (j > 13) j = 11;
-        else if (j > 10) j = 10;
-        else if (j > 8) j = 9;
-        shade_gradient[i] = (int8_t)(j + 16);
-    }
-    /* a fixed dither for the terminator */
-    uint32_t seed = 0x1234567u;
-    for (int i = 0; i < NOISE_SIZE * NOISE_SIZE; ++i) {
-        seed = seed * 1103515245u + 12345u;
-        noise[i] = (uint8_t)((seed >> 16) & 3u);
-    }
-}
 
 bool gs_globe_load(void)
 {
@@ -82,7 +46,6 @@ bool gs_globe_load(void)
         p->texture = (uint8_t)v[8];
     }
     free(w);
-    init_shading();
     return true;
 }
 
@@ -92,24 +55,9 @@ int gs_globe_radius(int zoom)
     return radii[zoom < 0 ? 0 : zoom > 5 ? 5 : zoom];
 }
 
-static void fill_circle(uint8_t *fb, int cx, int cy, int r, uint8_t color)
-{
-    for (int y = -r; y <= r; ++y) {
-        const int py = cy + y;
-        if ((unsigned)py >= GS_H)
-            continue;
-        const int dx = gs_isqrt((uint32_t)(r * r - y * y));
-        int x0 = cx - dx, x1 = cx + dx;
-        if (x0 < 0) x0 = 0;
-        if (x1 >= GS_GLOBE_W) x1 = GS_GLOBE_W - 1;
-        uint8_t *row = fb + py * GS_W;
-        for (int x = x0; x <= x1; ++x)
-            row[x] = color;
-    }
-}
-
 /* A convex polygon, its texture tiled in screen space as the original has it. */
-static void fill_poly(uint8_t *fb, const int *px, const int *py, int n, const uint8_t *tex)
+static void fill_poly(uint8_t *fb, const int *px, const int *py, int n, const uint8_t *tex,
+                      int shade)
 {
     int ymin = py[0], ymax = py[0];
     for (int i = 1; i < n; ++i) {
@@ -147,61 +95,118 @@ static void fill_poly(uint8_t *fb, const int *px, const int *py, int n, const ui
         const uint8_t *trow = tex + (y & 31) * 32;
         uint8_t *dst = fb + y * GS_W;
         for (int x = xl; x <= xr; ++x)
-            dst[x] = trow[x & 31];
+            dst[x] = (uint8_t)(trow[x & 31] + shade);
     }
 }
 
-static inline uint8_t land_shade(uint8_t c, int shadow)
-{
-    if (!shadow)
-        return c;
-    const int group = c & 0xf0;
-    const int e = c + shadow / 3;
-    return (uint8_t)(e > group + 15 ? group + 15 : e);
-}
-
 /*
- * Day and night: the sun over the equator at the longitude where it is noon,
- * in the view's coordinates (x right, y down, z to the viewer), Q10.
+ * Day and night as the original's globe has them (0x29800):
+ * - the sea first (0x2c990, 0x3c300), row by row: 32 colours from C0h
+ *   (day) to DFh (night), one step every radius/90 pixels away from where
+ *   the row crosses the terminator, 16 steps into the night and 16 into
+ *   the day; a row not crossing it all day or all night;
+ * - then each polygon (0x2c0d0) flat, its texture plus a shade 0..8
+ *   (0x3d330) by how far its middle is from the sun's longitude (under
+ *   62.5 degrees 0, then 75, 82.5, 88.75, 91.25, 97.5, 105, 117.5, beyond
+ *   8), drawn 1 nearer to 4 for each of 60, 75 and 85 degrees of
+ *   latitude passed; a polygon partly behind the globe drawn with its
+ *   hidden corners pushed out to the rim below radius 180, left out from
+ *   there.
+ * The sun over the equator at the longitude where it is noon (0x2c5c0).
+ * The original finds the terminator from 20 of its points (0x2cd50);
+ * here from each pixel's side of it, the same line.
  */
-static void shade(const gs_globe *g, const gs_time *t, uint8_t *fb)
+static int sun_longitude(const gs_time *t)
 {
     const int seconds = (t->hour * 60 + t->minute) * 60 + t->second;
-    const int sun_lon = gs_wrap((43200 - seconds) / 30); /* 15 degrees an hour */
-    const int d = gs_wrap(sun_lon - g->cen_lon);
+    return gs_wrap((43200 - seconds) / 30);
+}
+
+static void sea(const gs_globe *g, const gs_time *t, uint8_t *fb)
+{
+    const int d = gs_wrap(sun_longitude(t) - g->cen_lon);
     const int clat = gs_wrap(g->cen_lat);
     const int32_t sx = gs_sin[d];
     const int32_t sy = -(gs_sin[clat] * gs_cos[d] >> 10);
     const int32_t sz = gs_cos[clat] * gs_cos[d] >> 10;
-    const int r = g->radius;
-
+    const int r = g->radius, step = r / 90 > 0 ? r / 90 : 1;
+    static int8_t lit[GS_GLOBE_W];
     for (int y = -r; y <= r; ++y) {
         const int py = g->cen_y + y;
         if ((unsigned)py >= GS_H)
             continue;
         const int dx = gs_isqrt((uint32_t)(r * r - y * y));
-        int x0 = -dx, x1 = dx;
-        if (g->cen_x + x0 < 0) x0 = -g->cen_x;
-        if (g->cen_x + x1 >= GS_GLOBE_W) x1 = GS_GLOBE_W - 1 - g->cen_x;
-        uint8_t *row = fb + py * GS_W + g->cen_x;
-        const uint8_t *nrow = noise + (py & (NOISE_SIZE - 1)) * NOISE_SIZE;
+        int x0 = g->cen_x - dx, x1 = g->cen_x + dx;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= GS_GLOBE_W) x1 = GS_GLOBE_W - 1;
+        if (x0 > x1)
+            continue;
         const int32_t ey = (int32_t)y * 1024 / r;
+        int cross[4], n = 0;
         for (int x = x0; x <= x1; ++x) {
-            const int32_t ex = (int32_t)x * 1024 / r;
+            const int32_t ex = (int32_t)(x - g->cen_x) * 1024 / r;
             const int32_t q = 1024 * 1024 - ex * ex - ey * ey;
             const int32_t ez = q > 0 ? gs_isqrt((uint32_t)q) : 0;
-            const int32_t dot = ex * sx + ey * sy + ez * sz; /* Q20 */
-            const int v = (int)((-250 * (int64_t)dot) >> 20);
-            int s = v < -110 ? -31 : v >= 120 ? 50 : shade_gradient[v + 120];
-            s -= nrow[(g->cen_x + x) & (NOISE_SIZE - 1)];
-            s = s < 0 ? 0 : s > 31 ? 31 : s;
-            uint8_t *p = row + x;
-            if (*p >= OCEAN_COLOR && *p < OCEAN_COLOR + 32)
-                *p = (uint8_t)(OCEAN_COLOR + s);
-            else
-                *p = land_shade(*p, s);
+            lit[x] = ex * sx + ey * sy + ez * sz >= 0;
+            if (x > x0 && lit[x] != lit[x - 1] && n < 4)
+                cross[n++] = x;
+        }
+        uint8_t *row = fb + py * GS_W;
+        for (int x = x0; x <= x1; ++x) {
+            int shade = lit[x] ? 0 : 31;
+            if (n) {
+                int best = 0x7fff;
+                for (int k = 0; k < n; ++k) {
+                    /* the first pixel of the side it is on */
+                    const int a = x >= cross[k] ? x - cross[k] : cross[k] - 1 - x;
+                    if (a < best)
+                        best = a;
+                }
+                const int steps = best / step;
+                shade = lit[x] ? 15 - steps : 16 + steps;
+                shade = shade < 0 ? 0 : shade > 31 ? 31 : shade;
+            }
+            row[x] = (uint8_t)(OCEAN_COLOR + shade);
         }
     }
+}
+
+/* the two longitudes' middle, as the original takes it (0x2c334) */
+static int mid_lon(int a, int b)
+{
+    int d = a - b;
+    if (d < 0)
+        d = -d;
+    if (d > 1440) {
+        int m = (a + b + 2880) / 2;
+        return m >= 2880 ? m - 2880 : m;
+    }
+    return (a + b) / 2;
+}
+
+/* a polygon's shade 0..8 (0x3d330) */
+static int polygon_shade(int lon, int lat, int sun)
+{
+    int d;
+    if (sun > lon)
+        d = sun - lon > 1440 ? lon + 2880 - sun : sun - lon;
+    else
+        d = lon - sun > 1440 ? sun + 2880 - lon : lon - sun;
+    static const int16_t steps[8] = {500, 600, 660, 710, 730, 780, 840, 940};
+    int s = 0;
+    while (s < 8 && d >= steps[s])
+        ++s;
+    if (lat < 0)
+        lat = -lat;
+    static const int16_t lats[3] = {480, 600, 680};
+    for (int i = 0; i < 3; ++i)
+        if (lat > lats[i]) {
+            if (s < 4)
+                ++s;
+            else if (s > 4)
+                --s;
+        }
+    return s;
 }
 
 /* ------------------------------------------------------------ details */
@@ -393,34 +398,52 @@ void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
     const int clat = gs_wrap(g->cen_lat);
     const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
     const int zoom_tex = (2 - g->zoom / 2) * TEXTURES_PER_ZOOM;
+    const int sun = sun_longitude(t), r2 = g->radius * g->radius;
 
-    fill_circle(fb, g->cen_x, g->cen_y, g->radius, OCEAN_COLOR);
+    sea(g, t, fb);
 
     for (int i = 0; i < poly_count; ++i) {
         const polygon *p = &polys[i];
         int px[4], py[4];
-        int32_t closest = 0, furthest = 0;
+        bool hidden[4], any_seen = false, any_hidden = false;
         for (int j = 0; j < p->points; ++j) {
             const int lat = gs_wrap(p->lat[j]);
             const int32_t sl = gs_sin[lat], cl = gs_cos[lat];
             const int d = gs_wrap(p->lon[j] - g->cen_lon);
             const int32_t sd = gs_sin[d], cd = gs_cos[d];
             const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl; /* Q20 */
-            if (z > closest)
-                closest = z;
-            else if (z < furthest)
-                furthest = z;
+            hidden[j] = z < 0;
+            any_hidden |= hidden[j];
+            any_seen |= !hidden[j];
             const int64_t x = (int64_t)g->radius * cl * sd;
             const int64_t y = (int64_t)g->radius *
                               ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
             px[j] = g->cen_x + (int)(x >> 20);
             py[j] = g->cen_y + (int)(y >> 20);
         }
-        if (-furthest > closest)
+        if (!any_seen || (any_hidden && g->radius >= 180))
             continue;
-        fill_poly(fb, px, py, p->points, textures + (size_t)(p->texture + zoom_tex) * 1024);
+        if (any_hidden) /* 0x2c268: the hidden corners out to the rim, diagonally */
+            for (int j = 0; j < p->points; ++j) {
+                if (!hidden[j])
+                    continue;
+                const int sxs = px[j] < g->cen_x ? -1 : 1, sys = py[j] < g->cen_y ? -1 : 1;
+                int dx = px[j] - g->cen_x, dy = py[j] - g->cen_y;
+                while (dx * dx + dy * dy < r2)
+                    dx += sxs, dy += sys;
+                px[j] = g->cen_x + dx;
+                py[j] = g->cen_y + dy;
+            }
+        int lon = mid_lon(p->lon[0], p->lon[1]);
+        lon = mid_lon(lon, p->lon[2]);
+        if (p->points == 4)
+            lon = mid_lon(lon, p->lon[3]);
+        int lat_sum = 0;
+        for (int j = 0; j < p->points; ++j)
+            lat_sum += p->lat[j];
+        fill_poly(fb, px, py, p->points, textures + (size_t)(p->texture + zoom_tex) * 1024,
+                  polygon_shade(lon, lat_sum / p->points, sun));
     }
-    shade(g, t, fb);
     details(g, fb);
 }
 

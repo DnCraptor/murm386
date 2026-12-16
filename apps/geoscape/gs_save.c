@@ -128,7 +128,10 @@ bool gs_state_blank(void)
  * original's 0x15920 does: crafts out (not in a base) 0x1C, refuelling
  * 0x20, repaired 0x24; those out and the UFOs and landing sites 0x2C; the
  * terror missions' UFOs and sites (mission 6, not a battleship) 0x30; the
- * alien bases with bit 0 of their LOC 0x10 0x34 */
+ * alien bases with bit 0 of their LOC 0x10 0x34. The two the original
+ * keeps as it goes instead, counted here the same: the UFOs not detected
+ * (bit 0 of LOC 0x10; 0x15d2f, 0x16500, 0x42c17) 0x18, the crafts
+ * rearming (0x2affb, 0x2b620) 0x28 */
 static void iglob_counts(void)
 {
     const uint8_t *loc = gs_state[GS_F_LOC].data, *crafts = gs_state[GS_F_CRAFT].data;
@@ -136,6 +139,7 @@ static void iglob_counts(void)
     if (!loc || !crafts || !ig || gs_state[GS_F_IGLOB].size < 0x38)
         return;
     int32_t out = 0, refuel = 0, repair = 0, moving = 0, terror = 0, bases = 0;
+    int32_t hidden = 0, rearm = 0;
     for (int l = 0; l < 50; ++l) {
         const uint8_t *e = loc + l * 20;
         const uint8_t *c = crafts + e[1] * 104;
@@ -147,7 +151,9 @@ static void iglob_counts(void)
             }
             repair += status == 2;
             refuel += status == 3;
+            rearm += status == 4;
         }
+        hidden += e[0] == 1 && (e[0x10] & 1);
         if ((e[0] == 1 || e[0] == 6) && e[1] < 50) {
             ++moving;
             if ((int16_t)gs_le16u(c + 0x1c) == 6 && c[0] != 0x0b)
@@ -155,9 +161,11 @@ static void iglob_counts(void)
         }
         bases += e[0] == 4 && (e[0x10] & 1);
     }
+    gs_put32(ig + 0x18, (uint32_t)hidden);
     gs_put32(ig + 0x1c, (uint32_t)out);
     gs_put32(ig + 0x20, (uint32_t)refuel);
     gs_put32(ig + 0x24, (uint32_t)repair);
+    gs_put32(ig + 0x28, (uint32_t)rearm);
     gs_put32(ig + 0x2c, (uint32_t)moving);
     gs_put32(ig + 0x30, (uint32_t)terror);
     gs_put32(ig + 0x34, (uint32_t)bases);

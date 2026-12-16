@@ -133,7 +133,9 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 - [ ] To check on the device: IGLOB.DAT's counts made again from LOC.DAT
   before each writing (gs_save.c, the original's 0x15920): crafts out,
   refuelling, repaired, those out with the UFOs and landing sites, the
-  terror missions', the alien bases. They agree with the original's
+  terror missions', the alien bases; and the two the original keeps as it
+  goes (0x6d39a, 0x6d39e), counted the same: the UFOs not detected (0x18)
+  and the crafts rearming (0x28). They agree with the original's
   GAME_1, GAME_2 and GAME_6 here; GAME_3 holds others (written by
   TACTICAL or an earlier native build?).
 - [ ] To check on the device: a base's defence as the original's code
@@ -252,10 +254,17 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   Checked against the original and found the same: the list window
   (0x24c00: its rows, the lit row 0x25460, the arrows and their repeat,
   the icons pressed), the name editor (0x3dfb0).
-- [ ] The globe's shading towards its rim differs from the original's. The
-  day and night here are OpenXcom's (its gradient, noise and sun, without
-  its optional seasons); the original's own shading is not that gradient
-  (not in its data) and its code is not found yet.
+- [ ] To check on the device: the day and night on the globe as the
+  original's 0x29800 draws them (gs_globe.c): the sea row by row from
+  C0h by day to DFh by night, a step every radius/90 pixels from where
+  the row crosses the terminator, 16 to each side (0x3c300; the original
+  finds the terminator from 20 of its points, 0x2cd50, here from each
+  pixel's side of it); each land polygon flat, its texture plus a shade
+  0..8 by its middle's distance from the sun's longitude and drawn
+  nearer to 4 at 60, 75 and 85 degrees of latitude (0x2c0d0, 0x3d330);
+  one partly behind the globe drawn with its hidden corners pushed out to
+  the rim below radius 180, left out above. OpenXcom's gradient and noise
+  are gone.
 - [ ] To check on the device: the hour's transfers and manufacture as the
   original's code runs them (gs_econ.c): "Прибытие" listing what arrives
   (OK / OK - 5 сек), the items, crafts (moved or bought), soldiers,
@@ -408,8 +417,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   free base needed, the banner with Cancel, a place on land, its cost by
   the zone (0x66718) and OK, the money and the month's expenditure, its
   name, its lift, then its bases' screen.
-- [ ] A craft weapon fitted counts the original's rearming crafts
-  (0x6d39e) only in its status; that counter is not kept.
 - [ ] To check on the device: the sidebar's UFOpaedia (gs_ufoped.c,
   0x44250): the nine sections of UP.DAT's entries seen, each article as
   its kind's code draws it (crafts by the table 0x68832, craft weapons,
