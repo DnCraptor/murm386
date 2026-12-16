@@ -451,9 +451,10 @@ static void make_row(const gs_list *l, int item, int y)
         ++days;
         left -= 24;
     }
-    char s[24];
-    snprintf(s, sizeof(s), "%d/%u", days, left);
-    gs_draw_text(&gs_small, 272, y, ink(0xdb), s);
+    /* 0x1ad07: the days, "/" (0x60370) and the hours, as 0x38f90 */
+    int x2 = gs_ui_number(&gs_small, 272, y, ink(0xdb), days);
+    gs_draw_text(&gs_small, x2, y, ink(0xdb), "/");
+    gs_ui_number(&gs_small, x2 + gs_text_width(&gs_small, "/"), y, ink(0xdb), (long)left);
 }
 
 static void products_header(const gs_list *l)

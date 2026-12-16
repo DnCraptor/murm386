@@ -496,22 +496,23 @@ bool gs_month_show(gs_input *in)
     int x = 16 + gs_text_width(&gs_small, label);
     const char *name = gs_str(&gs_text, STR_MONTHS + report.prev);
     gs_draw_text(&gs_small, x, 24, lo, name);
-    x += gs_text_width(&gs_small, name) + 6;
-    snprintf(s, sizeof(s), "%d", report.year);
-    gs_draw_text(&gs_small, x, 24, lo, s);
+    /* 0x22f16: the year 6 pixels on, the rating and 4 more, numbers as
+       0x38f90 draws them */
+    gs_ui_number(&gs_small, x + gs_text_width(&gs_small, name) + 6, 24, lo, report.year);
     label = gs_str(&gs_text, STR_RATING);
     gs_draw_text(&gs_small, 125, 24, hi, label);
-    x = 125 + gs_text_width(&gs_small, label);
-    snprintf(s, sizeof(s), "%d", report.rating);
-    gs_draw_text(&gs_small, x, 24, lo, s);
-    x += gs_text_width(&gs_small, s) + 4;
+    x = gs_ui_number(&gs_small, 125 + gs_text_width(&gs_small, label), 24, lo, report.rating) + 4;
     const int bar = gs_difficulty() * 100 - 900, r = report.rating;
     const int word = r > 500 ? 4 : r > 0 ? 3 : r > bar ? 2 : r > bar - 300 ? 1 : 0;
     gs_draw_text(&gs_small, x, 24, hi, gs_str(&gs_text, STR_RATINGS + word));
     label = gs_str(&gs_text, STR_CHANGE);
     gs_draw_text(&gs_small, 16, 32, hi, label);
-    snprintf(s, sizeof(s), "%s%d", report.change > 0 ? "+" : "", report.change);
-    gs_draw_text(&gs_small, 16 + gs_text_width(&gs_small, label), 32, lo, s);
+    x = 16 + gs_text_width(&gs_small, label);
+    if (report.change > 0) { /* "+" (0x606b4), then the number (0x2365e) */
+        gs_draw_text(&gs_small, x, 32, lo, "+");
+        x += gs_text_width(&gs_small, "+");
+    }
+    gs_ui_number(&gs_small, x, 32, lo, report.change);
 
     int y = para(40, gs_str(&gs_text, report.over && !report.debt ? STR_FIRED
                                                                   : STR_COUNCIL + report.council));

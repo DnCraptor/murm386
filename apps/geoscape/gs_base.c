@@ -1170,7 +1170,8 @@ static int32_t transfer_cost(int idx, int dest_loc, const uint8_t *classes)
     return (int32_t)units * sum / 100;
 }
 
-/* the confirmation: true on OK */
+/* the confirmation (0x1e99b): 0,60,320,80 in D6h over BACK13 on the
+ * background palette 6; true on OK */
 static bool transfer_confirm(gs_input *in, int dest, int32_t cost)
 {
     char s[64];
@@ -1179,8 +1180,8 @@ static bool transfer_confirm(gs_input *in, int dest, int32_t cost)
     gs_ui_window(0, 60, 320, 80, 0xd6 + 2);
     snprintf(s, sizeof(s), "%s%.16s", gs_str(&gs_text, 851), (const char *)base(dest));
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, s) / 2, 75, ink(0xdb), s);
-    int x = text_at(&gs_big, 110, 95, 0xdb, gs_str(&gs_text, 151));
-    gs_ui_money(&gs_big, x, 95, ink(0xf2), cost);
+    text_at(&gs_big, 110, 95, 0xdb, gs_str(&gs_text, 151));
+    gs_ui_money(&gs_big, 170, 95, ink(0xf2), cost); /* 0x1eb10: at x 170, not after the words */
     gs_ui_button(16, 115, 128, 16, gs_str(&gs_text, 76), 0xf7);
     gs_ui_button(176, 115, 128, 16, gs_str(&gs_text, 49), 0xf7);
     unsigned prev = ~0u;

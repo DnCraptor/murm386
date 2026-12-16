@@ -93,10 +93,26 @@ void gs_ui_palette(int backpal)
 #define BUTTONS 32
 static struct {
     int16_t x, y, w, h;
+    uint8_t base;
 } buttons[BUTTONS];
 static int button_count;
 
+static void ui_px(int x, int y, uint8_t c)
+{
+    if ((unsigned)x < GS_W && (unsigned)y < GS_H)
+        gs_fb[y * GS_W + x] = c;
+}
+
 void gs_ui_buttons_clear(void) { button_count = 0; }
+
+/* n of the original's retrace waits (70 a second), the frame shown */
+static void hold_retraces(int n)
+{
+    const uint32_t until = plat_ms() + (uint32_t)n * 1000u / 70u;
+    do
+        plat_present(gs_fb);
+    while (plat_running() && (int32_t)(plat_ms() - until) < 0);
+}
 
 void gs_ui_clicks(const gs_input *in)
 {
@@ -107,7 +123,19 @@ void gs_ui_clicks(const gs_input *in)
         return;
     for (int i = 0; i < button_count; ++i)
         if (gs_ui_inside(buttons[i].x, buttons[i].y, buttons[i].w, buttons[i].h, in)) {
+            /* 0x394c0: the pointer hidden, 2 retraces, the click, the
+             * button pressed (0x395e0: 2b + 4 - each pixel) for 10, let go,
+             * 10 more */
+            const int x = buttons[i].x, y = buttons[i].y, w = buttons[i].w, h = buttons[i].h;
+            const uint8_t b2 = (uint8_t)(buttons[i].base * 2 + 4);
+            hold_retraces(2);
             gs_sound_play(GS_SND_BUTTON);
+            for (int round = 0; round < 2; ++round) {
+                for (int j = y; j < y + h && j < GS_H; ++j)
+                    for (int k = x; k < x + w && k < GS_W; ++k)
+                        gs_fb[j * GS_W + k] = (uint8_t)(b2 - gs_fb[j * GS_W + k]);
+                hold_retraces(10);
+            }
             return;
         }
 }
@@ -187,25 +215,31 @@ void gs_ui_button(int x, int y, int w, int h, const char *label, int base)
         buttons[i].y = (int16_t)y;
         buttons[i].w = (int16_t)w;
         buttons[i].h = (int16_t)h;
+        buttons[i].base = (uint8_t)base;
         if (i == button_count)
             ++button_count;
     }
-    for (int j = 0; j < h; ++j) {
-        uint8_t *row = gs_fb + (y + j) * GS_W + x;
-        for (int i = 0; i < w; ++i) {
-            int c = 2;
-            if (j == 0 || i == 0)
-                c = 0;
-            else if (j == h - 1 || i == w - 1)
-                c = 4;
-            else if (j == 1 || i == 1)
-                c = 1;
-            else if (j == h - 2 || i == w - 2)
-                c = 3;
-            row[i] = (uint8_t)(base + c);
-        }
+    /* 0x39280: two rings drawn as the original draws them, the top row
+     * and the left column light (b, b+1), the right column and the bottom
+     * row dark (b+4, b+3), the corner at the top right dark and the one at
+     * the bottom left light; inside b+2; the label at y + h/2 - 4 */
+    int px = x, py = y, w1 = w - 1, h1 = h - 1;
+    uint8_t light = (uint8_t)base, dark = (uint8_t)(base + 4);
+    for (int ring = 0; ring < 2; ++ring) {
+        for (int i = 0; i < w1; ++i)
+            ui_px(px + i, py, light);
+        for (int k = 0; k < h1; ++k)
+            ui_px(px + w1, py + k, dark);
+        for (int i = 0; i < w1; ++i)
+            ui_px(px + w1 - i, py + h1, dark);
+        for (int k = 0; k < h1; ++k)
+            ui_px(px, py + h1 - k, light);
+        ++px, ++py, w1 -= 2, h1 -= 2, ++light, --dark;
     }
-    gs_ui_text_center(&gs_small, x, w, y + (h - gs_small.h + 1) / 2, (uint8_t)(base - 1), label);
+    for (int j = 2; j < h - 2; ++j)
+        for (int i = 2; i < w - 2; ++i)
+            ui_px(x + i, y + j, (uint8_t)(base + 2));
+    gs_ui_text_center(&gs_small, x, w, y + h / 2 - 4, (uint8_t)(base - 1), label);
 }
 
 bool gs_ui_inside(int x, int y, int w, int h, const gs_input *in)

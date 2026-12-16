@@ -381,8 +381,10 @@ static void crafts_row(const gs_list *l, int item, int y)
     if (st >= 0 && st <= 4)
         gs_draw_text(&gs_small, 110, y, ink(0xdb), gs_str(&gs_text, 268 + st));
     const int weapons = (c[1] != 0xff) + (c[5] != 0xff);
-    snprintf(s, sizeof(s), "%d/%d", weapons, get16(t + 4));
-    gs_draw_text(&gs_small, 175, y, ink(0xdb), s);
+    /* 0x3dec0: the weapons, '/' and the places, as 0x38f90 */
+    const int x = number_at(&gs_small, 175, y, 0xdb, weapons);
+    gs_draw_text(&gs_small, x, y, ink(0xdb), "/");
+    number_at(&gs_small, x + gs_text_width(&gs_small, "/"), y, 0xdb, get16(t + 4));
     if (get16(t + 0x18)) {
         int soldiers, hwps, used;
         aboard(item, &soldiers, &hwps, &used);

@@ -17,6 +17,23 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
 ## TODO
 
+- [ ] To check on the device: a button as the original's 0x39280 draws
+  it: two rings, the top row and the left column light (b, b+1), the
+  right column and the bottom row dark (b+4, b+3), so the corner at the
+  top right is dark (it was light here). A button clicked as 0x394c0
+  takes it: the pointer hidden, 2 retraces, the click's sound, the button
+  pressed (0x395e0: 2b+4 less each pixel, its inside unchanged, the
+  label and the rings swapped) for 10 retraces, let go, 10 more, then the
+  action; the geoscape's own side buttons as before.
+- [ ] To check on the device: more numbers as the original draws them: the
+  crafts' list "weapons/places" (0x3dec0: NUM, '/', NUM), manufacture's
+  "days/hours" (0x1ad07), the monthly report's year (6 pixels on), its
+  rating (4 pixels after the number's own 2) and its change ("+" then
+  the number, 0x2363e). The transfer's confirmation (0x1e99b): its cost
+  at x 170 as there, not right after "Стоимость". Checked and found as the
+  original's: the game's end (0x22450: the council's window, the
+  pictures' places and edges), a facility's placing (0x18460), the
+  window's frame (0x127ee), Intercept's "n/n/n" (0x3a1fa).
 - [ ] To check on the device: numbers drawn as the original's 0x38f90 /
   0x390a0 draw them (gs_ui_number, gs_ui_money): 2 pixels after each digit
   that ends a group of three, the last one too (the original's 0x6d444,
