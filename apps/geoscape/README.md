@@ -260,21 +260,26 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   (0x24c00: its rows, the lit row 0x25460, the arrows and their repeat,
   the icons pressed), the name editor (0x3dfb0).
 - [ ] To check on the device: the day and night on the globe as the
-  original's 0x29800 draws them (gs_globe.c): the sea row by row from
-  C0h by day to DFh by night, a step every radius/90 pixels from where
-  the row crosses the terminator, 16 to each side (0x3c300; the original
-  finds the terminator from 20 of its points, 0x2cd50, here from each
-  pixel's side of it); each land polygon flat, its texture plus a shade
-  0..8 by its middle's distance from the sun's longitude and drawn
-  nearer to 4 at 60, 75 and 85 degrees of latitude (0x2c0d0, 0x3d330);
-  one partly behind the globe drawn with its hidden corners pushed out to
-  the rim below radius 180, left out above. OpenXcom's gradient and noise
-  are gone.
-  The polygons drawn as the original's 0x3bac0 draws them: its projection
-  (0x2c4b0, each product shifted down on its own), the sides walked by its
-  Bresenham steps (0x2bdd0, 0x2bf00) from the top corner, each row from
-  the furthest x either side reached, clipped to 0..255; the borders by
-  the same steps.
+  original's 0x29800 draws them (gs_globe.c). The sea line by line
+  (0x2c990, 0x3c300): from where a line crosses the terminator a step
+  every radius/90 pixels, 15 to each side (CFh, from the night into the
+  day, D0h from the day into the night, up towards DFh in the night, down
+  towards C0h in the day), then all day or all night. Rows when the
+  terminator's 20 points (0x2cd50: its meridian 90 degrees either side of
+  the sun, every 18 degrees) seen stand taller than wide, else columns;
+  with the sun right before or behind the centre rows with the rim as the
+  terminator (D0h at a row's ends). The original's terminator is the line
+  through its points, here the great circle itself. The sun's longitude
+  as 0x2c5c0 takes it (a half minute only past 30 seconds). Each land
+  polygon flat, its texture plus a shade 0..8 by its middle's distance
+  from the sun's longitude and drawn nearer to 4 at 60, 75 and 85
+  degrees of latitude (0x2c0d0, 0x3d330); one partly behind the globe
+  drawn with its hidden corners pushed out to the rim below radius 180,
+  left out above. The polygons drawn as the original's 0x3bac0 draws
+  them: its projection (0x2c4b0, each product shifted down on its own),
+  the sides walked by its Bresenham steps (0x2bdd0, 0x2bf00) from the top
+  corner, each row from the furthest x either side reached, clipped to
+  0..255; the borders by the same steps.
 - [ ] To check on the device: the hour's transfers and manufacture as the
   original's code runs them (gs_econ.c): "Прибытие" listing what arrives
   (OK / OK - 5 сек), the items, crafts (moved or bought), soldiers,
@@ -471,9 +476,12 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   furthest right; 0xE1 drawn as 0x9E, a line feed back to the line's
   start 8 (16) rows down. The dots (0x275e0) by the small font's advance
   of '.' (2): the debriefing's, the bases', the funding's, the
-  UFOpaedia's and "UFO seen"'s were 4 apart here. The promotions' rows
-  from y 40 by 8 are OpenXcom's PromotionsState's (its list at 8,40,
-  8-pixel rows).
+  UFOpaedia's and "UFO seen"'s were 4 apart here.
+- [ ] To check on the device: the promotions as the original's 0x337a0
+  shows them, in its list window (0x24c00, 0x337f0): 0,0,320,200 in F0h,
+  opened in 20 steps from 128,90, the title, "Имя", "Новое звание",
+  "База" (0x33927), the soldiers promoted in rows of 8 from y 40 (name,
+  rank, base, 0x33a20) scrolled by the list's arrows, OK at 16,176.
 - [ ] To check on the device: the sound effects (gs_sound.c) as the
   original's driver plays them: `SOUND/SOUND2.CAT`'s samples (6-bit, at
   8010 Hz, the DSP's time constant 132) on 4 voices in turn, added (a silent

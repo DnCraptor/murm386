@@ -341,10 +341,17 @@ static int corners(const view *v, const polygon *p, int *px, int *py)
 
 /*
  * Day and night as the original's globe has them (0x29800):
- * - the sea first (0x2c990, 0x3c300), row by row: 32 colours from C0h
- *   (day) to DFh (night), one step every radius/90 pixels away from where
- *   the row crosses the terminator, 16 steps into the night and 16 into
- *   the day; a row not crossing it all day or all night;
+ * - the sea first (0x2c990, 0x3c300), line by line across the disk: 32
+ *   colours from C0h (day) to DFh (night), a step every radius/90 pixels
+ *   from where the line crosses the terminator, 15 steps to each side
+ *   (towards the night from CFh up when the line goes from night into the
+ *   day, from D0h when from the day into the night; towards the day down
+ *   from them), then all day or all night. The lines (0x2cd50): rows when
+ *   the terminator's 20 points (its meridian 90 degrees either side of
+ *   the sun, 18 degrees apart) seen on the globe stand taller than wide,
+ *   else columns; with the sun right before or behind the globe's centre
+ *   rows with the rim as the terminator (D0h at both ends of a row, the
+ *   day's or the night's colour 15 steps in);
  * - then each polygon (0x2c0d0) flat, its texture plus a shade 0..8
  *   (0x3d330) by how far its middle is from the sun's longitude (under
  *   62.5 degrees 0, then 75, 82.5, 88.75, 91.25, 97.5, 105, 117.5, beyond
@@ -353,60 +360,111 @@ static int corners(const view *v, const polygon *p, int *px, int *py)
  *   hidden corners pushed out to the rim below radius 180, left out from
  *   there.
  * The sun over the equator at the longitude where it is noon (0x2c5c0).
- * The original finds the terminator from 20 of its points (0x2cd50);
- * here from each pixel's side of it, the same line.
+ * The original draws the terminator as the line through its 20 points;
+ * here each pixel's side of the great circle itself.
  */
 static int sun_longitude(const gs_time *t)
 {
-    const int seconds = (t->hour * 60 + t->minute) * 60 + t->second;
-    return gs_wrap((43200 - seconds) / 30);
+    int sun = 0x5a0 - t->hour * 120 - t->minute * 2 - (t->second > 30);
+    while (sun < 0)
+        sun += 2880;
+    return sun;
+}
+
+/* a pixel's colour at k pixels from the terminator: night_first, the line
+ * goes from the night into the day there */
+static uint8_t sea_shade(bool lit, bool night_first, int k, int step)
+{
+    if (k >= 15 * step)
+        return lit ? 0xc0 : 0xdf;
+    const int base = night_first ? 0xcf : 0xd0;
+    return (uint8_t)(lit ? base - k / step : base + k / step);
 }
 
 static void sea(const gs_globe *g, const gs_time *t, uint8_t *fb)
 {
-    const int d = gs_wrap(sun_longitude(t) - g->cen_lon);
+    const int sun = sun_longitude(t);
+    const int d = gs_wrap(sun - g->cen_lon);
     const int clat = gs_wrap(g->cen_lat);
     const int32_t sx = gs_sin[d];
     const int32_t sy = -(gs_sin[clat] * gs_cos[d] >> 10);
     const int32_t sz = gs_cos[clat] * gs_cos[d] >> 10;
     const int r = g->radius, step = r / 90 > 0 ? r / 90 : 1;
-    static int8_t lit[GS_GLOBE_W];
-    for (int y = -r; y <= r; ++y) {
-        const int py = g->cen_y + y;
-        if ((unsigned)py >= GS_H)
-            continue;
-        const int dx = gs_isqrt((uint32_t)(r * r - y * y));
-        int x0 = g->cen_x - dx, x1 = g->cen_x + dx;
-        if (x0 < 0) x0 = 0;
-        if (x1 >= GS_GLOBE_W) x1 = GS_GLOBE_W - 1;
-        if (x0 > x1)
-            continue;
-        const int32_t ey = (int32_t)y * 1024 / r;
-        int cross[4], n = 0;
-        for (int x = x0; x <= x1; ++x) {
-            const int32_t ex = (int32_t)(x - g->cen_x) * 1024 / r;
-            const int32_t q = 1024 * 1024 - ex * ex - ey * ey;
-            const int32_t ez = q > 0 ? gs_isqrt((uint32_t)q) : 0;
-            lit[x] = ex * sx + ey * sy + ez * sz >= 0;
-            if (x > x0 && lit[x] != lit[x - 1] && n < 4)
-                cross[n++] = x;
-        }
-        uint8_t *row = fb + py * GS_W;
-        for (int x = x0; x <= x1; ++x) {
-            int shade = lit[x] ? 0 : 31;
-            if (n) {
-                int best = 0x7fff;
-                for (int k = 0; k < n; ++k) {
-                    /* the first pixel of the side it is on */
-                    const int a = x >= cross[k] ? x - cross[k] : cross[k] - 1 - x;
-                    if (a < best)
-                        best = a;
-                }
-                const int steps = best / step;
-                shade = lit[x] ? 15 - steps : 16 + steps;
-                shade = shade < 0 ? 0 : shade > 31 ? 31 : shade;
+
+    /* the lines' way (0x2cd50) */
+    int mode;
+    bool rim_night = false;
+    if ((gs_cos[clat] == 1024 || gs_cos[clat] == -1024) &&
+        (gs_cos[d] == 1024 || gs_cos[d] == -1024)) {
+        mode = 2;
+        rim_night = gs_cos[clat] * gs_cos[d] < 0; /* the sun behind */
+    } else {
+        const view v = {gs_wrap(-g->cen_lon), gs_wrap(-g->cen_lat), r, 0, 0};
+        int xmin = r, xmax = -r, ymin = r, ymax = -r;
+        int lon = sun + 720;
+        for (int half = 0; half < 2; ++half) {
+            if (lon > 2880)
+                lon -= 2880;
+            for (int i = 0; i < (half ? 9 : 11); ++i) {
+                const int lat = half ? 576 - i * 144 : -720 + i * 144;
+                int x, y;
+                if (!org_project(&v, lon, lat, &x, &y))
+                    continue;
+                if (x > xmax) xmax = x;
+                if (x < xmin) xmin = x;
+                if (y > ymax) ymax = y;
+                if (y < ymin) ymin = y;
             }
-            row[x] = (uint8_t)(OCEAN_COLOR + shade);
+            lon += 1440;
+        }
+        mode = ymax - ymin > xmax - xmin ? 1 : 0;
+    }
+
+    static int8_t lit[GS_W];
+    for (int a = -r; a <= r; ++a) {
+        /* the line: a row (modes 1, 2) or a column (mode 0) a off the centre */
+        const int pa = (mode ? g->cen_y : g->cen_x) + a;
+        if (pa < 0 || pa >= (mode ? GS_H : GS_GLOBE_W))
+            continue;
+        const int half_len = gs_isqrt((uint32_t)(r * r - a * a));
+        const int start = (mode ? g->cen_x : g->cen_y) - half_len;
+        const int end = (mode ? g->cen_x : g->cen_y) + half_len + 1;
+        const int limit = mode ? GS_GLOBE_W : GS_H;
+        const int b0 = start < 0 ? 0 : start, b1 = end > limit ? limit : end;
+        if (b0 >= b1)
+            continue;
+        int cross[4], n = 0;
+        if (mode != 2) {
+            for (int b = b0; b < b1; ++b) {
+                const int px = mode ? b : pa, py = mode ? pa : b;
+                const int32_t ex = (int32_t)(px - g->cen_x) * 1024 / r;
+                const int32_t ey = (int32_t)(py - g->cen_y) * 1024 / r;
+                const int32_t q = 1024 * 1024 - ex * ex - ey * ey;
+                const int32_t ez = q > 0 ? gs_isqrt((uint32_t)q) : 0;
+                lit[b] = ex * sx + ey * sy + ez * sz >= 0;
+                if (b > b0 && lit[b] != lit[b - 1] && n < 4)
+                    cross[n++] = b;
+            }
+        }
+        for (int b = b0; b < b1; ++b) {
+            uint8_t c;
+            if (mode == 2) {
+                const int k = b - start < end - b ? b - start : end - b;
+                c = sea_shade(!rim_night, false, k, step);
+            } else if (!n) {
+                c = lit[b] ? 0xc0 : 0xdf;
+            } else {
+                int best = 0x7fff, at = 0;
+                for (int i = 0; i < n; ++i) {
+                    const int k = b >= cross[i] ? b - cross[i] : cross[i] - b;
+                    if (k < best) {
+                        best = k;
+                        at = cross[i];
+                    }
+                }
+                c = sea_shade(lit[b], lit[at], best, step);
+            }
+            fb[mode ? pa * GS_W + b : b * GS_W + pa] = c;
         }
     }
 }

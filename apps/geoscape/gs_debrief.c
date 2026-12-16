@@ -496,32 +496,55 @@ static void promote(int i, int rank, int add)
     add16(s + 0x0e, add);
 }
 
+static void promotions_header(const gs_list *l) /* 0x33927 */
+{
+    gs_ui_text_center(&gs_big, 0, 320, l->y + 8, ink(0x86), gs_str(&gs_text, STR_PROMOTIONS));
+    text_at(&gs_small, l->x + 16, l->y + 32, 0xf0, gs_str(&gs_text, STR_NAME));
+    text_at(&gs_small, l->x + 130, l->y + 32, 0xf0, gs_str(&gs_text, STR_NEW_RANK));
+    text_at(&gs_small, l->x + 200, l->y + 32, 0xf0, gs_str(&gs_text, STR_BASE));
+    gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
+                 gs_str(&gs_text, STR_OK), 0xf0);
+}
+
+static void promotions_row(const gs_list *l, int i, int y) /* 0x33a20 */
+{
+    const uint8_t *s = soldier(i);
+    char name[26] = {0}, where[17] = {0};
+    memcpy(name, s + 0x10, 25);
+    const int bl = get16(s + 2);
+    if (bl >= 0 && bl < LOCS && loc(bl)[0] == 3)
+        memcpy(where, base(loc(bl)[1]), 16);
+    text_at(&gs_small, l->x + 16, y, 0x8b, name);
+    text_at(&gs_small, l->x + 130, y, 0x8b, gs_str(&gs_text, STR_RANKS + get16(s)));
+    text_at(&gs_small, l->x + 200, y, 0x8b, where);
+}
+
+/* the promotions (0x337a0) in the original's list window (0x24c00): the
+ * soldiers promoted, scrolled by its arrows, the window opened in steps
+ * from 128,90 at each showing, until OK */
 static void promotions_screen(gs_input *in)
 {
-    gs_ui_back("GEOGRAPH/BACK01.SCR");
-    gs_ui_palette(0);
-    gs_ui_window(0, 0, 320, 200, 0xf0 + 2);
-    gs_ui_text_center(&gs_big, 0, 320, 8, ink(0x86), gs_str(&gs_text, STR_PROMOTIONS));
-    text_at(&gs_small, 16, 32, 0xf0, gs_str(&gs_text, STR_NAME));
-    text_at(&gs_small, 130, 32, 0xf0, gs_str(&gs_text, STR_NEW_RANK));
-    text_at(&gs_small, 200, 32, 0xf0, gs_str(&gs_text, STR_BASE));
-    int y = 40;
-    for (int i = 0; i < SOLDIERS && y < 168; ++i) {
+    int16_t items[SOLDIERS];
+    int n = 0;
+    for (int i = 0; i < SOLDIERS; ++i) {
         const uint8_t *s = soldier(i);
-        if (get16(s) == -1 || !s[0x41])
-            continue;
-        char name[26] = {0}, where[17] = {0};
-        memcpy(name, s + 0x10, 25);
-        const int bl = get16(s + 2);
-        if (bl >= 0 && bl < LOCS && loc(bl)[0] == 3)
-            memcpy(where, base(loc(bl)[1]), 16);
-        text_at(&gs_small, 16, y, 0x8b, name);
-        text_at(&gs_small, 130, y, 0x8b, gs_str(&gs_text, STR_RANKS + get16(s)));
-        text_at(&gs_small, 200, y, 0x8b, where);
-        y += 8;
+        if (get16(s) != -1 && s[0x41])
+            items[n++] = (int16_t)i;
     }
-    gs_ui_button(16, 176, 288, 16, gs_str(&gs_text, STR_OK), 0xf0);
-    wait_ok(in, 16, 176, 288, 16);
+    int first = 0;
+    while (plat_running()) {
+        gs_ui_back("GEOGRAPH/BACK01.SCR");
+        gs_load_palette(0, gs_palette); /* the original's 44bf0(1) */
+        gs_ui_palette(0);
+        const gs_list l = {.x = 0, .y = 0, .w = 320, .h = 200, .color = 0xf0, .row_h = 8,
+                           .top = 32, .bottom = 176, .count = n, .items = items,
+                           .header = promotions_header, .row = promotions_row,
+                           .buttons = 1, .button = {{16, 176, 288, 16}},
+                           .open_steps = 20, .open_x = 128, .open_y = 90, .open_w = 32,
+                           .open_h = 20};
+        if (gs_ui_list(in, &l, &first).button)
+            return;
+    }
 }
 
 /* 0x333c0: a commander from 30 soldiers, a colonel for each 23, a captain
