@@ -259,24 +259,82 @@ static uint64_t __time_critical_func(get_ser_diff_data)(const uint16_t dataR, co
     return out64;
 }
 
-//конвертор TMDS
-static uint __time_critical_func(tmds_encoder)(const uint8_t d8) {
-    int s1 = 0;
-    for (int i = 0; i < 8; i++) s1 += (d8 & (1 << i)) ? 1 : 0;
-    bool is_xnor = false;
-    if ((s1 > 4) || ((s1 == 4) && ((d8 & 1) == 0))) is_xnor = true;
-    uint16_t d_out = d8 & 1;
-    uint16_t qi = d_out;
-    for (int i = 1; i < 8; i++) {
-        d_out |= ((qi << 1) ^ (d8 & (1 << i))) ^ (is_xnor << i);
-        qi = d_out & (1 << i);
+#if !defined(M2P2_HSTX_AUDIO)
+/* DVI 1.0 Fig. 3-5, starting at zero disparity. Bits 9:0 are the
+ * symbol, bits 13:10 its ones count. Constant table in flash. */
+static const uint16_t hdmi_zero_rd[256] = {
+    0x0500, 0x25ff, 0x21fe, 0x0901, 0x1dfc, 0x0d03, 0x0902, 0x21fd,
+    0x19f8, 0x1107, 0x0d06, 0x1df9, 0x0904, 0x21fb, 0x1dfa, 0x0d05,
+    0x15f0, 0x150f, 0x110e, 0x19f1, 0x0d0c, 0x1df3, 0x19f2, 0x110d,
+    0x0908, 0x21f7, 0x1df6, 0x0d09, 0x19f4, 0x110b, 0x1e5f, 0x0ea0,
+    0x11e0, 0x191f, 0x151e, 0x15e1, 0x111c, 0x19e3, 0x15e2, 0x151d,
+    0x0d18, 0x1de7, 0x19e6, 0x1119, 0x15e4, 0x151b, 0x1a4f, 0x12b0,
+    0x0910, 0x21ef, 0x1dee, 0x0d11, 0x19ec, 0x1113, 0x1647, 0x16b8,
+    0x15e8, 0x1517, 0x1243, 0x1abc, 0x0e41, 0x1ebe, 0x22bf, 0x0a40,
+    0x0dc0, 0x1d3f, 0x193e, 0x11c1, 0x153c, 0x15c3, 0x11c2, 0x193d,
+    0x1138, 0x19c7, 0x15c6, 0x1539, 0x11c4, 0x193b, 0x1e6f, 0x0e90,
+    0x0d30, 0x1dcf, 0x19ce, 0x1131, 0x15cc, 0x1533, 0x1a67, 0x1298,
+    0x11c8, 0x1937, 0x1663, 0x169c, 0x1261, 0x1a9e, 0x1e9f, 0x0e60,
+    0x0920, 0x21df, 0x1dde, 0x0d21, 0x19dc, 0x1123, 0x1e77, 0x0e88,
+    0x15d8, 0x1527, 0x1a73, 0x128c, 0x1671, 0x168e, 0x1a8f, 0x1270,
+    0x11d0, 0x192f, 0x1e7b, 0x0e84, 0x1a79, 0x1286, 0x1687, 0x1678,
+    0x1e7d, 0x0e82, 0x1283, 0x1a7c, 0x0e81, 0x1e7e, 0x227f, 0x0a80,
+    0x0980, 0x217f, 0x1d7e, 0x0d81, 0x197c, 0x1183, 0x0d82, 0x1d7d,
+    0x1578, 0x1587, 0x1186, 0x1979, 0x0d84, 0x1d7b, 0x1a2f, 0x12d0,
+    0x1170, 0x198f, 0x158e, 0x1571, 0x118c, 0x1973, 0x1627, 0x16d8,
+    0x0d88, 0x1d77, 0x1223, 0x1adc, 0x0e21, 0x1ede, 0x22df, 0x0a20,
+    0x0d60, 0x1d9f, 0x199e, 0x1161, 0x159c, 0x1563, 0x1a37, 0x12c8,
+    0x1198, 0x1967, 0x1633, 0x16cc, 0x1231, 0x1ace, 0x1ecf, 0x0e30,
+    0x0d90, 0x1d6f, 0x1a3b, 0x12c4, 0x1639, 0x16c6, 0x1ac7, 0x1238,
+    0x1a3d, 0x12c2, 0x16c3, 0x163c, 0x12c1, 0x1a3e, 0x1e3f, 0x0ec0,
+    0x0940, 0x21bf, 0x1dbe, 0x0d41, 0x19bc, 0x1143, 0x1617, 0x16e8,
+    0x15b8, 0x1547, 0x1213, 0x1aec, 0x0e11, 0x1eee, 0x22ef, 0x0a10,
+    0x11b0, 0x194f, 0x161b, 0x16e4, 0x1219, 0x1ae6, 0x1ee7, 0x0e18,
+    0x161d, 0x16e2, 0x1ae3, 0x121c, 0x16e1, 0x161e, 0x1a1f, 0x12e0,
+    0x0da0, 0x1d5f, 0x120b, 0x1af4, 0x0e09, 0x1ef6, 0x22f7, 0x0a08,
+    0x120d, 0x1af2, 0x1ef3, 0x0e0c, 0x1af1, 0x120e, 0x160f, 0x16f0,
+    0x0e05, 0x1efa, 0x22fb, 0x0a04, 0x1ef9, 0x0e06, 0x1207, 0x1af8,
+    0x22fd, 0x0a02, 0x0e03, 0x1efc, 0x0a01, 0x22fe, 0x26ff, 0x0600,
+};
+
+/* Each palette entry must work after any other entry. Return to zero
+ * disparity after two pixels, independently on each colour lane.
+ * All 32 x 32 pairs of upper-five-bit groups admit a solution. Search
+ * only at palette update time and minimize squared component error. */
+static uint32_t hdmi_balanced_lane(int a, int b) {
+    unsigned best = 99;
+    uint32_t result = 0;
+    for (int x = a & ~7; x < (a & ~7) + 8; ++x) {
+        unsigned dx = (x - a) * (x - a);
+        if (dx >= best) continue;
+        unsigned first = hdmi_zero_rd[x];
+        int rd = (int)(first >> 10) - 5;
+        for (int y = b & ~7; y < (b & ~7) + 8; ++y) {
+            unsigned cost = dx + (y - b) * (y - b);
+            if (cost >= best) continue;
+            unsigned second = hdmi_zero_rd[y];
+            int delta = (int)(second >> 10) - 5;
+            /* Same-sign disparity needs the alternate symbol. Bit 8
+             * selects XOR/XNOR and is preserved. Bit 9 signals inversion. */
+            if (rd * delta > 0) {
+                delta = ((second & 0x100u) ? 1 : -1) - delta;
+                second ^= 0x2ffu;
+            }
+            if (rd + delta) continue;
+            result = (first & 1023u) | ((second & 1023u) << 16);
+            if (!cost) return result;
+            best = cost;
+        }
     }
-
-    if (is_xnor) d_out |= 1 << 9;
-    else d_out |= 1 << 8;
-
-    return d_out;
+    return result;
 }
+
+static void hdmi_store_pair(unsigned i, uint32_t r, uint32_t g, uint32_t b) {
+    uint64_t *dst = (uint64_t *)conv_color + 2u * i;
+    dst[0] = get_ser_diff_data(r & 1023u, g & 1023u, b & 1023u);
+    dst[1] = get_ser_diff_data(r >> 16, g >> 16, b >> 16);
+}
+#endif
 
 static void pio_set_x(PIO pio, const int sm, uint32_t v) {
     uint instr_shift = pio_encode_in(pio_x, 4);
@@ -1581,10 +1639,6 @@ static inline bool hdmi_init() {
     return true;
 };
 
-// DC balance XOR mask — inverts differential pairs for alternating pixels.
-// Flips TMDS bits 0-7 and bit 9 (DC balance flag) but NOT bit 8 (encoding method).
-#define HDMI_DC_BAL_XOR 0x0003ffffffffffffllu
-
 #if defined(M2P2_HSTX_AUDIO)
 /* Two active packets suffice: the DMA IRQ disables and checks the completed
  * channel before rendering line n+2. The partner consumes line n+1.
@@ -1921,9 +1975,8 @@ void __time_critical_func(graphics_set_palette_hdmi)(const uint8_t R, const uint
     hstx_single_palette[i] = color | (color << 16);
 #else
     if is_hdmi_sync(i) return;
-    uint64_t* conv_color64 = (uint64_t *)conv_color;
-    conv_color64[i * 2] = get_ser_diff_data(tmds_encoder(R), tmds_encoder(G), tmds_encoder(B));
-    conv_color64[i * 2 + 1] = conv_color64[i * 2] ^ HDMI_DC_BAL_XOR;
+    hdmi_store_pair(i, hdmi_balanced_lane(R, R), hdmi_balanced_lane(G, G),
+                    hdmi_balanced_lane(B, B));
 #endif
 };
 
@@ -1948,11 +2001,8 @@ void graphics_set_palette_hdmi2(
     // Pair palette slots: see obp()
     if (i >= HDMI_CTRL_0 - HDMI_PAIR_MOVE && i < 256 - HDMI_PAIR_MOVE) return;
     if (is_hdmi_sync(i)) i -= HDMI_PAIR_MOVE;
-    uint64_t* conv_color64 = (uint64_t*)conv_color;
-    uint64_t c1 = get_ser_diff_data(tmds_encoder(R1), tmds_encoder(G1), tmds_encoder(B1));
-    uint64_t c2 = get_ser_diff_data(tmds_encoder(R2), tmds_encoder(G2), tmds_encoder(B2));
-    conv_color64[i * 2]     = c1;
-    conv_color64[i * 2 + 1] = (c1 == c2) ? (c2 ^ HDMI_DC_BAL_XOR) : c2;
+    hdmi_store_pair(i, hdmi_balanced_lane(R1, R2), hdmi_balanced_lane(G1, G2),
+                    hdmi_balanced_lane(B1, B2));
 #endif
 }
 
