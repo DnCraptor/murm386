@@ -16,6 +16,7 @@ typedef struct {
     pm32_native_workspace_t *ws;
     unsigned nf;
     uint16_t pending;   /* fall edge not yet emitted, or PM32_NO_EDGE */
+    bool pending_sp; /* R0 holds post-CALL ESP until the next internal head */
     bool segmented;
     bool cold;          /* emitting the out-of-line stubs */
     unsigned ncold;
@@ -293,14 +294,14 @@ static void direct_pointer(arm_emit_t *e);
  * volatile IRQ byte is still read only after the budget check passes.
  * Cost zero is an entry stub: the body performs its own debit. */
 #if XLAT_PM32_POLL_AB
-bool pm32_poll_baseline;
+uint8_t pm32_ab_mode;
 #endif
 typedef struct { uint32_t budget, irq, time; } poll_slots_t;
 static inline __attribute__((always_inline)) poll_slots_t emit_poll(arm_emit_t *e,unsigned cost)
 {
     poll_slots_t slots;
 #if XLAT_PM32_POLL_AB
-    const bool baseline=pm32_poll_baseline;
+    const bool baseline=pm32_ab_mode==PM32_AB_OLD_POLL;
 #else
     const bool baseline=false;
 #endif
@@ -796,6 +797,7 @@ static uint32_t guard_tail(arm_emit_t *e,unsigned bytes,bool write,uint32_t ip,u
 #define COLD_BUDGET 1u
 #define COLD_ROTATE 2u
 #define COLD_RELOAD 3u
+#define COLD_CALL_BUDGET 4u
 #define COLD_TOKEN 0x80000000u
 #define COLD_NO_RET UINT16_MAX
 /* Region emission only; the cold pass itself and oversized buffers stay
@@ -1682,8 +1684,9 @@ static void emit_cold(compiler_t *c,const pm32_graph_t *g)
     c->cold=true;
     for(unsigned i=0;i<c->ncold&&!e->full;i++) {
         const pm32_native_cold_t *s=&c->ws->cold[i];
-        if(s->kind==COLD_BUDGET) {
+        if(s->kind==COLD_BUDGET||s->kind==COLD_CALL_BUDGET) {
             for(unsigned k=0;k<s->n;k++) patch(e,s->slot[k],e->pos,s->cc[k]);
+            if(s->kind==COLD_CALL_BUDGET) store(e,A_R0,XOFF(sp));
             budget_exit(e,s->ip);
             continue;
         }
@@ -1710,11 +1713,16 @@ static void emit_cold(compiler_t *c,const pm32_graph_t *g)
         else patch(e,done,s->ret,C_AL);
     }
 }
-static void stack_write(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
+static void stack_push(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
 {
     /* R3=value, including original ESP in PUSH ESP. Guard preserves R3. */
     load(e,A_R0,XOFF(sp)); arm_subw(e,A_R0,A_R0,width/8u); add_segment(e,PM32_SS); guard(e,width/8u,true,ip,left);
-    arm_ls_imm(e,memop(true,width),A_R3,A_LR,0); stack_offset(e); store(e,A_R0,XOFF(sp));
+    arm_ls_imm(e,memop(true,width),A_R3,A_LR,0); stack_offset(e);
+}
+static void stack_write(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left)
+{
+    stack_push(e,width,ip,left);
+    store(e,A_R0,XOFF(sp));
 }
 static void stack_read(arm_emit_t *e,unsigned width,uint32_t ip,unsigned left,bool leave)
 {
@@ -2159,7 +2167,13 @@ static unsigned emit_insn(compiler_t *c,const pm32_node_t *node,unsigned left,un
         /* Indirect target must survive the checked stack write. Store it in
          * scratch ip (not observable on a refusal: exit_at restores EIP). */
         if(in->op==PM32_CALL_IND) { if(!ma) getop(e,&in->a,A_R3); store(e,A_R3,XOFF(ip)); }
-        arm_mov32(e,A_R3,in->ip+in->len); stack_write(e,in->width,in->ip,left);
+        arm_mov32(e,A_R3,in->ip+in->len);
+        stack_push(e,in->width,in->ip,left);
+        /* fall_edge lays an unplaced local target immediately after CALL.
+         * Its head decides whether ESP needs to be committed. */
+        c->pending_sp=in->op==PM32_CALL && node->taken!=PM32_NO_EDGE &&
+                      !c->ws->emitted[node->taken] && c->ws->preds[node->taken]==1 && PM32_LIGHT_HEADS;
+        if(!c->pending_sp) store(e,A_R0,XOFF(sp));
         if(in->op==PM32_CALL_IND) { load(e,A_R1,XOFF(ip)); dynamic_edge(e,A_R1); }
         else fall_edge(c,node->taken,in->target);
         break;
@@ -2348,6 +2362,29 @@ static unsigned alu_group(arm_emit_t *e,const pm32_graph_t *g,const uint16_t *bl
     return prefix+next+reload;
 }
 
+/* A register leaf has no memory operations, helpers or intermediate
+ * exits. If it cannot observe ESP, CALL and RET cancel the SP adjustment.
+ * The checked return-address write still happened. Preserve post-push
+ * R0 across the budget check for an exit before the first leaf instruction. */
+static bool leaf_budget(compiler_t *c,const pm32_graph_t *g,unsigned n)
+{
+#if XLAT_PM32_POLL_AB
+    if(pm32_ab_mode==PM32_AB_OLD_SP) return false;
+#endif
+    for(unsigned j=0;j+1<n;j++) {
+        const pm32_operand_t *b=&g->nodes[c->ws->block[j]].insn.b;
+        if(b->kind==PM32_REG&&b->reg==4u) return false;
+    }
+    arm_emit_t *e=&c->e;
+    pm32_native_cold_t *s=cold_stub(e,COLD_CALL_BUDGET);
+    if(!s) return false;
+    s->ip=g->nodes[c->ws->block[0]].insn.ip; s->n=1;
+    load(e,A_R1,XOFF(budget)); imm(e,DP_SUB,1,A_R1,A_R1,n);
+    s->slot[0]=(uint16_t)arm_branch_slot(e); s->cc[0]=C_LT;
+    store(e,A_R1,XOFF(budget));
+    return true;
+}
+
 bool pm32_emit_region(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
                       pm32_native_workspace_t *ws,pm32_native_region_t *out)
 {
@@ -2402,15 +2439,21 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
             j=p->fall;
         } while(n<PM32_BLOCK_INSNS&&!ws->leader[j]&&!ws->emitted[j]&&supported(&g->nodes[j].insn));
         const head_kind_t head=block_head(g,ws,i,n);
+        const bool paired=c.pending_sp&&head==HEAD_REGISTER_LEAF&&leaf_budget(&c,g,n);
+        if(c.pending_sp&&!paired) {
+            store(&c.e,A_R0,XOFF(sp));
+            ws->label[i]=c.e.pos; /* only the fall-through CALL owes the store */
+        }
+        c.pending_sp=false;
         if(head==HEAD_REGISTER_LEAF) {
-            /* Only the internal CALL reaches this copy. Charge the leaf
-             * after the push so a budget exit exposes the real stack.
-             * External entry (including resume) starts below with the
-             * ordinary checks, body and stack-based RET. */
-            begin_block(&c.e,g->nodes[i].insn.ip,n,true);
+            /* Outside callers and resumed calls always use the ordinary
+             * checked entry and pop the actual return address below. */
+            if(!paired) begin_block(&c.e,g->nodes[i].insn.ip,n,true);
             for(unsigned k=0;k+1<n;k++)
                 emit_insn(&c,&g->nodes[ws->block[k]],n-k,0,flags_dead(g,ws->block+k,1,n-k));
-            load(&c.e,A_R0,XOFF(sp)); arm_addw(&c.e,A_R0,A_R0,4); store(&c.e,A_R0,XOFF(sp));
+            if(!paired) {
+                load(&c.e,A_R0,XOFF(sp)); arm_addw(&c.e,A_R0,A_R0,4); store(&c.e,A_R0,XOFF(sp));
+            }
             edge_cc(&c,g->nodes[ws->block[n-1]].taken,C_AL);
         } else if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
         out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
@@ -2439,6 +2482,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         i=c.pending;
         }
     }
+    if(c.pending_sp) return false; /* no unconsumed CALL store on publication */
     flush_fall(&c,PM32_NO_EDGE);
     emit_cold(&c,g);
     for(unsigned k=0;k<nlight&&!c.e.full;k++) {

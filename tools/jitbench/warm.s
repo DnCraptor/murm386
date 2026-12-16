@@ -77,10 +77,14 @@ warm_stats:
     ret
 
 .ifdef JITAB
+.ifdef JITSP
+ab_title: .ascii "JITSP 1.0  PM32 x64   A=old ESP  B=paired ESP  CS (decimal)$"
+.else
 .ifdef JITPRE
 ab_title: .ascii "JITPRE 1.0 PM32 x64   A=LDR+LDR  B=LDRD   CS (decimal)$"
 .else
 ab_title: .ascii "JITAB 1.0  PM32 x64   A=LDR+LDR  B=LDRD   CS (decimal)$"
+.endif
 .endif
 warm_title: .ascii "\r\nID    KiB   Pass     S1     S2     S3     /s$"
 .else

@@ -6,7 +6,8 @@
 
 #if XLAT_PM32_POLL_AB
 /* Core 0 only. Select after a JITMEM reset, before compiling a new group. */
-extern bool pm32_poll_baseline;
+enum { PM32_AB_DEFAULT, PM32_AB_OLD_POLL, PM32_AB_OLD_SP };
+extern uint8_t pm32_ab_mode;
 #endif
 #define PM32_LINK_SLOTS 256u
 #define PM32_PAGE_SHIFT 12u

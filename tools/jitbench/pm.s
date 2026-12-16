@@ -42,11 +42,16 @@ configure:
     /* Four groups in one process. E305h releases the cache on every
      * selection, including between the two B groups. */
     movzx di,byte ptr [ab_mode+si]
-    mov dx,0x4142
+.ifdef JITSP
+    .equ ab_signature,0x5350
+.else
+    .equ ab_signature,0x4142
+.endif
+    mov dx,ab_signature
     mov ax,0xe305
     int 0x2f
     jc ab_refused
-    cmp ax,0x4142
+    cmp ax,ab_signature
     jne api_failure
 .ifdef JITPRE
     mov bx,OFFSET FLAT:pre_roots
@@ -207,7 +212,11 @@ pre_error:
     call restore
     mov dx,OFFSET FLAT:pre_msg
     jmp pm_fail
+.ifdef JITSP
+pre_msg: .ascii "JITSP FAIL: preset unavailable or lost\r\n$"
+.else
 pre_msg: .ascii "JITPRE FAIL: preset unavailable or lost (requires JITPRE firmware)\r\n$"
+.endif
 .endif
 ab_refused:
     cmp word ptr [stage],0
@@ -215,7 +224,11 @@ ab_refused:
 ab_unsupported:
     mov dx,OFFSET FLAT:ab_error
     jmp pm_fail
+.ifdef JITSP
+ab_error: .ascii "JITSP requires XLAT_PM32_POLL_AB=ON with SP support\r\n$"
+.else
 ab_error: .ascii "JITAB requires XLAT_PM32_POLL_AB=ON\r\n$"
+.endif
 ab_label: .ascii "A1$ B1$ B2$ A2$ "
 ab_mode: .long 0,1,1,0
 limits: .word 512,384, 512,384, 512,384, 512,384

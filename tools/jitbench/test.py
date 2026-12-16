@@ -8,7 +8,9 @@ from unicorn import x86_const as X
 from build import build, expected
 
 
-def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False, pre=False):
+def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=False, pre=False, sp_test=False):
+    pre = pre or sp_test
+    signature = 0x5350 if sp_test else 0x4142
     ab = ab or pre
     warm = warm or ab
     diagnostic = diagnostic or warm
@@ -78,14 +80,14 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             if configs and config != original:
                 samples.append((config, state[1]))
         elif ax == 0xe305:
-            assert ab and cpu.reg_read(X.UC_X86_REG_DX) == 0x4142
+            assert ab and cpu.reg_read(X.UC_X86_REG_DX) == signature
             if fault == 'unsupported' or (fault == 'late_select' and len(modes) == 3):
                 cpu.reg_write(X.UC_X86_REG_EFLAGS, cpu.reg_read(X.UC_X86_REG_EFLAGS) | 1)
                 return
             modes.append(cpu.reg_read(X.UC_X86_REG_DI))
             config = (cpu.reg_read(X.UC_X86_REG_BX), cpu.reg_read(X.UC_X86_REG_CX))
             configs.append(config)
-            cpu.reg_write(X.UC_X86_REG_AX, 0x4142)
+            cpu.reg_write(X.UC_X86_REG_AX, signature)
         elif ax in (0xe306, 0xe307):
             assert pre and cpu.reg_read(X.UC_X86_REG_DX) == 0x5052
             if ax == 0xe306:
@@ -152,7 +154,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
             group = [1, 2, 3] if pre else [1, 2, 3, 4, 5]
             if ab:
                 assert modes == [0, 1, 1, 0] and configs == [a]*4 + [original]
-                assert text.startswith('JITPRE 1.0 ' if pre else 'JITAB 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
+                assert text.startswith('JITSP 1.0 ' if sp_test else 'JITPRE 1.0 ' if pre else 'JITAB 1.0 ') and int(text.splitlines()[0].split()[-1]) == seg
                 expected_configs, order = [a]*(4*len(group)), group*4
             else:
                 assert configs == [a, off, b, original], configs
@@ -174,7 +176,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
                 assert list(map(int, row.split())) == [
                     min(cap, size-180), num, 84, 84, 84, 7*1193182//65536] + (extra if cap else [0]*len(extra)), text
             assert text.strip().endswith('OK  JITMEM restored')
-            print(hex(seg), 'JITPRE twelve passes, stats' if pre else 'JITAB twenty passes, stats' if ab else 'JITWARM eleven passes, stats', stats, 'restored OK')
+            print(hex(seg), 'JITSP twelve passes, stats' if sp_test else 'JITPRE twelve passes, stats' if pre else 'JITAB twenty passes, stats' if ab else 'JITWARM eleven passes, stats', stats, 'restored OK')
             return
         else:
             assert exit_code == [0] and not state[0], (text, state)
@@ -183,7 +185,7 @@ def verify(image, seg, fault='', diagnostic=False, warm=False, stats=True, ab=Fa
                 assert list(map(int, row.split())) == [
                     size, cap, min(cap, size-180), 84, 84, 84, 252, 7*1193182//65536], text
             assert text.strip().endswith('OK  JITMEM restored')
-        name = 'JITPRE' if pre else 'JITAB' if ab else 'JITWARM' if warm else 'JITPM'
+        name = 'JITSP' if sp_test else 'JITPRE' if pre else 'JITAB' if ab else 'JITWARM' if warm else 'JITPM'
         print(hex(seg), name, fault or 'all five rows', 'restored OK')
         return
     assert exit_code == [int(bool(fault))], (text, exit_code, state)
@@ -254,3 +256,13 @@ if __name__ == '__main__':
     for failure in ('preset', 'lost', 'signature', 'unsupported', 'late_select', 'pm', 'skip', 'alloc',
                     'counter', 'last_counter'):
         verify(pre, 0x1234, failure, pre=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp)/'JITSP.EXE'
+        build(path, sp=True)
+        sp_image = path.read_bytes()
+    assert sp_image[lo:hi] == pre[lo:hi] and sp_image[-256:] == pre[-256:]
+    for addr in (0x6dc, 0x2345):
+        verify(sp_image, addr, sp_test=True)
+    for failure in ('unsupported', 'preset', 'lost', 'late_select', 'pm', 'skip'):
+        verify(sp_image, 0x1234, failure, sp_test=True)

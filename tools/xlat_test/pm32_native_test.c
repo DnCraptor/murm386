@@ -1564,6 +1564,32 @@ static void native_check(void)
     intr=0;clock_value=0;rt.x.budget=3;run(a,entry);
     CHECK(rt.x.ip==a+5&&rt.x.budget==0&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
     CHECK(regs[0]==9&&regs[4]==0x140004&&rd32(0x140000)==a+5);
+    /* A paired CALL still writes the return slot. Use a segmented,
+     * unaligned push across a page boundary. Budget refusal commits the
+     * offset ESP, whereas refusal on either page commits nothing. */
+    {
+        const uint32_t top=0x13f002, slot=0x13fffe;
+        reset();rt.x.seg_base[PM32_SS]=0x1000;
+        entry=compile(local,sizeof local,a);
+        for(unsigned j=0;j<2;j++) {
+            const unsigned page=(slot>>PM32_PAGE_SHIFT)+j;
+            pages[page]=1;
+            regs[4]=top;rt.x.budget=100;wr32(slot,0x11223344);
+            run(a,entry);
+            CHECK(rt.x.exit_kind==XLAT_EXIT_SIDE&&rt.x.ip==a&&rt.x.budget==100);
+            CHECK(regs[4]==top&&!regs[0]&&rd32(slot)==0x11223344);
+            pages[page]=0;
+        }
+        rt.x.budget=1;run(a,entry);
+        CHECK(rt.x.ip==a+8&&rt.x.exit_kind==XLAT_EXIT_BUDGET&&rt.x.budget==0);
+        CHECK(regs[4]==top-4u&&!regs[0]&&rd32(slot)==a+5);
+        wr32(slot,0x87654321);rt.x.budget=100;
+        run(a+8,links[pm32_link_slot(a+8)].code);
+        CHECK(rt.x.ip==0x87654321&&regs[0]==2&&regs[4]==top);
+        regs[1]=0x12345678;rt.x.budget=100;run(a,entry);
+        CHECK(rt.x.ip==regs[1]&&regs[4]==top&&regs[0]==5&&rd32(slot)==a+5);
+        CHECK(rt.x.budget==95);
+    }
     /* Reuse the same full head and exported branch target after changing
      * both polling pointers. Neither refusal may consume guest budget. */
     {
