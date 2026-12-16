@@ -817,10 +817,7 @@ static void intercept_header(const gs_list *l) /* 0x39f0a */
 /* a number in 0x8b when not 0, else in the list's colour (0x3a1ce) */
 static int count_at(int x, int y, int v)
 {
-    char s[12];
-    snprintf(s, sizeof(s), "%d", v);
-    gs_draw_text(&gs_small, x, y, ink(v ? 0x8b : 0xf0), s);
-    return x + gs_text_width(&gs_small, s);
+    return gs_ui_number(&gs_small, x, y, ink(v ? 0x8b : 0xf0), v);
 }
 
 static void intercept_row(const gs_list *l, int item, int y) /* 0x3a034 */
@@ -1111,6 +1108,14 @@ static void label_value(int x, int y, const char *label, const char *value)
     gs_draw_text(&gs_small, x + gs_text_width(&gs_small, label), y, 138, value);
 }
 
+/* a label and a number as 0x38f90 draws it (0x3b0f3..), then suffix */
+static void label_number(int x, int y, const char *label, long v, const char *suffix)
+{
+    gs_draw_text(&gs_small, x, y, 239, label);
+    x = gs_ui_number(&gs_small, x + gs_text_width(&gs_small, label), y, 138, v);
+    gs_draw_text(&gs_small, x, y, 138, suffix);
+}
+
 /* the craft's window, as the original's: 8,8,240,184 on BACK12, its name,
  * status, base, speeds, altitude, fuel, weapons */
 static void craft_info(int c)
@@ -1148,16 +1153,13 @@ static void craft_info(int c)
     if (b >= 0 && b < LOCS)
         loc_name(b, v, sizeof(v));
     label_value(32, 52, gs_str(&gs_text, STR_STATUS_BASE), v);
-    snprintf(v, sizeof(v), "%d", get16(p + 0x0e));
-    label_value(32, 60, gs_str(&gs_text, STR_STATUS_BASE + 1), v);
-    snprintf(v, sizeof(v), "%d", type_speed(p[0]));
-    label_value(32, 68, gs_str(&gs_text, STR_STATUS_BASE + 2), v);
+    label_number(32, 60, gs_str(&gs_text, STR_STATUS_BASE + 1), get16(p + 0x0e), "");
+    label_number(32, 68, gs_str(&gs_text, STR_STATUS_BASE + 2), type_speed(p[0]), "");
     const int alt = get16(p + 0x0c);
     label_value(32, 76, gs_str(&gs_text, STR_STATUS_BASE + 3),
                 alt >= 0 && alt <= 4 ? gs_str(&gs_text, STR_ALT_VERY_LOW + (alt ? alt - 1 : 0)) : "");
     const int full = type_fuel(p[0]);
-    snprintf(v, sizeof(v), "%d%%", full ? get16(p + 0x18) * 100 / full : 0);
-    label_value(32, 84, gs_str(&gs_text, STR_FUEL), v);
+    label_number(32, 84, gs_str(&gs_text, STR_FUEL), full ? get16(p + 0x18) * 100 / full : 0, "%");
     for (int i = 0; i < 2; ++i) {
         const int w = (int8_t)p[i ? 5 : 1], y = 92 + i * 8;
         const char *label = gs_str(&gs_text, i ? STR_WEAPON_2 : STR_WEAPON_1);
@@ -1166,8 +1168,7 @@ static void craft_info(int c)
             continue;
         }
         label_value(32, y, label, gs_str(&gs_text, get16(weapons + w * WEAPON_SIZE) - 1));
-        snprintf(v, sizeof(v), "%d", get16(p + (i ? 6 : 2)));
-        label_value(164, y, gs_str(&gs_text, STR_AMMO), v);
+        label_number(164, y, gs_str(&gs_text, STR_AMMO), get16(p + (i ? 6 : 2)), "");
     }
 }
 
@@ -1595,12 +1596,12 @@ static bool ufo_seen(gs_input *in, int l, bool detected)
     if (decoded) /* the report decoded, centred on 128 */
         gs_ui_text_center(&gs_small, 28, 200, 44, ink(0x86), gs_str(&gs_text, STR_DECODED));
     const int size = p[0] < TYPES ? get16(types + p[0] * TYPE_SIZE + 8) : 0;
-    snprintf(s, sizeof(s), "%d", alt ? get16(p + 0x0e) : 0);
     const char *values[4] = {gs_str(&gs_text, STR_SIZE_0 + size),
                              gs_str(&gs_text, STR_ALTITUDE_0 + alt),
-                             gs_str(&gs_text, STR_HEADING_0 + gs_ufo_heading(l)), s};
+                             gs_str(&gs_text, STR_HEADING_0 + gs_ufo_heading(l)), ""};
     for (int i = 0; i < 4; ++i)
         seen_row(x, to, top + i * 8, gs_str(&gs_text, STR_SIZE + i), values[i]);
+    gs_ui_number(&gs_small, to, top + 24, ink(0x8b), alt ? get16(p + 0x0e) : 0); /* 0x4344c */
     if (decoded) {
         uint8_t ids[2];
         const char *more[4];

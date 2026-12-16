@@ -552,9 +552,7 @@ static void icon(int n, int x, int y)
 
 static void number(int v, int x, int y, uint8_t color)
 {
-    char s[12];
-    snprintf(s, sizeof(s), "%d", v);
-    gs_draw_text(&gs_small, x, y, color, s);
+    gs_ui_number(&gs_small, x, y, color, v); /* 0x38f90 */
 }
 
 static void copy_rows(const uint8_t *src, int x, int y, int rows)

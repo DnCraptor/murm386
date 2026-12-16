@@ -50,11 +50,10 @@ static int text_at(const gs_font *f, int x, int y, int color, const char *s)
     return x + gs_text_width(f, s);
 }
 
+/* as the original's 0x38f90: 2 pixels after a group's last digit */
 static void number_after(const gs_font *f, int x, int y, int color, long v)
 {
-    char s[16];
-    snprintf(s, sizeof(s), "%ld", v);
-    gs_draw_text(f, x, y, ink(color), s);
+    gs_ui_number(f, x, y, ink(color), v);
 }
 
 static void centred(const gs_font *f, int y, int color, const char *s)

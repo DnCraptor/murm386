@@ -364,13 +364,12 @@ static void lines(int x, int y, uint8_t color, const char *s)
 static void psi_header(const gs_list *l) /* 0x2475e */
 {
     const psi_ctx *c = l->ctx;
-    char s[16];
     const char *t = gs_str(&gs_text, STR_PSI);
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(0xdb), t);
     t = gs_str(&gs_text, STR_PSI + 1);
     gs_draw_text(&gs_small, 10, l->y + 24, ink(0xdb), t);
-    snprintf(s, sizeof(s), "%d", c->places - c->trained);
-    gs_draw_text(&gs_small, 10 + gs_text_width(&gs_small, t), l->y + 24, ink(0xd1), s);
+    gs_ui_number(&gs_small, 10 + gs_text_width(&gs_small, t), l->y + 24, ink(0xd1),
+                 c->places - c->trained);
     gs_draw_text(&gs_small, 10, l->y + 40, ink(0xdb), gs_str(&gs_text, STR_NAME));
     lines(124, l->y + 32, ink(0xdb), gs_str(&gs_text, STR_PSI + 2));
     lines(188, l->y + 32, ink(0xdb), gs_str(&gs_text, STR_PSI + 3));
@@ -387,13 +386,14 @@ static void psi_row(const gs_list *l, int item, int y) /* 0x2491e */
     snprintf(s, sizeof(s), "%.25s", (const char *)so + 0x10);
     gs_draw_text(&gs_small, 10, y, c, s);
     if (so[0x33]) {
-        snprintf(s, sizeof(s), "%d", so[0x32]);
-        gs_draw_text(&gs_small, 140, y, c, s);
+        gs_ui_number(&gs_small, 140, y, c, so[0x32]);
     } else {
         gs_draw_text(&gs_small, 124, y, c, gs_str(&gs_text, STR_UNKNOWN));
     }
-    snprintf(s, sizeof(s), "%d/+%d", so[0x33], so[0x3f]); /* "/+" (0x606d0) */
-    gs_draw_text(&gs_small, 204, y, c, s);
+    /* the skill, "/+" (0x606d0) and the month's gain, as 0x38f90 draws them */
+    int x = gs_ui_number(&gs_small, 204, y, c, so[0x33]);
+    gs_draw_text(&gs_small, x, y, c, "/+");
+    gs_ui_number(&gs_small, x + gs_text_width(&gs_small, "/+"), y, c, so[0x3f]);
     gs_draw_text(&gs_small, 276, y, c, gs_str(&gs_text, so[0x40] ? STR_YES : STR_NO));
 }
 
@@ -588,7 +588,6 @@ static int dots_to(int x, int to, int y, int color)
  * change (the original's 0x3b490, drawn at once as there) */
 void gs_funding(gs_input *in, int month)
 {
-    char s[24];
     if (!gs_state_loaded() || month < 0 || month > 11)
         return;
     gs_ui_back("GEOGRAPH/BACK13.SCR");
@@ -605,23 +604,19 @@ void gs_funding(gs_input *in, int month)
         x = text_at(&gs_small, dots_to(x, 140, y, 0xf0), y, 0xf0, "$");
         const int funds = get16(d + 4 + month * 2) * 1000;
         total += funds;
-        snprintf(s, sizeof(s), "%d", funds);
-        x = text_at(&gs_small, x, y, 0x8b, s);
+        x = gs_ui_number(&gs_small, x, y, ink(0x8b), funds); /* 0x3b671 */
         x = dots_to(x, 240, y, 0xf0);
         const int change = get16(d + 0x1c);
-        if (change > 0) {
-            snprintf(s, sizeof(s), "+%d", change * 1000);
-            text_at(&gs_small, 240, y, 0x8b, s);
-        } else {
-            snprintf(s, sizeof(s), "%d", change * 1000);
-            text_at(&gs_small, 240, y, change ? 0x8b : 0xf0, s);
-        }
+        if (change > 0) /* "+" (0x60964) and the number */
+            gs_ui_number(&gs_small, text_at(&gs_small, 240, y, 0x8b, "+"), y, ink(0x8b),
+                         change * 1000);
+        else
+            gs_ui_number(&gs_small, 240, y, ink(change ? 0x8b : 0xf0), change * 1000);
     }
     gs_ui_button(135, 180, 50, 12, gs_str(&gs_text, STR_OK), 0xf0);
     int x = text_at(&gs_small, 32, y, 0x86, gs_str(&gs_text, 160));
     x = text_at(&gs_small, dots_to(x, 140, y, 0x86), y, 0x86, "$");
-    snprintf(s, sizeof(s), "%d", total);
-    text_at(&gs_small, x, y, 0x86, s);
+    gs_ui_number(&gs_small, x, y, ink(0x86), total);
     gs_ui_wait_button(in, 135, 180, 50, 12);
     gs_ui_back("GEOGRAPH/BACK01.SCR");
     gs_ui_palette(0);

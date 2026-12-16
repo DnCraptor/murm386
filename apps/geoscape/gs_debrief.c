@@ -375,11 +375,10 @@ static int dots(int x, int to, int y, int color)
     return x;
 }
 
+/* as the original's 0x38f90: 2 pixels after a group's last digit */
 static int number_at(int x, int y, int color, int v)
 {
-    char s[16];
-    snprintf(s, sizeof(s), "%d", v);
-    return text_at(&gs_small, x, y, color, s);
+    return gs_ui_number(&gs_small, x, y, ink(color), v);
 }
 
 /* a message over the screen: its frame, its words, OK */

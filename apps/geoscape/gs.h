@@ -108,6 +108,10 @@ void gs_ui_window_open(int x0, int y0, int w0, int h0, int x, int y, int w, int 
                        int border); /* growing from x0..h0 (0x24ae0) */
 void gs_ui_button(int x, int y, int w, int h, const char *label, int base);
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s);
+/* numbers and money as the original's 0x38f90 draws them (2 pixels after
+ * each group of three digits and after the last); the x after them */
+int gs_ui_number(const gs_font *f, int x, int y, uint8_t color, long v);
+int gs_ui_money(const gs_font *f, int x, int y, uint8_t color, long v);
 void gs_ui_cursor_draw(int x, int y);
 void gs_ui_cursor_hide(void);
 void gs_ui_present(const gs_input *in);

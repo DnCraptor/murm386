@@ -119,11 +119,9 @@ static void sprite(int n, int x, int y)
     }
 }
 
-static void number(const gs_font *f, int x, int y, int color, int v)
+static int number(const gs_font *f, int x, int y, int color, long v)
 {
-    char s[16];
-    snprintf(s, sizeof(s), "%d", v);
-    gs_draw_text(f, x, y, ink(color), s);
+    return gs_ui_number(f, x, y, ink(color), v);
 }
 
 static int cell(const uint8_t *b, int r, int c) { return (int8_t)b[0x16 + r * 6 + c]; }
@@ -300,9 +298,10 @@ static void fill(int x, int y, unsigned len, uint8_t color)
 /* "12:34" from x */
 static void pair(int x, int y, int used, int all)
 {
-    char s[24];
-    snprintf(s, sizeof(s), "%d:%d", used, all);
-    gs_draw_text(&gs_small, x, y, ink(0xd1), s);
+    /* 0x1d694: the number, ':' and the other, each number as 0x38f90 */
+    x = number(&gs_small, x, y, 0xd1, used);
+    gs_draw_text(&gs_small, x, y, ink(0xd1), ":");
+    number(&gs_small, x + gs_text_width(&gs_small, ":"), y, 0xd1, all);
 }
 
 static int text_at(const gs_font *f, int x, int y, int color, const char *s)
@@ -325,22 +324,16 @@ static int dots_to(int x, int to, int y, int color)
 /* "$" and the amount from x */
 static void cost_at(int x, int y, int color, int32_t v)
 {
-    char s[16];
-    snprintf(s, sizeof(s), "%ld", (long)v);
-    text_at(&gs_small, text_at(&gs_small, x, y, color, "$"), y, color, s);
+    gs_ui_money(&gs_small, x, y, ink(color), v);
 }
 
 /* one row of the monthly costs: name, cost each, how many, cost */
 static int32_t cost_row(int y, const char *name, int32_t each, int n)
 {
-    char s[16];
     int x = text_at(&gs_small, 10, y, 0xdb, name);
-    x = text_at(&gs_small, dots_to(x, 135, y, 0xdb), y, 0xdb, "$");
-    snprintf(s, sizeof(s), "%ld", (long)each);
-    x = text_at(&gs_small, x, y, 0xdb, s);
+    x = gs_ui_money(&gs_small, dots_to(x, 135, y, 0xdb), y, ink(0xdb), each);
     dots_to(x, 205, y, 0xdb);
-    snprintf(s, sizeof(s), "%d", n);
-    x = text_at(&gs_small, 205, y, 0xdb, s);
+    x = number(&gs_small, 205, y, 0xdb, n);
     cost_at(dots_to(x, 250, y, 0xdb), y, 0xdb, each * n);
     return each * n;
 }
@@ -393,10 +386,8 @@ static void monthly_costs(gs_input *in, int idx, int base_loc, int month)
     int32_t income = 0;
     for (int c = 0; c < 16; ++c)
         income += get16(gs_state[GS_F_DIPLOM].data + c * 36 + 4 + month * 2) * 1000;
-    char s[16];
-    snprintf(s, sizeof(s), "%ld", (long)income);
     x = text_at(&gs_small, 10, 136, 0xdb, gs_str(&gs_text, 161));
-    text_at(&gs_small, text_at(&gs_small, x, 136, 0xdb, "=$"), 136, 0xdb, s);
+    number(&gs_small, text_at(&gs_small, x, 136, 0xdb, "=$"), 136, 0xdb, income);
     gs_ui_button(10, 170, 300, 20, gs_str(&gs_text, 76), 0xf2);
     gs_ui_wait_button(in, 10, 170, 300, 20);
 }
@@ -533,10 +524,8 @@ static void transfers_row(const gs_list *l, int item, int y)
         gs_draw_text(&gs_small, x, y, ink(0xdb), gs_str(&gs_text, 131));
     if (t[3] == 4)
         gs_draw_text(&gs_small, x, y, ink(0xdb), gs_str(&gs_text, 130));
-    snprintf(s, sizeof(s), "%d", get16(t + 6));
-    gs_draw_text(&gs_small, l->x + 0xa5, y, ink(0xdb), s);
-    snprintf(s, sizeof(s), "%d", t[2]);
-    gs_draw_text(&gs_small, l->x + 0xdc, y, ink(0xdb), s);
+    number(&gs_small, l->x + 0xa5, y, 0xdb, get16(t + 6));
+    number(&gs_small, l->x + 0xdc, y, 0xdb, t[2]);
 }
 
 static void transfers(gs_input *in, int base_loc)
@@ -649,15 +638,12 @@ static int32_t orders_cost(void)
 
 static void purchase_header(const gs_list *l)
 {
-    char s[24];
     const char *t = gs_str(&gs_text, 123);
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
     int x = text_at(&gs_small, l->x + 10, l->y + 24, l->color, gs_str(&gs_text, 124));
-    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
-    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    gs_ui_money(&gs_small, x, l->y + 24, ink(0xd1), get32(gs_state[GS_F_LIGLOB].data));
     x = text_at(&gs_small, l->x + l->w / 2, l->y + 24, l->color, gs_str(&gs_text, 125));
-    snprintf(s, sizeof(s), "$%ld", (long)orders_cost());
-    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    gs_ui_money(&gs_small, x, l->y + 24, ink(0xd1), orders_cost());
     gs_draw_text(&gs_small, l->x + 10, l->y + 32, ink(l->color), gs_str(&gs_text, 97));
     gs_draw_text(&gs_small, l->x + l->w / 2 - 8, l->y + 32, ink(l->color), gs_str(&gs_text, 126));
     gs_draw_text(&gs_small, l->x + l->w * 3 / 4 + 16, l->y + 32, ink(l->color), gs_str(&gs_text, 127));
@@ -669,7 +655,6 @@ static void purchase_header(const gs_list *l)
 
 static void purchase_row(const gs_list *l, int item, int y)
 {
-    char s[16];
     const uint8_t *e = purchase_entry(item);
     const char *name = "";
     if (e[0] == 0) {
@@ -683,10 +668,8 @@ static void purchase_row(const gs_list *l, int item, int y)
         name = gs_str(&gs_text, get16(id) - 1);
     }
     gs_draw_text(&gs_small, l->x + 10, y, ink(0xdb), name);
-    snprintf(s, sizeof(s), "%ld", (long)get32(e + 6));
-    gs_draw_text(&gs_small, l->x + l->w / 2 + 12, y, ink(0xdb), s);
-    snprintf(s, sizeof(s), "%u", gs_le16u(e + 0x10));
-    gs_draw_text(&gs_small, l->x + l->w * 3 / 4 + 24, y, ink(0xdb), s);
+    number(&gs_small, l->x + l->w / 2 + 12, y, 0xdb, get32(e + 6));
+    number(&gs_small, l->x + l->w * 3 / 4 + 24, y, 0xdb, gs_le16u(e + 0x10));
 }
 
 /* a free transfer (0x1cbe0) */
@@ -860,16 +843,13 @@ static uint8_t *soldier(int i) { return gs_state[GS_F_SOLDIER].data + i * 68; }
 
 static void sales_header(const gs_list *l)
 {
-    char s[24];
     const sales_ctx *c = l->ctx;
     const char *t = gs_str(&gs_text, 230);
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
     int x = text_at(&gs_small, 10, l->y + 24, l->color, gs_str(&gs_text, 231));
-    snprintf(s, sizeof(s), "$%ld", (long)c->total);
-    text_at(&gs_small, x, l->y + 24, l->color, s);
+    gs_ui_money(&gs_small, x, l->y + 24, ink(l->color), c->total);
     x = text_at(&gs_small, 200, l->y + 24, l->color, gs_str(&gs_text, 232));
-    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
-    text_at(&gs_small, x, l->y + 24, l->color, s);
+    gs_ui_money(&gs_small, x, l->y + 24, ink(l->color), get32(gs_state[GS_F_LIGLOB].data));
     gs_draw_text(&gs_small, 10, l->y + 32, ink(l->color), gs_str(&gs_text, 97));
     gs_draw_text(&gs_small, 140, l->y + 32, ink(l->color), gs_str(&gs_text, 127));
     gs_draw_text(&gs_small, 184, l->y + 32, ink(l->color), gs_str(&gs_text, 233));
@@ -885,8 +865,7 @@ static void sales_row(const gs_list *l, int item, int y)
     char s[40];
     const sales_ctx *c = l->ctx;
     int have, sold;
-    const char *price = "$0";
-    char money[16];
+    long price = 0;
     if (item < 250) {
         snprintf(s, sizeof(s), "%.25s", (const char *)soldier(item) + 0x10);
         gs_draw_text(&gs_small, 10, y, ink(0xdb), s);
@@ -915,14 +894,11 @@ static void sales_row(const gs_list *l, int item, int y)
         gs_draw_text(&gs_small, 10, y, ink(0xdb), name);
         sold = gs_le16u(e + 0x10);
         have = for_sale(item - 300, c->idx) - sold;
-        snprintf(money, sizeof(money), "$%ld", (long)get32(e + 0xa));
-        price = money;
+        price = get32(e + 0xa);
     }
-    snprintf(s, sizeof(s), "%d", have);
-    gs_draw_text(&gs_small, 166, y, ink(0xdb), s);
-    snprintf(s, sizeof(s), "%d", sold);
-    gs_draw_text(&gs_small, 228, y, ink(0xdb), s);
-    gs_draw_text(&gs_small, 256, y, ink(0xdb), price);
+    number(&gs_small, 166, y, 0xdb, have);
+    number(&gs_small, 228, y, 0xdb, sold);
+    gs_ui_money(&gs_small, 256, y, ink(0xdb), price);
 }
 
 /* "Продажа/Увольнение" (0x32830): the base's free soldiers, its crafts,
@@ -1073,12 +1049,10 @@ typedef struct {
 /* the bases to send to (0x1fae0) */
 static void dest_header(const gs_list *l)
 {
-    char s[24];
     const char *t = gs_str(&gs_text, 149);
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, t) / 2, l->y + 8, ink(l->color), t);
     const int x = text_at(&gs_small, l->x + 10, l->y + 24, l->color, gs_str(&gs_text, 150));
-    snprintf(s, sizeof(s), "$%ld", (long)get32(gs_state[GS_F_LIGLOB].data));
-    text_at(&gs_small, x, l->y + 24, 0xd1, s);
+    gs_ui_money(&gs_small, x, l->y + 24, ink(0xd1), get32(gs_state[GS_F_LIGLOB].data));
     gs_draw_text(&gs_big, l->x + 8, l->y + 34, ink(l->color), gs_str(&gs_text, 68));
     gs_draw_text(&gs_big, l->x + l->w / 2, l->y + 34, ink(l->color), gs_str(&gs_text, 69));
     gs_ui_button(l->button[0].x, l->button[0].y, l->button[0].w, l->button[0].h,
@@ -1151,12 +1125,9 @@ static void transfer_row(const gs_list *l, int item, int y)
         have = 1 - sent;
     }
     gs_draw_text(&gs_small, 10, y, ink(0xf2), s);
-    snprintf(s, sizeof(s), "%d", have);
-    gs_draw_text(&gs_small, 172, y, ink(0xf2), s);
-    snprintf(s, sizeof(s), "%d", sent);
-    gs_draw_text(&gs_small, 230, y, ink(0xf2), s);
-    snprintf(s, sizeof(s), "%d", there);
-    gs_draw_text(&gs_small, 285, y, ink(0xf2), s);
+    number(&gs_small, 172, y, 0xf2, have);
+    number(&gs_small, 230, y, 0xf2, sent);
+    number(&gs_small, 285, y, 0xf2, there);
 }
 
 static void send(uint8_t *t, int from, int to, int hours, int kind, int what, int count)
@@ -1209,8 +1180,7 @@ static bool transfer_confirm(gs_input *in, int dest, int32_t cost)
     snprintf(s, sizeof(s), "%s%.16s", gs_str(&gs_text, 851), (const char *)base(dest));
     gs_draw_text(&gs_big, 160 - gs_text_width(&gs_big, s) / 2, 75, ink(0xdb), s);
     int x = text_at(&gs_big, 110, 95, 0xdb, gs_str(&gs_text, 151));
-    snprintf(s, sizeof(s), "$%ld", (long)cost);
-    text_at(&gs_big, x, 95, 0xf2, s);
+    gs_ui_money(&gs_big, x, 95, ink(0xf2), cost);
     gs_ui_button(16, 115, 128, 16, gs_str(&gs_text, 76), 0xf7);
     gs_ui_button(176, 115, 128, 16, gs_str(&gs_text, 49), 0xf7);
     unsigned prev = ~0u;
@@ -1566,16 +1536,11 @@ static void placing(gs_input *in, int idx, int base_loc, int t, int month)
     gs_ui_window(192, 40, 128, 160, 0xdb + 2);
     gs_draw_text(&gs_small, 202, 50, ink(0xdb), gs_str(&gs_text, get16(f) - 1));
     gs_draw_text(&gs_small, 202, 62, ink(0xdb), gs_str(&gs_text, 72));
-    char s[24];
-    snprintf(s, sizeof(s), "$%ld", (long)get16(f + 2) * 1000);
-    gs_draw_text(&gs_big, 202, 70, ink(0xd1), s);
+    gs_ui_money(&gs_big, 202, 70, ink(0xd1), (long)get16(f + 2) * 1000);
     gs_draw_text(&gs_small, 202, 90, ink(0xdb), gs_str(&gs_text, 73));
-    number(&gs_big, 202, 98, 0xd1, f[4]);
-    snprintf(s, sizeof(s), "%d", f[4]);
-    gs_draw_text(&gs_big, 202 + gs_text_width(&gs_big, s), 98, ink(0xd1), gs_str(&gs_text, 74));
+    gs_draw_text(&gs_big, number(&gs_big, 202, 98, 0xd1, f[4]), 98, ink(0xd1), gs_str(&gs_text, 74));
     gs_draw_text(&gs_small, 202, 118, ink(0xdb), gs_str(&gs_text, 75));
-    snprintf(s, sizeof(s), "$%ld", (long)f[5] * 1000);
-    gs_draw_text(&gs_big, 202, 126, ink(0xd1), s);
+    gs_ui_money(&gs_big, 202, 126, ink(0xd1), (long)f[5] * 1000);
     gs_ui_button(200, 176, 112, 16, gs_str(&gs_text, 71), 0xdb);
     unsigned prev = ~0u;
     bool blink = false;
@@ -1882,19 +1847,16 @@ static int information(gs_input *in, int idx, int month)
             large += t == 5 || t == 15; /* the hyperwave decoder too, as the original */
         }
         gs_draw_text(&gs_small, 8, 138, ink(0xd6), gs_str(&gs_text, 139));
-        snprintf(s, sizeof(s), "%d", (int16_t)defence);
-        gs_draw_text(&gs_small, 126, 138, ink(0xd1), s);
+        number(&gs_small, 126, 138, 0xd1, (int16_t)defence);
         bar(166, 139, (uint8_t)((int16_t)defence / 8), 0x25);
         fill(166, 139, (uint8_t)((int16_t)defence / 8), 0x20);
         gs_draw_text(&gs_small, 8, 153, ink(0xd6), gs_str(&gs_text, 138));
         /* the radars' numbers go at 136 in language 1, here always 0 */
-        snprintf(s, sizeof(s), "%d", small);
-        gs_draw_text(&gs_small, 126, 153, ink(0xd1), s);
+        number(&gs_small, 126, 153, 0xd1, small);
         bar(166, 154, (uint8_t)(small * 25), 0x85);
         fill(166, 154, (uint8_t)(small * 25), 0x80);
         gs_draw_text(&gs_small, 8, 163, ink(0xd6), gs_str(&gs_text, 933));
-        snprintf(s, sizeof(s), "%d", large);
-        gs_draw_text(&gs_small, 126, 163, ink(0xd1), s);
+        number(&gs_small, 126, 163, 0xd1, large);
         bar(166, 164, (uint8_t)(large * 25), 0x85);
         fill(166, 164, (uint8_t)(large * 25), 0x80);
         gs_ui_button(10, 180, 30, 14, gs_str(&gs_text, 76), 0xf7);
@@ -2069,11 +2031,9 @@ bool gs_base_new(gs_input *in, int lon, int lat, int month)
     gs_ui_back("GEOGRAPH/BACK01.SCR");
     gs_ui_palette(0); /* the original's 1st */
     gs_ui_window(16, 64, 224, 72, 0xf0 + 2);
-    char s[24];
     int x = 68 + gs_text_width(&gs_small, gs_str(&gs_text, 143));
     gs_draw_text(&gs_small, 68, 80, ink(0xf0), gs_str(&gs_text, 143));
-    snprintf(s, sizeof(s), "%ld", (long)cost);
-    gs_draw_text(&gs_small, x, 80, ink(0x8b), s);
+    number(&gs_small, x, 80, 0x8b, cost);
     x = 68 + gs_text_width(&gs_small, gs_str(&gs_text, 144));
     gs_draw_text(&gs_small, 68, 90, ink(0xf0), gs_str(&gs_text, 144));
     uint8_t id[2] = {0, 0};

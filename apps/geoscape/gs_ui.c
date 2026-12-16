@@ -142,6 +142,36 @@ void gs_ui_window_open(int x0, int y0, int w0, int h0, int x, int y, int w, int 
     }
 }
 
+/* a number as the original's 0x38f90/0x390a0 draw it: a '-' before it,
+ * 2 pixels after each digit that ends a group of three, the last one too,
+ * while the original's 0x6d444 is set (its geoscape sets it each frame and
+ * clears it only for the sidebar's year and the graphs); the x after it */
+int gs_ui_number(const gs_font *f, int x, int y, uint8_t color, long v)
+{
+    char s[24];
+    snprintf(s, sizeof(s), "%ld", v < 0 ? -v : v);
+    if (v < 0) {
+        gs_draw_text(f, x, y, color, "-");
+        x += gs_text_width(f, "-");
+    }
+    const int n = (int)strlen(s);
+    for (int i = 0; i < n; ++i) {
+        const char d[2] = {s[i], 0};
+        gs_draw_text(f, x, y, color, d);
+        x += gs_text_width(f, d);
+        if ((n - i) % 3 == 1)
+            x += 2;
+    }
+    return x;
+}
+
+/* "$" and the amount, as the original draws money: the text, then 0x38f90 */
+int gs_ui_money(const gs_font *f, int x, int y, uint8_t color, long v)
+{
+    gs_draw_text(f, x, y, color, "$");
+    return gs_ui_number(f, x + gs_text_width(f, "$"), y, color, v);
+}
+
 void gs_ui_text_center(const gs_font *f, int x, int w, int y, uint8_t color, const char *s)
 {
     gs_draw_text(f, x + (w - gs_text_width(f, s) + 1) / 2, y, color, s);
