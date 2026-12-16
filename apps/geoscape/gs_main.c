@@ -428,6 +428,17 @@ static int run_geoscape(gs_time *now, bool new_game)
              key_pressed(&in, GS_KEY_PAGEDOWN)) && globe.zoom > 0)
             --globe.zoom, globe_dirty = true;
         globe.radius = gs_globe_radius(globe.zoom);
+        /* any other key but Esc turns the globe's details over (0x28fe4); the
+           arrows and the zoom keys are this port's own */
+        for (int i = 0; i < in.pressed_count; ++i) {
+            const int k = in.pressed[i];
+            if (k != GS_KEY_ESC && k != GS_KEY_EQUAL && k != GS_KEY_KP_PLUS && k != GS_KEY_MINUS &&
+                k != GS_KEY_KP_MINUS && k != GS_KEY_PAGEUP && k != GS_KEY_PAGEDOWN &&
+                k != GS_KEY_UP && k != GS_KEY_DOWN && k != GS_KEY_LEFT && k != GS_KEY_RIGHT) {
+                gs_globe_toggle_details();
+                globe_dirty = true;
+            }
+        }
 
         /* rotation while an arrow is held */
         const bool held = (in.buttons & GS_MOUSE_LEFT) != 0;

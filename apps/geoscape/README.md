@@ -218,10 +218,22 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   ':', the minute (a 0 before it under 10), the day and its suffix, the
   month, the year, each number with the original's 2-pixel gap after a
   group's last digit.
-- [ ] To check on the device: the markers' blink as OpenXcom's
-  Globe::blink (the original's timing not found): every 100 ms all of them
-  together between their colour and the next; only the markers drawn
-  again for it, not the globe.
+- [ ] To check on the device: the markers as the original's 0x40610 draws
+  them (its colour and shape tables, 0x687e4, 0x687f4, 0x68806, the same
+  as here): nothing marked that is not detected (a crash or landing site
+  too), a UFO at altitude 0 as a landed one (an X of 7). Their blink: the
+  original turns it (0x6efc8) at each drawing of the markers, once a pass
+  of its geoscape's loop, so at its frame rate; here every 100 ms, only
+  the markers drawn again for it.
+- [ ] To check on the device: the globe's details as the original draws
+  them (0x29830, 0x3d460, 0x3d600, 0x3d6c0), on at the start and turned
+  over by any key but Esc (0x28fe4; the arrows and the zoom keys, this
+  port's own, do not): the countries' borders in A2h above radius 90,
+  their names in F0h above 120, the cities (the zones' first places, but
+  zones 1 and 2) as 3x3 squares with their names in 8Bh above 180.
+  Checked against the original and found the same: the list window
+  (0x24c00: its rows, the lit row 0x25460, the arrows and their repeat,
+  the icons pressed), the name editor (0x3dfb0).
 - [ ] The globe's shading towards its rim differs from the original's. The
   day and night here are OpenXcom's (its gradient, noise and sun, without
   its optional seasons); the original's own shading is not that gradient

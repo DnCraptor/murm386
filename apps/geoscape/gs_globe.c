@@ -10,6 +10,7 @@
 #include "gs.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #define OCEAN_COLOR 192 /* palette block 12: the ocean's 32 shades */
 #define TEXTURES_PER_ZOOM 13
@@ -203,6 +204,189 @@ static void shade(const gs_globe *g, const gs_time *t, uint8_t *fb)
     }
 }
 
+/* ------------------------------------------------------------ details */
+
+/*
+ * The globe's details as the original draws them after its polygons
+ * (0x29830), while its 0x6739e is set (at the start; each key read by the
+ * geoscape but Esc turns it over, 0x28fe4):
+ * - the countries' borders above radius 90 (0x3d460): GEOSCAPE.ORG's
+ *   0x6810c, lines of (lon, lat) points (-1 begins one, -2 ends them),
+ *   each segment whose first point faces us drawn in colour A2h, its last
+ *   pixel left out, unless both points are off the globe's square on one
+ *   side;
+ * - the 16 countries' names above radius 120 (0x3d600): 0x68430 (lon, lat,
+ *   name), small, centred on the point in F0h when it is within -40..300,
+ *   -40..240;
+ * - the cities above radius 180 (0x3d6c0): the first places of the zones
+ *   but 1 and 2 (0x63ad0, up to 10 each, to a longitude of -1), each a
+ *   3x3 square of 0Eh with a 0Bh middle and its name (the strings from 728
+ *   in turn) small in 8Bh centred 2 below it.
+ * The text and the squares are clipped to the globe's 256x200.
+ */
+enum { BORDERS_AT = 0x6810c, BORDERS_MAX = 420, COUNTRY_NAMES_AT = 0x68430, ZONES_AT = 0x63ad0 };
+
+static int16_t borders[BORDERS_MAX];
+static int16_t country_names[16 * 3];
+static int16_t cities[11][10][2];
+static bool details_read, details_ok;
+static bool details_on = true; /* 0x6739e: 1 at the start */
+
+void gs_globe_toggle_details(void) { details_on = !details_on; }
+
+static bool read_details(void)
+{
+    if (details_read)
+        return details_ok;
+    details_read = true;
+    uint8_t b[BORDERS_MAX * 2];
+    if (!gs_org_read(BORDERS_AT, b, sizeof(b)))
+        return false;
+    for (int i = 0; i < BORDERS_MAX; ++i)
+        borders[i] = (int16_t)gs_le16(b + i * 2);
+    borders[BORDERS_MAX - 1] = -2;
+    uint8_t c[sizeof(country_names)];
+    if (!gs_org_read(COUNTRY_NAMES_AT, c, sizeof(c)))
+        return false;
+    for (int i = 0; i < 16 * 3; ++i)
+        country_names[i] = (int16_t)gs_le16(c + i * 2);
+    for (int z = 0; z < 11; ++z) {
+        uint8_t p[10 * 8];
+        if (!gs_org_read(ZONES_AT + z * 480, p, sizeof(p)))
+            return false;
+        for (int i = 0; i < 10; ++i) {
+            cities[z][i][0] = (int16_t)gs_le16(p + i * 8);
+            cities[z][i][1] = (int16_t)gs_le16(p + i * 8 + 2);
+        }
+    }
+    return details_ok = true;
+}
+
+/* the original's 0x2c4b0: the point in the view, truncated; true when it
+ * faces us */
+static bool project_raw(const gs_globe *g, int lon, int lat, int *sx, int *sy)
+{
+    const int clat = gs_wrap(g->cen_lat), plat = gs_wrap(lat), d = gs_wrap(lon - g->cen_lon);
+    const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    const int32_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
+    const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl;
+    const int64_t x = (int64_t)g->radius * cl * sd;
+    const int64_t y = (int64_t)g->radius *
+                      ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
+    *sx = g->cen_x + (int)(x >> 20);
+    *sy = g->cen_y + (int)(y >> 20);
+    return z >= 0;
+}
+
+static void globe_px(uint8_t *fb, int x, int y, uint8_t c)
+{
+    if ((unsigned)x < GS_GLOBE_W && (unsigned)y < GS_H)
+        fb[y * GS_W + x] = c;
+}
+
+/* a segment, its last pixel left out (0x2bdd0, 0x2bea0) */
+static void segment(uint8_t *fb, int x0, int y0, int x1, int y1, uint8_t c)
+{
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int err = dx - dy;
+    while (x0 != x1 || y0 != y1) {
+        globe_px(fb, x0, y0, c);
+        const int e2 = err * 2;
+        if (e2 > -dy) {
+            err -= dy;
+            x0 += sx;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+/* small text centred on cx (0x38ca0), within the globe's columns: what
+ * it would draw right of them put back */
+static void label(uint8_t *fb, int cx, int y, uint8_t color, const char *s)
+{
+    enum { KEEP_W = 128, KEEP_H = 16 };
+    uint8_t keep[KEEP_H][KEEP_W];
+    const int w = gs_text_width(&gs_small, s), x = cx - w / 2;
+    int from = x > GS_GLOBE_W ? x : GS_GLOBE_W, to = x + w + 8;
+    if (to > GS_W)
+        to = GS_W;
+    if (to - from > KEEP_W)
+        to = from + KEEP_W;
+    for (int j = 0; j < KEEP_H; ++j)
+        for (int i = from; i < to; ++i)
+            if ((unsigned)(y + j) < GS_H)
+                keep[j][i - from] = fb[(y + j) * GS_W + i];
+    gs_draw_text(&gs_small, x, y, color, s);
+    for (int j = 0; j < KEEP_H; ++j)
+        for (int i = from; i < to; ++i)
+            if ((unsigned)(y + j) < GS_H)
+                fb[(y + j) * GS_W + i] = keep[j][i - from];
+}
+
+static void details(const gs_globe *g, uint8_t *fb)
+{
+    if (!details_on || g->radius <= 90 || !read_details())
+        return;
+    /* the borders */
+    int px = 0, py = 0;
+    bool started = false;
+    for (int i = 0; i + 1 < BORDERS_MAX && borders[i] != -2;) {
+        if (borders[i] == -1) {
+            ++i;
+            started = false;
+            continue;
+        }
+        const int lon = borders[i], lat = borders[i + 1];
+        i += 2;
+        int x, y;
+        project_raw(g, lon, lat, &x, &y);
+        if (started) {
+            int fx, fy;
+            const bool faces = project_raw(g, px, py, &fx, &fy);
+            const bool off = (fx < 0 && x < 0) || (fx > 255 && x > 255) || (fy < 0 && y < 0) ||
+                             (fy > 199 && y > 199);
+            if (faces && !off)
+                segment(fb, fx, fy, x, y, 0xa2);
+        }
+        px = lon;
+        py = lat;
+        started = true;
+    }
+    /* the countries' names */
+    if (g->radius > 120)
+        for (int k = 0; k < 16; ++k) {
+            int x, y;
+            if (!project_raw(g, country_names[k * 3], country_names[k * 3 + 1], &x, &y))
+                continue;
+            if (x < -40 || x > 300 || y < -40 || y > 240)
+                continue;
+            label(fb, x, y, 0xf0 - 1, gs_str(&gs_text, country_names[k * 3 + 2] - 1));
+        }
+    /* the cities */
+    if (g->radius > 180) {
+        int name = 728;
+        for (int z = 0; z < 11; ++z) {
+            if (z == 1 || z == 2)
+                continue;
+            for (int i = 0; i < 10 && cities[z][i][0] != -1; ++i, ++name) {
+                int x, y;
+                if (!gs_globe_project(g, cities[z][i][0], cities[z][i][1], &x, &y))
+                    continue;
+                if (x < -40 || x > 300 || y < -40 || y > 240)
+                    continue;
+                for (int j = -1; j <= 1; ++j)
+                    for (int k = -1; k <= 1; ++k)
+                        globe_px(fb, x + k, y + j, (j || k) ? 0x0e : 0x0b);
+                label(fb, x, y + 2, 0x8b - 1, gs_str(&gs_text, name));
+            }
+        }
+    }
+}
+
 /* Over whatever fb has there already (the geoscape's starfield). */
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
 {
@@ -237,6 +421,7 @@ void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
         fill_poly(fb, px, py, p->points, textures + (size_t)(p->texture + zoom_tex) * 1024);
     }
     shade(g, t, fb);
+    details(g, fb);
 }
 
 /* The polygon under the point, -1 at sea: the polygons projected about the
@@ -325,10 +510,11 @@ bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy)
  * file (CRAFT.DAT for crafts and UFOs), longitude, latitude (int16), ...;
  * at 0x10 bit 0 set: not detected. CRAFT.DAT: 50 records of 104 bytes, at
  * 0x04 the flight (0: in its base).
- * The markers are 3x3, in a colour and the next one by turns, all of them
- * together (the blink, as OpenXcom's Globe::blink offsets its markers):
+ * The markers as the original's 0x40610 draws them (its tables 0x687e4,
+ * 0x687f4, 0x68806): 3x3, in a colour and the next one by turns, all of
+ * them together (0x6efc8, turned at each drawing of them):
  * an X-COM base a ring of 9, a craft a diamond of 11, a UFO a cross of 13,
- * a landed UFO an X of 7, a crash site an X of 5, a waypoint an X of 3,
+ * a landed UFO (a UFO at altitude 0, or LOC kind 6) an X of 7, a crash site an X of 5, a waypoint an X of 3,
  * a terror site a cross of 1, an alien base a ring of 1.
  */
 enum { M_RING, M_DIAMOND, M_CROSS, M_X };
@@ -358,13 +544,16 @@ void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
     const uint8_t *loc = gs_state[GS_F_LOC].data, *craft = gs_state[GS_F_CRAFT].data;
     for (int i = 0; i < 50; ++i) {
         const uint8_t *e = loc + i * 20;
-        const bool detected = !(e[0x10] & 1);
+        /* 0x40662: nothing not detected is marked, whatever its kind */
+        if (!e[0] || (e[0x10] & 1))
+            continue;
         int shape, color;
         switch (e[0]) {
-        case 1: /* UFO */
-            if (!detected)
-                continue;
-            shape = M_CROSS, color = 13;
+        case 1: /* UFO; landed (its altitude 0) as the original's kind 6 */
+            if (e[1] < 50 && !(craft[e[1] * 104 + 0x0c] | craft[e[1] * 104 + 0x0d]))
+                shape = M_X, color = 7;
+            else
+                shape = M_CROSS, color = 13;
             break;
         case 2: /* X-COM craft, out of its base */
             if (e[1] >= 50 || (craft[e[1] * 104 + 0x64] & 1))
@@ -375,8 +564,6 @@ void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
             shape = M_RING, color = 9;
             break;
         case 4: /* alien base */
-            if (!detected)
-                continue;
             shape = M_RING, color = 1;
             break;
         case 5:
@@ -393,8 +580,6 @@ void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink)
         case 0x52:
         case 0x53:
         case 0x54:
-            if (!detected)
-                continue;
             shape = M_CROSS, color = 1;
             break;
         default:

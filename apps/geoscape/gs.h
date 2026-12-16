@@ -421,6 +421,7 @@ bool gs_globe_point(const gs_globe *g, int sx, int sy, int *lon, int *lat);
 bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy);
 void gs_globe_markers(const gs_globe *g, uint8_t *fb, unsigned blink);
 int gs_globe_radius(int zoom);
+void gs_globe_toggle_details(void); /* a key but Esc on the geoscape */
 
 /* music: gs_music.c, SOUND/ADLIB.CAT */
 #define GS_MUSIC_HZ 70
