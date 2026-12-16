@@ -17,6 +17,16 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
 ## TODO
 
+- [ ] To check on the device: the interception's window drawn whole each
+  frame as the original's 0x2f4d0 does in both its states (the radar:
+  INTERWIN's 96 rows; the UFO's picture: its 15, 52 of the UFO's and 29),
+  so nothing of the radar is left over the picture (an earlier note here
+  had it so; the original's code does not). The hyperwave decoder's report
+  is only in "UFO seen" (0x431d0), as here.
+- [ ] To check on the device: while a new base's place or a craft's
+  target is chosen (the original's 0x6d40c), as the first base's, the
+  side's six top buttons are not taken (0x397ab: Options neither) and the
+  clock stands (0x29537); the speeds, the zoom and the arrows still work.
 - [ ] To check on the device: the geoscape's side as the original's loop
   takes it (0x2930b, 0x397a0, 0x29b34): the six top buttons by the row
   y / 12 from x 257 (the gaps between them too), pressed as there (every
@@ -151,10 +161,6 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   held to the UFO's; the globe zoomed and centred on the craft and the
   interception music while they last; a UFO brought down on land left as
   a crash site, at sea lost (land tested on WORLD.DAT's polygons here).
-- [ ] The interception: the radar's rows the original leaves over the UFO's
-  picture (redrawn whole here). (No hyperwave decoder's report in its
-  window: the original reads the UFO's decoded bit, 0x64 bit 40h, only in
-  the "UFO seen" window, 0x431d0; OpenXcom has none there either.)
 - [ ] To check on the device: a battle at a crash or landing site as the
   original's code sets it up (gs_battle.c, gs_craft.c): "Начать задание?"
   when a craft with soldiers or tanks aboard reaches the site, the map's
@@ -198,8 +204,10 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   flight gets its orders by a click on it on the globe).
 - [ ] To check on the device: the globe turned as the original's
   (0x29077): while an arrow is held, once a clock step (the original's
-  loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The original wraps
-  its tilt at 2820 (0xB04); the native globe stops at the poles.
+  loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The globe turns on
+  over the poles as the original's tilt does (0x290e0); the original
+  wraps both its tilt and its turn at 2820 (0xB04), a jump of 60 (7.5
+  degrees) at each wrap, not kept here (whole turns).
 - [ ] To check on the device: windows set again by the original's code
   (checked against GEOSCAPE.EXE's code): "Target: waypoint" over BACK12 on
   the background palette 6 (0x3a61e) and "Target:" an object on palette 4

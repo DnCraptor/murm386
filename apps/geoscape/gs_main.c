@@ -230,13 +230,17 @@ static int run_geoscape(gs_time *now, bool new_game)
 
         if (key_pressed(&in, GS_KEY_ESC))
             break;
+        /* the original's 0x6d40c: while a base's place or a craft's target
+           is chosen, the side's top buttons are not taken (0x397ab) and the
+           clock stands (0x29537) */
+        const bool modal = new_game || placing_base || targeting >= 0;
 
         /* a minimised interception's icon */
         if ((clicked & GS_MOUSE_LEFT) && gs_dogfight_click(in.mouse_x, in.mouse_y))
             globe_dirty = true;
 
         /* Options */
-        if ((clicked & GS_MOUSE_LEFT) && side_hit(&btn_options, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_options, in.mouse_x, in.mouse_y)) {
             side_press(&btn_options, &in); /* held down while its window is open */
             const int r = options(now, new_game);
             if (r == GS_RUN_LOADED) {
@@ -254,7 +258,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Bases */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_bases, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_bases, in.mouse_x, in.mouse_y)) {
             side_press(&btn_bases, &in);
             placing_base = gs_bases(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
@@ -266,7 +270,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Graphs */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_graphs, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_graphs, in.mouse_x, in.mouse_y)) {
             side_press(&btn_graphs, &in);
             gs_graphs(&in, now->month, now->year);
             gs_ui_palette(0);
@@ -278,7 +282,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* UFOpaedia */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_ufopaedia, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_ufopaedia, in.mouse_x, in.mouse_y)) {
             side_press(&btn_ufopaedia, &in);
             gs_ufopaedia(&in);
             gs_ui_palette(0);
@@ -290,7 +294,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Funding */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_funding, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_funding, in.mouse_x, in.mouse_y)) {
             gs_funding(&in, now->month);
             memcpy(gs_fb, geobord, GS_W * GS_H);
             prev_buttons = ~0u;
@@ -300,7 +304,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         }
 
         /* Intercept: a ready craft gets a target, as the original (0x39d32) */
-        if ((clicked & GS_MOUSE_LEFT) && !new_game && side_hit(&btn_intercept, in.mouse_x, in.mouse_y)) {
+        if ((clicked & GS_MOUSE_LEFT) && !modal && side_hit(&btn_intercept, in.mouse_x, in.mouse_y)) {
             side_press(&btn_intercept, &in);
             const int c = gs_craft_intercept(&in, -1);
             if (gs_craft_ready(c))
@@ -312,7 +316,7 @@ static int run_geoscape(gs_time *now, bool new_game)
             continue;
         }
 
-        /* the clock (stopped while the first base is placed) */
+        /* the clock (standing while a place or a target is chosen) */
         const uint32_t ms = plat_ms();
         /* the original tells each at once; a busy hour's room, as OpenXcom's
            queue of popups has */
@@ -320,7 +324,7 @@ static int run_geoscape(gs_time *now, bool new_game)
         int n_events = 0;
         while ((int32_t)(ms - clock_at) >= CLOCK_MS && !n_events) {
             clock_at += CLOCK_MS;
-            if (new_game)
+            if (modal)
                 continue;
             const int before = now->minute;
             bool moved;
@@ -485,9 +489,9 @@ static int run_geoscape(gs_time *now, bool new_game)
         } else if ((int32_t)(plat_ms() - turned_at) >= CLOCK_MS) {
             turned_at = plat_ms();
             globe.cen_lon = gs_wrap(globe.cen_lon + dlon);
-            globe.cen_lat += dlat;
-            if (globe.cen_lat < -720) globe.cen_lat = -720;
-            if (globe.cen_lat > 720) globe.cen_lat = 720;
+            /* over the poles as the original turns its tilt (0x290e0), whole
+               turns here (the original's wrap at 2820 is not kept) */
+            globe.cen_lat = gs_wrap(globe.cen_lat + dlat);
             globe_dirty = true;
         }
 
