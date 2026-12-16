@@ -872,6 +872,17 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   (0x29077): while an arrow is held, once a clock step (the original's
   loop), by 120, 90, 60, 45, 30, 15 at the six zooms. The original wraps
   its tilt at 2820 (0xB04); the native globe stops at the poles.
+- [ ] To check on the device: windows set again by the original's code
+  (checked against GEOSCAPE.EXE's code): "Target: waypoint" over BACK12 on
+  the background palette 6 (0x3a61e) and "Target:" an object on palette 4
+  (0x3a2f0), both before over the globe's own picture; "not enough to
+  refuel/rearm" at 32,20,256,160 with its words centred on 160 within 240
+  about y 90 (0x2b650; it stood at x 0); the new base's banner text at x 8
+  (0x3ab5b); the first base's name asked as every new base's (0x1e69a:
+  opened in 86h from 96,90, typed by 0x3dfb0 at 54,108, no Esc), not in
+  the colours 0xF0 with its own cursor. Checked and found as the
+  original's: the craft's window and its orders (0x3adc0, 0x3abe0), the
+  craft at its waypoint (0x43cb0), the promotions (0x338f0).
 - [ ] To check on the device: a saved game's name typed as the original's
   0x13850: the slot takes the game's date, the list is drawn again
   without Cancel, the old name is edited by 0x3dfb0 (gs_ui_edit: small,

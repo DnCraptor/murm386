@@ -212,41 +212,21 @@ char gs_key_char(int key, bool shift)
 #define KEY_RSHIFT 54
 
 /*
- * "Base name?" over the globe, as the original asks it for a new base: the
- * name typed in the big font with a blinking '*', Enter with a name to take
- * it, Esc to give up.
+ * A new base's name, the first one's too, as the original asks it
+ * (0x1e69a, its 0x6d40c 2 and 4 alike): over BACK01, opened from 96,90 to
+ * 32,60,192,80 in 86h, "Base name?" centred on 128 at y 76, typed by its
+ * editor (0x3dfb0) at 54,108 in the big font; no Esc there.
  */
 bool gs_menu_base_name(gs_input *in, char *name)
 {
-    size_t len = 0;
+    gs_ui_back("GEOGRAPH/BACK01.SCR");
+    gs_ui_palette(0);
+    gs_ui_window_open(96, 90, 32, 20, 32, 60, 192, 80, 20, 0x86 + 2);
+    const char *q = gs_str(&gs_text, STR_BASE_NAME);
+    gs_draw_text(&gs_big, 128 - gs_text_width(&gs_big, q) / 2, 76, 0x86 - 1, q);
     name[0] = 0;
-    for (;;) {
-        gs_ui_window(32, 60, 192, 80, 242);
-        gs_ui_text_center(&gs_big, 32, 192, 76, 239, gs_str(&gs_text, STR_BASE_NAME));
-        char shown[GS_BASE_NAME_MAX + 2];
-        const bool cursor = (plat_ms() / 300) & 1;
-        snprintf(shown, sizeof(shown), "%s%s", name, cursor ? "*" : "");
-        gs_draw_text(&gs_big, 54, 108, 239, shown);
-        plat_poll(in);
-        gs_ui_present(in);
-        const bool shift = in->keys[KEY_LSHIFT] || in->keys[KEY_RSHIFT];
-        for (int i = 0; i < in->pressed_count; ++i) {
-            const int k = in->pressed[i];
-            if (k == GS_KEY_ESC)
-                return false;
-            if ((k == KEY_ENTER || k == KEY_KP_ENTER) && len)
-                return true;
-            if (k == KEY_BACKSPACE && len)
-                name[--len] = 0;
-            const char c = gs_key_char(k, shift);
-            if (c && len < GS_BASE_NAME_MAX && gs_text_width(&gs_big, name) < 150) {
-                name[len++] = c;
-                name[len] = 0;
-            }
-        }
-        if (!plat_running())
-            return false;
-    }
+    gs_ui_edit(in, name, GS_BASE_NAME_MAX, 54, 108, true, 0x86);
+    return plat_running();
 }
 
 /*

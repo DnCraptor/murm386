@@ -1,14 +1,14 @@
 /*
  * Native GEOSCAPE: X-COM's crafts over the globe.
  *
- * The windows as the original draws them (placed from its screens): the
- * interception list (BACK12, background palette 4: title y 46, headers
- * y 62/70, rows from y 78 every 8, columns 14/100/165/250, Cancel
- * 16,146,288,16), "select the target" over the globe (0,0,256,28, Cancel
- * 110,8,60,12), "Target: waypoint" (16,64,224,72, OK 68,104 and Cancel
- * 138,104, 50x12), the craft at its destination (16,16,224,168, four big
+ * The windows as the original's code draws them: the interception list
+ * (0x39db0, the original's list window), "select the target" over the
+ * globe (0,0,256,28, Cancel 110,8,60,12), "Target: waypoint" (0x3a61e:
+ * BACK12, background palette 6, 16,64,224,72, OK 68,104 and Cancel
+ * 138,104, 50x12), "Target:" an object (0x3a2f0: the same on palette 4),
+ * the craft at its destination (0x43cb0: BACK12, 16,16,224,168, four big
  * lines from y 48, "Patrolling" y 120, OK 58,144 and Redirect 58,160,
- * 140x12). The craft's own window (0x3abe0: return to base, new target,
+ * 140x12), not enough to refuel or rearm (0x2b650: 32,20,256,160). The craft's own window (0x3abe0: return to base, new target,
  * patrol, cancel at 32,116.. by 16, 192x12, 86h) as the original's.
  *
  * Flight as the original's (its GEOSCAPE.EXE read), for crafts and UFOs:
@@ -1003,10 +1003,23 @@ bool gs_craft_target_cancel(int x, int y)
     return x >= 110 && x < 170 && y >= 8 && y < 20;
 }
 
-/* OK on "Target: waypoint" sends craft c there */
+static bool to_point(gs_input *in, int c, int lon, int lat, const box *okp, const box *cancelp);
+
+/* OK on "Target: waypoint" sends craft c there (0x3a61e: BACK12, the
+ * background palette's 7th, 16,64,224,72) */
 bool gs_craft_to_point(gs_input *in, int c, int lon, int lat)
 {
     static const box ok = {68, 104, 50, 12}, cancel = {138, 104, 50, 12};
+    gs_ui_back("GEOGRAPH/BACK12.SCR");
+    gs_ui_palette(6);
+    const bool r = to_point(in, c, lon, lat, &ok, &cancel);
+    with_back12(false);
+    return r;
+}
+
+static bool to_point(gs_input *in, int c, int lon, int lat, const box *okp, const box *cancelp)
+{
+    const box ok = *okp, cancel = *cancelp;
     gs_ui_window(16, 64, 224, 72, 242);
     gs_ui_text_center(&gs_big, 16, 224, 80, 239, gs_str(&gs_text, STR_TARGET_WAYPOINT));
     gs_ui_button(ok.x, ok.y, ok.w, ok.h, gs_str(&gs_text, STR_OK), 134);
@@ -1272,8 +1285,19 @@ int gs_pick_one(gs_input *in, const int *found, int n)
     return r;
 }
 
-/* a craft's target an object: "Target:" and its name, OK / Cancel */
+/* a craft's target an object: "Target:" and its name, OK / Cancel (0x3a2f0:
+ * BACK12, the background palette's 5th, as the craft's window) */
+static bool to_object(gs_input *in, int c, int l);
+
 bool gs_craft_to_object(gs_input *in, int c, int l)
+{
+    with_back12(true);
+    const bool r = to_object(in, c, l);
+    with_back12(false);
+    return r;
+}
+
+static bool to_object(gs_input *in, int c, int l)
 {
     static const box ok = {68, 104, 50, 12}, cancel = {138, 104, 50, 12};
     char s[64], name[40];
@@ -1499,56 +1523,6 @@ static void ufo_lost(gs_input *in, const gs_craft_event *ev)
     with_back12(false);
 }
 
-/* s word-wrapped to w and centred in [x, x+w), its lines centred about y */
-static void text_wrapped(const gs_font *f, int x, int w, int y, int step, uint8_t color,
-                         const char *s)
-{
-    char lines[6][64];
-    int n = 0;
-    while (*s && n < 6) {
-        while (*s == ' ')
-            ++s;
-        char *line = lines[n];
-        size_t len = 0;
-        line[0] = 0;
-        while (*s) {
-            const char *end = s;
-            while (*end && *end != ' ')
-                ++end;
-            char try[64];
-            const size_t word = (size_t)(end - s);
-            if (len + 1 + word >= sizeof(try))
-                break;
-            memcpy(try, line, len);
-            size_t k = len;
-            if (k)
-                try[k++] = ' ';
-            memcpy(try + k, s, word);
-            try[k + word] = 0;
-            if (len && gs_text_width(f, try) > w)
-                break;
-            memcpy(line, try, k + word + 1);
-            len = k + word;
-            s = end;
-            while (*s == ' ')
-                ++s;
-        }
-        if (!len && *s) { /* a word wider than the line */
-            size_t word = 0;
-            while (s[word] && s[word] != ' ')
-                ++word;
-            len = word < 63 ? word : 63;
-            memcpy(line, s, len);
-            line[len] = 0;
-            s += word;
-        }
-        ++n;
-    }
-    y -= n * step / 2;
-    for (int i = 0; i < n; ++i)
-        gs_ui_text_center(f, x, w, y + i * step, color, lines[i]);
-}
-
 /* a joined with b, a space between them unless one of them has it */
 static void join(char *out, size_t size, const char *b)
 {
@@ -1677,7 +1651,8 @@ bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
         text_lines(&gs_small, 0, 256, 90, 8, ink(0x8b), gs_str(&gs_text, STR_LOW_FUEL), true);
         return two_buttons(in, &ok, &five);
     }
-    /* not enough of an item: 0,20,256,160; OK 48,150 and OK - 5 secs 172,150 (100x18) */
+    /* not enough of an item (0x2b650): 32,20,256,160, the words centred on
+     * 160 within 240 about y 90; OK 48,150 and OK - 5 secs 172,150 (100x18) */
     static const box ok = {48, 150, 100, 18}, five = {172, 150, 100, 18};
     char s[160] = "", base[17] = "";
     const int item = gs_org_item_name(ev->item);
@@ -1693,8 +1668,8 @@ bool gs_craft_message(gs_input *in, const gs_craft_event *ev)
     join(s, sizeof(s), name);
     join(s, sizeof(s), gs_str(&gs_text, STR_AT));
     join(s, sizeof(s), base);
-    gs_ui_window(0, 20, 256, 160, 242);
-    text_wrapped(&gs_big, 5, 246, 96, 16, 239, s);
+    gs_ui_window(32, 20, 256, 160, 242);
+    gs_ui_text_block(&gs_big, 160, 240, 90, 16, 239, s);
     return two_buttons(in, &ok, &five);
 }
 

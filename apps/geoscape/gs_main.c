@@ -103,11 +103,12 @@ static void draw_sidebar(const gs_time *t, int speed)
     press_button(&speed_buttons[speed]);
 }
 
-/* "Select the site for a new base" over the globe */
+/* "Select the site for a new base" over the globe (0x3ab5b: 0,0,256,28,
+ * the words small at 8,10) */
 static void draw_new_base_banner(void)
 {
     gs_ui_window(0, 0, GS_GLOBE_W, 28, 242);
-    gs_draw_text(&gs_small, 7, 10, 239, gs_str(&gs_text, STR_NEW_BASE));
+    gs_draw_text(&gs_small, 8, 10, 239, gs_str(&gs_text, STR_NEW_BASE));
 }
 
 static bool key_pressed(const gs_input *in, int key)
