@@ -65,11 +65,14 @@ bool plat_pcm_start(unsigned rate, unsigned port, unsigned dma);
 void plat_pcm_stop(void);
 
 /* resources: gs_res.c */
-/* BIGLETS.DAT / SMALLSET.DAT: a glyph's advance is its width plus adv
- * (0 for the big font; -1 for the small one, whose outlines overlap) */
+/* BIGLETS.DAT / SMALLSET.DAT with the original's metrics (gs_res.c):
+ * the small font's advances (0x67c30, a byte a code), the big font's
+ * kerning (0x67cd1, 8 bytes a code from the space); without them a glyph
+ * advances by its width plus adv, a space by space */
 typedef struct {
     uint8_t *data;
     int w, h, count, space, adv;
+    const uint8_t *advance, *kern;
 } gs_font;
 
 typedef struct {
@@ -88,6 +91,7 @@ bool gs_load_backpal(int index, uint8_t *rgb6); /* BACKPALS.DAT into 224..239 */
 bool gs_load_scr(const char *path, uint8_t *dst);
 bool gs_load_trig(void);
 bool gs_load_font(gs_font *font, const char *path, int w, int h, int space, int adv);
+void gs_font_metrics(void); /* the original's metrics, from GEOSCAPE.ORG */
 int gs_text_width(const gs_font *font, const char *s);
 void gs_draw_text(const gs_font *font, int x, int y, uint8_t color, const char *s);
 bool gs_load_strings(gs_strings *t, const char *path);

@@ -360,14 +360,13 @@ static int centred(const gs_font *f, int x, int w, int y, int step, uint8_t colo
 static int text_at(const gs_font *f, int x, int y, int color, const char *s)
 {
     gs_draw_text(f, x, y, ink(color), s);
-    return x + gs_text_width(f, s) + f->adv;
+    return x + gs_text_width(f, s);
 }
 
-/* '.' up to column `to` (0x275e0); the original spaces them by its own
- * kerning, here by the dot and 2 pixels */
+/* '.' up to column `to` (0x275e0), by the small font's advance */
 static int dots(int x, int to, int y, int color)
 {
-    const int step = gs_text_width(&gs_small, ".") + 2;
+    const int step = gs_text_width(&gs_small, "."); /* the original's advance of '.', 2 */
     while (x < to) {
         gs_draw_text(&gs_small, x, y, ink(color), ".");
         x += step;

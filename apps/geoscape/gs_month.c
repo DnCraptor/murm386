@@ -577,7 +577,7 @@ static int text_at(const gs_font *f, int x, int y, int color, const char *s)
 /* the original's dots up to x (0x275e0) */
 static int dots_to(int x, int to, int y, int color)
 {
-    const int step = gs_text_width(&gs_small, ".") + 2;
+    const int step = gs_text_width(&gs_small, "."); /* the original's advance of '.', 2 */
     while (x < to) {
         gs_draw_text(&gs_small, x, y, ink(color), ".");
         x += step;

@@ -1556,7 +1556,7 @@ static bool two_buttons(gs_input *in, const box *ok, const box *five)
 /* the original's dots from x up to `to` (0x275e0) */
 static int dots_to(int x, int to, int y, uint8_t color)
 {
-    const int step = gs_text_width(&gs_small, ".") + 2;
+    const int step = gs_text_width(&gs_small, "."); /* the original's advance of '.', 2 */
     for (; x < to; x += step)
         gs_draw_text(&gs_small, x, y, color, ".");
     return x;

@@ -55,48 +55,288 @@ int gs_globe_radius(int zoom)
     return radii[zoom < 0 ? 0 : zoom > 5 ? 5 : zoom];
 }
 
-/* A convex polygon, its texture tiled in screen space as the original has it. */
-static void fill_poly(uint8_t *fb, const int *px, const int *py, int n, const uint8_t *tex,
-                      int shade)
+/*
+ * The original's polygons, drawn and hit as its code does them.
+ *
+ * Its projection (0x2c4b0, 0x2bba0): turned by rot, tilted by tilt, each
+ * product shifted down on its own; a point is seen when
+ * cos(tilt) cos(lat) cos(lon) >= sin(tilt) sin(lat) 1024.
+ *
+ * Its edges (0x2bdd0, 0x2bf00): Bresenham's, a straight step along the
+ * longer axis while the error stays above 0, else a diagonal one.
+ */
+typedef struct {
+    int rot, tilt, r, cx, cy;
+} view;
+
+static bool org_project(const view *v, int lon, int lat, int *x, int *y)
 {
-    int ymin = py[0], ymax = py[0];
+    int l = lon + v->rot;
+    if (l > 2880)
+        l -= 2880;
+    int32_t a, b; /* cos and sin of the latitude, as the original takes them */
+    if (lat >= 0) {
+        a = gs_cos[lat];
+        b = gs_sin[lat];
+    } else {
+        a = gs_sin[720 + lat];
+        b = -gs_sin[-lat];
+    }
+    const int32_t ct = gs_cos[v->tilt], st = gs_sin[v->tilt];
+    const int32_t cl = gs_cos[l], sl = gs_sin[l];
+    *x = v->cx + (int16_t)((a * sl * v->r) >> 20);
+    *y = v->cy + (int16_t)(((ct * b * v->r) >> 20) + ((((cl * st) >> 10) * a * v->r) >> 20));
+    return ct * a * cl >= (st * b) << 10;
+}
+
+typedef struct {
+    int err, minor2, major2, sx, sy, straight_x, straight_y;
+} edge;
+
+static void edge_init(edge *e, int x0, int y0, int x1, int y1)
+{
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    e->sx = x1 > x0 ? 1 : x1 < x0 ? -1 : 0;
+    e->sy = y1 > y0 ? 1 : y1 < y0 ? -1 : 0;
+    e->straight_x = e->straight_y = 0;
+    int major, minor;
+    if (dy <= dx) {
+        major = dx, minor = dy;
+        e->straight_x = e->sx;
+    } else {
+        major = dy, minor = dx;
+        e->straight_y = e->sy;
+    }
+    e->err = major;
+    e->minor2 = 2 * minor;
+    e->major2 = 2 * major;
+}
+
+/* one step; true when it went down a row */
+static bool edge_move(edge *e, int *x, int *y)
+{
+    e->err -= e->minor2;
+    if (e->err > 0) {
+        *x += e->straight_x;
+        *y += e->straight_y;
+        return e->straight_y == 1;
+    }
+    e->err += e->major2;
+    *x += e->sx;
+    *y += e->sy;
+    return e->sy == 1;
+}
+
+/* the polygon's topmost corner (the first of them), and whether any of it
+ * lies within the rectangle 0..w-1 x 0..199 */
+static int top_corner(const int *px, const int *py, int n, int w, bool *inside)
+{
+    int top = 0, xmin = px[0], xmax = px[0], ymin = py[0], ymax = py[0];
     for (int i = 1; i < n; ++i) {
+        if (py[i] < py[top])
+            top = i;
+        if (px[i] < xmin) xmin = px[i];
+        if (px[i] > xmax) xmax = px[i];
         if (py[i] < ymin) ymin = py[i];
         if (py[i] > ymax) ymax = py[i];
     }
-    if (ymin < 0) ymin = 0;
-    if (ymax >= GS_H) ymax = GS_H - 1;
-    for (int y = ymin; y <= ymax; ++y) {
-        int xl = 0x7fff, xr = -0x7fff;
-        for (int i = 0; i < n; ++i) {
-            const int j = i + 1 == n ? 0 : i + 1;
-            const int y0 = py[i], y1 = py[j];
-            if (y0 == y1) {
-                if (y == y0) {
-                    const int a = px[i] < px[j] ? px[i] : px[j];
-                    const int b = px[i] < px[j] ? px[j] : px[i];
-                    if (a < xl) xl = a;
-                    if (b > xr) xr = b;
-                }
-                continue;
-            }
-            if ((y < y0 && y < y1) || (y > y0 && y > y1))
-                continue;
-            /* the same x for an edge whichever polygon has it, either way
-             * round: no seams between neighbours */
-            const int a = y0 < y1 ? i : j, b = y0 < y1 ? j : i;
-            const int num = (px[b] - px[a]) * (y - py[a]), den = py[b] - py[a];
-            const int x = px[a] + (num >= 0 ? num / den : -((-num + den - 1) / den));
-            if (x < xl) xl = x;
-            if (x > xr) xr = x;
-        }
-        if (xl < 0) xl = 0;
-        if (xr >= GS_GLOBE_W) xr = GS_GLOBE_W - 1;
-        const uint8_t *trow = tex + (y & 31) * 32;
-        uint8_t *dst = fb + y * GS_W;
-        for (int x = xl; x <= xr; ++x)
-            dst[x] = (uint8_t)(trow[x & 31] + shade);
+    *inside = ymax >= 0 && ymin < GS_H && xmax >= 0 && xmin < w;
+    return top;
+}
+
+/* a step down the side; on a side that never goes down, which the
+ * original would follow for ever, none */
+static bool edge_step(edge *e, int *x, int *y)
+{
+    return e->sy != 1 || edge_move(e, x, y);
+}
+
+/*
+ * 0x3bac0: from the top corner down both sides, the left one backwards
+ * through the corners; each row from the furthest x either side reached
+ * in it, clipped to 0..255; the texture tiled by the screen's x and y,
+ * the shade added.
+ */
+static void fill_poly(uint8_t *fb, const int *px, const int *py, int n, const uint8_t *tex,
+                      int shade)
+{
+    bool inside;
+    const int top = top_corner(px, py, n, GS_GLOBE_W, &inside);
+    if (!inside)
+        return;
+    int prev = (top ? top : n) - 1, next = top == n - 1 ? 0 : top + 1;
+    int xl = px[top], yl = py[top], xr = px[top], yr = py[top];
+    edge le, re;
+    edge_init(&le, xr, yl, px[prev], py[prev]);
+    edge_init(&re, xr, yr, px[next], py[next]);
+    int count = n;
+    if (py[prev] == py[top]) {
+        xl = px[prev];
+        yl = py[prev];
+        prev = prev ? prev - 1 : n - 1;
+        --count;
+        edge_init(&le, xl, yl, px[prev], py[prev]);
+    } else if (py[next] == py[top]) {
+        yr = py[next];
+        xr = px[next];
+        next = next == n - 1 ? 0 : next + 1;
+        --count;
+        edge_init(&re, xr, yr, px[next], py[next]);
     }
+    /* which side is the left one (0x3bdae) */
+    const bool left_min = (xl - px[prev]) * (yr - py[next]) < (xr - px[next]) * (yl - py[prev]);
+    while (count) {
+        const int row = yl;
+        int lo, hi;
+        if (left_min)
+            hi = xr, lo = xl;
+        else
+            lo = xr, hi = xl;
+        while (yl >= py[prev] && --count > 0) {
+            xl = px[prev];
+            prev = prev ? prev - 1 : n - 1;
+            edge_init(&le, xl, yl, px[prev], py[prev]);
+        }
+        while (py[next] <= yr && count > 0 && --count > 0) {
+            xr = px[next];
+            next = next == n - 1 ? 0 : next + 1;
+            edge_init(&re, xr, yr, px[next], py[next]);
+        }
+        if (count > 0) {
+            do {
+                if (left_min) {
+                    if (xl < lo) lo = xl;
+                } else if (xl > hi) {
+                    hi = xl;
+                }
+            } while (!edge_step(&le, &xl, &yl));
+            do {
+                if (!left_min) {
+                    if (xr < lo) lo = xr;
+                } else if (xr > hi) {
+                    hi = xr;
+                }
+            } while (!edge_step(&re, &xr, &yr));
+        }
+        if (row >= 0 && ((lo >= 0 && lo < GS_GLOBE_W) || (hi >= 0 && hi < GS_GLOBE_W))) {
+            int a = lo, b = hi;
+            if (a > b) {
+                a = hi;
+                b = lo;
+            }
+            if (a < 0)
+                a = 0;
+            if (b > GS_GLOBE_W - 1)
+                b = GS_GLOBE_W - 1;
+            const uint8_t *trow = tex + (row & 31) * 32;
+            uint8_t *dst = fb + row * GS_W;
+            for (int x = a; x <= b; ++x)
+                dst[x] = (uint8_t)(trow[x & 31] + shade);
+        }
+        if (yl > GS_H - 1 || count <= 0)
+            break;
+    }
+}
+
+/*
+ * 0x42010: whether the original's hit test finds (tx, ty) in the polygon:
+ * the rows walked as the drawing walks them, the point within a row's
+ * ends (clipped to 0..319, a row with neither end within 1..319 passed
+ * over), then every edge walked, the point hit on an edge's row when its
+ * x is the edge's last corner's (as the original compares it).
+ */
+static bool poly_hit(const int *px, const int *py, int n, int tx, int ty)
+{
+    bool hit = false, inside;
+    const int top = top_corner(px, py, n, GS_W, &inside);
+    if (inside) {
+        int prev = (top ? top : n) - 1, next = top == n - 1 ? 0 : top + 1;
+        int xl = px[top], yl = py[top], xr = px[top], yr = py[top];
+        edge le, re;
+        edge_init(&le, xl, yl, px[prev], py[prev]);
+        edge_init(&re, xl, yr, px[next], py[next]);
+        int count = n;
+        if (py[prev] == py[top]) {
+            xl = px[prev];
+            yl = py[prev];
+            prev = prev ? prev - 1 : n - 1;
+            edge_init(&le, xl, yl, px[prev], py[prev]);
+            --count;
+        } else if (py[next] == py[top]) {
+            yr = py[next];
+            xr = px[next];
+            next = next == n - 1 ? 0 : next + 1;
+            edge_init(&re, xr, yr, px[next], py[next]);
+            --count;
+        }
+        while (count && yl <= GS_H - 1) {
+            if (yl == ty && ((xr > 0 && xr < GS_W) || (xl > 0 && xl < GS_W))) {
+                int a = xl < xr ? xl : xr, b = xl < xr ? xr : xl;
+                if (a < 0)
+                    a = 0;
+                if (b > GS_W - 1)
+                    b = GS_W - 1;
+                if (a <= tx && tx <= b)
+                    hit = true;
+            }
+            while (yl >= py[prev] && --count > 0) {
+                xl = px[prev];
+                prev = prev ? prev - 1 : n - 1;
+                edge_init(&le, xl, yl, px[prev], py[prev]);
+            }
+            while (count > 0 && yr >= py[next] && --count > 0) {
+                xr = px[next];
+                next = next == n - 1 ? 0 : next + 1;
+                edge_init(&re, xr, yr, px[next], py[next]);
+            }
+            if (count <= 0)
+                break;
+            while (!edge_step(&le, &xl, &yl))
+                ;
+            while (!edge_step(&re, &xr, &yr))
+                ;
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = i + 1 == n ? 0 : i + 1;
+        int x = px[i], y = py[i];
+        edge e;
+        edge_init(&e, x, y, px[j], py[j]);
+        while (x != px[j] || y != py[j]) {
+            if (y == ty && px[j] == tx)
+                hit = true;
+            edge_move(&e, &x, &y);
+        }
+    }
+    return hit;
+}
+
+/* 0x2c0d0's corners: projected; all hidden, or some hidden at a radius of
+ * 180 and more, none; else the hidden ones out to the rim, diagonally */
+static int corners(const view *v, const polygon *p, int *px, int *py)
+{
+    bool hidden[4], all_seen = true, all_hidden = true;
+    for (int j = 0; j < p->points; ++j) {
+        hidden[j] = !org_project(v, p->lon[j], p->lat[j], &px[j], &py[j]);
+        all_seen &= !hidden[j];
+        all_hidden &= hidden[j];
+    }
+    if (all_seen)
+        return p->points;
+    if (all_hidden || v->r >= 180)
+        return 0;
+    const int r2 = (int16_t)(v->r * v->r);
+    for (int j = 0; j < p->points; ++j) {
+        if (!hidden[j])
+            continue;
+        const int sx = px[j] < v->cx ? -1 : 1, sy = py[j] < v->cy ? -1 : 1;
+        int dx = px[j] - v->cx, dy = py[j] - v->cy;
+        while (dx * dx + dy * dy < r2)
+            dx += sx, dy += sy;
+        px[j] = v->cx + dx;
+        py[j] = v->cy + dy;
+    }
+    return p->points;
 }
 
 /*
@@ -271,16 +511,8 @@ static bool read_details(void)
  * faces us */
 static bool project_raw(const gs_globe *g, int lon, int lat, int *sx, int *sy)
 {
-    const int clat = gs_wrap(g->cen_lat), plat = gs_wrap(lat), d = gs_wrap(lon - g->cen_lon);
-    const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
-    const int32_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
-    const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl;
-    const int64_t x = (int64_t)g->radius * cl * sd;
-    const int64_t y = (int64_t)g->radius *
-                      ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
-    *sx = g->cen_x + (int)(x >> 20);
-    *sy = g->cen_y + (int)(y >> 20);
-    return z >= 0;
+    const view v = {gs_wrap(-g->cen_lon), gs_wrap(-g->cen_lat), g->radius, g->cen_x, g->cen_y};
+    return org_project(&v, lon, lat, sx, sy);
 }
 
 static void globe_px(uint8_t *fb, int x, int y, uint8_t c)
@@ -292,20 +524,11 @@ static void globe_px(uint8_t *fb, int x, int y, uint8_t c)
 /* a segment, its last pixel left out (0x2bdd0, 0x2bea0) */
 static void segment(uint8_t *fb, int x0, int y0, int x1, int y1, uint8_t c)
 {
-    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
-    const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-    int err = dx - dy;
+    edge e;
+    edge_init(&e, x0, y0, x1, y1);
     while (x0 != x1 || y0 != y1) {
         globe_px(fb, x0, y0, c);
-        const int e2 = err * 2;
-        if (e2 > -dy) {
-            err -= dy;
-            x0 += sx;
-        }
-        if (e2 < dx) {
-            err += dx;
-            y0 += sy;
-        }
+        edge_move(&e, &x0, &y0);
     }
 }
 
@@ -395,45 +618,17 @@ static void details(const gs_globe *g, uint8_t *fb)
 /* Over whatever fb has there already (the geoscape's starfield). */
 void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
 {
-    const int clat = gs_wrap(g->cen_lat);
-    const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    const view v = {gs_wrap(-g->cen_lon), gs_wrap(-g->cen_lat), g->radius, g->cen_x, g->cen_y};
     const int zoom_tex = (2 - g->zoom / 2) * TEXTURES_PER_ZOOM;
-    const int sun = sun_longitude(t), r2 = g->radius * g->radius;
+    const int sun = sun_longitude(t);
 
     sea(g, t, fb);
 
     for (int i = 0; i < poly_count; ++i) {
         const polygon *p = &polys[i];
         int px[4], py[4];
-        bool hidden[4], any_seen = false, any_hidden = false;
-        for (int j = 0; j < p->points; ++j) {
-            const int lat = gs_wrap(p->lat[j]);
-            const int32_t sl = gs_sin[lat], cl = gs_cos[lat];
-            const int d = gs_wrap(p->lon[j] - g->cen_lon);
-            const int32_t sd = gs_sin[d], cd = gs_cos[d];
-            const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl; /* Q20 */
-            hidden[j] = z < 0;
-            any_hidden |= hidden[j];
-            any_seen |= !hidden[j];
-            const int64_t x = (int64_t)g->radius * cl * sd;
-            const int64_t y = (int64_t)g->radius *
-                              ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
-            px[j] = g->cen_x + (int)(x >> 20);
-            py[j] = g->cen_y + (int)(y >> 20);
-        }
-        if (!any_seen || (any_hidden && g->radius >= 180))
+        if (!corners(&v, p, px, py))
             continue;
-        if (any_hidden) /* 0x2c268: the hidden corners out to the rim, diagonally */
-            for (int j = 0; j < p->points; ++j) {
-                if (!hidden[j])
-                    continue;
-                const int sxs = px[j] < g->cen_x ? -1 : 1, sys = py[j] < g->cen_y ? -1 : 1;
-                int dx = px[j] - g->cen_x, dy = py[j] - g->cen_y;
-                while (dx * dx + dy * dy < r2)
-                    dx += sxs, dy += sys;
-                px[j] = g->cen_x + dx;
-                py[j] = g->cen_y + dy;
-            }
         int lon = mid_lon(p->lon[0], p->lon[1]);
         lon = mid_lon(lon, p->lon[2]);
         if (p->points == 4)
@@ -447,38 +642,20 @@ void gs_globe_draw(const gs_globe *g, const gs_time *t, uint8_t *fb)
     details(g, fb);
 }
 
-/* The polygon under the point, -1 at sea: the polygons projected about the
- * point itself, the point at the projection's centre inside one of them
- * (the last one, as the original's drawing finds it). */
+/* The polygon under the point, -1 at sea, as the original finds it. */
 int gs_globe_polygon_at(int lon, int lat)
 {
-    const int clat = gs_wrap(lat);
-    const int64_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
+    /* 0x41f00: the globe at radius 720 about the point, the point itself
+     * projected as the test's place, each polygon hit-tested as drawn */
+    const view v = {lon ? 2880 - lon : 0, lat < 0 ? -lat : 2880 - lat, 720, 128, 100};
+    int tx, ty;
+    if (!org_project(&v, lon, lat, &tx, &ty))
+        tx = 128 - 10000;
     int found = -1;
     for (int i = 0; i < poly_count; ++i) {
-        const polygon *p = &polys[i];
-        int64_t px[4], py[4];
-        bool front = true;
-        for (int j = 0; j < p->points && front; ++j) {
-            const int plat = gs_wrap(p->lat[j]), d = gs_wrap(p->lon[j] - lon);
-            const int64_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
-            front = (cos_clat * cl >> 10) * cd + sin_clat * sl > 0;
-            px[j] = cl * sd;
-            py[j] = cos_clat * sl - ((sin_clat * cl * cd) >> 10);
-        }
-        if (!front)
-            continue;
-        /* the origin on the same side of every edge */
-        int pos = 0, neg = 0;
-        for (int j = 0; j < p->points; ++j) {
-            const int k = j + 1 == p->points ? 0 : j + 1;
-            const int64_t c = px[j] * py[k] - py[j] * px[k];
-            if (c > 0)
-                ++pos;
-            else if (c < 0)
-                ++neg;
-        }
-        if (!pos || !neg)
+        int px[4], py[4];
+        const int n = corners(&v, &polys[i], px, py);
+        if (n && poly_hit(px, py, n, tx, ty))
             found = i;
     }
     return found;

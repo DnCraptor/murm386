@@ -100,7 +100,7 @@ static int wrapped(const gs_font *f, int x, int y, int right, int color, const c
 /* dots up to x (0x275e0) */
 static int dots_to(int x, int to, int y, int color)
 {
-    const int step = gs_text_width(&gs_small, ".") + 2;
+    const int step = gs_text_width(&gs_small, "."); /* the original's advance of '.', 2 */
     for (; x < to; x += step)
         gs_draw_text(&gs_small, x, y, ink(color), ".");
     return to;

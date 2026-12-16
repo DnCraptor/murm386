@@ -44,10 +44,14 @@ static int under_x = -1, under_y;
 bool gs_ui_load(void)
 {
     gs_back = malloc(GS_W * GS_H);
-    return gs_back && gs_load_scr("GEOGRAPH/BACK01.SCR", gs_back) &&
-           gs_load_font(&gs_big, "GEODATA/BIGLETS.DAT", 16, 16, 10, 0) &&
-           gs_load_font(&gs_small, "GEODATA/SMALLSET.DAT", 8, 9, 5, -1) &&
-           gs_load_strings(&gs_text, "GEODATA/ENGLISH.DAT") && gs_load_palette(0, gs_palette);
+    const bool ok = gs_back && gs_load_scr("GEOGRAPH/BACK01.SCR", gs_back) &&
+                    gs_load_font(&gs_big, "GEODATA/BIGLETS.DAT", 16, 16, 10, 0) &&
+                    gs_load_font(&gs_small, "GEODATA/SMALLSET.DAT", 8, 9, 5, -1) &&
+                    gs_load_strings(&gs_text, "GEODATA/ENGLISH.DAT") &&
+                    gs_load_palette(0, gs_palette);
+    if (ok)
+        gs_font_metrics();
+    return ok;
 }
 
 /* another window picture (GEOGRAPH/BACK*.SCR) behind the windows */

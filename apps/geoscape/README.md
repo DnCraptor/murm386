@@ -187,9 +187,14 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   blocks, the soldiers placed by TACTICAL and their equipment in the supply
   rooms, the base's crew (the crew table's "UFO" 13, the base's race),
   Elerium-115 in its rooms, the briefing over BACK01.
-- [ ] Battles: the terrain under a site found on WORLD.DAT's polygons here, the
-  original by drawing them: a point on a polygon's edge may fall on the
-  other side.
+- [ ] To check on the device: the terrain under a point (a battle's site,
+  a crash at sea, a new base's place) as the original's 0x41f00 finds it:
+  the globe at radius 720 about the point, every polygon walked as its
+  hit test 0x42010 walks it, the last one hit; a polygon partly behind
+  left out. Its quirk kept: on an edge's walk the point counts as hit on
+  the edge's row when its x is the edge's last corner's, so a site on a
+  corner's longitude may count as on land at sea (about 0.6% of points
+  differ from the earlier test on the spherical polygons).
 - [ ] To check on the device: the "lost" window and the list of objects
   as the original's (0x438ff, 0x427c6): BACK15 with BACKPALS 8, 0x86
   throughout; low fuel's window in 0x86 with the name and the words in
@@ -265,6 +270,11 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   one partly behind the globe drawn with its hidden corners pushed out to
   the rim below radius 180, left out above. OpenXcom's gradient and noise
   are gone.
+  The polygons drawn as the original's 0x3bac0 draws them: its projection
+  (0x2c4b0, each product shifted down on its own), the sides walked by its
+  Bresenham steps (0x2bdd0, 0x2bf00) from the top corner, each row from
+  the furthest x either side reached, clipped to 0..255; the borders by
+  the same steps.
 - [ ] To check on the device: the hour's transfers and manufacture as the
   original's code runs them (gs_econ.c): "Прибытие" listing what arrives
   (OK / OK - 5 сек), the items, crafts (moved or bought), soldiers,
@@ -426,7 +436,10 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   PALETTES entry. Pictures are read from the files a piece at a time: no
   heap taken.
 - [ ] The UFOpaedia: entry 16 (kind 2, link 100) lists as an empty row when
-  seen, as the name table gives it; the original's name for it unchecked.
+  seen. The original names it by 0x17540 (115): class 3 there, the name
+  table 0x66218's 115th entry 3080, a string pointer past ENGLISH.DAT's
+  (0x70468, in its uninitialised data): what it shows depends on the
+  memory there.
 - [ ] To check on the device: the sidebar's Graphs (gs_graphs.c, 0x23ab0,
   0x25db0): GRAPHS.SPK's icons, the six graphs (ALIEN.DAT, XCOM.DAT,
   DIPLOM.DAT, LIGLOB.DAT and the score), the series turned on and off,
@@ -450,9 +463,17 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   stopped without a psionic laboratory, the radars counted again; the
   aliens' knowledge of the base forgotten. Tested here on files made by
   hand, not by TACTICAL.
-- [ ] Back from TACTICAL: the debriefing's dots are spaced by 2 pixels here, by the
-  original's own kerning there. The promotions' rows from y 40 by 8 are
-  OpenXcom's PromotionsState's (its list at 8,40, 8-pixel rows).
+- [ ] To check on the device: text measured and drawn as the original's
+  0x38680 does it (gs_res.c): the small font by its advances (0x67c30),
+  the big one kerned (0x38bc0: four bands, each glyph moved on by the most
+  the one before reaches past its band's left, 0x67cd1); a text's width
+  (0x38c9e, 0x38e30) the advances, for the big font with the last glyph's
+  furthest right; 0xE1 drawn as 0x9E, a line feed back to the line's
+  start 8 (16) rows down. The dots (0x275e0) by the small font's advance
+  of '.' (2): the debriefing's, the bases', the funding's, the
+  UFOpaedia's and "UFO seen"'s were 4 apart here. The promotions' rows
+  from y 40 by 8 are OpenXcom's PromotionsState's (its list at 8,40,
+  8-pixel rows).
 - [ ] To check on the device: the sound effects (gs_sound.c) as the
   original's driver plays them: `SOUND/SOUND2.CAT`'s samples (6-bit, at
   8010 Hz, the DSP's time constant 132) on 4 voices in turn, added (a silent
