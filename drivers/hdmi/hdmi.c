@@ -1027,7 +1027,17 @@ static void __time_critical_func(render_line)(uint32_t line, uint8_t *output_buf
 #define SVGA_ROLE_BLANK  1u
 #define SVGA_ROLE_VSYNC  2u
 static uint8_t hdmi_svga_role[2];
-static uint32_t hdmi_svga_line;
+/* The DMA ring must advance on every control IRQ, including frame wrap.
+ * Keep the next raster line and next DMA slot in one word, shared by both
+ * physical modes (only one is running). The widest raster has 666 lines. */
+#define HDMI_DMA_SLOT_SHIFT 10u
+#define HDMI_DMA_LINE_MASK ((1u << HDMI_DMA_SLOT_SHIFT) - 1u)
+static uint32_t hdmi_dma_next;
+
+static inline __attribute__((always_inline)) uint32_t hdmi_dma_cursor(
+        uint32_t line, uint32_t slot) {
+    return line | (slot << HDMI_DMA_SLOT_SHIFT);
+}
 
 /* 800x600 is +/+ polarity: idle = CTRL_3 (00), hsync = CTRL_2,
  * vsync = CTRL_1, both = CTRL_0 (see the b0..b3 table in hdmi_init). */
@@ -1064,7 +1074,7 @@ static void __not_in_flash_func(hdmi_render_vbe4_800)(uint32_t line, uint8_t *ou
 /* The old and new scanline layouts overlap in video_lines. The control
  * DMA IRQ fires after it has already chained to the next data transfer.
  * Stop both chains before changing counts, pointers or the PIO divider. */
-static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t, uint *line_640) {
+static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t) {
     const uint32_t mask = (1u << dma_chan) | (1u << dma_chan_ctrl) |
                           (1u << dma_chan_pal_conv) | (1u << dma_chan_pal_conv_ctrl);
     /* Clear EN on every chained channel before abort (RP2350-E5). */
@@ -1101,7 +1111,7 @@ static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t, uint *line_640) {
         }
         /* Buffer 0 starts line 600 (blank). Its control completion queues
          * line 601 in buffer 1, never overwriting the in-flight buffer. */
-        hdmi_svga_line = 601;
+        hdmi_dma_next = hdmi_dma_cursor(601, 1);
         dma_channel_set_trans_count(dma_chan, svga_line_px >> 3, false);
     } else {
         for (unsigned i = 0; i < 4; ++i) {
@@ -1110,8 +1120,8 @@ static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t, uint *line_640) {
             nf_memset(buf, HDMI_CTRL_0, 400);
             nf_memset(buf, HDMI_CTRL_1, 48);
         }
-        /* 640x480 ISR increments the line before selecting read_buf. */
-        *line_640 = 480;
+        /* The restarted DMA reads slot 0 first; queue slot 1 next. */
+        hdmi_dma_next = hdmi_dma_cursor(481, 1);
         dma_channel_set_trans_count(dma_chan, HDMI_LINE_WORDS, false);
     }
     dma_channel_set_read_addr(dma_chan, DMA_BUF_ADDR[0], false);
@@ -1144,8 +1154,11 @@ static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t, uint *line_640) {
  * here and must be ready before line - 1 is fully read: one line period.
  */
 static void __not_in_flash_func(hdmi_isr_800)(void) {
-    uint32_t line = hdmi_svga_line;
-    hdmi_svga_line = (line + 1u >= svga_lines_total) ? 0u : line + 1u;
+    const uint32_t cursor = hdmi_dma_next;
+    const uint32_t line = cursor & HDMI_DMA_LINE_MASK;
+    const uint32_t b = cursor >> HDMI_DMA_SLOT_SHIFT;
+    hdmi_dma_next = hdmi_dma_cursor(
+        (line + 1u >= svga_lines_total) ? 0u : line + 1u, b ^ 1u);
     if (line == 0)
         frame_update_request = 1;
 
@@ -1157,7 +1170,6 @@ static void __not_in_flash_func(hdmi_isr_800)(void) {
         vga_state->st01 &= ~ST01_DISP_ENABLE;
     }
 
-    uint32_t b = line & 1u;
     uint32_t role = (line < 600u) ? SVGA_ROLE_ACTIVE :
                     (line >= svga_vs_begin && line <= svga_vs_end) ? SVGA_ROLE_VSYNC :
                     SVGA_ROLE_BLANK;
@@ -1179,12 +1191,11 @@ static void __not_in_flash_func(hdmi_isr_800)(void) {
 }
 
 static void __time_critical_func(dma_handler_HDMI)() {
-    static uint line = 0;
     irq_inx++;
 
     dma_hw->ints0 = 1u << dma_chan_ctrl;
     if (video_phys_target != video_phys_cur) {
-        hdmi_phys_switch(video_phys_target, &line);
+        hdmi_phys_switch(video_phys_target);
         return; // the restarted control DMA will raise the next IRQ
     }
     if (video_phys_cur) {
@@ -1192,12 +1203,13 @@ static void __time_critical_func(dma_handler_HDMI)() {
         return;
     }
 
-    if (line >= 524) {
-        line = 0;
+    const uint32_t cursor = hdmi_dma_next;
+    const uint32_t line = cursor & HDMI_DMA_LINE_MASK;
+    const uint32_t read_buf = cursor >> HDMI_DMA_SLOT_SHIFT;
+    hdmi_dma_next = hdmi_dma_cursor(
+        (line >= 524u) ? 0u : line + 1u, (read_buf + 1u) & 3u);
+    if (line == 0)
         frame_update_request = 1;
-    } else {
-        ++line;
-    }
 
     // Update VGA status register 1 (port 0x3DA) from ISR — this is the
     // authoritative source. Core0 reads it as-is without any logic.
@@ -1212,9 +1224,9 @@ static void __time_critical_func(dma_handler_HDMI)() {
         vga_state->st01 &= ~ST01_DISP_ENABLE; // start visible line-part
     }
 
-    // 4-buffer rendering: DMA reads buf (line % 4), ISR renders (line+2) % 4.
-    uint32_t read_buf = line & 3;
-    uint32_t render_buf = (line + 2) & 3;
+    // The DMA is reading the previous slot. Queue the next slot and render
+    // two slots ahead of that, independently of the raster line number.
+    uint32_t render_buf = (read_buf + 2u) & 3u;
     dma_channel_set_read_addr(dma_chan_ctrl, &DMA_BUF_ADDR[read_buf], false);
 
     uint8_t* activ_buf = (uint8_t *)dma_lines[render_buf];
@@ -1453,6 +1465,7 @@ static inline bool hdmi_init() {
     for (int i = 0; i < 4; i++)
         dma_lines[i] = video_lines + i * HDMI_LINE_WORDS;
     video_phys_cur = 0;   // DMA below is set up for 640x480
+    hdmi_dma_next = hdmi_dma_cursor(1, 1); // control DMA starts slot 0
 
     //основной рабочий канал
     dma_channel_config cfg_dma = dma_channel_get_default_config(dma_chan);
