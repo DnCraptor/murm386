@@ -77,7 +77,9 @@ warm_stats:
     ret
 
 .ifdef JITAB
-.ifdef JITSP
+.ifdef JITRET
+ab_title: .ascii "JITRET 1.0 PM32 x64  A=full poll  B=short tail  CS (decimal)$"
+.elseif ab_signature == 0x5350
 ab_title: .ascii "JITSP 1.0  PM32 x64   A=old ESP  B=paired ESP  CS (decimal)$"
 .else
 .ifdef JITPRE

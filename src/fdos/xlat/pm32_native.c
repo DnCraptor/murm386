@@ -1634,8 +1634,45 @@ static bool light_candidate(const pm32_graph_t *g,const pm32_native_workspace_t 
 {
     return PM32_LIGHT_HEADS&&i&&ws->preds[i]==1&&g->nodes[i].insn.op!=PM32_STRING;
 }
+#if XLAT_PM32_POLL_AB
+/* Diagnostic B only. A two-instruction counter tail after a local
+ * register leaf may postpone IRQ/time sampling until the loop head
+ * (taken) or the dispatcher (fall). Both paths still check the budget
+ * at the return EIP. An independent entry must use the full stub. */
+static bool short_return(const pm32_graph_t *g,const pm32_native_workspace_t *ws,
+                         unsigned i,unsigned n)
+{
+    if(!PM32_LIGHT_HEADS||!i||n!=2||ws->preds[i]!=2) return false;
+    const pm32_insn_t *op=&g->nodes[i].insn;
+    const pm32_node_t *j=&g->nodes[ws->block[1]];
+    if(op->op!=PM32_INCDEC||op->a.kind!=PM32_REG||op->a.width!=32||op->a.reg==4||
+       j->insn.op!=PM32_JCC||(j->insn.sub!=4&&j->insn.sub!=5)||
+       j->fall!=PM32_NO_EDGE||j->taken==PM32_NO_EDGE||j->insn.target>=op->ip)
+        return false;
+    /* A root or a join with a Jcc predecessor cannot itself be a
+     * CALL/RET return site with exactly two incoming edges. */
+    if(j->taken&&ws->preds[j->taken]<2) return false;
+    for(unsigned k=0;k<g->count;k++) {
+        const pm32_node_t *call=&g->nodes[k];
+        if(call->insn.op!=PM32_CALL||call->fall!=i) continue;
+        uint16_t leaf[4], at=call->taken;
+        for(unsigned m=0;m<4&&at!=PM32_NO_EDGE;m++) {
+            if(!at||ws->preds[at]!=1) return false;
+            leaf[m]=at;
+            if(g->nodes[at].insn.op==PM32_RET)
+                return register_leaf(g,leaf,m+1u,call);
+            at=g->nodes[at].fall;
+        }
+        return false;
+    }
+    return false;
+}
+#endif
 static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i,unsigned n)
 {
+#if XLAT_PM32_POLL_AB
+    if(pm32_ab_mode==PM32_AB_RETURN&&short_return(g,ws,i,n)) return HEAD_LEAF;
+#endif
     if(!light_candidate(g,ws,i)) return HEAD_FULL;
     for(unsigned k=0;k<g->count;k++) {
         const pm32_node_t *p=&g->nodes[k];

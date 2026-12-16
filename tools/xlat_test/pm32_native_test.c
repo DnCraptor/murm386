@@ -1590,6 +1590,50 @@ static void native_check(void)
         CHECK(rt.x.ip==regs[1]&&regs[4]==top&&regs[0]==5&&rd32(slot)==a+5);
         CHECK(rt.x.budget==95);
     }
+#if XLAT_PM32_POLL_AB && (!defined(PM32_LIGHT_HEADS) || PM32_LIGHT_HEADS)
+    /* CALL leaf / DEC ECX / JNZ caller / INC EAX / RET. Exercise the
+     * internal back edge and the independently exported return site. */
+    {
+        const uint8_t loop[]={0xe8,3,0,0,0,0x49,0x75,0xf8,0x40,0xc3};
+        for(unsigned b=0;b<2;b++) {
+            pm32_ab_mode=b?PM32_AB_RETURN:PM32_AB_DEFAULT;
+            reset();entry=compile(loop,sizeof loop,a);
+            const uint32_t tail=links[pm32_link_slot(a+5)].code;
+            CHECK(tail);
+            for(int left=3;left<=5;left++) {
+                regs[0]=0;regs[1]=2;regs[4]=0x140000;
+                rt.x.budget=left;run(a,entry);
+                CHECK(regs[0]==1&&regs[1]==(left<5?2u:1u)&&regs[4]==0x140000);
+                CHECK(rt.x.ip==(left<5?a+5:a)&&rt.x.budget==(left<5?left-3:0));
+                CHECK(rt.x.exit_kind==XLAT_EXIT_BUDGET);
+            }
+            for(unsigned stop=0;stop<3;stop++) {
+                intr=stop==0;clock_value=stop==1?rt.x.wall_deadline:0;
+                const int left=stop==2?1:10;
+                rt.x.budget=left;regs[1]=2;run(a+5,tail);
+                CHECK(rt.x.ip==a+5&&rt.x.budget==left&&regs[1]==2);
+                CHECK(rt.x.exit_kind==XLAT_EXIT_BUDGET);
+            }
+            /* The guest return slot doubles as the test IRQ byte.
+             * CALL raises it after the initial poll, before RET. */
+            mem[0x13fffc]=0;rt.x.intr=mem+0x13fffc;
+            regs[0]=0;regs[1]=2;rt.x.budget=100;run(a,entry);
+            CHECK(mem[0x13fffc]&&rt.x.exit_kind==XLAT_EXIT_BUDGET);
+            if(rt.x.ip==a+8) {
+                /* A full cold table forces an inline poll before INC. */
+                CHECK(PM32_COLD_STUBS<8&&!regs[0]&&regs[1]==2);
+                CHECK(regs[4]==0x13fffc&&rt.x.budget==99);
+            } else {
+                CHECK(regs[0]==1&&regs[4]==0x140000);
+                const bool delayed=rt.x.ip==a;
+                CHECK((b||!delayed)&&(!b||delayed||PM32_COLD_STUBS<8));
+                CHECK(rt.x.ip==(delayed?a:a+5)&&regs[1]==(delayed?1u:2u));
+                CHECK(rt.x.budget==(delayed?95:97));
+            }
+        }
+        pm32_ab_mode=PM32_AB_DEFAULT;
+    }
+#endif
     /* Reuse the same full head and exported branch target after changing
      * both polling pointers. Neither refusal may consume guest budget. */
     {

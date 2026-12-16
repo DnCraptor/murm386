@@ -42,11 +42,6 @@ configure:
     /* Four groups in one process. E305h releases the cache on every
      * selection, including between the two B groups. */
     movzx di,byte ptr [ab_mode+si]
-.ifdef JITSP
-    .equ ab_signature,0x5350
-.else
-    .equ ab_signature,0x4142
-.endif
     mov dx,ab_signature
     mov ax,0xe305
     int 0x2f
@@ -212,7 +207,9 @@ pre_error:
     call restore
     mov dx,OFFSET FLAT:pre_msg
     jmp pm_fail
-.ifdef JITSP
+.ifdef JITRET
+pre_msg: .ascii "JITRET FAIL: preset unavailable or lost\r\n$"
+.elseif ab_signature == 0x5350
 pre_msg: .ascii "JITSP FAIL: preset unavailable or lost\r\n$"
 .else
 pre_msg: .ascii "JITPRE FAIL: preset unavailable or lost (requires JITPRE firmware)\r\n$"
@@ -224,7 +221,9 @@ ab_refused:
 ab_unsupported:
     mov dx,OFFSET FLAT:ab_error
     jmp pm_fail
-.ifdef JITSP
+.ifdef JITRET
+ab_error: .ascii "JITRET requires XLAT_PM32_POLL_AB=ON with RT support\r\n$"
+.elseif ab_signature == 0x5350
 ab_error: .ascii "JITSP requires XLAT_PM32_POLL_AB=ON with SP support\r\n$"
 .else
 ab_error: .ascii "JITAB requires XLAT_PM32_POLL_AB=ON\r\n$"

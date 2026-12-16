@@ -29,8 +29,8 @@ def expected(bits):
     return a, b, x
 
 
-def build(out, pm=False, warm=False, ab=False, pre=False, sp=False):
-    pre = pre or sp
+def build(out, pm=False, warm=False, ab=False, pre=False, sp=False, ret=False):
+    pre = pre or sp or ret
     ab = ab or pre
     warm = warm or ab
     pm = pm or warm
@@ -40,8 +40,11 @@ def build(out, pm=False, warm=False, ab=False, pre=False, sp=False):
     for width in (16, 32):
         for key, val in zip('ABX', expected(width)):
             src += f'.equ {key}{width},{val}\n'
-    if sp:
-        src += '.equ JITSP,1\n'
+    if ret:
+        src += '.equ JITRET,1\n'
+    if ab:
+        signature = 0x5254 if ret else 0x5350 if sp else 0x4142
+        src += f'.equ ab_signature,{signature}\n'
     if pre:
         src += '.equ JITPRE,1\n'
     if ab:
@@ -73,6 +76,7 @@ if __name__ == '__main__':
     modes.add_argument('--ab', action='store_true', help='compare PM32 poll templates in ABBA order')
     modes.add_argument('--pre', action='store_true', help='ABBA with fixed PM32 roots and no runtime compilation')
     modes.add_argument('--sp', action='store_true', help='fixed-root ABBA for local CALL/RET stack updates')
+    modes.add_argument('--ret', action='store_true', help='fixed-root ABBA for short return-site polling')
     parser.add_argument('--out', type=pathlib.Path)
     args = parser.parse_args()
     name = 'JITWARM.EXE' if args.warm else 'JITPM.EXE' if args.pm else 'JITBENCH.EXE'
@@ -82,4 +86,6 @@ if __name__ == '__main__':
         name = 'JITPRE.EXE'
     if args.sp:
         name = 'JITSP.EXE'
-    build(args.out or pathlib.Path(name), args.pm, args.warm, args.ab, args.pre, args.sp)
+    if args.ret:
+        name = 'JITRET.EXE'
+    build(args.out or pathlib.Path(name), args.pm, args.warm, args.ab, args.pre, args.sp, args.ret)

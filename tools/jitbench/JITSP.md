@@ -37,3 +37,28 @@ INT 2Fh AX=E305h accepts DX=5350h for this comparison. DI=0 selects A
 and DI=1 selects B. On success AX echoes the signature. E302h restores
 the default generator when the original limits are restored. The
 existing DX=4142h selection still compares the two poll sequences.
+
+## Result at CS 1756
+
+[One hardware run](jitsp-1.0.csv) averaged 14,123.5 chunks/s for A
+and 14,214.5 for B (+0.64%). The B1/A1 and B2/A2 gains were 0.69%
+and 0.59%. All twelve rows reported 336 KiB, 65 preset regions,
+512 native instructions per chunk and zero New, Evict and Inv.
+This result covers the measured PM32 workload at this code placement.
+
+## JITRET 1.0
+
+Build with the same diagnostic option and
+`python3 tools/jitbench/build.py --ret`. Run JITRET.EXE once under
+the same conditions, keeping the entire screen. The guest kernel,
+128 preset addresses and ABBA schedule are unchanged. Both groups
+use paired ESP and LDRD. INT 2Fh AX=E305h with DX=5254h selects
+standard polling (DI=0) or experimental return-site polling (DI=1).
+
+In B, an internal return from a short register-only leaf to a 32-bit
+register INC/DEC and JZ/JNZ may defer IRQ and clock sampling through
+those two instructions. The taken edge must reach a fully checked loop
+head. The other edge leaves the region. The return-site budget check
+and the full checks for independent entry remain in place. A test raises
+IRQ with the CALL stack write and verifies where each variant stops.
+This experiment is disabled on normal builds and after JITMEM restore.
