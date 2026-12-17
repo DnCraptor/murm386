@@ -118,3 +118,20 @@ comparisons. JITMEM restore returns to C.
 These rates describe this preset workload. For ordinary compilation use
 [JITWARM 1.1](JITWARM.md) from FCOM, recording both arena sizes and the
 interpreter row. The measured code in JITWRM11.EXE is unchanged.
+
+## JITWARM 1.1 with C in production
+
+[One FCOM run on the regular build](jitwarm-return-clock-1.1.csv) ended
+OK with zero Evict and Inv. Mean of passes 4 and 5, versus the
+[deferred branch compilation run](jitwarm-deferred-exit-1.1.csv):
+
+| KiB | Before | C | Change | New, passes 1-5 | CompMS, passes 1-5 |
+|---:|---:|---:|---:|---:|---:|
+| 336 | 13647.0 | 13774.5 | +0.93% | 112 → 117 | 270 → 300 |
+| 1024 | 12741.0 | 12513.0 | −1.79% | 137 → 136 | 305 → 327 |
+
+The PM32-disabled row rose from 3112 to 3188 (+2.44%) although the
+interpreter did not change. That spread between builds or runs exceeds
+both deltas above, so this run neither confirms nor contradicts the
+3.51% JITCLK gain under ordinary compilation. Keep C. The 1024 KiB arena
+again stays below 336 KiB on passes 4 and 5.
