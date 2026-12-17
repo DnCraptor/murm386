@@ -303,6 +303,14 @@ static int fall(int cx, int cy, int cz, int nx, int ny, int nz, int unit)
     return r;
 }
 
+/* 0x26f70: the height of an item put on the tile */
+int tc_floor_height(int x, int y, int z)
+{
+    if (!on_map(x, y, z))
+        return 0;
+    return (int8_t)top(tile(z, x, y))[0x30];
+}
+
 /* ---- the way (0x3a610) ---- */
 
 typedef struct { int x, y, z, dir; } step_t;
@@ -664,8 +672,10 @@ static bool step_begin(void)
     if (abs(nx - ux) > 1 || abs(ny - uy) > 1)
         return false;
     if (ref[0x78] & 0x40) { /* standing first */
-        if (ref[0xc] < 8)
+        if (ref[0xc] < 8) {
+            tc_message(1);
             return false;
+        }
         ref[0x78] &= ~0x40;
         ref[0xc] = (uint8_t)(ref[0xc] - 8);
     }
@@ -676,6 +686,7 @@ static bool step_begin(void)
         if (!tc_spend(ref, g_cost))
             return false;
     } else if (ref[0xc] < 8) {
+        tc_message(1);
         return false;
     } else {
         ref[0xc] = (uint8_t)(ref[0xc] - 8);

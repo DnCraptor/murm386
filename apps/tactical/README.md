@@ -93,6 +93,24 @@ GEOSCAPE.
   primed grenades on the way (0x35450), reaction fire (0x257c0), the
   footsteps' sounds, the messages; a big unit's tiles drawn each from
   its own while walking.
+- [ ] To check on the device: the turns (tc_turn.c): the end button
+  (0x28b60 1) gives the aliens' turn (their units' turn begun as
+  0x29490, "СКРЫТОЕ ПЕРЕМЕЩЕНИЕ" over the map, 0x36550) and then X-COM's:
+  the turn's screen (0x36600, TAC00.SCR, the turn's number, whose), the
+  units' time units (their legs' wounds and items' weight against their
+  strength), energy, stun, fatal wounds, the done marks cleared, every
+  unit's sight; the panic (0x37810: morale under 50 against a random
+  0..50, a box with the unit's name, frozen or running away with its
+  hands' items dropped), the first unit chosen.
+- [ ] To check on the device: the texts (tc_text.c): ENGLISH2.DAT's
+  strings, the small and big fonts with the original's widths and
+  kerning (0x35520), centred; the messages (0x35f60: not enough time
+  units / energy, time units kept) over the panel's bottom.
+- [ ] Not yet of the turns: the aliens' AI (0x156f0 on), berserk units'
+  shooting, deaths' corpses and units falling unconscious (0x24110,
+  0x245e0), unconscious units waking (0x29880), primed grenades going
+  off (0x352a0), fire and smoke each turn (0x42c40 ...), the UFO doors
+  closing (0x2bb80), the battle's end (0x2ac10), mind control's time.
 - [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
   the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,

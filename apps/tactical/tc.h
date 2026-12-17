@@ -120,14 +120,33 @@ void tc_next_unit(void);              /* 0x29130 */
 extern int tc_spotted_count, tc_spotted[10]; /* 0x72412, 0x824dc */
 bool tc_sight_load(void);
 void tc_sight(int u);       /* 0x48230 */
-void tc_sight_turn(void);   /* X-COM's units' sight at its turn's start */
 int tc_distance(int x0, int y0, int x1, int y1); /* 0x2eda0: 2 the longer + the shorter */
 extern int tc_spotted_new; /* counts the aliens newly seen (0x72414) */
 int tc_facing(int x0, int y0, int x1, int y1); /* 0x39c80 */
 bool tc_spend(uint8_t *ref, int cost);          /* 0x280a0 */
 void tc_turn_free(int u, int dir);
 
+/* ---- texts: tc_text.c ---- */
+extern uint8_t *tc_tac00; /* UFOGRAPH/TAC00.SCR */
+bool tc_text_load(void);
+const char *tc_str(int i); /* GEODATA/ENGLISH2.DAT's */
+int tc_text_width(const char *s, bool large);
+void tc_text(int x, int y, uint8_t color, const char *s, bool large); /* 0x35520 */
+void tc_text_center(int cx, int y, uint8_t color, const char *s, bool large);
+void tc_box_back(int y, int x, int h, int w, int c); /* 0x13204 */
+void tc_box(int y, int x, int h, int w, int style);  /* 0x36100 */
+
+/* ---- turns and messages: tc_turn.c ---- */
+extern int tc_side, tc_turn; /* 0x723ec, 0x7272e */
+bool tc_turn_load(void);
+void tc_turn_begin(int side); /* 0x29490 */
+void tc_end_turn(void);
+void tc_message(int m);       /* 0x72410 */
+bool tc_message_tick(void);
+void tc_message_draw(void);
+
 /* ---- the walk: tc_walk.c ---- */
+int tc_floor_height(int x, int y, int z); /* 0x26f70 */
 bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
 bool tc_walking(void);
 void tc_walk_frame(void); /* a step of its animation */

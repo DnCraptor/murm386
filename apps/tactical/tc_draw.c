@@ -234,4 +234,5 @@ void tc_draw_screen(void)
     if (icons)
         spk(icons, icons_size);
     tc_panel_draw();
+    tc_message_draw();
 }

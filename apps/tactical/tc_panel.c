@@ -40,9 +40,6 @@ static int reserve_tu[4]; /* 0, 0x73e68, 0x73e6a, 0x73e6c */
 static uint8_t *cursor_pck, *cursor_tab, *smoke_pck, *smoke_tab;
 static size_t cursor_pck_size, cursor_tab_size, smoke_pck_size, smoke_tab_size;
 static uint8_t digits[10 * 15];      /* 0x71c9c: 3 x 5 */
-static uint8_t *small;               /* GEODATA/SMALLSET.DAT: 8 x 9 */
-static size_t small_size;
-static uint8_t small_adv[256];       /* 0x73486 */
 static uint8_t boxes[21 * 8];        /* 0x72da0 */
 static uint8_t alien_boxes[10 * 8];  /* 0x72e48 */
 static int pulse, pulse_step;        /* 0x73980, 0x73982 */
@@ -72,10 +69,8 @@ bool tc_panel_load(void)
     cursor_tab = tc_load("ufograph/cursor.tab", &cursor_tab_size);
     smoke_pck = tc_load("ufograph/smoke.pck", &smoke_pck_size);
     smoke_tab = tc_load("ufograph/smoke.tab", &smoke_tab_size);
-    small = tc_load("geodata/smallset.dat", &small_size);
-    return cursor_pck && cursor_tab && smoke_pck && smoke_tab && small &&
+    return cursor_pck && cursor_tab && smoke_pck && smoke_tab && tc_text_load() &&
            tc_org_read(0x71c9cL, digits, sizeof(digits)) &&
-           tc_org_read(0x73486L, small_adv, sizeof(small_adv)) &&
            tc_org_read(0x72da0L, boxes, sizeof(boxes)) &&
            tc_org_read(0x72e48L, alien_boxes, sizeof(alien_boxes)) && pulse_load();
 }
@@ -195,27 +190,6 @@ static void bar(int x, int y, int max, int v, uint8_t frame, uint8_t fill)
         put(x + i, y + 1, fill);
 }
 
-/* 0x35520 / 0x35a50: the small font, each pixel 3 v + color - 1 */
-static void text(int x, int y, uint8_t color, const uint8_t *s)
-{
-    for (; *s; ++s) {
-        uint8_t c = *s == 0xe1 ? 0x9e : *s;
-        if (c < 0x20)
-            continue;
-        if (c != 0x20) {
-            const size_t at = (size_t)(c - 0x21) * 72;
-            if (c > 0x20 && at + 72 <= small_size)
-                for (int r = 0; r < 9; ++r)
-                    for (int k = 0; k < 8; ++k) {
-                        const uint8_t v = small[at + r * 8 + k];
-                        if (v)
-                            put(x + k, y + r, (uint8_t)(v * 3 + color - 1));
-                    }
-        }
-        x += small_adv[c];
-    }
-}
-
 /* 0x284c0: the time units kept for the item in hand's shots */
 static void reserves(void)
 {
@@ -295,7 +269,7 @@ void tc_panel_draw(void)
     uint8_t name[26];
     memcpy(name, ref + 0x56, 25);
     name[25] = 0;
-    text(134, 176, 0x80, name);
+    tc_text(134, 176, 0x80, (const char *)name, false);
     if (ref[0] < 3)
         tc_sprite(frame_of(smoke_pck, smoke_pck_size, smoke_tab, smoke_tab_size, 20 + ref[0x2a]),
                   107, 177, 32);
@@ -381,14 +355,20 @@ void tc_next_unit(void)
 /* 0x280a0: the time units (and energy) spent, false (a message) when not */
 bool tc_spend(uint8_t *ref, int cost)
 {
-    if (cost > ref[0xc])
+    if (cost > ref[0xc]) {
+        tc_message(1);
         return false;
+    }
     const int e = cost >> (ref[0x2d] & 7);
-    if (ref[0xf] < e)
+    if (ref[0xf] < e) {
+        tc_message(2);
         return false;
+    }
     const int keep = reserve_tu[tc_reserve];
-    if (cost + keep > ref[0xc] && ref[0xc] >= keep)
+    if (cost + keep > ref[0xc] && ref[0xc] >= keep) {
+        tc_message(12 + tc_reserve);
         return false;
+    }
     ref[0xc] = (uint8_t)(ref[0xc] - cost);
     ref[0xf] = (uint8_t)(ref[0xf] - e);
     return true;
@@ -399,15 +379,15 @@ static void kneel(void)
 {
     uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
     const int keep = reserve_tu[tc_reserve], tu = ref[0xc];
-    if (!(ref[0x78] & 0x40)) {
-        if (tu >= 4 && !(keep + 4 > tu && tu >= keep)) {
-            ref[0x78] |= 0x40;
-            ref[0xc] = (uint8_t)(tu - 4);
-        }
-    } else if (tu >= 8 && !(keep + 8 > tu && tu >= keep)) {
-        ref[0x78] &= ~0x40;
-        ref[0xc] = (uint8_t)(tu - 8);
+    const int cost = (ref[0x78] & 0x40) ? 8 : 4;
+    if (tu < cost) /* (the original says nothing then) */
+        return;
+    if (keep + cost > tu && tu >= keep) {
+        tc_message(12 + tc_reserve);
+        return;
     }
+    ref[0x78] ^= 0x40;
+    ref[0xc] = (uint8_t)(tu - cost);
 }
 
 /* 0x39c80: the facing from (x0, y0) to (x1, y1) */
@@ -517,6 +497,10 @@ static void action(int n) /* 0x28b60 */
     case 18: case 19: case 20: case 21:
         if (tc_state)
             tc_reserve = n - 18;
+        break;
+    case 1: /* 0x29490 */
+        if (tc_state <= 1)
+            tc_end_turn();
         break;
     default: /* the rest: later */
         break;

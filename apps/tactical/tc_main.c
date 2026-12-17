@@ -19,6 +19,7 @@
 
 #define ANIM_MS 100 /* the original turns its frame each pass of its loop, unpaced */
 #define SCROLL_MS 50
+#define MSG_MS 40 /* a pass of the original's loop for its messages */
 #define WALK_MS 20 /* a step of a walk on the screen: the original's pass of its loop */
 
 int gs_main(int argc, char **argv)
@@ -30,11 +31,10 @@ int gs_main(int argc, char **argv)
     tc_cam_z = tc_h - 1;
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
-    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load()) {
+    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
-    tc_sight_turn();
     if (!plat_init()) {
         puts("TACTICAL: no video.");
         return 1;
@@ -44,8 +44,11 @@ int gs_main(int argc, char **argv)
         puts("TACTICAL: cannot read the game's files.");
         return 1;
     }
+    /* 0x2f200: twice 0x29490, the aliens' turn, then X-COM's first */
+    tc_turn_begin(1);
+    tc_turn_begin(0);
     gs_input in = {0};
-    uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms();
+    uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms(), msg_at = plat_ms();
     bool dirty = true;
     unsigned held = 0;
     while (plat_running()) {
@@ -75,6 +78,11 @@ int gs_main(int argc, char **argv)
         if (quit)
             break;
         const uint32_t now = plat_ms();
+        if ((int32_t)(now - msg_at) >= MSG_MS) {
+            msg_at = now;
+            if (tc_message_tick())
+                dirty = true;
+        }
         if (tc_walking() && (int32_t)(now - walk_at) >= WALK_MS) {
             walk_at = now;
             tc_walk_frame();

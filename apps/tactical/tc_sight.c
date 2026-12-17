@@ -322,27 +322,3 @@ void tc_sight(int u)
     spot(u, 20);
     items_seen();
 }
-
-/* the start of X-COM's turn (0x29490): its units seen, each one's sight */
-void tc_sight_turn(void)
-{
-    for (int u = 0; u < TC_UNITS; ++u)
-        tc_unipos[u][0xa] &= ~1;
-    for (int i = 0; i < TC_ITEMS; ++i)
-        tc_obpos[i][0xc] &= ~1;
-    const int keep = tc_selected;
-    for (int u = 0; u < TC_UNITS; ++u) {
-        uint8_t *p = tc_unipos[u];
-        if (!(p[0xa] & 2) || p[9] != 0)
-            continue;
-        if ((p[0xa] & 4) && (p[0xa] & 0x18))
-            continue;
-        tc_sight(u);
-        p[0xa] |= 1;
-        if (p[0xa] & 4)
-            for (int q = 1; q < 4 && u + q < TC_UNITS; ++q)
-                tc_unipos[u + q][0xa] |= 1;
-    }
-    if (keep >= 0)
-        tc_sight(keep);
-}
