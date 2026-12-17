@@ -218,6 +218,8 @@ bool tc_can_react(int u);             /* 0x25b10: a snap shot now */
 bool tc_ai_line(int u, int target);   /* 0x44a10, 0x184b0 */
 int tc_ai_own_power(int u);           /* 0x17ba0's for its own weapon */
 bool tc_ai_fire(int u, int target, int mode); /* 0x175c0's shot */
+bool tc_ai_fire_at(int u, int x, int y, int z, int mode); /* at the object of a place */
+void tc_berserk(int u);               /* 0x37bf0 */
 bool tc_ai_throw_aim(int u, int item, int x, int y, int z); /* 0x45720 */
 void tc_ai_throw(int u, int item, int x, int y, int z);     /* 0x19e20 */
 bool tc_ai_blaster_way(int u, const int (*pts)[3], int n, int x, int y, int z); /* 0x1acb0 */
@@ -277,7 +279,8 @@ bool tc_load_units(const char *dir);
 void tc_load_rest(const char *dir);
 void tc_options(void);               /* 0x2b840 */
 
-/* ---- the sound effects: tc_sound.c ---- */
+/* ---- the sound effects: tc_sound.c; the battle's music, ADLIB.CAT's ---- */
+#define TC_MUSIC 17
 extern int tc_floor_sound;  /* 0x72d9a */
 bool tc_sound_load(void);
 void tc_sound(int effect);  /* 0x4b2db */

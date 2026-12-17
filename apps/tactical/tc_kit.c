@@ -92,8 +92,34 @@ bool tc_wake(int item)
 }
 
 /* 0x29880 */
+/* 0x2996a: "... died of a fatal wound", OK */
+static void died_box(const uint8_t *ref, bool *waited)
+{
+    char name[26];
+    memcpy(name, ref + 0x56, 25);
+    name[25] = 0;
+    tc_box(0x30, 0x1e, 0x58, 0x104, 1);
+    tc_text_center(0xa0, 0x40, 0x10, name, true);
+    tc_text_center(0xa0, 0x50, 0x10, tc_str(109), true);
+    tc_button(0x70, 0x64, 0x12, 0x78, 0x10, tc_str(77));
+    gs_input in = {0};
+    unsigned held = ~0u;
+    while (!*waited && plat_running()) { /* 0x36a50 */
+        plat_poll(&in);
+        gs_ui_present(&in);
+        const unsigned clicked = in.buttons & ~held;
+        held = in.buttons;
+        if ((clicked & GS_MOUSE_LEFT) && in.mouse_x >= 0x64 && in.mouse_x < 0xdc &&
+            in.mouse_y >= 0x70 && in.mouse_y < 0x82)
+            *waited = true;
+    }
+    if (*waited)
+        gs_ui_present(&in);
+}
+
 void tc_bodies_turn(int side)
 {
+    bool waited = false;
     for (int i = 0; i < TC_ITEMS; ++i) {
         uint8_t *o = tc_obpos[i];
         if (o[0] == 0xff || !(o[0xc] & 8))
@@ -109,10 +135,12 @@ void tc_bodies_turn(int side)
             wounds += ref[0x3f + k];
         if (ref[0xe] < ref[0xd] - wounds) {
             tc_wake(i);
-        } else if (wounds >= ref[0xd]) { /* died of its wounds (the box: later) */
+        } else if (wounds >= ref[0xd]) { /* died of its wounds */
             o[0] = 0xff;
             ref[0xd] = 0;
             tc_unit_down(u, true);
+            if (tc_unipos[u][9] == 0) /* 0x29960: X-COM's, the box (waited for once) */
+                died_box(ref, &waited);
         } else {
             ref[0xd] = (uint8_t)(ref[0xd] - wounds);
         }

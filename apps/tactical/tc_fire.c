@@ -1656,6 +1656,11 @@ static void shot_land(void)
             lights_units = true;
         }
     }
+    /* 0x22e4f: a cyberdisc shot down blows up where it was hit (120, reach 6) */
+    if (l->hit == 2 && l->unit >= 0 && !(tc_unipos[l->unit][0xa] & 2) && ref_of(l->unit)[0] == 0xe) {
+        tc_explode(l->cx, l->cy, l->cl, 120, 6, 0);
+        lights_ambient = lights_units = true;
+    }
     if (lights_ambient)
         tc_light_ambient();
     if (lights_units || lights_ambient)
@@ -2391,16 +2396,28 @@ static int reactor_pick(int actor)
  * here: its own weapon, else a firearm in a hand with ammunition and the
  * time units for it (the hand last used first), false with none or no line
  * to the target; the time units spent (0x25db0's snap shot, 0x175c0's) */
+static int place_x, place_y, place_z; /* a place shot at (target -1) */
+static bool berserk;                   /* 0x37bf0's shots */
+
 static bool shoot(int r, int target, int mode)
 {
     uint8_t *ref = ref_of(r);
-    const uint8_t *p = tc_unipos[r], *a = tc_unipos[target];
+    const uint8_t *p = tc_unipos[r];
+    uint8_t place[3] = {(uint8_t)place_x, (uint8_t)place_y, (uint8_t)place_z};
+    const uint8_t *a = target >= 0 ? tc_unipos[target] : place;
     const int s = mode - 1;
     if (reacting)
         ref[0xa] = (uint8_t)tc_facing((int8_t)p[0], (int8_t)p[1], (int8_t)a[0], (int8_t)a[1]);
     start_of(r);
-    if (!aim_unit(target))
-        return false;
+    if (target >= 0) {
+        if (!aim_unit(target))
+            return false;
+    } else if (tile(place_z, place_x, place_y)[3]) {
+        if (!aim_object(place_x, place_y, place_z))
+            return false;
+    } else { /* a berserk unit's place: its middle */
+        ax = place_x * 16 + 8, ay = place_y * 16 + 8, az = place_z * 24 + 12;
+    }
     const int s_weapon = weapon, s_clip = clip, s_own = own, s_type = hand_type, s_fx = fx_of;
     const int tumax = ref[0x19];
     int acc;
@@ -2476,6 +2493,10 @@ static bool shoot(int r, int target, int mode)
     shot_acc = acc;
     shooter = r;
     shots_left = mode == 1 ? 3 : 1;
+    if (berserk) { /* 0x37cce: half the accuracy, a snap shot's three rounds */
+        shot_acc = acc / 2;
+        shots_left = mode == 2 ? 3 : 1;
+    }
     throwing = false;
     firing = true;
     shot_begin();
@@ -2553,6 +2574,56 @@ bool tc_ai_line(int u, int target)
 bool tc_ai_fire(int u, int target, int mode)
 {
     return shoot(u, target, mode);
+}
+
+/* 0x175c0 at a place: the object there (a base's defence: its facility) */
+bool tc_ai_fire_at(int u, int x, int y, int z, int mode)
+{
+    if (x < 0 || y < 0 || z < 0 || x >= tc_w || y >= tc_l || z >= tc_h || !tile(z, x, y)[3])
+        return false;
+    place_x = x, place_y = y, place_z = z;
+    return shoot(u, -1, mode);
+}
+
+/* 0x37bf0: a berserk unit's shots (with a snap shot's time units): up to
+ * 10, at the nearest of the other side it sees, else at a place up to 13
+ * on from it, turned to; snap shots (3 rounds) else aimed, half the
+ * accuracy */
+void tc_berserk(int u)
+{
+    if (!can_react(u))
+        return;
+    const uint8_t *p = tc_unipos[u];
+    berserk = true;
+    for (int k = 0; k < 10 && plat_running(); ++k) {
+        const int x0 = (int8_t)p[0], y0 = (int8_t)p[1], z0 = (int8_t)p[2];
+        int t = -1, best = 1000;
+        for (int v = 0; v < TC_UNITS; ++v) {
+            const uint8_t *q = tc_unipos[v];
+            if (!(q[0xa] & 2) || q[9] == p[9] || ((q[0xa] & 4) && (q[0xa] & 0x18)) || !tc_sees(u, v))
+                continue;
+            const int d = tc_distance(x0, y0, (int8_t)q[0], (int8_t)q[1]);
+            if (d < best)
+                best = d, t = v;
+        }
+        int x, y, z = z0;
+        if (t >= 0) {
+            x = (int8_t)tc_unipos[t][0], y = (int8_t)tc_unipos[t][1], z = (int8_t)tc_unipos[t][2];
+        } else {
+            x = x0 + gs_rand(13), y = y0 + gs_rand(13);
+            if (x >= tc_w)
+                x = tc_w - 1;
+            if (y >= tc_l)
+                y = tc_l - 1;
+        }
+        tc_turn_to(tc_facing(x0, y0, x, y));
+        place_x = x, place_y = y, place_z = z;
+        if (!shoot(u, t, 2) && !shoot(u, t, 3))
+            break;
+        if (!ref_of(u)[0xd] || !(p[0xa] & 2))
+            break;
+    }
+    berserk = false;
 }
 
 /* 0x45720: an arc from the unit to the tile for the item's weight */

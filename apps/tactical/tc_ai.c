@@ -529,6 +529,74 @@ static bool attack(void)
     return shot;
 }
 
+/* ---- a base's defence (0x8ddd0 2) ---- */
+
+static int obj_x, obj_y, obj_z; /* 0x769d8, 0x769d6, 0x769c2: its facility shot at */
+
+static bool base_defence(void) { return tc_le16(tc_mission + 0x14) == 2; }
+
+/* 0x175c0 at the facility's place (ecx 1): as at a unit, till its object is gone */
+static bool attack_place(int x, int y, int z)
+{
+    bool shot = false;
+    int pct[3];
+    arm(me);
+    if (!tc_ai_weapon(me, pct))
+        return false;
+    uint8_t *ref = ref_of(me);
+    react();
+    if (!ref[0xd] || !alive(me)) {
+        why = 6;
+        return false;
+    }
+    show();
+    here();
+    turn_to(tc_facing(mx, my, x, y));
+    for (;;) {
+        here();
+        const int mode = fire_mode(tc_distance(mx, my, x, y));
+        if (!mode)
+            break;
+        tc_react_seen = false;
+        if (!tc_ai_fire_at(me, x, y, z, mode))
+            break;
+        if (!tc_react_seen)
+            tc_unipos[me][0xa] &= ~1;
+        shot = true;
+        if (!ref[0xd] || !alive(me)) {
+            why = 6;
+            break;
+        }
+        if (!tc_map[(size_t)tile_i(x, y, z) * 4 + 3])
+            break;
+    }
+    return shot;
+}
+
+/* 0x1d8e0: round the node it went to (16 by 16 from 8 before it), a tile the
+ * node sees whose object is a facility's (MCD 0x3c); the original goes on
+ * down the next column from where the last ended, as here */
+static bool base_target(void)
+{
+    const uint8_t *n = tc_nodes[ref_of(me)[0x46] < tc_node_count ? ref_of(me)[0x46] : 0];
+    int y = n[1] - 8;
+    for (int i = 0; i < 16; ++i) {
+        const int x = n[0] - 8 + i;
+        for (int j = 0; j < 16; ++j, ++y) {
+            if (x < 0 || x >= tc_w || y < 0 || y >= tc_l)
+                continue;
+            if (!tc_place_seen(n[0], n[1], n[2], x, y, n[2]))
+                continue;
+            const int m = tc_map[(size_t)tile_i(x, y, n[2]) * 4 + 3];
+            if (m && m < tc_mcd_count && tc_mcds[m].rec[0x3c]) {
+                obj_x = x, obj_y = y, obj_z = n[2];
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* ---- the places ---- */
 
 /* 0x40f20: the nearest place around out of all known enemies' sight that
@@ -677,6 +745,7 @@ static int pick_node(int u)
     const bool scout = ref[0x2b] != 0;
     const int rank = a_ranks[(ref[0x2a] & 7) * 7];
     bool wide = scout, found = false;
+    const bool base = base_defence();
     int tries = 0, c = 0xff;
     pick_n = 0;
     for (;;) {
@@ -686,8 +755,9 @@ static int pick_node(int u)
             const uint8_t *d = tc_nodes[i];
             if (i == ref[0x46] || i == ref[0x45])
                 continue;
-            const bool ok = (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
-                            (d[0x14] == 0 && scout);
+            const bool ok = base ? d[0x15] || d[0x16] || tc_turn > 30 /* 0x162e8 */
+                                 : (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
+                                       (d[0x14] == 0 && scout);
             if (!ok)
                 continue;
             const int f = d[0x13];
@@ -710,8 +780,9 @@ static int pick_node(int u)
         }
         for (int i = 0; i < tc_node_count; ++i) {
             uint8_t *d = tc_nodes[i];
-            const bool ok = (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
-                            (d[0x14] == 0 && scout);
+            const bool ok = base ? d[0x15] || d[0x16] || tc_turn > 30 /* 0x162e8 */
+                                 : (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
+                                       (d[0x14] == 0 && scout);
             if (ok)
                 d[0x13] &= (uint8_t)~0x10;
         }
@@ -1502,6 +1573,8 @@ static void patrol_walk(bool safe)
             return;
         if (tc_side == 1)
             tc_nodes[goal][0x13] |= 0x10;
+        if (base_defence() && tc_nodes[goal][0x16]) /* 0x161d3: it stays */
+            return;
         ref[0x46] = (uint8_t)pick_node(me);
     }
 }
@@ -1537,28 +1610,49 @@ static void take_cover(void)
 static void patrol(void)
 {
     uint8_t *ref = ref_of(me);
+    const bool base = base_defence();
     if (n_spot || n_vis) {
+        if (base && ref[0x46] == ref[0x45]) { /* 0x1cb0c: at its node in a base */
+            if (!vis_done)
+                n_vis = targets();
+            if (n_vis)
+                attack_place(obj_x, obj_y, obj_z); /* the last facility, as the original */
+            else
+                ref[0x46] = (uint8_t)pick_node(me);
+        }
         if (tc_side == 1 && n_vis && why != 6)
             attack_seen();
         if (keep && why != 6)
             hide();
-        if (why != 6)
+        if (!(base && ref[0x46] == ref[0x45]) && why != 6)
             patrol_walk(true);
         return;
     }
-    if (tc_side == 1)
-        attack_seen();
-    if (tc_side == 1)
-        pick_up(); /* 0x1cd08 */
-    if (why == 0 || why == 5) {
-        patrol_walk(false);
-        if (why == 3) {
-            patrol_walk(true);
-            if (why == 3 && tc_side == 1)
+    if (base && ref[0x46] == ref[0x45]) { /* 0x1cc39: its facility shot at */
+        if (base_target()) {
+            if (!attack_place(obj_x, obj_y, obj_z)) {
+                walk(obj_x, obj_y, obj_z);
+                if (why != 6)
+                    attack_place(obj_x, obj_y, obj_z);
+            }
+        } else {
+            ref[0x46] = (uint8_t)pick_node(me);
+        }
+    } else {
+        if (tc_side == 1)
+            attack_seen();
+        if (tc_side == 1)
+            pick_up(); /* 0x1cd08 */
+        if (why == 0 || why == 5) {
+            patrol_walk(false);
+            if (why == 3) {
+                patrol_walk(true);
+                if (why == 3 && tc_side == 1)
+                    ref[0x4a] = (uint8_t)decide();
+            }
+            if (why == 5 && round_no && tc_side == 1)
                 ref[0x4a] = (uint8_t)decide();
         }
-        if (why == 5 && round_no && tc_side == 1)
-            ref[0x4a] = (uint8_t)decide();
     }
     if (why == 3 && tc_side == 1 && !vis_done)
         n_vis = targets();
@@ -1925,6 +2019,10 @@ static int decide(void)
         combat_o = combat_o * (10 * n_vis + 100) / 100;
     if (amb_cost)
         ambush_o = ambush_o * 170 / 100;
+    if (base_defence()) { /* 0x1c634 */
+        escape_o = escape_o * 75 / 100;
+        ambush_o = ambush_o * 60 / 100;
+    }
     int mode;
     const int r = gs_rand(patrol_o + combat_o + ambush_o + escape_o) + 1;
     if (r <= escape_o)

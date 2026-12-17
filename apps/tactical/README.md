@@ -177,14 +177,23 @@ GEOSCAPE loads such a game (tc_save.c).
   never worth the walk (its value less its distance over 5).
 - [ ] To check on the device: the turn's last look round (0x1de80): the
   alien faces the nearest X-COM unit it knows, or the way it would come.
-- [ ] Not yet of the aliens' turn: the base defence's nodes (0x8ddd0); the cover's line beside it (0x41770);
+- [ ] To check on the device: a base's defence (MISSION type 2): the
+  aliens' nodes those with 0x15 or 0x16 set (any after turn 30, 0x16230),
+  staying at one with 0x16 (0x161d3), there shooting at a facility (an
+  object with MCD 0x3c) round it the node sees (0x1d8e0: 16 by 16, the
+  original's columns going on down from where the last ended), walking to
+  it when the shot cannot be made; escaping and ambushing less likely
+  (0x1c634).
+- [ ] Not yet of the aliens' turn: the cover's line beside it (0x41770);
   the place beside an unreachable target (0x164e0). The blocks' exits
   (0xfb ... 0xfe) are linked to the nearest node of another block with the
   opposite exit (the original reads past its node table there); the
   line of sight 0x49710 is the sight's 0x455f0 (for a node: a voxel line
   between the tiles' middles, through the units).
-- [ ] Not yet of the turns: berserk units' shooting, the battle's end
-  (0x2ac10), mind control's time.
+- [ ] To check on the device: a berserk unit's shots (0x37bf0) after its
+  box, when it has a snap shot's time units: up to 10, at the nearest of
+  the other side it sees, else at a place up to 13 on, turned to; snap
+  shots of 3 rounds (else aimed), half the accuracy; its time units gone.
 - [ ] To check on the device: the inventory (tc_inv.c, the button 5,
   0x2f4e0): TAC01.SCR, the unit's and the ground's cells (0x72520 /
   0x72588 / 0x7242c), the sections' names, the soldier's figure
@@ -275,8 +284,11 @@ GEOSCAPE loads such a game (tc_save.c).
 - [ ] Not yet of shooting and explosions: the second and later chained
   explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
   explosion's spreading up and down (0x225f0 as the original writes only
-  its own tile: nothing); the box of a unit dead of its wounds (0x29880);
-  the cyberdisc's blast.
+  its own tile: nothing).
+- [ ] To check on the device: a cyberdisc shot down blows up where it was
+  hit (0x22e4f: 120, reach 6); an X-COM unit knocked out dead of its
+  wounds at its side's turn: "... умер от фатальных ран", OK (0x29880,
+  waited for the first one).
 - [ ] To check on the device: the sound effects (tc_sound.c, 0x4b2db) on
   SOUND.CFG's Sound Blaster from SOUND/SOUND1.CAT, at most 8 samples kept:
   shots and hits by the weapon, throws, explosions, deaths' cries, blows,
@@ -315,4 +327,6 @@ GEOSCAPE loads such a game (tc_save.c).
   chosen unit's mark aside); the original's own saves are not yet tried.
 - [ ] Not yet: the proximity grenades set (0x7268c) are not saved, as in
   the original; the battle's starting explosions' scores kept
-  out (0x71d64), the music.
+  out (0x71d64).
+- [ ] To check on the device: the battle's music, ADLIB.CAT's (or
+  ROLAND.CAT's) track 17 from the start (0x4ad5b), by SOUND.CFG.

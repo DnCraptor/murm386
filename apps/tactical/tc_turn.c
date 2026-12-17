@@ -221,7 +221,8 @@ static void panics(void)
                 gs_ui_present(&in);
             }
         }
-        /* 3, berserk: its shooting with the fighting */
+        if (ref[0x3c] == 3) /* berserk */
+            tc_berserk(u);
         ref[0xc] = 0;
         ref[0x3c] = 0;
         ref[0x3a] = (uint8_t)(ref[0x3a] + 15);

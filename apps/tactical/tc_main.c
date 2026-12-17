@@ -55,6 +55,7 @@ int gs_main(int argc, char **argv)
         return 1;
     }
     tc_sound_load(); /* SOUND.CFG's card, SOUND/SOUND1.CAT */
+    gs_music_play(TC_MUSIC); /* 0x4ad5b: the battle's (11h) */
     if (saved) { /* 0x2f2f9: X-COM's side, no turn begun, the next unit */
         tc_side = 0;
         tc_opt[TC_OPT_MOVE] = tc_opt[TC_OPT_XCOM];
@@ -178,6 +179,7 @@ int gs_main(int argc, char **argv)
         }
         gs_ui_present(&in);
     }
+    gs_music_stop();
     gs_sound_stop();
     plat_shutdown(true);
     return 0;
