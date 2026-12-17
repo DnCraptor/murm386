@@ -6,10 +6,11 @@
  * (0x31360) with its units, items and light (tc_units.c), the view on the
  * first X-COM unit, the battlescape drawn as the original draws it.
  *
- * Not yet the battle: the panel's controls, sight, moving, fighting, the
- * turns, the saved battle and the results for GEOSCAPE.
- * For now the camera moves with the arrow keys and the mouse at the
- * screen's edges, the levels with Page Up / Page Down, Esc ends.
+ * The map's cursor, the panel's buttons and the chosen unit's figures,
+ * choosing and turning units (tc_panel.c). Not yet: sight, moving,
+ * fighting, the turns, the saved battle and the results for GEOSCAPE.
+ * The camera also moves with the arrow keys and the mouse at the screen's
+ * edges, the levels with Page Up / Page Down; Esc ends.
  */
 #include "tc.h"
 
@@ -28,7 +29,7 @@ int gs_main(int argc, char **argv)
     tc_cam_z = tc_h - 1;
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
-    if (!tc_units_load()) {
+    if (!tc_units_load() || !tc_panel_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
@@ -44,8 +45,21 @@ int gs_main(int argc, char **argv)
     gs_input in = {0};
     uint32_t anim_at = plat_ms(), scroll_at = plat_ms();
     bool dirty = true;
+    unsigned held = 0;
     while (plat_running()) {
         plat_poll(&in);
+        const unsigned clicked = in.buttons & ~held;
+        held = in.buttons;
+        {
+            const int on = tc_cursor_on, cx = tc_cursor_x, cy = tc_cursor_y;
+            tc_cursor_from_mouse(in.mouse_x, in.mouse_y);
+            if (on != tc_cursor_on || cx != tc_cursor_x || cy != tc_cursor_y)
+                dirty = true;
+        }
+        if (clicked) {
+            tc_panel_click(in.mouse_x, in.mouse_y, clicked);
+            dirty = true;
+        }
         bool quit = false;
         for (int k = 0; k < in.pressed_count; ++k) {
             const int key = in.pressed[k];
@@ -85,6 +99,8 @@ int gs_main(int argc, char **argv)
         if ((int32_t)(now - anim_at) >= ANIM_MS) {
             anim_at = now;
             tc_anim = (tc_anim + 1) & 7;
+            tc_blink ^= 1;
+            tc_anim4 = (tc_anim4 + 1) & 3;
             dirty = true;
         }
         if (dirty) {

@@ -32,9 +32,19 @@ GEOSCAPE.
   where the tile has a west wall, BLANKS outside the map on the lowest
   level, the shaded pictures (0x14b38); `MOC1.LBM`'s palette; `ICONS.PCK`
   over the map.
-- [ ] The camera: arrow keys, the mouse at the screen's edges, Page Up /
-  Page Down for the levels, Esc to end; not yet the original's controls
-  (its panel's buttons, its scrolling).
+- [ ] To check on the device: the controls (tc_panel.c): the map's cursor
+  as the original's 0x3ee40 / 0x3f590 (CURSOR.PCK, its frames below the
+  level viewed and over a unit); the panel's buttons by the original's
+  boxes (0x72da0): the levels shown (one / all, its number), the view on
+  the unit, kneel / stand (4 / 8 time units, those kept), the next unit,
+  done and the next, the level viewed up / down, the time units kept
+  (the button reversed); the unit's name, rank, time units, energy,
+  health (stun), morale (0x1f100); a left click on one of X-COM's units
+  chooses it, a right click turns the chosen one to the cursor (a time
+  unit an eighth).
+- [ ] The camera also moves with the arrow keys and the mouse at the
+  screen's edges, the levels with Page Up / Page Down, Esc ends; the
+  original's own scrolling (0x2a800) not yet.
 - [ ] The animation's frame turns every 100 ms here; the original turns it
   at each pass of its loop, which waits for nothing.
 - [ ] To check on the device: the units and items of a new battle
@@ -55,8 +65,12 @@ GEOSCAPE.
   the units' seen flag come from its sight, 0x482b0 on, not yet made).
 - [ ] The aliens' weapons (0x33410) not yet given: they stand empty-handed
   unless UNIREF.DAT has them.
+- [ ] Not yet of the panel: the messages (not enough time units ...,
+  0x72410), the buttons' pressed look, the end of the turn, the map, the
+  inventory, the unit's up / down, the hands' items and their buttons, the
+  unit's statistics, the options, abort; the aliens seen (0x35ff0); the
+  time units kept for a psionic / other kind (UNIREF 0x75).
 - [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
-  the map's cursor, the panel's controls and its unit's figures, the
-  turns, the soldiers' actions, the aliens' AI, the saved battle
+  the walk (the left click elsewhere, 0x38820), the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
   sound and music.

@@ -312,10 +312,9 @@ bool tc_units_load(void)
     /* the first X-COM unit chosen, the view on it (0x28180) */
     for (int u = 0; u < TC_UNITS; ++u)
         if ((tc_unipos[u][0xa] & 2) && tc_unipos[u][9] == 0 && tc_unipos[u][0] != 0xff) {
-            tc_selected = u;
-            tc_cam_x = (int8_t)tc_unipos[u][0] - 10;
-            tc_cam_y = (int8_t)tc_unipos[u][1] - 1;
-            tc_cam_z = (int8_t)tc_unipos[u][2];
+            tc_select(u);
+            tc_state = 1;
+            tc_view_on((int8_t)tc_unipos[u][0], (int8_t)tc_unipos[u][1], (int8_t)tc_unipos[u][2]);
             break;
         }
     return true;
@@ -338,7 +337,7 @@ void tc_window_build(int x0, int y0)
         if (!(p[0xa] & 2)) /* (seen, 1: everything seen until the sight is done) */
             continue;
         const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
-        if (z < tc_cam_z || z >= 4)
+        if (z < tc_view_top() || z >= 4)
             continue;
         const uint8_t *ref = tc_uniref[tc_unit_ref[u]];
         if ((ref[0x78] & 1) || ref[0xd] < ref[0xe])
@@ -353,7 +352,7 @@ void tc_window_build(int x0, int y0)
         if (o[0] == 0xff || o[4] != 0xff || tc_le16(o + 6) != -1 || o[0] >= ntypes)
             continue;
         const int x = (int8_t)o[1], y = (int8_t)o[2], z = (int8_t)o[3];
-        if (z < tc_cam_z || z >= 4 || x < x0 || y < y0 || x >= x0 + WIN || y >= y0 + WIN)
+        if (z < tc_view_top() || z >= 4 || x < x0 || y < y0 || x >= x0 + WIN || y >= y0 + WIN)
             continue;
         uint8_t *w = &win_item[(x - x0) * WIN + (y - y0) + z * WIN * WIN];
         if (*w == 0xff || obdata[o[0] * 54 + 0x17] > obdata[tc_obpos[*w][0] * 54 + 0x17])
@@ -403,6 +402,11 @@ static int hand_item(const uint8_t *ref)
 static const uint8_t *item_type(int t)
 {
     return t != 0xff && (size_t)(t + 1) * 54 <= obdata_size ? obdata + t * 54 : NULL;
+}
+
+const uint8_t *tc_obdata(int type)
+{
+    return item_type(type);
 }
 
 static int f_of(int frame) { return frame & 0xff; }
@@ -743,6 +747,13 @@ void tc_unit_draw(uint8_t *ref, int y, int x, int phase, int shade, int part)
     }
 }
 
+bool tc_window_unit(int x, int y, int z)
+{
+    if (x < win_x0 || y < win_y0 || x >= win_x0 + WIN || y >= win_y0 + WIN || z < 0 || z >= 4)
+        return false;
+    return win_unit[(x - win_x0) * WIN + (y - win_y0) + z * WIN * WIN] != 0xff;
+}
+
 /* 0x3f590 after a tile's parts: its item, its unit, the chosen one's arrow */
 void tc_tile_contents(int sy, int sx, int x, int y, int z, int shade)
 {
@@ -758,7 +769,7 @@ void tc_tile_contents(int sy, int sx, int x, int y, int z, int shade)
         const uint8_t f = tc_unipos[u][0xa];
         uint8_t *ref = tc_uniref[tc_unit_ref[u]];
         tc_unit_draw(ref, sy, sx, 0, shade, (f & 4) ? (f >> 3) & 3 : 0);
-        if (u == tc_selected) { /* 0x3ff10, blinking */
+        if (u == tc_selected && tc_state) { /* 0x3ff10, blinking */
             static uint8_t blink;
             blink ^= 1;
             int my = sy + 0x20 - blink - 0xd + (int8_t)ref[0x2f];

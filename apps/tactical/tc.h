@@ -95,5 +95,25 @@ void tc_light_units(void);   /* 0x2edd0 */
 void tc_window_build(int x0, int y0); /* 0x3eaa0 */
 void tc_unit_draw(uint8_t *ref, int y, int x, int phase, int shade, int part); /* 0x45fc0 */
 void tc_tile_contents(int sy, int sx, int x, int y, int z, int shade);
+bool tc_window_unit(int x, int y, int z);
+const uint8_t *tc_obdata(int type); /* GEODATA/OBDATA.DAT's record, NULL */
+
+/* ---- the controls: tc_panel.c ---- */
+extern int tc_state;          /* 0x72404: 0 nothing chosen, 1 a unit */
+extern int tc_view_mode;      /* 0x723fc: 1 the levels up to the one viewed, 2 all */
+extern int tc_reserve;        /* 0x73e66 */
+extern int tc_cursor_on, tc_cursor_x, tc_cursor_y, tc_cursor_mode; /* 0x723f2, ee, f0, f4 */
+extern int tc_blink, tc_anim4; /* 0x72d94, 0x72d96 */
+static inline int tc_view_top(void) { return tc_view_mode == 2 ? 0 : tc_cam_z; }
+
+bool tc_panel_load(void);
+void tc_panel_draw(void);
+void tc_cursor_from_mouse(int mx, int my); /* 0x3ee40 */
+void tc_cursor_back(int sy, int sx, int x, int y, int z);
+void tc_cursor_front(int sy, int sx, int x, int y, int z);
+void tc_panel_click(int mx, int my, unsigned clicked);
+void tc_view_on(int x, int y, int z); /* 0x28180 */
+void tc_select(int u);                /* 0x38780 */
+void tc_next_unit(void);              /* 0x29130 */
 
 #endif

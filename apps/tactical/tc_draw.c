@@ -138,6 +138,8 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
             if (clip_l > tc_clip_l)
                 tc_clip_l = clip_l;
         }
+        if (part == 3)
+            tc_cursor_back(sy, sx, x, y, z);
         if (!mcd || mcd >= tc_mcd_count)
             continue;
         const uint8_t *r = tc_mcds[mcd].rec;
@@ -146,6 +148,7 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
     }
     tc_clip_l = clip_l;
     tc_tile_contents(sy, sx, x, y, z, shade);
+    tc_cursor_front(sy, sx, x, y, z);
 }
 
 void tc_draw_map(void)
@@ -154,7 +157,7 @@ void tc_draw_map(void)
     tc_clip_l = 0;
     tc_clip_b = 144;
     tc_clip_t = 0;
-    const int top = tc_cam_z; /* the view's level; all levels in its mode 2 */
+    const int top = tc_view_top();
     int x0 = tc_cam_x - 5, y0 = tc_cam_y - 14;
     tc_window_build(x0, y0);
     int row_sx = 144, row_sy = -184;
@@ -229,4 +232,5 @@ void tc_draw_screen(void)
     tc_draw_map();
     if (icons)
         spk(icons, icons_size);
+    tc_panel_draw();
 }
