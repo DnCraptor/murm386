@@ -127,6 +127,8 @@ const uint8_t *tc_cursor_frame(int f); /* UFOGRAPH/CURSOR.PCK's */
 extern int tc_spotted_count, tc_spotted[10]; /* 0x72412, 0x824dc */
 bool tc_sight_load(void);
 void tc_sight(int u);       /* 0x48230 */
+void tc_sight_units(int u); /* 0x49300 alone */
+void tc_sight_trail(int x, int y, int z, int dir); /* 0x489e0 */
 int tc_distance(int x0, int y0, int x1, int y1); /* 0x2eda0: 2 the longer + the shorter */
 extern int tc_spotted_new; /* counts the aliens newly seen (0x72414) */
 int tc_facing(int x0, int y0, int x1, int y1); /* 0x39c80 */
@@ -204,6 +206,7 @@ void tc_waypoints_draw(void);         /* 0x3e760: the launch's button */
 void tc_unit_info(int u);             /* 0x1f500: tc_info.c */
 void tc_minimap(void); /* the panel's map, 0x41a70 */
 bool tc_firing(void);
+int tc_kind_field(int kind, int off); /* 0x73e6e's */
 void tc_fire_frame(void);
 void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
 void tc_fire_draw(void);      /* its hit */

@@ -405,3 +405,25 @@ void tc_sight(int u)
     spot(u, 20);
     items_seen();
 }
+
+/* 0x49300 alone: the units u sees (a step of X-COM's walk) */
+void tc_sight_units(int u)
+{
+    if (u >= 0 && swept)
+        spot(u, 20);
+}
+
+/* 0x489e0: the tile walked seen and the two eighths ahead of its facing
+ * swept on its level (at the walk's end, 0x392f0) */
+void tc_sight_trail(int x, int y, int z, int dir)
+{
+    if (!swept || x < 0 || y < 0 || z < 0 || x >= tc_w || y >= tc_l || z >= tc_h)
+        return;
+    if (++sweep_id == 0) {
+        memset(swept, 0, (size_t)tc_wl * tc_h);
+        sweep_id = 1;
+    }
+    see(tidx(z, x, y));
+    sweep(y, x, z, dir & 7, 20);
+    sweep(y, x, z, (dir + 1) & 7, 20);
+}

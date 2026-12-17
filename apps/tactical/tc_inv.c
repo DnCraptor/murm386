@@ -407,7 +407,8 @@ static void put_down(int mx, int my)
                     o[1] = p[0];
                     o[2] = p[1];
                     o[3] = p[2];
-                    o[0xb] = (uint8_t)tc_floor_height((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+                    tc_items_fall((int8_t)o[1], (int8_t)o[2], (int8_t)o[3]); /* 0x301e5: 0x26da0 */
+                    o[0xb] = (uint8_t)tc_floor_height((int8_t)o[1], (int8_t)o[2], (int8_t)o[3]);
                 }
                 carried = clip = rounds = -1;
                 return;
@@ -576,7 +577,18 @@ int tc_inv_clip(int item)
     return -1;
 }
 
-/* 0x446b0: the items in the chosen unit's hands on the panel */
+/* BIGOBS' picture i */
+static const uint8_t *bigob_pic(int i)
+{
+    if ((size_t)i * 2 + 2 > bigobs_tab_size)
+        return NULL;
+    const unsigned at = tc_le16u(bigobs_tab + i * 2);
+    return at < bigobs_pck_size ? bigobs_pck + at : NULL;
+}
+
+/* 0x446b0: the items in the chosen unit's hands on the panel; for a kind's
+ * own weapon (UNIREF 0x75) its picture in the right hand (0x4477a) and its
+ * rounds (UNIREF 0x76) */
 void tc_inv_hands(void)
 {
     if (tc_selected < 0)
@@ -584,9 +596,18 @@ void tc_inv_hands(void)
     const uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
     static const int16_t hx[2] = {8, 0x118};
     for (int h = 0; h < 2; ++h) {
+        if (h && ref[0x75] != 0xff) {
+            static const uint8_t pic[8] = {0x28, 0x2a, 0x36, 0x2b, 0x2b, 0x26, 0x22, 0x22};
+            const uint8_t *g = bigob_pic(pic[ref[0x75] & 7]);
+            if (g && ref[0x75] < 8)
+                draw_bigob(g, 0x118, 0x94);
+            if (ref[0x76])
+                tc_number(0x118, 0x94, ref[0x76], 1);
+            continue;
+        }
         const int type = h ? ref[0x36] : ref[0x35];
         const uint8_t *o = tc_obdata(type);
-        if (!o || ref[0x75] != 0xff) /* (0x75: a kind's own weapon, later) */
+        if (!o)
             continue;
         draw_bigob(bigob(type), hx[h] + (2 - o[0x18]) * 8, 0x94 + (3 - o[0x19]) * 8);
         const int r = hand_rounds(tc_selected, type, h ? 2 : 3);

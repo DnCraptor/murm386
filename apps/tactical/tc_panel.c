@@ -200,37 +200,50 @@ static void bar(int x, int y, int max, int v, uint8_t frame, uint8_t fill)
         put(x + i, y + 1, fill);
 }
 
-/* 0x284c0: the time units kept for the item in hand's shots */
+/* 0x284c0: the time units kept for the item in hand's shots; for a kind's
+ * own weapon (UNIREF 0x75) its own percentages where it has the shot
+ * (0x73e6e: 6 / 8 aimed, 10 / 12 snap, 14 / 16 auto) */
 static void reserves(void)
 {
     reserve_tu[1] = reserve_tu[2] = reserve_tu[3] = 0;
     if (tc_selected < 0)
         return;
     const uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
+    const int tu = ref[0x19];
+    int aimed = 0, snap = 0, autos = 0;
     int b = ref[0x36], d = ref[0x35];
-    if (b == 0xff && d == 0xff)
-        return;
-    if (b != 0xff) {
-        if (d == 0xff) {
-            d = b;
-        } else {
-            const uint8_t *ob = tc_obdata(b), *od = tc_obdata(d);
-            if (ob && ob[0x30] && (!od || !od[0x30] || (ref[0x78] & 0x20)))
+    if (b != 0xff || d != 0xff) {
+        if (b != 0xff) {
+            if (d == 0xff) {
                 d = b;
+            } else {
+                const uint8_t *ob = tc_obdata(b), *od = tc_obdata(d);
+                if (ob && ob[0x30] && (!od || !od[0x30] || (ref[0x78] & 0x20)))
+                    d = b;
+            }
+        }
+        const uint8_t *o = tc_obdata(d);
+        if (o && o[0x30]) {
+            snap = o[0x23] ? o[0x23] * tu / 100 : 0;
+            aimed = o[0x24] ? o[0x24] * tu / 100 : 0;
+            if (!snap)
+                snap = aimed;
+            if (o[0x25])
+                autos = o[0x25] * tu / 100;
         }
     }
-    const uint8_t *o = tc_obdata(d);
-    if (!o || !o[0x30])
-        return;
-    const int tu = ref[0x19];
-    int snap = o[0x23] ? o[0x23] * tu / 100 : 0;
-    const int aimed = o[0x24] ? o[0x24] * tu / 100 : 0;
-    if (!snap)
-        snap = aimed;
+    if (ref[0x75] != 0xff) {
+        const int k = ref[0x75];
+        if (tc_kind_field(k, 10))
+            snap = tc_kind_field(k, 12) * tu / 100;
+        if (tc_kind_field(k, 6))
+            aimed = tc_kind_field(k, 8) * tu / 100;
+        if (tc_kind_field(k, 14))
+            autos = tc_kind_field(k, 16) * tu / 100;
+    }
     reserve_tu[1] = aimed;
     reserve_tu[2] = snap;
-    if (o[0x25])
-        reserve_tu[3] = o[0x25] * tu / 100;
+    reserve_tu[3] = autos;
 }
 
 void tc_panel_draw(void)
@@ -422,7 +435,20 @@ int tc_facing(int x0, int y0, int x1, int y1)
     return 7;
 }
 
-/* 0x39d50: turned an eighth at a time, a time unit each */
+/* 0x39e61: the map drawn again after each eighth turned */
+static void turned_shown(int u)
+{
+    const uint8_t *p = tc_unipos[u];
+    if (p[9] != 0 && !(p[0xa] & 1))
+        return;
+    tc_draw_screen();
+    gs_input in = {0};
+    plat_poll(&in);
+    gs_ui_present(&in);
+}
+
+/* 0x39d50: turned an eighth at a time, a time unit each, its sight after
+ * each and the map drawn again; stopped by an alien newly seen */
 void tc_turn_to(int dir)
 {
     uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
@@ -432,16 +458,19 @@ void tc_turn_to(int dir)
         step = dir - 4 > cur ? -1 : 1;
     else
         step = cur - 4 > dir ? 1 : -1;
-    while ((ref[0xa] & 7) != dir) {
+    const int before = tc_spotted_new;
+    while ((ref[0xa] & 7) != dir && tc_spotted_new == before) {
         if (!tc_spend(ref, 1))
             break;
         ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
         tc_sight(tc_selected);
+        turned_shown(tc_selected);
     }
 }
 
-/* 0x39d50 with 0x7242a 1: turned free (the walk's first step), stopping at
- * an alien newly seen */
+/* 0x39d50 with 0x7242a 1: turned free (the walk's first step), only the
+ * units seen after each eighth (0x49300) on X-COM's turn, stopping at an
+ * alien newly seen */
 void tc_turn_free(int u, int dir)
 {
     uint8_t *ref = tc_uniref[tc_unit_ref[u]];
@@ -454,7 +483,11 @@ void tc_turn_free(int u, int dir)
     const int before = tc_spotted_new;
     while ((ref[0xa] & 7) != dir) {
         ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
-        tc_sight(u);
+        if (tc_side == 0 && tc_unipos[u][9] == 0)
+            tc_sight_units(u);
+        else
+            tc_sight(u);
+        turned_shown(u);
         if (tc_spotted_new != before)
             break;
     }

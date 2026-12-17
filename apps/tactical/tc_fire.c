@@ -2564,6 +2564,12 @@ bool tc_ai_weapon(int u, int pct[3])
     return pct[0] || pct[1] || pct[2];
 }
 
+/* a field of a kind's own weapon (0x73e6e, 20 bytes a kind) */
+int tc_kind_field(int kind, int off)
+{
+    return tc_le16(kinds + (kind >= 0 && kind < 8 ? kind : 0) * 20 + off);
+}
+
 /* 0x17ba0's 0x73a62 for the unit's own weapon */
 int tc_ai_own_power(int u)
 {

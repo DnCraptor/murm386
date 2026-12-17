@@ -607,6 +607,8 @@ typedef struct {
     int unit, at, steps, sub, subs, mul;
     int tx, ty, tz;
     int fx, fx_count; /* the walk's effect (0x3d080), the pictures till a footstep */
+    int8_t trail[20][4]; /* 0x8e734, 0x8e75c: X-COM's tiles walked and facings */
+    int trail_n;         /* 0x8e7de */
 } walk_t;
 static walk_t wk;
 
@@ -742,14 +744,24 @@ void tc_doors_close(void)
             }
 }
 
+/* X-COM's walk on its turn: only the units seen at each step (0x49300),
+ * the tiles from each tile walked at its end (0x392f0) */
+static bool level_move(int u, bool down);
+
+static bool xcom_walk(int u) { return tc_side == 0 && tc_unipos[u][9] == 0; }
+
 static void walk_end(void)
 {
     if (wk.unit >= 0)
         tc_uniref[tc_unit_ref[wk.unit]][0x78] &= ~1;
     wk.on = false;
     tc_light_units();
-    if (wk.unit >= 0)
-        tc_sight(wk.unit);
+    if (wk.unit >= 0) {
+        for (int i = 0; xcom_walk(wk.unit) && i < wk.trail_n; ++i) /* 0x489e0 */
+            tc_sight_trail(wk.trail[i][0], wk.trail[i][1], wk.trail[i][2], wk.trail[i][3]);
+        if (tc_unipos[wk.unit][0xa] & 2)
+            tc_sight(wk.unit);
+    }
 }
 
 /* 0x283d0 */
@@ -787,6 +799,19 @@ static bool step_begin(void)
         ref[0x78] &= ~0x40;
         ref[0xc] = (uint8_t)(ref[0xc] - 8);
     }
+    /* 0x38a25: onto no floor (but flying lower than 16): a unit on the tile
+     * below it (a big unit's four, as the original's at the level the route
+     * holds) stops the walk */
+    if ((!(ref[0x78] & 2) || (int8_t)ref[0x2f] >= 16) && uz + 1 < tc_h &&
+        mcd(tile(uz, nx, ny)[0])[0x20]) {
+        static const int8_t part[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+        const int n = (p[0xa] & 4) ? 4 : 1;
+        for (int k = 0; k < n; ++k)
+            if (occupied(nx + part[k][0], ny + part[k][1], (k ? nz : uz) + 1, u)) {
+                tc_walk_why = 5;
+                return false;
+            }
+    }
     if (can_step(ux, uy, uz, dir, nx, ny, nz, u)) {
         tc_walk_why = 5;
         return false;
@@ -805,8 +830,6 @@ static bool step_begin(void)
     } else if (ref[0xc] < 8) {
         tc_message(1);
         return false;
-    } else {
-        ref[0xc] = (uint8_t)(ref[0xc] - 8);
     }
     if (wk.steps == 0) { /* turned free to the first step's facing */
         const int before = tc_spotted_new;
@@ -821,8 +844,16 @@ static bool step_begin(void)
     if (door == 1)
         open_ufo_door(ux, uy, uz, nx, ny);
     too_high(nx, ny, nz, (int8_t)ref[0x2f]);
-    if (nx == ux && ny == uy) { /* a level up or down */
-        move_unit(u, nx, ny, nz);
+    if (wk.trail_n < 20) {
+        int8_t *t = wk.trail[wk.trail_n++];
+        t[0] = (int8_t)nx, t[1] = (int8_t)ny, t[2] = (int8_t)nz;
+        t[3] = (int8_t)((nx == ux && ny == uy) ? ref[0xa] & 7 : dir);
+    }
+    if (nx == ux && ny == uy) { /* a level up or down: 0x2a230, 0x29c90 (0x3917c) */
+        if (!level_move(u, nz > uz)) {
+            tc_walk_why = 5;
+            return false;
+        }
         tc_view_on(nx, ny, nz);
         wk.subs = 0;
         return true;
@@ -852,11 +883,49 @@ static bool step_begin(void)
     return true;
 }
 
+/* the step's end (0x391cb): seen moving by the scanner, the proximity
+ * grenades, what the unit sees, the other side's reactions */
+static bool after_step(int u, int x, int y, int z)
+{
+    uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
+    ref[0x3e] = (uint8_t)(ref[0x3e] + ref[0x3d]); /* 0x391d0: seen moving by the scanner */
+    tc_mines(x, y, z); /* 0x35450 */
+    if (!(p[0xa] & 2))
+        return false;
+    const int before = tc_spotted_new;
+    if (xcom_walk(u))
+        tc_sight_units(u); /* 0x39246 */
+    else
+        tc_sight(u);
+    if (p[9] == 0 || (p[0xa] & 1))
+        tc_cam_z = z;
+    if (tc_spotted_new != before) {
+        tc_walk_why = 4;
+        return false;
+    }
+    /* 0x171d6: the other side's reaction, the unit shown while one sees it */
+    tc_react_seen = false;
+    const bool reacted = tc_react(u);
+    if (tc_side && p[9] == tc_side && !tc_react_seen)
+        p[0xa] &= ~1;
+    if (!tc_uniref[tc_unit_ref[u]][0xd] || !(p[0xa] & 2)) {
+        tc_walk_why = 6;
+        return false;
+    }
+    if (reacted)
+        tc_walk_why = 4;
+    if (!reacted && tc_walk_stop && tc_walk_stop()) { /* 0x1728c: 0x1e290 */
+        tc_walk_why = 4;
+        return false;
+    }
+    return !reacted; /* 0x39255 */
+}
+
 /* the step done: the unit on its new tile */
 static bool step_end(void)
 {
     const int u = wk.unit;
-    uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
+    uint8_t *ref = tc_uniref[tc_unit_ref[u]];
     const uint8_t *e = route[wk.at];
     int z = e[2];
     ref[0x78] &= ~1;
@@ -883,34 +952,7 @@ static bool step_end(void)
     }
     wk.at++;
     wk.steps++;
-    ref[0x3e] = (uint8_t)(ref[0x3e] + ref[0x3d]); /* 0x391d0: seen moving by the scanner */
-    tc_mines(e[0], e[1], z); /* 0x35450 */
-    if (!(p[0xa] & 2))
-        return false;
-    const int before = tc_spotted_new;
-    tc_sight(u);
-    if (p[9] == 0 || (p[0xa] & 1))
-        tc_cam_z = z;
-    if (tc_spotted_new != before) {
-        tc_walk_why = 4;
-        return false;
-    }
-    /* 0x171d6: the other side's reaction, the unit shown while one sees it */
-    tc_react_seen = false;
-    const bool reacted = tc_react(u);
-    if (tc_side && p[9] == tc_side && !tc_react_seen)
-        p[0xa] &= ~1;
-    if (!tc_uniref[tc_unit_ref[u]][0xd] || !(p[0xa] & 2)) {
-        tc_walk_why = 6;
-        return false;
-    }
-    if (reacted)
-        tc_walk_why = 4;
-    if (!reacted && tc_walk_stop && tc_walk_stop()) { /* 0x1728c: 0x1e290 */
-        tc_walk_why = 4;
-        return false;
-    }
-    return !reacted; /* 0x39255 */
+    return after_step(u, e[0], e[1], z);
 }
 
 /* ---- a level up or down (the panel's buttons, 0x2a230, 0x29c90) ---- */
@@ -938,7 +980,7 @@ static void height_to(int u, int h)
     uint8_t *ref = tc_uniref[tc_unit_ref[u]];
     const uint8_t *p = tc_unipos[u];
     int cur = (int8_t)ref[0x2f];
-    if (cur == h || !in_view((int8_t)p[0], (int8_t)p[1]))
+    if (cur == h || !in_view((int8_t)p[0], (int8_t)p[1]) || (p[9] != 0 && !(p[0xa] & 1)))
         return;
     ref[0x78] &= ~1;
     tc_cam_z = (int8_t)p[2];
@@ -976,21 +1018,16 @@ static bool all_floors(int u, int dz, int f)
  * (0x20) above, down from no floor to a tile its kind of movement may
  * enter; 8 time units (message 1 without them); not onto a unit, nor
  * where 0x3cf70 finds a wall shut; its height turned (0x3a1f0) */
-void tc_unit_level(bool down)
+static bool level_move(int u, bool down)
 {
-    const int u = tc_selected;
-    if (u < 0 || tc_firing())
-        return;
-    if (tc_state != 1 && tc_state != 3 && tc_state != 5 && tc_state != 7 && tc_state != 17)
-        return;
     uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
     const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
     const int dz = down ? 1 : -1, nz = z + dz;
     if (down && nz >= tc_h)
-        return;
+        return false;
     if (ref[0xc] < 8) {
         tc_message(1);
-        return;
+        return false;
     }
     const bool big = (p[0xa] & 4) != 0;
     bool ok;
@@ -1010,15 +1047,15 @@ void tc_unit_level(bool down)
         }
     }
     if (!ok)
-        return;
+        return false;
     const int n = big ? 4 : 1;
     for (int k = 0; k < n && ok; ++k) {
         const uint8_t *q = tc_unipos[u + k];
         ok = !occupied((int8_t)q[0], (int8_t)q[1], (int8_t)q[2] + dz, u);
     }
     if (!ok || walls_shut(x, y, nz, ref[0xb]))
-        return;
-    if (tc_state == 3 || tc_state == 5 || tc_state == 7) {
+        return false;
+    if (u == tc_selected && (tc_state == 3 || tc_state == 5 || tc_state == 7)) {
         tc_state = 1;
         tc_cursor_mode = 0;
     }
@@ -1049,10 +1086,20 @@ void tc_unit_level(bool down)
     tc_light_units();
     tc_sight(u);
     tc_react(u);
-    if (!ref[0xd] || !(p[0xa] & 2)) {
+    if (u == tc_selected && (!ref[0xd] || !(p[0xa] & 2))) {
         tc_state = 0;
         tc_cursor_mode = 0;
     }
+    return true;
+}
+
+void tc_unit_level(bool down)
+{
+    if (tc_selected < 0 || tc_firing())
+        return;
+    if (tc_state != 1 && tc_state != 3 && tc_state != 5 && tc_state != 7 && tc_state != 17)
+        return;
+    level_move(tc_selected, down);
 }
 
 /* 0x29a40's: a free tile next to (x, y, z) the unit could step to */
@@ -1156,9 +1203,13 @@ void tc_walk_frame(void)
             return;
         }
         if (!wk.subs) { /* a level's step */
+            const uint8_t *e = route[wk.at];
             wk.at++;
             wk.steps++;
-            tc_sight(wk.unit);
+            if (!after_step(wk.unit, e[0], e[1], e[2])) {
+                walk_end();
+                return;
+            }
         }
         if (!step_begin()) {
             walk_end();

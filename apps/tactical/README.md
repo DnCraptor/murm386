@@ -93,8 +93,11 @@ GEOSCAPE loads such a game (tc_save.c).
   movement may enter; 8 time units (else message 1); not onto a unit nor
   past a wall shut on its tile's east and south (0x3cf70); its height
   turned a pixel at a time (0x3a1f0), then its sight and the reactions.
-- [ ] Not yet of the panel: the time units kept for a kind's own weapon
-  (UNIREF 0x75).
+- [ ] To check on the device: a kind's own weapon (UNIREF 0x75, a tank's
+  or an alien's): the time units kept for its shots by its own
+  percentages (0x73e6e, 0x285cf), its picture in the panel's right hand
+  (BIGOBS 0x28, 0x2a, 0x36, 0x2b, 0x2b, 0x26, 0x22, 0x22 by the kind) and
+  its rounds (UNIREF 0x76), the left hand's item as ever.
 - [ ] To check on the device: the walk (tc_walk.c): a left click on a tile
   with no unit of X-COM's walks the chosen unit there by the original's
   way (0x3a610: its greedy steps, 0x3aa90, and their route, 0x3ad60), its
@@ -117,10 +120,13 @@ GEOSCAPE loads such a game (tc_save.c).
   beating the actor's own (0x25ce0) turns and takes the snap shot
   (0x25db0, the view on it when it is seen), again while one beats it;
   the walk stops after one.
-- [ ] Not yet of the walk: the original's own checks for falling before a
-  step (0x38a25), the sight from each tile walked (0x489e0), the
-  messages; a big unit's tiles drawn each from its own while walking;
-  the reactor's turning animation.
+- [ ] To check on the device: a step onto no floor (but flying lower than
+  16) stopped by a unit on the tile below it (0x38a25); X-COM's walk on
+  its turn seeing only the units at each step (0x49300), the tiles from
+  each tile walked at its end (0x489e0, then 0x48230); a level's step of
+  the route by the panel's up / down (0x2a230 / 0x29c90, 0x3917c); a
+  turn (0x39d50) shown an eighth at a time, stopped by an alien newly
+  seen, the walk's first one seeing only the units.
 - [ ] To check on the device: the turns (tc_turn.c): the end button
   (0x28b60 1) gives the aliens' turn (their units' turn begun as
   0x29490, "СКРЫТОЕ ПЕРЕМЕЩЕНИЕ" over the map, 0x36550) and then X-COM's:
@@ -233,9 +239,11 @@ GEOSCAPE loads such a game (tc_save.c).
   unload button into both hands (8); the carried item's name, clip and
   rounds; OK / the right button, the previous / next soldier. The
   panel's hands (0x446b0): the items in them and their weapons' rounds.
-- [ ] Not yet of the inventory: an item put where another of its section
-  overlaps on the other side, dropped items falling (0x26da0), a kind's
-  own weapon in the panel's hands (UNIREF 0x75), the prime of grenades.
+- [ ] To check on the device: an item put on the ground falls through no
+  floor (0x301e5: 0x26da0). As the original's: a place fits (0x30380) by
+  cells of any section, it is free (0x304c0) unless an item shown on the
+  same side (a unit's or the ground's) covers it; a grenade's prime (OBPOS
+  8) kept while it is moved.
 - [ ] To check on the device: shooting (tc_fire.c): a hand's button (13,
   14 of 0x72da0) opens its actions' menu (0x33de0: throw, auto, snap,
   aimed with the accuracy and the time units of 0x34260 / 0x34c90; a
