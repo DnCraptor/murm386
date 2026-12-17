@@ -149,6 +149,88 @@ static bool pass(int y, int x, int z, bool ok, int py, int px, bool mark)
     return ok;
 }
 
+/* 0x49710 (its line set up by its callers: 0x2dd00 on the level, 0x49b90
+ * between the levels): the sight from tile to tile, a 3D line of steps:
+ * the level's change first (0x49aa0, through a floor that lets the eye
+ * through, MCD 0x20), then the step on the level (0x2ddd0) unless the
+ * levels are the longer way and it is not its turn; the smoke passed
+ * (kind 2, 2/3 of its density each tile) more than 40 stops it, so does a
+ * wall between (0x48bb0) or an object that stops sight (MCD 0x1f) on a
+ * tile before the last. Not the units. */
+bool tc_los(int x0, int y0, int z0, int x1, int y1, int z1)
+{
+    if (x0 < 0 || y0 < 0 || z0 < 0 || x0 >= tc_w || y0 >= tc_l || z0 >= tc_h)
+        return false;
+    /* 0x2dd00 */
+    int sy = 0, sx = 0, dy = 0, dx = 0, ly = abs(y1 - y0), lx = abs(x1 - x0);
+    const int dsy = y1 > y0 ? 1 : y1 < y0 ? -1 : 0, dsx = x1 > x0 ? 1 : x1 < x0 ? -1 : 0;
+    int hlong, hshort;
+    if (ly >= lx)
+        hlong = ly, hshort = lx, sy = dsy;
+    else
+        hlong = lx, hshort = ly, sx = dsx;
+    dy = dsy, dx = dsx;
+    int herr = hlong;
+    const int hlong2 = hlong * 2, hshort2 = hshort * 2;
+    /* 0x49b90 */
+    const int zs = z1 > z0 ? 1 : z1 < z0 ? -1 : 0, dz = abs(z1 - z0);
+    int zstraight, zlong, zshort;
+    bool flat;
+    if (hlong <= dz)
+        zlong = dz, zshort = hlong, zstraight = zs, flat = false;
+    else
+        zlong = hlong, zshort = dz, zstraight = 0, flat = true;
+    int zerr = zlong;
+    const int zlong2 = zlong * 2, zshort2 = zshort * 2;
+    int x = x0, y = y0, z = z0, smoke = 0;
+    for (int n = 0; n < 512; ++n) {
+        /* 0x49aa0 */
+        int e = zerr - zshort2, step;
+        bool straight = e > 0;
+        if (straight) {
+            step = zstraight;
+        } else {
+            e += zlong2;
+            step = zs;
+        }
+        zerr = e;
+        if (step) {
+            z += step;
+            if (z < 0 || z >= tc_h || !mcd(tile(step < 0 ? z : z - 1, x, y)[0])[0x20])
+                return false;
+        }
+        const int py = y, px = x;
+        if (!straight || flat) { /* 0x2ddd0 */
+            e = herr - hshort2;
+            if (e > 0) {
+                y += sy, x += sx;
+            } else {
+                e += hlong2;
+                y += dy, x += dx;
+            }
+            herr = e;
+            if (y < 0 || x < 0 || y >= tc_l || x >= tc_w)
+                return false;
+        }
+        if (smoke > 40)
+            return false;
+        smoke += tc_smoke_at(x, y, z) / 3 * 2;
+        bool ok = true;
+        if (x != px || y != py)
+            ok = pass(y, x, z, true, py, px, false);
+        if (!ok)
+            return false;
+        const uint8_t *t = tile(z, x, y);
+        if (t[3] && stop(t[3]))
+            ok = false;
+        if (x == x1 && y == y1 && z == z1)
+            return true;
+        if (!ok)
+            return false;
+    }
+    return false;
+}
+
 /* 0x48a60 */
 static void sweep(int y0, int x0, int z, int dir, int range)
 {

@@ -90,6 +90,8 @@ static inline uint8_t *ref_of(int u) { return tc_uniref[tc_unit_ref[u]]; }
 
 static int8_t ahead_dx[8], ahead_dy[8]; /* 0x73478, 0x73480 */
 
+static int16_t cover_off[2][8][2]; /* 0x409d8, a big unit's 0x409f8: x, y */
+
 bool tc_fire_load(void)
 {
     uint8_t b[64];
@@ -116,6 +118,10 @@ bool tc_fire_load(void)
         for (int i = 0; i < 8; ++i)
             dst[k][i] = (int16_t)tc_le16(b + i * 2);
     }
+    if (!tc_org_read(0x409d8L + 0x1b000L, b, 64))
+        return false;
+    for (int i = 0; i < 32; ++i)
+        cover_off[i / 16][i / 2 & 7][i & 1] = (int16_t)tc_le16(b + i * 2);
     if (!tc_org_read(0x71fd0L, b, 36 + 6))
         return false;
     for (int i = 0; i < 18; ++i)
@@ -585,7 +591,6 @@ typedef struct {
     int steps;
     bool thrown;          /* 0x73abc: its height by the arc (0x255a0) */
     bool sight;           /* 0x74bd4: thinned by smoke */
-    bool ghost;           /* through the units (a place's sight) */
     int smoke, thinned;   /* 0x3c of the tile, 0x8e390 */
     int A, B, C, D, cnt;  /* 0x73aa8, 0x73aac, 0x73ab0, 0x73ab4, 0x73aa4 */
 } line_t;
@@ -869,7 +874,7 @@ static bool line_step(line_t *l)
         return false;
     }
     const int zin = l->z % 24;
-    if (!l->first && !l->ghost) {
+    if (!l->first) {
         if (moved)
             unit_in_tile(l);
         if (l->unit >= 0) {
@@ -975,6 +980,21 @@ static bool try_line(int mode)
     return l.hit == 1 && l.cy == ty && l.cx == tx && l.cl == tz && l.part == mode;
 }
 
+/* 0x41770: an ambush's cover in the line from (x0, y0) to (x1, y1): the
+ * original puts the line's ends by the screen's projection (0x23280: y
+ * (y - x + the map's width) 16, x (y + x) 8 + 7), their height the level
+ * itself, the start moved by the facing (0x409d8, a big unit's 0x409f8);
+ * true when the line reaches its end */
+bool tc_cover_line(int u, int x0, int y0, int x1, int y1, int z)
+{
+    const int16_t *o = cover_off[(tc_unipos[u][0xa] & 4) ? 1 : 0][tc_facing(x0, y0, x1, y1)];
+    line_t l = {.y = (y0 - x0 + tc_w) * 16 + o[1], .x = (y0 + x0) * 8 + 7 + o[0], .z = z,
+                .ty = (y1 - x1 + tc_w) * 16, .tx = (y1 + x1) * 8 + 7, .tz = z};
+    line_init(&l, false);
+    line_run(&l);
+    return l.reached;
+}
+
 /* 0x455f0: the viewer's line to the unit's head, smoke thinning it */
 bool tc_sees(int viewer, int u)
 {
@@ -994,20 +1014,6 @@ bool tc_sees(int viewer, int u)
     const bool seen = try_line(5);
     sight_line = false;
     return seen;
-}
-
-/* 0x49710 for a place (a node): the sight from tile to tile within 20,
- * their middles 16 voxels over the floor, through smoke but not the units */
-bool tc_place_seen(int x0, int y0, int z0, int x1, int y1, int z1)
-{
-    if (tc_distance(x0, y0, x1, y1) > 40)
-        return false;
-    line_t l = {.y = y0 * 16 + 8, .x = x0 * 16 + 8, .z = z0 * 24 + 8,
-                .ty = y1 * 16 + 8, .tx = x1 * 16 + 8, .tz = z1 * 24 + 8,
-                .sight = true, .ghost = true};
-    line_init(&l, false);
-    line_run(&l);
-    return l.reached || (!l.hit && l.cx == x1 && l.cy == y1 && l.cl == z1);
 }
 
 /* 0x386d0: a unit at the tile, seen or our own */
@@ -2352,7 +2358,7 @@ static void reactors_find(int actor)
             continue;
         if (!tc_ahead_of(x, y, ax0, ay0, ref_of(u)[0xa]) && !(p[0xa] & 0x80))
             continue;
-        if (!tc_sees(u, actor)) /* 0x49710's line (within 20): 0x455f0's here */
+        if (!tc_los(x, y, (int8_t)p[2], ax0, ay0, az0)) /* 0x49710 */
             continue;
         bool ok = tc_distance(x, y, ax0, ay0) < 19;
         if (!ok) {
@@ -2603,7 +2609,8 @@ void tc_berserk(int u)
         int t = -1, best = 1000;
         for (int v = 0; v < TC_UNITS; ++v) {
             const uint8_t *q = tc_unipos[v];
-            if (!(q[0xa] & 2) || q[9] == p[9] || ((q[0xa] & 4) && (q[0xa] & 0x18)) || !tc_sees(u, v))
+            if (!(q[0xa] & 2) || q[9] == p[9] || ((q[0xa] & 4) && (q[0xa] & 0x18)) ||
+                !tc_los(x0, y0, z0, (int8_t)q[0], (int8_t)q[1], (int8_t)q[2])) /* 0x18280: 0x49710 */
                 continue;
             const int d = tc_distance(x0, y0, (int8_t)q[0], (int8_t)q[1]);
             if (d < best)

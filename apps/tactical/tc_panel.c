@@ -478,6 +478,9 @@ static void action(int n) /* 0x28b60 */
         if (++tc_view_mode == 3)
             tc_view_mode = 1;
         break;
+    case 3: /* 0x28bda: state 8 */
+        tc_minimap();
+        break;
     case 4:
         if (tc_state && tc_selected >= 0)
             tc_view_on((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1],
@@ -500,6 +503,10 @@ static void action(int n) /* 0x28b60 */
     case 7:
         tc_cursor_mode = 0;
         tc_next_unit();
+        break;
+    case 11: /* 0x2a230 */
+    case 12: /* 0x29c90 */
+        tc_unit_level(n == 12);
         break;
     case 9:
         if (--tc_cam_z < 0)

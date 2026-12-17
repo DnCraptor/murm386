@@ -913,6 +913,148 @@ static bool step_end(void)
     return !reacted; /* 0x39255 */
 }
 
+/* ---- a level up or down (the panel's buttons, 0x2a230, 0x29c90) ---- */
+
+/* 0x3cf70: a wall the unit's kind of movement cannot pass on the east and
+ * south sides of (x, y, z) or the walls of the tile south-east of it */
+static bool walls_shut(int x, int y, int z, int mt)
+{
+    static const int8_t at[4][3] = {{1, 0, 2}, {0, 1, 1}, {1, 1, 1}, {1, 1, 2}};
+    for (int k = 0; k < 4; ++k) {
+        const int ax = x + at[k][0], ay = y + at[k][1];
+        if (!on_map(ax, ay, z))
+            continue;
+        const int m = tile(z, ax, ay)[at[k][2]];
+        if (m && mcd(m)[0x27 + mt] == 0xff)
+            return true;
+    }
+    return false;
+}
+
+/* 0x3a1f0: the unit's height on its tile turned a pixel at a time to h,
+ * the view on its level, while it is on the screen */
+static void height_to(int u, int h)
+{
+    uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+    const uint8_t *p = tc_unipos[u];
+    int cur = (int8_t)ref[0x2f];
+    if (cur == h || !in_view((int8_t)p[0], (int8_t)p[1]))
+        return;
+    ref[0x78] &= ~1;
+    tc_cam_z = (int8_t)p[2];
+    const int step = cur > h ? -1 : 1;
+    while (cur != h && plat_running()) {
+        cur += step;
+        ref[0x2f] = (uint8_t)cur;
+        tc_draw_screen();
+        gs_input in = {0};
+        const uint32_t t0 = plat_ms();
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 14);
+    }
+    ref[0x2f] = (uint8_t)h;
+}
+
+/* the unit's tiles (a big one's four) all with the floor's flag f at the
+ * level dz on */
+static bool all_floors(int u, int dz, int f)
+{
+    const int n = (tc_unipos[u][0xa] & 4) ? 4 : 1;
+    for (int k = 0; k < n; ++k) {
+        const uint8_t *q = tc_unipos[u + k];
+        const int x = (int8_t)q[0], y = (int8_t)q[1], z = (int8_t)q[2] + dz;
+        if (!on_map(x, y, z) || !mcd(tile(z, x, y)[0])[f])
+            return false;
+    }
+    return true;
+}
+
+/* the unit a level up (z - 1) or down by a lift (MCD 0x22 on both levels),
+ * up flying (armour's UNIREF 0x78 bit 1, not kneeling) through no floor
+ * (0x20) above, down from no floor to a tile its kind of movement may
+ * enter; 8 time units (message 1 without them); not onto a unit, nor
+ * where 0x3cf70 finds a wall shut; its height turned (0x3a1f0) */
+void tc_unit_level(bool down)
+{
+    const int u = tc_selected;
+    if (u < 0 || tc_firing())
+        return;
+    if (tc_state != 1 && tc_state != 3 && tc_state != 5 && tc_state != 7 && tc_state != 17)
+        return;
+    uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
+    const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
+    const int dz = down ? 1 : -1, nz = z + dz;
+    if (down && nz >= tc_h)
+        return;
+    if (ref[0xc] < 8) {
+        tc_message(1);
+        return;
+    }
+    const bool big = (p[0xa] & 4) != 0;
+    bool ok;
+    if (big)
+        ok = all_floors(u, 0, 0x22) && (down || z > 0) && all_floors(u, dz, 0x22);
+    else
+        ok = mcd(tile(z, x, y)[0])[0x22] && nz >= 0 && mcd(tile(nz, x, y)[0])[0x22];
+    if (!ok && !down && (ref[0x78] & 2) && !(ref[0x78] & 0x40) && z > 0)
+        ok = all_floors(u, -1, 0x20);
+    if (!ok && down) {
+        ok = all_floors(u, 0, 0x20);
+        const int n = big ? 4 : 1;
+        for (int k = 0; k < n && ok; ++k) {
+            const uint8_t *q = tc_unipos[u + k];
+            const int qx = (int8_t)q[0], qy = (int8_t)q[1], qz = (int8_t)q[2] + 1;
+            ok = on_map(qx, qy, qz) && top(tile(qz, qx, qy))[0x27 + ref[0xb]] != 0xff;
+        }
+    }
+    if (!ok)
+        return;
+    const int n = big ? 4 : 1;
+    for (int k = 0; k < n && ok; ++k) {
+        const uint8_t *q = tc_unipos[u + k];
+        ok = !occupied((int8_t)q[0], (int8_t)q[1], (int8_t)q[2] + dz, u);
+    }
+    if (!ok || walls_shut(x, y, nz, ref[0xb]))
+        return;
+    if (tc_state == 3 || tc_state == 5 || tc_state == 7) {
+        tc_state = 1;
+        tc_cursor_mode = 0;
+    }
+    if (down) {
+        const int h = (int8_t)top(tile(nz, x, y))[0x30];
+        height_to(u, h < -8 ? h + 24 : 16);
+    } else {
+        height_to(u, -16);
+    }
+    for (int k = 0; k < n; ++k)
+        tc_unipos[u + k][2] = (uint8_t)((int8_t)tc_unipos[u + k][2] + dz);
+    ref[0x2f] = (uint8_t)(down ? -2 : 2);
+    const uint8_t *t = tile(nz, x, y), *m = top(t);
+    if (down && (int8_t)m[0x30] <= -2)
+        tc_cam_z = nz;
+    else
+        height_to(u, (int8_t)m[0x30]);
+    if (down) {
+        if (!mcd(t[0])[0x20])
+            ref[0x78] &= ~4;
+        ref[0x2f] = m[0x30];
+    } else {
+        if (mcd(t[0])[0x20])
+            ref[0x78] |= 4;
+        ref[0x2f] = mcd(t[0])[0x30];
+    }
+    ref[0xc] = (uint8_t)(ref[0xc] - 8);
+    tc_light_units();
+    tc_sight(u);
+    tc_react(u);
+    if (!ref[0xd] || !(p[0xa] & 2)) {
+        tc_state = 0;
+        tc_cursor_mode = 0;
+    }
+}
+
 /* 0x29a40's: a free tile next to (x, y, z) the unit could step to */
 bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny)
 {

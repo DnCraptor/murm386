@@ -16,8 +16,9 @@
  * stun), the tiles' parts (0x20e30, 0x21130: the floor above, the walls
  * on the next tiles, the tile's four) destroyed while the power passes
  * twice their armour, their ruins put, those that explode (MCD 0x36,
- * 0x37) queued (0x809fc, 50) and gone off the same way, the items above
- * falling (0x26da0).
+ * 0x37) queued (0x809fc, 50) and gone off as smoke (0x80cc2 = MCD 0x36),
+ * the second and later by the light's way (0x2e250, 0x2e0a0), the items
+ * above falling (0x26da0).
  *
  * Fire and smoke (0x86304: 400 of 9 bytes: x, y, z, density, fuel, new
  * this turn, kind 1 fire / 2 smoke / 3 stun gas, seen, picture; and a bit
@@ -83,7 +84,7 @@ void tc_clouds_io(uint8_t *bits, size_t bits_len, uint8_t *refs, bool set)
     }
 }
 
-typedef struct { int x, y, z, power, reach, kind; } blast_t;
+typedef struct { int x, y, z, power, reach, kind; bool chained; } blast_t;
 static blast_t queue[QUEUE];
 static int queued;
 
@@ -220,13 +221,126 @@ static int pass(int x, int y, int z, int p, int px, int py)
     return less(p, block(tile(z, x, y)[3]));
 }
 
-/* 0x2de50: an eighth's rays */
-static void eighth(int x, int y, int z, int oct, int power, int reach)
+/* 0x72f74: the light's table, 11 a row by the light a part blocks (MCD
+ * 0x33), 17 rows; the second and later chained explosions read it with
+ * their power (40 ... 70 in the MCDs), past its rows into the data after
+ * it, which the original does not change: read from the original's file
+ * round it while they last */
+#define LT_LOW 128
+#define LT_ROWS (LT_LOW + 256)
+static int8_t *lt;
+
+static bool lt_load(void)
+{
+    if (lt)
+        return true;
+    lt = malloc(LT_ROWS * 11);
+    if (lt && !tc_org_read(0x72f74L - LT_LOW * 11, lt, LT_ROWS * 11)) {
+        free(lt);
+        lt = NULL;
+    }
+    return lt != NULL;
+}
+
+static int lt_at(int row, int col)
+{
+    const long i = (long)(row + LT_LOW) * 11 + col;
+    return i >= 0 && i < LT_ROWS * 11 ? lt[i] : 0;
+}
+static int dim(int p, int m) { return m ? lt_at(p, mcd(m)[0x33]) : p; }
+static int dim_big(int p, int m) { return m && mcd(m)[0x21] ? lt_at(p, mcd(m)[0x33]) : p; }
+
+/* the tile's value as the light's darkness: 16 none */
+static void cell_lit(int x, int y, int z, int v)
+{
+    uint8_t *c = cell(z, x, y);
+    const int old = (int8_t)*c;
+    int d = old - v;
+    if (d < 0)
+        d = 0;
+    *c = (uint8_t)(old == 16 ? d : (16 - v + old) / 2);
+}
+
+/* 0x2e250: the light's way from (px, py) to (x, y): halves round a corner,
+ * each part passed dims it by the table; the tile's object after (before
+ * for the eighths 3 ... 6) the tile is marked */
+static int lit_pass(int x, int y, int z, int p, int oct, int px, int py)
+{
+    if (!p)
+        return 0;
+    const int dx = x - px, dy = y - py;
+    const uint8_t *t = tile(z, x, y), *o = tile(z, px, py);
+    int a = p / 2, b = p - p / 2;
+    if (dx == -1 && dy == 0) {
+        p = dim(p, o[2]);
+    } else if (dx == -1 && dy == 1) {
+        const uint8_t *n = tile(z, px, py + 1);
+        a = dim_big(dim(dim(a, o[2]), t[1]), tile(z, px - 1, py)[3]);
+        b = dim_big(dim(dim(b, n[1]), n[2]), n[3]);
+        p = a + b;
+    } else if (dx == 0 && dy == 1) {
+        p = dim(p, t[1]);
+    } else if (dx == 1 && dy == 1) {
+        const uint8_t *ny = tile(z, px, py + 1), *nx = tile(z, px + 1, py);
+        a = dim_big(dim(dim(a, ny[1]), t[2]), ny[3]);
+        b = dim_big(dim(dim(b, nx[2]), t[1]), nx[3]);
+        p = a + b;
+    } else if (dx == 1 && dy == 0) {
+        p = dim(p, t[2]);
+    } else if (dx == 1 && dy == -1) {
+        const uint8_t *nx = tile(z, px + 1, py);
+        a = dim_big(dim(dim(a, o[1]), t[2]), tile(z, px, py - 1)[3]);
+        b = dim_big(dim(dim(b, nx[2]), nx[1]), nx[3]);
+        p = a + b;
+    } else if (dx == 0 && dy == -1) {
+        p = dim(p, o[1]);
+    } else {
+        const uint8_t *ny = tile(z, px, py - 1), *nx = tile(z, px - 1, py);
+        a = dim_big(dim(dim(a, o[2]), nx[1]), nx[3]);
+        b = dim_big(dim(dim(b, o[1]), ny[2]), ny[3]);
+        p = a + b;
+    }
+    const int lb = mcd(t[3])[0x33];
+    if (oct < 3 || oct == 7) {
+        cell_lit(x, y, z, p);
+        p = lt_at(p, lb);
+    } else {
+        p = lt_at(p, lb);
+        if (p > 0)
+            cell_lit(x, y, z, p);
+    }
+    return p;
+}
+
+/* 0x2e0a0: the light up and down through the floors that let it */
+static void lit_updown(int x, int y, int z)
+{
+    const uint8_t v = *cell(z, x, y);
+    if (v == 16)
+        return;
+    uint8_t cur = v;
+    for (int c = z - 1; c >= 0 && cur < 16 && mcd(tile(c, x, y)[0])[0x20]; --c) {
+        uint8_t *q = cell(c, x, y);
+        ++cur;
+        *q = (uint8_t)(*q == 16 ? cur : ((int8_t)*q + cur) / 2);
+    }
+    cur = v;
+    for (int c = z + 1; c < tc_h && cur < 16 && mcd(tile(c - 1, x, y)[0])[0x20]; ++c) {
+        uint8_t *q = cell(c, x, y);
+        ++cur;
+        *q = (uint8_t)(*q == 16 ? cur : ((int8_t)*q + cur) / 2);
+    }
+}
+
+/* 0x2de50: an eighth's rays; lit (0x73a69 clear, the second and later
+ * chained explosions): the power less 1 each 2 steps, the light's way
+ * (0x2e250, 0x2e0a0) */
+static void eighth(int x, int y, int z, int oct, int power, int reach, bool lit)
 {
     const int sy = rays[oct][0], sx = rays[oct][1], dy = rays[oct][2], dx = rays[oct][3];
     const int r2 = reach * 2;
     for (int k = 0; k < r2 + 1; k += 2) {
-        int cx = x, cy = y, p = power, dist = 0, count = 0, err = reach;
+        int cx = x, cy = y, p = power & 0xff, dist = 0, count = 0, err = reach;
         while (count < r2 + 1) {
             const int px = cx, py = cy, before = count;
             err -= k;
@@ -239,11 +353,21 @@ static void eighth(int x, int y, int z, int oct, int power, int reach)
             if (cy < 0 || cx < 0 || cy >= tc_l || cx >= tc_w)
                 break;
             dist += count - before;
-            while (dist >= 2) {
-                dist -= 2;
-                p = p >= 10 ? p - 10 : 0;
+            if (lit) {
+                while (dist >= 2) {
+                    dist -= 2;
+                    if (--p == 0)
+                        break;
+                }
+                p = (uint8_t)lit_pass(cx, cy, z, p, oct, px, py);
+                lit_updown(cx, cy, z);
+            } else {
+                while (dist >= 2) {
+                    dist -= 2;
+                    p = p >= 10 ? p - 10 : 0;
+                }
+                p = pass(cx, cy, z, p, px, py);
             }
-            p = pass(cx, cy, z, p, px, py);
             if (!p)
                 break;
         }
@@ -251,14 +375,16 @@ static void eighth(int x, int y, int z, int oct, int power, int reach)
 }
 
 /* 0x20d50 */
-static void spread(int x, int y, int z, int power, int reach)
+static void spread(int x, int y, int z, int power, int reach, bool lit)
 {
     memset(grid, 0, (size_t)tc_wl * tc_h);
     if (!on_map(x, y, z))
         return;
-    *cell(z, x, y) = (uint8_t)(power > 255 ? 255 : power);
+    *cell(z, x, y) = (uint8_t)power;
+    if (lit && !lt_load())
+        lit = false;
     for (int oct = 0; oct < 8; ++oct)
-        eighth(x, y, z, oct, power, reach);
+        eighth(x, y, z, oct, power, reach, lit);
 }
 
 /* ---- the flames (0x20820) ---- */
@@ -385,6 +511,13 @@ static cloud_t *cloud_at(int x, int y, int z)
     return NULL;
 }
 
+/* 0x44170's smoke (kind 2) on the tile: its density, else 0 */
+int tc_smoke_at(int x, int y, int z)
+{
+    const cloud_t *c = cloud_at(x, y, z);
+    return c && c->kind == 2 ? c->density : 0;
+}
+
 /* 0x21540: the tile's, else a free one, NULL */
 static cloud_t *cloud_here(int x, int y, int z)
 {
@@ -469,7 +602,7 @@ static void part_hit(int x, int y, int z, int part, int p)
             relight = true;
         gone = true;
         if (m[0x36] && queued < QUEUE)
-            queue[queued++] = (blast_t){x, y, z, m[0x37], m[0x37] / 10, m[0x36]};
+            queue[queued++] = (blast_t){x, y, z, m[0x37], m[0x37] / 10, m[0x36], true};
         const int die = m[MCD_DIE];
         if (die && die < tc_mcd_count)
             t[mcd(die)[0x35] & 3] = (uint8_t)die;
@@ -566,11 +699,13 @@ static void tiles_hit(void)
             }
 }
 
-static void one(const blast_t *b, int flame_power)
+/* lit: 0x73a69 clear (0x20d09), the second and later of the chain; a
+ * chained one's kind (MCD 0x36) is its smoke (0x80cc2, 0x20c49) */
+static void one(const blast_t *b, int flame_power, bool lit)
 {
-    smoky = b->kind != 0 && b->kind != 5 && b->kind != 6;
+    smoky = b->chained ? b->kind != 0 : b->kind != 0 && b->kind != 5 && b->kind != 6;
     tc_view_on(b->x, b->y, b->z);
-    spread(b->x, b->y, b->z, b->power, b->reach);
+    spread(b->x, b->y, b->z, b->power, b->reach, lit);
     if (!tc_blast_start) { /* 0x20ad1, 0x20b30, 0x20c0a */
         tc_sound(flame_power > 80 ? 0x19 : 0x18); /* 0x20b48 */
         flames_show(flame_power);
@@ -578,7 +713,7 @@ static void one(const blast_t *b, int flame_power)
             tc_light_ambient();
     }
     relight = false;
-    if (b->kind == 5) {
+    if (b->kind == 5 && !b->chained) {
         fire_grid();
         return;
     }
@@ -597,11 +732,13 @@ static void one(const blast_t *b, int flame_power)
 void tc_explode(int x, int y, int z, int power, int reach, int kind)
 {
     queued = 0;
-    const blast_t main = {x, y, z, power, reach, kind};
-    one(&main, power);
+    const blast_t main = {x, y, z, power, reach, kind, false};
+    one(&main, power, false);
     for (int i = 0; i < queued && i < QUEUE; ++i)
-        one(&queue[i], power);
+        one(&queue[i], power, i > 0);
     queued = 0;
+    free(lt);
+    lt = NULL;
     if (relight)
         tc_light_ambient();
     relight = false;

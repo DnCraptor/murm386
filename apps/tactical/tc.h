@@ -171,6 +171,7 @@ void tc_message_draw(void);
 int tc_floor_height(int x, int y, int z); /* 0x26f70 */
 bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
 bool tc_walking(void);
+void tc_unit_level(bool down); /* the panel's unit up (0x2a230) / down (0x29c90) */
 typedef struct { int x, y, z, part; } tc_door_t;
 extern tc_door_t tc_doors[3]; /* 0x7270a ...: a UFO door opening */
 extern int tc_door_pic;       /* its picture, -1 none */
@@ -201,6 +202,7 @@ void tc_psi_click(int mx, int my, unsigned clicked); /* states 12, 14, 15, 18 */
 void tc_waypoints_tile(int sy, int sx, int x, int y, int z); /* 0x3fdca */
 void tc_waypoints_draw(void);         /* 0x3e760: the launch's button */
 void tc_unit_info(int u);             /* 0x1f500: tc_info.c */
+void tc_minimap(void); /* the panel's map, 0x41a70 */
 bool tc_firing(void);
 void tc_fire_frame(void);
 void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
@@ -225,7 +227,9 @@ bool tc_ai_throw_aim(int u, int item, int x, int y, int z); /* 0x45720 */
 void tc_ai_throw(int u, int item, int x, int y, int z);     /* 0x19e20 */
 bool tc_ai_blaster_way(int u, const int (*pts)[3], int n, int x, int y, int z); /* 0x1acb0 */
 void tc_ai_blaster(int u, int type, int power, const int (*pts)[3], int n, bool seen); /* 0x1a4d0 */
-bool tc_place_seen(int x0, int y0, int z0, int x1, int y1, int z1); /* 0x49710's for a place */
+bool tc_cover_line(int u, int x0, int y0, int x1, int y1, int z); /* 0x41770 */
+bool tc_los(int x0, int y0, int z0, int x1, int y1, int z1); /* 0x49710: tile to tile, through smoke */
+int tc_smoke_at(int x, int y, int z); /* the smoke's density on the tile */
 
 /* ---- the battle's end: tc_end.c ---- */
 extern bool tc_battle_over;  /* 0x73ac2: the results written */

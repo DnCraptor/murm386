@@ -128,19 +128,11 @@ static bool known(int u)
 
 static inline int tile_i(int x, int y, int z) { return (z * tc_w + x) * tc_l + y; }
 
-/* 0x49710: the line of sight from (x, y, z) to the unit, within 20: the
- * sight's line (0x455f0) from the place */
+/* 0x49710: the line of sight from (x, y, z) to the unit's tile */
 static bool sees_from(int x, int y, int z, int u)
 {
     const uint8_t *p = tc_unipos[u];
-    if (tc_distance(x, y, (int8_t)p[0], (int8_t)p[1]) > 40)
-        return false;
-    uint8_t *m = tc_unipos[me];
-    const uint8_t s0 = m[0], s1 = m[1], s2 = m[2];
-    m[0] = (uint8_t)x, m[1] = (uint8_t)y, m[2] = (uint8_t)z;
-    const bool r = tc_sees(me, u);
-    m[0] = s0, m[1] = s1, m[2] = s2;
-    return r;
+    return tc_los(x, y, z, (int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
 }
 
 /* 0x184b0: a line of fire from (x, y, z) to the unit */
@@ -585,7 +577,7 @@ static bool base_target(void)
         for (int j = 0; j < 16; ++j, ++y) {
             if (x < 0 || x >= tc_w || y < 0 || y >= tc_l)
                 continue;
-            if (!tc_place_seen(n[0], n[1], n[2], x, y, n[2]))
+            if (!tc_los(n[0], n[1], n[2], x, y, n[2]))
                 continue;
             const int m = tc_map[(size_t)tile_i(x, y, n[2]) * 4 + 3];
             if (m && m < tc_mcd_count && tc_mcds[m].rec[0x3c]) {
@@ -653,8 +645,21 @@ static void find_ambush(bool hard)
             for (int l = 0; l < 12; ++l)
                 if (r[0x08 + l])
                     solid++;
-            if (solid >= 4)
-                mask |= covers[c][3]; /* the line beside it (0x41770) not yet */
+            if (solid < 4)
+                continue;
+            if (hard) { /* 0x41364: the line to the cover's tile, its own tile's
+                         * wall's other side */
+                int tx = cx, ty = cy;
+                if (!covers[c][0] && !covers[c][1]) {
+                    if (covers[c][2] == 1)
+                        ty = y + 1;
+                    else
+                        tx = x + 1;
+                }
+                if (!tc_cover_line(me, x, y, tx, ty, mz))
+                    continue;
+            }
+            mask |= covers[c][3];
         }
         if (!mask)
             continue;
@@ -2323,7 +2328,7 @@ static int blaster_way(int goal, int u)
     for (int i = 0; i < tc_node_count; ++i) {
         const uint8_t *n = tc_nodes[i];
         const int d = tc_distance(mx, my, n[0], n[1]);
-        if (d < bd && tc_place_seen(mx, my, mz, n[0], n[1], n[2]))
+        if (d < bd && tc_los(mx, my, mz, n[0], n[1], n[2]))
             bd = d, s = i;
     }
     if (s < 0)
@@ -2334,7 +2339,7 @@ static int blaster_way(int goal, int u)
         if (!node_route(s, goal, move_type(), false))
             return 0;
         const uint8_t *w1 = tc_nodes[way[1]];
-        int i = tc_place_seen(mx, my, mz, w1[0], w1[1], w1[2]) ? 1 : 0;
+        int i = tc_los(mx, my, mz, w1[0], w1[1], w1[2]) ? 1 : 0;
         for (; i < 21; ++i) {
             const int n = way[i];
             const uint8_t *d = tc_nodes[n];
@@ -2587,7 +2592,7 @@ static void look_round(void)
         int i = 0;
         for (; i < 21; ++i) {
             const uint8_t *d = tc_nodes[way[i]];
-            if (tc_place_seen(mx, my, mz, d[0], d[1], d[2]) || way[i] == goal)
+            if (tc_los(mx, my, mz, d[0], d[1], d[2]) || way[i] == goal)
                 break;
         }
         if (i == 0)
@@ -2598,7 +2603,7 @@ static void look_round(void)
         bool any = false;
         int x, y, z;
         for (int k = 0; tc_route_at(k, &x, &y, &z); ++k) {
-            if (!tc_place_seen(mx, my, mz, x, y, z))
+            if (!tc_los(mx, my, mz, x, y, z))
                 break;
             fx = x, fy = y, any = true;
         }

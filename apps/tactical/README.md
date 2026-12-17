@@ -43,9 +43,15 @@ GEOSCAPE loads such a game (tc_save.c).
   health (stun), morale (0x1f100); a left click on one of X-COM's units
   chooses it, a right click turns the chosen one to the cursor (a time
   unit an eighth).
-- [ ] The camera also moves with the arrow keys and the mouse at the
-  screen's edges, the levels with Page Up / Page Down, Esc ends; the
-  original's own scrolling (0x2a800) not yet.
+- [ ] To check on the device: the camera by the mouse at the screen's
+  edges as the original's 0x2a800 (within 4 pixels of them, held there
+  with a button unless the scrolling is automatic, 0x73e64): by the
+  edge's third up or down, across or along, the view kept within the
+  map's width less 12 and 8 before it, its length less 2 and 1; the arrow
+  keys as the edges; the levels with Page Up / Page Down, Esc ends.
+- [ ] Not yet of the scrolling: the original's steps of a tile by pixels
+  (0x42280: 2 ^ (speed - 1) steps, a tick each); here a tile at a time,
+  in that time.
 - [ ] The animation's frame turns every 100 ms here; the original turns it
   at each pass of its loop, which waits for nothing.
 - [ ] To check on the device: the units and items of a new battle
@@ -72,11 +78,23 @@ GEOSCAPE loads such a game (tc_save.c).
   node, an alien takes its weapon that hits hardest (0x18ae0, without the
   target's armour and distance) in its first hand (0x188e0, 3 time units)
   and loads it from its clips (0x18960, 15), again before each attack.
-- [ ] Not yet of the panel: the messages (not enough time units ...,
-  0x72410), the buttons' pressed look, the end of the turn, the map, the
-  inventory, the unit's up / down, the hands' items and their buttons, the
-  unit's statistics, abort; the aliens seen (0x35ff0); the
-  time units kept for a psionic / other kind (UNIREF 0x75).
+- [ ] To check on the device: the map (the panel's button 3, state 8,
+  0x41a70, tc_info.c): UFOGRAPH/SCANBORD.PCK, the level's number from the
+  ground, the levels from the lowest up to the one viewed, each tile's
+  parts by GEODATA/SCANG.DAT (MCD 0x14 + 35, 0x42150: shaded by its light
+  when seen, else dark), the units seen (by side, a big one's parts) and
+  the items seen on the ground, blinking; the view's middle marked; a
+  click on the map puts the view's middle there (0x421f0), on the arrows a
+  level up / down, on OK (or a right click) back.
+- [ ] To check on the device: the unit a level up or down (the panel's
+  buttons 11, 12: 0x2a230, 0x29c90): by a lift (MCD 0x22 on both levels;
+  a big unit's four tiles), up flying (UNIREF 0x78 bit 1, not kneeling)
+  through no floor above, down from no floor to a tile its kind of
+  movement may enter; 8 time units (else message 1); not onto a unit nor
+  past a wall shut on its tile's east and south (0x3cf70); its height
+  turned a pixel at a time (0x3a1f0), then its sight and the reactions.
+- [ ] Not yet of the panel: the time units kept for a kind's own weapon
+  (UNIREF 0x75).
 - [ ] To check on the device: the walk (tc_walk.c): a left click on a tile
   with no unit of X-COM's walks the chosen unit there by the original's
   way (0x3a610: its greedy steps, 0x3aa90, and their route, 0x3ad60), its
@@ -101,9 +119,8 @@ GEOSCAPE loads such a game (tc_save.c).
   the walk stops after one.
 - [ ] Not yet of the walk: the original's own checks for falling before a
   step (0x38a25), the sight from each tile walked (0x489e0), the
-  footsteps' sounds, the messages; a big unit's tiles drawn each from
-  its own while walking; reaction fire's own line of sight (0x49710, the
-  sight's 0x455f0 used) and the reactor's turning animation.
+  messages; a big unit's tiles drawn each from its own while walking;
+  the reactor's turning animation.
 - [ ] To check on the device: the turns (tc_turn.c): the end button
   (0x28b60 1) gives the aliens' turn (their units' turn begun as
   0x29490, "СКРЫТОЕ ПЕРЕМЕЩЕНИЕ" over the map, 0x36550) and then X-COM's:
@@ -188,12 +205,20 @@ GEOSCAPE loads such a game (tc_save.c).
   (a unit's: an alien's blows) goes instead to the first place of the way
   it went (0x92ff4) beside it, not its own, with no wall between
   (0x164e0, 0x167f3); for a big unit a place of the way within 4.
-- [ ] Not yet of the aliens' turn: the cover's line beside it (0x41770, a
-  line in the screen's projection, 0x23280). The blocks' exits
-  (0xfb ... 0xfe) are linked to the nearest node of another block with the
-  opposite exit (the original reads past its node table there); the
-  line of sight 0x49710 is the sight's 0x455f0 (for a node: a voxel line
-  between the tiles' middles, through the units).
+- [ ] To check on the device: the line of sight from tile to tile
+  (0x49710, tc_sight.c) for the aliens' turn, the reactions (0x25880) and
+  a berserk unit's targets (0x18280): a 3D line of steps, a level's change
+  through a floor that lets it (MCD 0x20), the walls between (0x48bb0), an
+  object stopping sight (MCD 0x1f) before the last tile, the smoke passed
+  (2/3 of its density a tile) more than 40; not the units, not the range.
+- [ ] To check on the device: an ambush's cover in the hard search
+  (0x411c0 with 1, 0x41364): the line 0x41770 as the original's, its ends
+  by the screen's projection (0x23280) at the level's own number for a
+  height, the start moved by the facing (0x409d8, a big unit's 0x409f8):
+  the cover counted only where the line reaches its end.
+- [ ] The blocks' exits (0xfb ... 0xfe) are linked to the nearest node of
+  another block with the opposite exit (the original reads past its node
+  table there).
 - [ ] To check on the device: a berserk unit's shots (0x37bf0) after its
   box, when it has a snap shot's time units: up to 10, at the nearest of
   the other side it sees, else at a place up to 13 on, turned to; snap
@@ -285,12 +310,14 @@ GEOSCAPE loads such a game (tc_save.c).
   side's and on the screen, not in an explosion: turned to face 3, its
   fall's pictures (0x71fd0, waiting 0x71ff4's retraces; a zombie's 18, the
   chryssalid out of it); none for a chryssalid's victim.
-- [ ] Not yet of shooting and explosions: the second and later chained
-  explosions' own rays (0x2de50 with 0x73a69 clear: the power less 1 each
-  2 steps, 0x2e250's steps by MCD 0x33 and 0x72f74, 0x2e0a0 up and down:
-  the first's used); the
-  explosion's spreading up and down (0x225f0 as the original writes only
-  its own tile: nothing).
+- [ ] To check on the device: the chained explosions (a tile's MCD 0x36,
+  its power 0x37, reach a tenth): smoke (0x80cc2 = 0x36); the second and
+  later by the light's way as the original's (0x2de50 with 0x73a69 clear:
+  the power less 1 each 2 steps, 0x2e250 through the parts by the light
+  table 0x72f74 and their MCD 0x33, the halves round a corner, the tile's
+  value as darkness, 0x2e0a0 up and down; the table read past its 17 rows
+  from the original's file while they last, 4 KB). The first explosion's
+  spreading up and down (0x225f0) writes only its own tile: nothing.
 - [ ] To check on the device: a cyberdisc shot down blows up where it was
   hit (0x22e4f: 120, reach 6); an X-COM unit knocked out dead of its
   wounds at its side's turn: "... умер от фатальных ран", OK (0x29880,

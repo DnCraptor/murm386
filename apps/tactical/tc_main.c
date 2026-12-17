@@ -145,26 +145,56 @@ int gs_main(int argc, char **argv)
         }
         if (tc_state != 2 && !tc_firing() && (int32_t)(now - scroll_at) >= tc_scroll_ms()) {
             scroll_at = now;
-            int dx = 0, dy = 0; /* on the screen */
-            /* the mouse at the edges: held there unless automatic (0x2a837) */
+            /* 0x2a800: the mouse at the edges (held there with a button
+             * unless the scrolling is automatic, 0x2a837): by its third of
+             * the edge up, down or across, the view kept within the map's
+             * width less 12 and 8 before it, its length less 2 and 1 */
             const bool edge = tc_opt[TC_OPT_SCROLL_TYPE] || in.buttons;
-            if (in.keys[GS_KEY_LEFT] || (edge && in.mouse_x <= 1))
-                dx = -1;
-            if (in.keys[GS_KEY_RIGHT] || (edge && in.mouse_x >= GS_W - 2))
-                dx = 1;
-            if (in.keys[GS_KEY_UP] || (edge && in.mouse_y <= 1))
-                dy = -1;
-            if (in.keys[GS_KEY_DOWN] || (edge && in.mouse_y >= GS_H - 2))
-                dy = 1;
-            /* a tile's y + 1 is right and down, its x + 1 left and down */
-            const int mx = dy - dx, my = dy + dx;
-            if (mx || my) {
-                tc_cam_x += mx;
-                tc_cam_y += my;
-                if (tc_cam_x < -20) tc_cam_x = -20;
-                if (tc_cam_x > tc_w - 5) tc_cam_x = tc_w - 5;
-                if (tc_cam_y < -10) tc_cam_y = -10;
-                if (tc_cam_y > tc_l + 5) tc_cam_y = tc_l + 5;
+            int mx = in.mouse_x, my = in.mouse_y;
+            if (!edge)
+                mx = my = 100;
+            if (in.keys[GS_KEY_LEFT])
+                mx = 0;
+            if (in.keys[GS_KEY_RIGHT])
+                mx = GS_W - 1;
+            if (in.keys[GS_KEY_UP])
+                my = 0;
+            if (in.keys[GS_KEY_DOWN])
+                my = GS_H - 1;
+            int cx = tc_cam_x, cy = tc_cam_y;
+            const bool xl = cx > -8, xh = cx < tc_w - 12, yl = cy > 1, yh = cy < tc_l - 2;
+            if (mx < 4) {
+                if (my < 50 && yl)
+                    cy--;
+                else if (my > 150 && xh)
+                    cx++;
+                else if (yl && xh)
+                    cy--, cx++;
+            } else if (mx > 0x13b) {
+                if (my < 50 && xl)
+                    cx--;
+                else if (my > 150 && yh)
+                    cy++;
+                else if (xl && yh)
+                    cx--, cy++;
+            } else if (my < 4) {
+                if (mx <= 50 && yl)
+                    cy--;
+                else if (mx >= 0x10e && xl)
+                    cx--;
+                else if (yl && xl)
+                    cy--, cx--;
+            } else if (my > 0xc5) {
+                if (mx >= 0x10e && yh)
+                    cy++;
+                else if (mx <= 50 && xh)
+                    cx++;
+                else if (yh && xh)
+                    cy++, cx++;
+            }
+            if (cx != tc_cam_x || cy != tc_cam_y) {
+                tc_cam_x = cx;
+                tc_cam_y = cy;
                 dirty = true;
             }
         }

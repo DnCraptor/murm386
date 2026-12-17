@@ -77,7 +77,7 @@ int tc_scroll_ms(void)
         n = 1;
     if (n > 5)
         n = 5;
-    return 50 << (n - 1);
+    return (1000 << (n - 1)) / 73; /* 0x422e0: 2 ^ (n - 1) steps a tile, a tick each */
 }
 
 /* ---- the files ---- */
