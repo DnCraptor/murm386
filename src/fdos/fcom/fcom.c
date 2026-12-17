@@ -7441,7 +7441,12 @@ resolved:
    * another 48 bytes of native stack without owning independent state.
    */
   if (fcom_exec_search.rc == -2 || fcom_exec_search.rc == -3) {
-    int batch_rc = execute_batch_file(cpu, command_psp, g, g.filename(), args);
+    /*
+     * The name as typed: exec_program() has left its last .COM/.EXE
+     * candidate in filename (UFO.EXE for UFO), which find_batch_file()
+     * would not extend to UFO.BAT.
+     */
+    int batch_rc = execute_batch_file(cpu, command_psp, g, g.program(), args);
 
     if (batch_rc == 0)
       return 0;
