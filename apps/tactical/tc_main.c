@@ -11,7 +11,8 @@
  * the inventory, shooting (tc_fire.c: the hand's menu, aiming, the shot
  * in flight a step of the loop at a time), the aliens' turn (tc_ai.c), the
  * battle's end and its results for GEOSCAPE (tc_end.c), the options and the
- * battle saved, a saved one run again (tc_save.c).
+ * battle saved, a saved one run again (tc_save.c); the sound effects
+ * (tc_sound.c).
  * The camera also moves with the arrow keys and the mouse at the screen's
  * edges, the levels with Page Up / Page Down; Esc ends.
  */
@@ -53,6 +54,7 @@ int gs_main(int argc, char **argv)
         puts("TACTICAL: cannot read the game's files.");
         return 1;
     }
+    tc_sound_load(); /* SOUND.CFG's card, SOUND/SOUND1.CAT */
     if (saved) { /* 0x2f2f9: X-COM's side, no turn begun, the next unit */
         tc_side = 0;
         tc_opt[TC_OPT_MOVE] = tc_opt[TC_OPT_XCOM];
@@ -176,6 +178,7 @@ int gs_main(int argc, char **argv)
         }
         gs_ui_present(&in);
     }
+    gs_sound_stop();
     plat_shutdown(true);
     return 0;
 }

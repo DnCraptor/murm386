@@ -606,6 +606,7 @@ typedef struct {
     bool on;
     int unit, at, steps, sub, subs, mul;
     int tx, ty, tz;
+    int fx, fx_count; /* the walk's effect (0x3d080), the pictures till a footstep */
 } walk_t;
 static walk_t wk;
 
@@ -629,6 +630,7 @@ static void move_unit(int unit, int x, int y, int z)
 /* 0x39600's door (2): the crossed wall turned to its other one */
 static void open_door(int ux, int uy, int uz, int nx, int ny)
 {
+    tc_sound(0xe); /* 0x39600: 0Ch + the door's kind */
     int x = ux, y = uy;
     if (ux < nx || uy < ny) /* the wall is the tile's further on */
         x = nx, y = ny;
@@ -657,6 +659,7 @@ static bool ufo_door(int x, int y, int z, int part)
 
 static void open_ufo_door(int ux, int uy, int uz, int nx, int ny)
 {
+    tc_sound(0xd);
     const int part = ny == uy ? 2 : 1;
     int x = ux, y = uy;
     if (ux < nx || uy < ny)
@@ -832,6 +835,11 @@ static bool step_begin(void)
         ref[0x78] |= 1;
         wk.subs = (dir & 1) ? 16 : 8;
         wk.mul = 1;
+        /* 0x3d347: its own effect at the step's start, else footsteps */
+        wk.fx = tc_walk_sound(u);
+        wk.fx_count = 1;
+        if (wk.fx)
+            tc_sound(wk.fx);
         if ((p[0xa] & 4) && ref[0] != 3) { /* a big unit but a tank: twice the strides */
             wk.subs /= 2;
             wk.mul = 2;
@@ -934,6 +942,15 @@ void tc_route_first(int *x, int *y, int *z)
     *x = e[0], *y = e[1], *z = e[2];
 }
 
+/* the route's place i (0 the unit's own) after tc_route_cost; false past it */
+bool tc_route_at(int i, int *x, int *y, int *z)
+{
+    if (i < 0 || i > route_len)
+        return false;
+    *x = route[i][0], *y = route[i][1], *z = route[i][2];
+    return true;
+}
+
 /* the click: the walk begun when there is a way */
 bool tc_walk_to(int unit, int tx, int ty, int tz)
 {
@@ -972,6 +989,10 @@ void tc_walk_frame(void)
         }
     }
     wk.sub++;
+    if (wk.subs > 1 && !wk.fx && --wk.fx_count == 0) { /* 0x3d5fb */
+        tc_sound(0);
+        wk.fx_count = 3;
+    }
 }
 
 /* the walking unit over the map, wk.sub of its steps on its way */

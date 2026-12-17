@@ -390,6 +390,7 @@ static void put_down(int mx, int my)
                     tc_message(1);
                     continue;
                 }
+                tc_sound(0x1e); /* 0x3011d */
                 ref[0xc] = (uint8_t)(ref[0xc] - cost);
                 if (e[2] == 3)
                     ref[0x35] = (uint8_t)carried;
@@ -431,6 +432,7 @@ static void put_down(int mx, int my)
                 tc_message(1);
                 continue;
             }
+            tc_sound(0x1d); /* 0x302c9 */
             ref[0xc] = (uint8_t)(ref[0xc] - 15);
             o[0] = (uint8_t)carried;
             o[6] = (uint8_t)ammo_weapon;

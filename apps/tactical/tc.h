@@ -92,6 +92,7 @@ void tc_routes_load(const char *name, int x, int y, int levels);
 bool tc_units_load(const char *saved);
 void tc_sky_light(uint8_t b[2]); /* 0x935ab, 0x935aa: BGLOB.DAT */
 void tc_chryssalid(int u, bool zombie); /* 0x1e3c0 */
+void tc_unit_fall_frame(const uint8_t *ref, int frame); /* NULL: none */
 void tc_light_ambient(void); /* 0x2efe0 */
 void tc_light_units(void);   /* 0x2edd0 */
 void tc_window_build(int x0, int y0); /* 0x3eaa0 */
@@ -186,6 +187,7 @@ extern bool (*tc_walk_ahead)(int x, int y, int z);
 extern bool (*tc_walk_stop)(void); /* after a step: stopped when true (0x1e290) */
 int tc_route_cost(int unit, int x, int y, int z); /* 0x3a610 */
 void tc_route_first(int *x, int *y, int *z);
+bool tc_route_at(int i, int *x, int *y, int *z); /* 0x93152's places */
 
 /* ---- shooting: tc_fire.c ---- */
 bool tc_fire_load(void);
@@ -203,6 +205,8 @@ void tc_fire_frame(void);
 void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
 void tc_fire_draw(void);      /* its hit */
 void tc_hurt(int u, int side, int body, int power, int dtype, int actor); /* 0x23ba0 */
+extern bool tc_hurt_quiet;  /* 0x23ba0's edx 0: no fall shown (an explosion's) */
+extern bool tc_zombie_blow; /* 0x71c94: a chryssalid's victim, its fall not shown */
 void tc_unit_down(int u, bool dead); /* 0x24110, 0x245e0 */
 int tc_damage_mod(int dtype, int kind); /* 0x74740 */
 bool tc_sees(int viewer, int u);        /* 0x455f0 */
@@ -272,5 +276,12 @@ bool tc_load_map(const char *dir);   /* 0x2cfd0 */
 bool tc_load_units(const char *dir);
 void tc_load_rest(const char *dir);
 void tc_options(void);               /* 0x2b840 */
+
+/* ---- the sound effects: tc_sound.c ---- */
+extern int tc_floor_sound;  /* 0x72d9a */
+bool tc_sound_load(void);
+void tc_sound(int effect);  /* 0x4b2db */
+int tc_walk_sound(int u);   /* 0x3d080's effect, 0 footsteps */
+int tc_death_sound(int u);  /* 0x71fac */
 
 #endif

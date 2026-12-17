@@ -84,6 +84,10 @@ static bool load_gfx(tc_gfx *g, const char *name)
     return true;
 }
 
+/* 0x3fee0's: a unit drawn as a picture of its fall (0x269e0) */
+static const uint8_t *fall_ref;
+static int fall_frame = -1;
+
 static const char *const names[18] = {
     "xcom_0", "xcom_1", "xcom_2", "tanks", "sectoid", "snakeman", "ethereal", "muton",
     "floater", "celatid", "silacoid", "chrys", "x_reap", "x_rob", "cyber", "civm",
@@ -790,6 +794,10 @@ void tc_unit_draw(uint8_t *ref, int y, int x, int phase, int shade, int part)
 {
     if (!tables_load() || ref[0] > 17 || !unit_gfx[ref[0]].pck)
         return;
+    if (ref == fall_ref && fall_frame >= 0) {
+        spr(&unit_gfx[ref[0]], fall_frame, y + (int8_t)ref[0x2f], x, shade);
+        return;
+    }
     const int dir = ref[0xa] & 7;
     switch (ref[0]) {
     case 0: case 1: case 2: draw_humanoid(ref, y, x, phase, shade, 0, 0); break;
@@ -819,6 +827,12 @@ void tc_unit_draw(uint8_t *ref, int y, int x, int phase, int shade, int part)
         break;
     }
     }
+}
+
+void tc_unit_fall_frame(const uint8_t *ref, int frame)
+{
+    fall_ref = ref;
+    fall_frame = frame;
 }
 
 bool tc_window_unit(int x, int y, int z)

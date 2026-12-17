@@ -53,6 +53,7 @@
 #include "tc.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MENU_MAX 8
@@ -74,6 +75,7 @@ static int hand_type;      /* the hand's item */
 static uint8_t rings[8];          /* 0x73470 */
 static int16_t names[14];         /* 0x73488 */
 static uint8_t kinds[8 * 20];     /* 0x73e6e */
+static int16_t fall_at[18], fall_wait[3]; /* 0x71fd0, 0x71ff4 */
 static uint8_t fx[80 * 8];        /* 0x73ade: the trail, sounds, the hit's pictures */
 static uint8_t trails[11 * 36];   /* 0x749b2 */
 static uint8_t dots[37 * 9];      /* 0x74865 */
@@ -114,6 +116,12 @@ bool tc_fire_load(void)
         for (int i = 0; i < 8; ++i)
             dst[k][i] = (int16_t)tc_le16(b + i * 2);
     }
+    if (!tc_org_read(0x71fd0L, b, 36 + 6))
+        return false;
+    for (int i = 0; i < 18; ++i)
+        fall_at[i] = (int16_t)tc_le16(b + i * 2);
+    for (int i = 0; i < 3; ++i)
+        fall_wait[i] = (int16_t)tc_le16(b + 36 + i * 2);
     if (!tc_org_read(0x74bd6L, b, 18 + 18 + 24))
         return false;
     for (int i = 0; i < 9; ++i) {
@@ -357,6 +365,7 @@ static void blow(const act_t *a)
     const int t = any_unit_at(x, y, (int8_t)p[2]);
     if (t < 0 || tc_unipos[t][9] == tc_side || !tc_sees(u, t))
         return;
+    tc_sound(0x1a); /* 0x34fd7 */
     ref[0xc] = (uint8_t)(ref[0xc] - a->tu);
     if (gs_rand(100) <= a->acc)
         tc_hurt(t, blow_side(t, u), 1, a->power, a->dtype, u);
@@ -406,6 +415,7 @@ static void psi_click(bool control)
         tc_message(1);
         return;
     }
+    tc_sound(0x1b); /* 0x37283 */
     psi_show(t);
     ref[0xc] = (uint8_t)(ref[0xc] - 25);
     const uint8_t *p = tc_unipos[u], *q = tc_unipos[t];
@@ -463,6 +473,7 @@ static void probe_click(void)
         tc_message(1);
         return;
     }
+    tc_sound(0x1c); /* 0x3820f */
     ref[0xc] = (uint8_t)(ref[0xc] - ref[0x19] / 2);
     tc_unit_info(t);
 }
@@ -560,6 +571,7 @@ void tc_fire_menu_click(int mx, int my, unsigned clicked)
 
 typedef struct {
     int y, x, z;          /* 0x73a72, 0x73a74, 0x73a76: y the map's second axis */
+    int y0, x0;           /* where it started (0x73a72, 0x73a74 as set) */
     int ty, tx, tz;       /* 0x73a7a, 0x73a7c, 0x73a7e */
     int lng, sh2, lng2, err, s[2], d[2]; /* 0x2dd00 */
     int ze, ze1, ze2, zinc, zdir; bool hmajor, zmoved; /* 0x49b90 */
@@ -584,6 +596,7 @@ static int arc_h, arc_v, arc_dir; /* 0x9456e, 0x94570, 0x94572 */
 
 static void line_init(line_t *l, bool real)
 {
+    l->y0 = l->y, l->x0 = l->x;
     l->first = true;
     l->real = real;
     l->unit = -1;
@@ -633,6 +646,29 @@ static void line_init(line_t *l, bool real)
     l->ze = l->ze2;
     l->ze2 *= 2;
     l->ze1 *= 2;
+}
+
+/* 0x40780: the place of an explosion that hit a wall (or a big wall
+ * object) on the near side of it: a tile back along the line's way */
+static void before_wall(line_t *l)
+{
+    if (l->hit != 1)
+        return;
+    const int sx = l->x0 / 16, sy = l->y0 / 16, tx = l->tx / 16, ty = l->ty / 16;
+    if (l->part == 1 && ty > sy && l->cy > 0)
+        l->cy--;
+    if (l->part == 2 && sx < tx && l->cx > 0)
+        l->cx--;
+    if (l->part == 3) {
+        const int m = tc_map[(((l->cl * tc_w + l->cx) * tc_l + l->cy) * 4) + 3];
+        if (m && m < tc_mcd_count && tc_mcds[m].rec[0x21]) {
+            const int dy = abs(ty - sy), dx = abs(tx - sx);
+            if (dy >= dx && ty > sy && l->cy > 0)
+                l->cy--;
+            if (dx >= dy && sx < tx && l->cx > 0)
+                l->cx--;
+        }
+    }
 }
 
 static void unit_in_tile(line_t *l)
@@ -1205,6 +1241,7 @@ void tc_unit_down(int u, bool dead)
             q[9] = q[9] ? 0 : 1;
     }
     if (dead) {
+        tc_sound(tc_death_sound(u)); /* 0x2417f */
         morale_loss(p[9], shock);
         tc_score_death(u); /* 0x244e4 */
     }
@@ -1276,6 +1313,60 @@ static uint8_t no_one[TC_UNIREF_SIZE];
 
 /* 0x23ba0: the unit hit from its side (4 below) by power of a damage type,
  * by the actor (0x8c2c8's), -1 none */
+bool tc_hurt_quiet, tc_zombie_blow;
+
+/* retraces of 70 Hz shown */
+static void wait_retraces(int n)
+{
+    gs_input in = {0};
+    const uint32_t t0 = plat_ms();
+    do {
+        plat_poll(&in);
+        gs_ui_present(&in);
+    } while (plat_running() && (uint32_t)(plat_ms() - t0) < (uint32_t)n * 1000u / 70u);
+}
+
+/* 0x269e0: a unit seen (or its side's) going down on the screen: turned to
+ * face 3 an eighth at a time, then its fall's pictures (0x71fd0 by its
+ * kind: 3, waiting 0x71ff4's retraces, a zombie's 18 of 8: the chryssalid
+ * out of it); none for a chryssalid's victim */
+static void fall(int u)
+{
+    uint8_t *p = tc_unipos[u], *ref = ref_of(u);
+    if (!(p[0xa] & 1) && p[9] != tc_side)
+        return;
+    const int dx = (int8_t)p[0] - tc_cam_x, dy = (int8_t)p[1] - tc_cam_y;
+    const int sx = 0x120 - 16 * dx + 16 * dy, sy = -32 + 8 * (dx + dy) + (int8_t)ref[0x2f];
+    if (sy + 40 < 0 || sy >= 0xa0 || sx + 32 < 0 || sx >= 0x140)
+        return;
+    const int hp = ref[0xd], st = ref[0xe];
+    ref[0xd] = 1, ref[0xe] = 0;
+    ref[0x78] &= (uint8_t)~1;
+    tc_cam_z = (int8_t)p[2];
+    tc_draw_screen();
+    wait_retraces(1);
+    int turns = 3 - (ref[0xa] & 7);
+    if (turns < 0)
+        turns += 8;
+    for (int k = 0; k < turns && plat_running(); ++k) {
+        ref[0xa] = (uint8_t)((ref[0xa] + 1) & 7);
+        tc_draw_screen();
+        wait_retraces(2);
+    }
+    const int type = (int8_t)ref[0];
+    const int at = type >= 0 && type < 18 ? fall_at[type] : 0;
+    if (at && !tc_zombie_blow) {
+        const int n = type == 0x11 ? 18 : 3;
+        for (int k = 0; k < n && plat_running(); ++k) {
+            tc_unit_fall_frame(ref, at + k);
+            tc_draw_screen();
+            wait_retraces(type == 0x11 ? 8 : fall_wait[k]);
+        }
+        tc_unit_fall_frame(NULL, -1);
+    }
+    ref[0xd] = (uint8_t)hp, ref[0xe] = (uint8_t)st;
+}
+
 void tc_hurt(int u, int side, int body, int power, int dtype, int actor)
 {
     shot_power = power;
@@ -1341,6 +1432,8 @@ void tc_hurt(int u, int side, int body, int power, int dtype, int actor)
     }
     /* 0x23fb1: dead or knocked out; a zombie's chryssalid out of it (0x1e3c0) */
     if (ref[0xd] == 0 || ref[0xd] <= ref[0xe]) {
+        if (!tc_hurt_quiet)
+            fall(u);
         if (ref[0] == 0x11)
             tc_chryssalid(u, false);
         else
@@ -1492,6 +1585,7 @@ static void use_round(void)
 
 static void shot_begin(void)
 {
+    tc_sound(fx[fx_of * 8 + 2]); /* 0x270ce: the weapon's own (0x9358c) */
     start_of(shooter);
     ax = keep_ax, ay = keep_ay, az = keep_az;
     spread(shot_acc);
@@ -1532,6 +1626,8 @@ static void shots_end(void)
 /* the shot's end: what it hit (0x22c92) */
 static void shot_land(void)
 {
+    if ((fire_dtype == 1 || fire_dtype == 2 || fire_dtype == 5) && (shot.part == 1 || shot.part == 2))
+        before_wall(&shot); /* 0x22cda */
     const line_t *l = &shot;
     use_round();
     lights_ambient = lights_units = false;
@@ -1610,6 +1706,8 @@ void tc_fire_frame(void)
         }
         follow(&shot);
         trail_push(&shot);
+        if (!more && fx[fx_of * 8 + 4]) /* 0x27a13: the hit's (0x9358a) */
+            tc_sound(fx[fx_of * 8 + 4]);
         if (!more) {
             if (fx[fx_of * 8 + 6] && fire_dtype != 1 && fire_dtype != 2) {
                 on_screen(&shot, &hit_sx, &hit_sy);
@@ -1841,6 +1939,7 @@ static void throw_click(const act_t *a)
     cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
     shot = (line_t){.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az, .thrown = true};
     line_init(&shot, true);
+    tc_sound(0x31); /* 0x2530c: the throw */
     throwing = true;
     firing = true;
     shots_left = 1;
@@ -1853,6 +1952,9 @@ static void throw_click(const act_t *a)
 /* 0x2532b: the item down where the throw ended */
 static void throw_land(void)
 {
+    tc_sound(0x1e); /* 0x25326: the item down */
+    if (shot.part == 1 || shot.part == 2)
+        before_wall(&shot); /* 0x25365 */
     uint8_t *ref = ref_of(shooter);
     uint8_t *o = tc_obpos[weapon];
     const int slot = o[5];
@@ -2066,6 +2168,7 @@ static void blaster_fly(int u, int type, int power, bool follow_it)
         shot = (line_t){.y = way_v[leg][0], .x = way_v[leg][1], .z = way_v[leg][2],
                         .ty = way_v[leg + 1][0], .tx = way_v[leg + 1][1], .tz = way_v[leg + 1][2]};
         line_init(&shot, last);
+        tc_sound(fx[fx_of * 8 + 2]); /* 0x26fc0's, each leg */
         if (leg)
             shot.first = false;
         trail_n = trails[trail_row * 36];
@@ -2090,6 +2193,8 @@ static void blaster_fly(int u, int type, int power, bool follow_it)
             } while (plat_running() && (uint32_t)(plat_ms() - t0) < 20);
         }
         if (shot.hit) {
+            if (shot.part == 1 || shot.part == 2)
+                before_wall(&shot); /* 0x405ad, 0x1a5db */
             tc_explode(shot.cx, shot.cy, shot.cl, power, 10, 0);
             break;
         }
@@ -2478,6 +2583,7 @@ void tc_ai_throw(int u, int item, int x, int y, int z)
         tc_view_on(x, y, z);
     shot = (line_t){.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az, .thrown = true};
     line_init(&shot, true);
+    tc_sound(0x31); /* 0x2530c: the throw */
     throwing = true;
     firing = true;
     shots_left = 1;

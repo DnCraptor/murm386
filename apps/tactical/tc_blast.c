@@ -346,7 +346,9 @@ static void units_hit(bool stun, int x, int y, int z)
             static const int8_t sides[4] = {0, 2, 3, 1};
             side = sides[(d / 2) & 3];
         }
+        tc_hurt_quiet = true; /* 0x228ea */
         tc_hurt(u, side, 2, power, stun ? 5 : 2, tc_selected);
+        tc_hurt_quiet = false;
     }
 }
 
@@ -568,6 +570,7 @@ static void one(const blast_t *b, int flame_power)
     smoky = b->kind != 0 && b->kind != 5 && b->kind != 6;
     tc_view_on(b->x, b->y, b->z);
     spread(b->x, b->y, b->z, b->power, b->reach);
+    tc_sound(flame_power > 80 ? 0x19 : 0x18); /* 0x20b48 */
     flames_show(flame_power);
     if (relight)
         tc_light_ambient();

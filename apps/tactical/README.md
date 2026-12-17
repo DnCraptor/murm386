@@ -175,8 +175,9 @@ GEOSCAPE loads such a game (tc_save.c).
 - [ ] The aliens' weapons on the ground (0x190b0, 0x18650, 0x18e60): as
   the original, with this release's values (OBDATA 0x2d 0 or 1) an item is
   never worth the walk (its value less its distance over 5).
-- [ ] Not yet of the aliens' turn: the turn's last look round (0x1de80),
-  the base defence's nodes (0x8ddd0); the cover's line beside it (0x41770);
+- [ ] To check on the device: the turn's last look round (0x1de80): the
+  alien faces the nearest X-COM unit it knows, or the way it would come.
+- [ ] Not yet of the aliens' turn: the base defence's nodes (0x8ddd0); the cover's line beside it (0x41770);
   the place beside an unreachable target (0x164e0). The blocks' exits
   (0xfb ... 0xfe) are linked to the nearest node of another block with the
   opposite exit (the original reads past its node table there); the
@@ -263,14 +264,25 @@ GEOSCAPE loads such a game (tc_save.c).
   (reach 10). The unit's figures (tc_info.c, 0x1f500, the panel's button 15,
   state 9): UNIBORD.PCK, the name with the rank, the 17 figures' values and
   bars.
-- [ ] Not yet of shooting and explosions: the aliens' blaster launcher
-  (0x1a000); the explosion's tile before a wall (0x40780); the second and later chained
+- [ ] To check on the device: the explosion's place before the wall it
+  hit (0x40780: a west or north wall, a big wall object, a tile back along
+  the line) for explosive and incendiary shots, throws and the blaster's
+  missiles.
+- [ ] To check on the device: a unit going down (0x269e0) when seen or its
+  side's and on the screen, not in an explosion: turned to face 3, its
+  fall's pictures (0x71fd0, waiting 0x71ff4's retraces; a zombie's 18, the
+  chryssalid out of it); none for a chryssalid's victim.
+- [ ] Not yet of shooting and explosions: the second and later chained
   explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
   explosion's spreading up and down (0x225f0 as the original writes only
   its own tile: nothing); the box of a unit dead of its wounds (0x29880);
-  the units' falling animation (0x269e0); the
-  cyberdisc's blast; 0x40780 after a
-  wall hit; the sounds (0x4b2db).
+  the cyberdisc's blast.
+- [ ] To check on the device: the sound effects (tc_sound.c, 0x4b2db) on
+  SOUND.CFG's Sound Blaster from SOUND/SOUND1.CAT, at most 8 samples kept:
+  shots and hits by the weapon, throws, explosions, deaths' cries, blows,
+  psionics, the stun rod, the mind probe, doors, the walk (footsteps by the
+  floor, the kinds' own), the inventory. The timer's ticks (72.8 Hz) by
+  the clock.
 - [ ] To check on the device: the battle's end (tc_end.c, 0x2ac10) at
   each side's turn: no X-COM unit or no alien left (a unit under the other
   side's control counted with it), the alien base's control destroyed
@@ -303,5 +315,4 @@ GEOSCAPE loads such a game (tc_save.c).
   chosen unit's mark aside); the original's own saves are not yet tried.
 - [ ] Not yet: the proximity grenades set (0x7268c) are not saved, as in
   the original; the battle's starting explosions' scores kept
-  out (0x71d64),
-  sound and music.
+  out (0x71d64), the music.

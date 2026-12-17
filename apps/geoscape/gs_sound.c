@@ -24,6 +24,11 @@
  * (or UltraSound, played on the Sound Blaster), none with "none" or
  * without the file; the music likewise (gs_music.c).
  *
+ * TACTICAL plays its own effects (tc_sound.c) from SOUND/SOUND1.CAT by
+ * the sample's number (gs_sound_sample), at most 8 of them kept as its
+ * driver keeps them (0x4b2db): a new one in place of the one played least
+ * since it came (gs_sound_catalog).
+ *
  * The platform plays the bytes (gs_plat_ez.c on the emulated Sound Blaster,
  * gs_host.c into a file) and takes them from gs_sound_mix() on the main
  * code's own thread: no locking.
@@ -35,7 +40,7 @@
 #include <string.h>
 
 enum {
-    VOICES = 4, SAMPLES = 14, MAX_LEN = 0x4000,
+    VOICES = 4, SAMPLES = 56, MAX_LEN = 0x4000,
     TABLE_AT = 0x68e73, RECORD = 7, RECORDS = 20, EFFECTS = 32,
     SILENT = 0x20,
 };
@@ -48,8 +53,10 @@ typedef struct {
 static voice voices[VOICES];
 static unsigned last_voice;
 static uint8_t *samples[SAMPLES];
-static uint16_t lengths[SAMPLES];
+static uint16_t lengths[SAMPLES], plays[SAMPLES];
 static bool tried[SAMPLES];
+static const char *catalog = "SOUND/SOUND2.CAT";
+static int kept_most = SAMPLES, kept;
 static int8_t sample_of[EFFECTS];
 static bool on;
 
@@ -114,13 +121,47 @@ void gs_sound_init(void)
         on = plat_pcm_start(8010, cfg_port, cfg_dma);
 }
 
-/* sample n of SOUND2.CAT, read the first time it is played */
+void gs_sound_catalog(const char *path, int most)
+{
+    catalog = path;
+    kept_most = most > 0 && most < SAMPLES ? most : SAMPLES;
+}
+
+/* with as many kept as may be, the one played least since it came and not
+ * playing now let go (0x4b549) */
+static void make_room(void)
+{
+    while (kept >= kept_most) {
+        int pick = -1;
+        for (int i = 0; i < SAMPLES; ++i) {
+            if (!samples[i])
+                continue;
+            bool busy = false;
+            for (int v = 0; v < VOICES; ++v)
+                busy |= voices[v].left && voices[v].p >= samples[i] &&
+                        voices[v].p < samples[i] + lengths[i];
+            if (!busy && (pick < 0 || plays[i] < plays[pick]))
+                pick = i;
+        }
+        if (pick < 0)
+            return;
+        free(samples[pick]);
+        samples[pick] = NULL;
+        tried[pick] = false;
+        kept--;
+    }
+}
+
+/* sample n of the catalog, read the first time it is played */
 static bool load(int n)
 {
     if (tried[n])
         return samples[n] != NULL;
+    make_room();
+    if (kept >= kept_most)
+        return false;
     tried[n] = true;
-    FILE *f = fopen("SOUND/SOUND2.CAT", "rb");
+    FILE *f = fopen(catalog, "rb");
     if (!f)
         return false;
     uint8_t e[8], head[6];
@@ -137,6 +178,8 @@ static bool load(int n)
     if (p && fread(p, 1, len, f) == len) {
         samples[n] = p;
         lengths[n] = (uint16_t)len;
+        plays[n] = 0;
+        kept++;
     } else {
         free(p);
     }
@@ -144,15 +187,20 @@ static bool load(int n)
     return samples[n] != NULL;
 }
 
+void gs_sound_sample(int n)
+{
+    if (!on || n < 0 || n >= SAMPLES || !load(n))
+        return;
+    plays[n]++;
+    last_voice = (last_voice + 1) % VOICES;
+    voices[last_voice] = (voice){samples[n], lengths[n]};
+}
+
 void gs_sound_play(int effect)
 {
     if (!on || effect < 0 || effect >= EFFECTS || sample_of[effect] < 0)
         return;
-    const int n = effect == 0 ? gs_rand(2) + 1 : sample_of[effect];
-    if (n >= SAMPLES || !load(n))
-        return;
-    last_voice = (last_voice + 1) % VOICES;
-    voices[last_voice] = (voice){samples[n], lengths[n]};
+    gs_sound_sample(effect == 0 ? gs_rand(2) + 1 : sample_of[effect]);
 }
 
 void gs_sound_mix(uint8_t *out, unsigned n)

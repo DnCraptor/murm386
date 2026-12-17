@@ -37,6 +37,7 @@ add_executable(tactical
     tc_end.c
     tc_info.c
     tc_save.c
+    tc_sound.c
     ${GEOSCAPE_DIR}/gs_res.c
     ${GEOSCAPE_DIR}/gs_ui.c
     ${GEOSCAPE_DIR}/gs_sound.c

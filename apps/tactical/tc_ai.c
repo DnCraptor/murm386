@@ -58,6 +58,7 @@ static bool blasters;               /* 0x769cc */
 static void pick_up(void);          /* 0x190b0 */
 static void blaster(void);          /* 0x1a000 */
 static int launcher_item(void);
+static void look_round(void);       /* 0x1de80 */
 static bool psionic;                /* 0x769c8 */
 static int psi_power;               /* 0x73abe */
 static int reserve;                 /* 0x769e4 */
@@ -1244,7 +1245,13 @@ static void blows(void)
     const bool zombie = ref[0] == 0xb && !(t[0xa] & 4) && !(t[0xa] & 0x40);
     const int tx = (int8_t)t[0], ty = (int8_t)t[1], tz = (int8_t)t[2];
     show();
+    /* 0x1ae5e: the blow's sound by the kind, a weapon's the stun rod's */
+    int fx = 0x1a;
+    if (!d)
+        fx = ref[0] == 0xa ? 0x2f : ref[0] == 0xb ? 0x2e : ref[0] == 0xc || ref[0] == 0x11 ? 0x2d : 0x1a;
+    tc_zombie_blow = zombie;
     while (ref[0xc] >= 15 && ref[0xd] && alive(tgt) && plat_running()) {
+        tc_sound(fx);
         ref[0xc] = (uint8_t)(ref[0xc] - 15);
         if (gs_rand(100) <= chance)
             tc_hurt(tgt, sides[rel], 1, power, dtype, me);
@@ -1254,6 +1261,7 @@ static void blows(void)
     }
     if (ref[0] == 0xa) /* 0x1b45b: the silacoid sets the target's tile on fire */
         tc_ignite(tx, ty, tz, 15);
+    tc_zombie_blow = false;
     if (zombie) { /* 0x1b4c3 */
         tc_chryssalid(tgt, true);
         if (shown)
@@ -1404,6 +1412,7 @@ static void psi(void)
     const bool go = tgt >= 0 ? score > weapon_power() : gs_rand(120) + 35 < score;
     if (!go)
         return;
+    tc_sound(0x1b); /* 0x192d4 */
     if (score < 30) {
         psi_panic(best);
         return;
@@ -2030,7 +2039,9 @@ static void unit_ai(int u)
         if (!ref[0xd] || !(tc_unipos[me][0xa] & 2))
             done = true;
     }
-    keep = 0; /* its turn's end (0x1de80): not yet */
+    keep = 0;
+    if ((ref[0x70] || round_no == 1) && alive(me)) /* 0x15ec6 */
+        look_round();
 }
 
 /* 0x33309: an alien placed at its node, the node it goes to */
@@ -2442,6 +2453,62 @@ static void civilians(void)
         }
     }
     tc_side = 1;
+}
+
+/* 0x1de80: at its turn's end the alien faces the nearest X-COM unit it
+ * knows (its distance, 3 a level), when it sees it; else the way it would
+ * come: by the node route between the nodes nearest each (0x1bb70, 0x40a20)
+ * the node before the first the alien sees, the steps toward it (0x3a610)
+ * the alien sees, the last of them */
+static void look_round(void)
+{
+    uint8_t *ref = ref_of(me);
+    here();
+    int best = -1, bd = 0xff;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || p[9] != 0 || p[8] > ref[0x49])
+            continue;
+        const int d = tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]) + 3 * abs(mz - (int8_t)p[2]);
+        if (d < bd)
+            bd = d, best = u;
+    }
+    if (best < 0)
+        return;
+    const uint8_t *t = tc_unipos[best];
+    int fx = (int8_t)t[0], fy = (int8_t)t[1];
+    if (!sees_from(mx, my, mz, best)) {
+        const int from = nearest_node(mx, my, mz);
+        const int s_me = me;
+        me = best;
+        const int goal = nearest_node((int8_t)t[0], (int8_t)t[1], (int8_t)t[2]);
+        me = s_me;
+        here();
+        if (from < 0 || goal < 0 || !node_route(from, goal, move_type(), false))
+            return;
+        int i = 0;
+        for (; i < 21; ++i) {
+            const uint8_t *d = tc_nodes[way[i]];
+            if (tc_place_seen(mx, my, mz, d[0], d[1], d[2]) || way[i] == goal)
+                break;
+        }
+        if (i == 0)
+            i = 1;
+        const uint8_t *d = tc_nodes[way[i - 1]];
+        if (!tc_route_cost(me, d[0], d[1], d[2]))
+            return;
+        bool any = false;
+        int x, y, z;
+        for (int k = 0; tc_route_at(k, &x, &y, &z); ++k) {
+            if (!tc_place_seen(mx, my, mz, x, y, z))
+                break;
+            fx = x, fy = y, any = true;
+        }
+        if (!any)
+            return;
+    }
+    if (fx != mx || fy != my)
+        ref[0xa] = (uint8_t)tc_facing(mx, my, fx, fy);
 }
 
 /* 0x156f0: the aliens' turn */

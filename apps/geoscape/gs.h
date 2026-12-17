@@ -456,6 +456,8 @@ void gs_music_tick(void); /* GS_MUSIC_HZ times a second, from the timer */
 #define GS_SND_CRAFT_LOST 12
 void gs_sound_init(void);
 void gs_sound_play(int effect);
+void gs_sound_sample(int n); /* the catalog's sample n */
+void gs_sound_catalog(const char *path, int most); /* TACTICAL's, at most kept */
 void gs_sound_mix(uint8_t *out, unsigned n);
 void gs_sound_stop(void);
 bool gs_sound_music_wanted(void); /* SOUND.CFG: the music not "none" */
