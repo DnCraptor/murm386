@@ -86,6 +86,8 @@ static size_t loft_size;
 static inline uint8_t *tile(int z, int x, int y) { return tc_map + ((z * tc_w + x) * tc_l + y) * 4; }
 static inline uint8_t *ref_of(int u) { return tc_uniref[tc_unit_ref[u]]; }
 
+static int8_t ahead_dx[8], ahead_dy[8]; /* 0x73478, 0x73480 */
+
 bool tc_fire_load(void)
 {
     uint8_t b[64];
@@ -93,7 +95,8 @@ bool tc_fire_load(void)
     if (!loft || !tc_org_read(0x73470L, rings, 8) || !tc_org_read(0x73488L, b, 28) ||
         !tc_org_read(0x73e6eL, kinds, sizeof(kinds)) || !tc_org_read(0x73adeL, fx, sizeof(fx)) ||
         !tc_org_read(0x749b2L, trails, sizeof(trails)) ||
-        !tc_org_read(0x74865L, dots, sizeof(dots)))
+        !tc_org_read(0x74865L, dots, sizeof(dots)) || !tc_org_read(0x73478L, ahead_dx, 8) ||
+        !tc_org_read(0x73480L, ahead_dy, 8))
         return false;
     for (int i = 0; i < 14; ++i)
         names[i] = (int16_t)tc_le16(b + i * 2);
@@ -313,6 +316,182 @@ void tc_fire_menu_draw(void)
 
 static void prime(void);
 
+/* ---- the blaster launcher (0x40270): its flight below ---- */
+
+static act_t blaster_act;
+static int way_n;              /* 0x74864: the waypoints set */
+static int way_v[11][3];       /* 0x935b0: y, x, z voxels, the first the eye's */
+static void blaster_click(unsigned clicked, int mx, int my);
+static void blaster_begin(void);
+
+/* ---- the stun rod's blow, psionics, the mind probe ---- */
+
+
+/* 0x386d0: the unit (its first part) on the tile, -1 */
+static int any_unit_at(int x, int y, int z)
+{
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if ((p[0xa] & 2) && (int8_t)p[0] == x && (int8_t)p[1] == y && (int8_t)p[2] == z)
+            return (p[0xa] & 4) ? u - ((p[0xa] >> 3) & 3) : u;
+    }
+    return -1;
+}
+
+/* the side of the target a blow comes from, by their facings (0x3510f) */
+static int blow_side(int target, int actor)
+{
+    static const int8_t sides[4] = {3, 2, 0, 1};
+    const int rel = (((ref_of(target)[0xa] & 7) - (ref_of(actor)[0xa] & 7)) & 7) / 2;
+    return sides[rel];
+}
+
+/* 0x34f00: the blow at the other side's unit on the tile ahead (0x34e70) */
+static void blow(const act_t *a)
+{
+    const int u = tc_selected;
+    uint8_t *ref = ref_of(u);
+    const uint8_t *p = tc_unipos[u];
+    const int dir = ref[0xa] & 7;
+    const int x = (int8_t)p[0] + ahead_dx[dir], y = (int8_t)p[1] + ahead_dy[dir];
+    tc_state = 1;
+    if (ref[0xc] < a->tu) {
+        tc_message(1);
+        return;
+    }
+    const int t = any_unit_at(x, y, (int8_t)p[2]);
+    if (t < 0 || tc_unipos[t][9] == tc_side || !tc_sees(u, t))
+        return;
+    ref[0xc] = (uint8_t)(ref[0xc] - a->tu);
+    if (gs_rand(100) <= a->acc)
+        tc_hurt(t, blow_side(t, u), 1, a->power, a->dtype, u);
+    tc_sight(u);
+}
+
+/* the target clicked for the psi-amp or the probe: the other side's, not
+ * under control; -1 */
+static int psi_target(void)
+{
+    const int x = tc_cam_x + tc_cursor_x, y = tc_cam_y + tc_cursor_y;
+    const int t = any_unit_at(x, y, tc_cam_z);
+    if (t < 0 || tc_unipos[t][9] == tc_side || (tc_unipos[t][0xa] & 0x40))
+        return -1;
+    return t;
+}
+
+/* the view on the target a while (0x372c7) */
+static void psi_show(int t)
+{
+    const uint8_t *p = tc_unipos[t];
+    const int cx = tc_cam_x, cy = tc_cam_y, cz = tc_cam_z;
+    tc_view_on((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+    for (int k = 0; k < 5 && plat_running(); ++k) {
+        tc_draw_screen();
+        gs_input in = {0};
+        const uint32_t t0 = plat_ms();
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 55);
+    }
+    tc_cam_x = cx, tc_cam_y = cy, tc_cam_z = cz;
+}
+
+/* 0x371f0 / 0x37540: the psi-amp's attack, its strength (UNIREF 0x39 by
+ * the skill 0x25 / 50, a random 55, less half the distance) against the
+ * target's psionic strength (and a fifth of its skill from 5): 30 more
+ * for mind control, 10 for panic */
+static void psi_click(bool control)
+{
+    const int u = tc_selected, t = psi_target();
+    if (t < 0)
+        return;
+    uint8_t *ref = ref_of(u), *r = ref_of(t);
+    if (ref[0xc] < 25) {
+        tc_message(1);
+        return;
+    }
+    psi_show(t);
+    ref[0xc] = (uint8_t)(ref[0xc] - 25);
+    const uint8_t *p = tc_unipos[u], *q = tc_unipos[t];
+    const int a = ref[0x39] * ref[0x25] / 50 + gs_rand(55) -
+                  tc_distance((int8_t)p[0], (int8_t)p[1], (int8_t)q[0], (int8_t)q[1]) / 2;
+    int d = r[0x39] + (control ? 30 : 10);
+    if (r[0x25] >= 5)
+        d += r[0x25] / 5;
+    ref[0x54]++;
+    tc_state = 1;
+    tc_cursor_mode = 0;
+    if (a <= d)
+        return;
+    ref[0x54] = (uint8_t)(ref[0x54] + 2);
+    if (!control) { /* morale down 10 a bravery, its panic's chance (0x377c0) */
+        r[0x3a] = (uint8_t)(r[0x3b] * 10 > r[0x3a] ? 0 : r[0x3a] - r[0x3b] * 10);
+        if (!r[0x3c] && r[0x3a] < 50) {
+            if (gs_rand(50) > r[0x3a])
+                r[0x3c] = (uint8_t)(gs_rand(2) + 1);
+            else if (tc_unipos[t][9] == 0)
+                r[0x55]++;
+        }
+        return;
+    }
+    uint8_t *w = tc_unipos[t];
+    w[9] = (uint8_t)tc_side;
+    w[0xa] |= 0x40;
+    r[0xc] = r[0x19];
+    r[0xf] = (uint8_t)(r[0xf] + r[0x23] > r[0x1b] ? r[0x1b] : r[0xf] + r[0x23]);
+    tc_draw_screen();
+    tc_box(12, 30, 120, 260, 0);
+    tc_text_center(0xa0, 0x46, 1, tc_str(62), true);
+    gs_input in = {0};
+    unsigned held = ~0u;
+    const uint32_t t0 = plat_ms();
+    while (plat_running() && (uint32_t)(plat_ms() - t0) < 150 * 1000 / 18) {
+        plat_poll(&in);
+        gs_ui_present(&in);
+        if ((in.buttons & ~held) || in.pressed_count)
+            break;
+        held = in.buttons;
+    }
+}
+
+/* 0x38170: the mind probe: half the time units, the target's figures */
+static void probe_click(void)
+{
+    const int t = psi_target();
+    if (t < 0)
+        return;
+    uint8_t *ref = ref_of(tc_selected);
+    tc_state = 1;
+    tc_cursor_mode = 0;
+    if (ref[0xc] < ref[0x19] / 2) {
+        tc_message(1);
+        return;
+    }
+    ref[0xc] = (uint8_t)(ref[0xc] - ref[0x19] / 2);
+    tc_unit_info(t);
+}
+
+/* the clicks of states 14, 15 and 18 */
+void tc_psi_click(int mx, int my, unsigned clicked)
+{
+    if (tc_state == 12) {
+        blaster_click(clicked, mx, my);
+        return;
+    }
+    if (clicked & GS_MOUSE_RIGHT) {
+        tc_state = 1;
+        tc_cursor_mode = 0;
+        return;
+    }
+    if (!(clicked & GS_MOUSE_LEFT) || !tc_cursor_on || tc_selected < 0)
+        return;
+    if (tc_state == 18)
+        probe_click();
+    else
+        psi_click(tc_state == 14);
+}
+
 /* 0x33de0's clicks */
 void tc_fire_menu_click(int mx, int my, unsigned clicked)
 {
@@ -356,7 +535,28 @@ void tc_fire_menu_click(int mx, int my, unsigned clicked)
     case 9: /* the medikit (state 11) */
         tc_medikit(weapon);
         break;
-    default: /* psi, the blaster launcher, the stun rod, the mind probe (0x34f00 ...): later */
+    case 4: case 5: case 6: /* 0x34f00: the blow ahead */
+        blow(&menu[hover]);
+        break;
+    case 11: /* the psi-amp's mind control (state 14, 0x371f0) */
+        tc_state = 14;
+        tc_cursor_mode = 1;
+        break;
+    case 12: /* its panic (state 15, 0x37540) */
+        tc_state = 15;
+        tc_cursor_mode = 1;
+        break;
+    case 13: /* the mind probe (state 18, 0x38170) */
+        tc_state = 18;
+        tc_cursor_mode = 1;
+        break;
+    case 10: /* the blaster launcher's waypoints (state 12, 0x40270) */
+        tc_state = 12;
+        tc_cursor_mode = 2;
+        blaster_act = menu[hover];
+        blaster_begin();
+        break;
+    default:
         break;
     }
 }
@@ -1786,6 +1986,150 @@ void tc_fire_click(unsigned clicked)
     cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
     firing = true;
     shot_begin();
+}
+
+/* ---- the blaster launcher's flight (0x40270) ---- */
+
+/* the waypoints from the eye (0x402b2) */
+static void blaster_begin(void)
+{
+    start_of(tc_selected);
+    way_n = 0;
+    way_v[0][0] = sy0, way_v[0][1] = sx0, way_v[0][2] = sz0;
+}
+
+static uint8_t *icons;         /* UFOGRAPH/SPICONS.DAT: 32 by 24 a picture */
+static size_t icons_size;
+
+/* the waypoints' marks in a tile (0x3fdca) and the launch's button (0x3e760) */
+void tc_waypoints_tile(int sy, int sx, int x, int y, int z)
+{
+    if (tc_state != 12)
+        return;
+    for (int i = 1; i <= way_n; ++i)
+        if (way_v[i][1] >> 4 == x && way_v[i][0] >> 4 == y && way_v[i][2] / 24 == z) {
+            tc_sprite(tc_cursor_frame(7), sx, sy, 32);
+            if (sy > 0 && sy < 0x88 && sx > 0 && sx < 0x131)
+                tc_number(sx + 7, sy, i, 0x10);
+        }
+}
+
+void tc_waypoints_draw(void)
+{
+    if (tc_state != 12 || !way_n)
+        return;
+    if (!icons)
+        icons = tc_load("ufograph/spicons.dat", &icons_size);
+    if (!icons || icons_size < 32 * 24)
+        return;
+    for (int j = 0; j < 24; ++j)
+        for (int i = 0; i < 32; ++i)
+            if (icons[j * 32 + i])
+                gs_fb[(8 + j) * GS_W + 288 + i] = icons[j * 32 + i];
+}
+
+/* the flight along the waypoints, the last leg on to what it hits; its
+ * blast (0x20a10, reach 10) there */
+static void blaster_fly(void)
+{
+    uint8_t *ref = ref_of(tc_selected);
+    const int u = tc_selected;
+    shooter = u;
+    fx_of = own >= 0 ? kinds[(own < 8 ? own : 0) * 20 + 2] : hand_type;
+    if (fx_of < 0 || fx_of >= 80)
+        fx_of = 0;
+    trail_row = fx[fx_of * 8];
+    if (trail_row > 10)
+        trail_row = 0;
+    cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
+    follow_on = true;
+    firing = true;
+    throwing = false;
+    gs_input in = {0};
+    const int legs = way_n;
+    way_n = 0; /* 0x404ad: the marks and the button gone */
+    for (int leg = 0; leg < legs && plat_running(); ++leg) {
+        const bool last = leg == legs - 1;
+        shot = (line_t){.y = way_v[leg][0], .x = way_v[leg][1], .z = way_v[leg][2],
+                        .ty = way_v[leg + 1][0], .tx = way_v[leg + 1][1], .tz = way_v[leg + 1][2]};
+        line_init(&shot, last);
+        if (leg)
+            shot.first = false;
+        trail_n = trails[trail_row * 36];
+        if (trail_n > TRAIL_MAX)
+            trail_n = TRAIL_MAX;
+        trail_at = 0;
+        for (int i = 0; i < TRAIL_MAX; ++i)
+            trail[i].z = -1;
+        hit_frame = -1;
+        bool more = true;
+        while (more && plat_running()) {
+            const uint32_t t0 = plat_ms();
+            for (int k = 0; k < speed * 2 && more; ++k) {
+                more = line_step(&shot);
+                follow(&shot);
+                trail_push(&shot);
+            }
+            tc_draw_screen();
+            do {
+                plat_poll(&in);
+                gs_ui_present(&in);
+            } while (plat_running() && (uint32_t)(plat_ms() - t0) < 20);
+        }
+        if (shot.hit) {
+            tc_explode(shot.cx, shot.cy, shot.cl, blaster_act.power, 10, 0);
+            break;
+        }
+        if (own < 0 && clip >= 0) /* 0x405f7 */
+            tc_obpos[clip][0] = 0xff;
+    }
+    firing = false;
+    tc_cam_x = cam_x0, tc_cam_y = cam_y0, tc_cam_z = cam_z0;
+    ref[0x6f] = 0;
+}
+
+static void blaster_click(unsigned clicked, int mx, int my)
+{
+    uint8_t *ref = ref_of(tc_selected);
+    if (clicked & GS_MOUSE_RIGHT) { /* the last waypoint off, else out */
+        if (way_n)
+            way_n--;
+        else
+            tc_state = 1, tc_cursor_mode = 0;
+        return;
+    }
+    if (!(clicked & GS_MOUSE_LEFT))
+        return;
+    if (mx >= 0x120 && mx < 0x13b && my >= 8 && my <= 0x1f && way_n) { /* the launch */
+        if (ref[0xc] < blaster_act.tu) {
+            tc_message(1);
+            return;
+        }
+        shooter = tc_selected;
+        if (!has_ammo()) {
+            tc_message(4);
+        } else {
+            ref[0xc] = (uint8_t)(ref[0xc] - blaster_act.tu);
+            use_round();
+            blaster_fly();
+        }
+        way_n = 0;
+        tc_state = 1;
+        tc_cursor_mode = 0;
+        if (tc_unipos[tc_selected][0xa] & 2)
+            tc_sight(tc_selected);
+        return;
+    }
+    if (!tc_cursor_on || way_n >= 10)
+        return;
+    if (ref[0xc] < blaster_act.tu) {
+        tc_message(1);
+        return;
+    }
+    way_n++;
+    way_v[way_n][0] = (tc_cam_y + tc_cursor_y) * 16 + 8;
+    way_v[way_n][1] = (tc_cam_x + tc_cursor_x) * 16 + 8;
+    way_v[way_n][2] = tc_cam_z * 24 + 8;
 }
 
 /* ---- reaction fire (0x257c0) ---- */

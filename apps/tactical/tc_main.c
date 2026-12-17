@@ -89,7 +89,9 @@ int gs_main(int argc, char **argv)
                 dirty = true;
             }
         } else if (clicked && !tc_walking()) {
-            if ((tc_state == 3 || tc_state == 5 || tc_state == 7) &&
+            if (tc_state == 12 || tc_state == 14 || tc_state == 15 || tc_state == 18)
+                tc_psi_click(in.mouse_x, in.mouse_y, clicked);
+            else if ((tc_state == 3 || tc_state == 5 || tc_state == 7) &&
                 ((clicked & GS_MOUSE_RIGHT) || ((clicked & GS_MOUSE_LEFT) && tc_cursor_on)))
                 tc_fire_click(clicked);
             else

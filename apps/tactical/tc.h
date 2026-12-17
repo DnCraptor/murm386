@@ -118,6 +118,7 @@ void tc_select(int u);                /* 0x38780 */
 void tc_next_unit(void);              /* 0x29130 */
 void tc_turn_to(int dir);             /* 0x39d50: a time unit an eighth */
 const uint8_t *tc_smoke(int frame);   /* UFOGRAPH/SMOKE.PCK's */
+const uint8_t *tc_cursor_frame(int f); /* UFOGRAPH/CURSOR.PCK's */
 
 /* ---- sight: tc_sight.c ---- */
 extern int tc_spotted_count, tc_spotted[10]; /* 0x72412, 0x824dc */
@@ -190,6 +191,10 @@ void tc_fire_mouse(int mx, int my);
 void tc_fire_menu_draw(void); /* 0x33de0 */
 void tc_fire_menu_click(int mx, int my, unsigned clicked);
 void tc_fire_click(unsigned clicked); /* aiming: 0x22910, 0x249c0 */
+void tc_psi_click(int mx, int my, unsigned clicked); /* states 12, 14, 15, 18 */
+void tc_waypoints_tile(int sy, int sx, int x, int y, int z); /* 0x3fdca */
+void tc_waypoints_draw(void);         /* 0x3e760: the launch's button */
+void tc_unit_info(int u);             /* 0x1f500: tc_info.c */
 bool tc_firing(void);
 void tc_fire_frame(void);
 void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */

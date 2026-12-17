@@ -217,8 +217,25 @@ GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
   painkiller, stimulant, healing a wound, 10 time units each, 0x20120);
   the unconscious waking each turn when the stun falls below the health
   (0x29880, 0x29a40), dying of their wounds.
-- [ ] Not yet of shooting and explosions: the psi-amp, mind probe, blaster
-  launcher, stun rod (0x34f00 ...); the second and later chained
+- [ ] To check on the device: the special items (tc_fire.c): the stun
+  rod's blow (0x34f00) at the other side's unit on the tile ahead (0x34e70,
+  0x73478 / 0x73480), its armour's side by their facings; the psi-amp's
+  mind control and panic (states 14 and 15, 0x371f0 / 0x37540): a click on
+  the other side's unit, 25 time units, the strength (UNIREF 0x39 by the
+  skill 0x25 / 50, a random 55, less half the distance) against the
+  target's psionic strength and a fifth of its skill, 30 more for control
+  ("Управление мозгом успешно", the unit X-COM's for its turn) and 10 for
+  panic (morale down 10 a bravery, its chance to panic), the psionic
+  experience (UNIREF 0x54); the mind probe (state 18, 0x38170): half the
+  time units, the unit's figures; the blaster launcher (state 12, 0x40270):
+  up to 10 waypoints clicked (the cursor's mark and number, 0x3fdca; the
+  right button takes the last off), the launch button (SPICONS.DAT, 0x3e760),
+  the missile along them, on past the last to what it hits, its blast
+  (reach 10). The unit's figures (tc_info.c, 0x1f500, the panel's button 15,
+  state 9): UNIBORD.PCK, the name with the rank, the 17 figures' values and
+  bars.
+- [ ] Not yet of shooting and explosions: the aliens' blaster launcher
+  (0x1a000); the explosion's tile before a wall (0x40780); the second and later chained
   explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
   explosion's spreading up and down (0x225f0 as the original writes only
   its own tile: nothing); the box of a unit dead of its wounds (0x29880);

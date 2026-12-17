@@ -126,6 +126,11 @@ void tc_cursor_front(int sy, int sx, int x, int y, int z)
                   sx, sy, 32);
 }
 
+const uint8_t *tc_cursor_frame(int f)
+{
+    return frame_of(cursor_pck, cursor_pck_size, cursor_tab, cursor_tab_size, f);
+}
+
 const uint8_t *tc_smoke(int f)
 {
     return frame_of(smoke_pck, smoke_pck_size, smoke_tab, smoke_tab_size, f);
@@ -512,6 +517,11 @@ static void action(int n) /* 0x28b60 */
     case 18: case 19: case 20: case 21:
         if (tc_state)
             tc_reserve = n - 18;
+        break;
+    case 15: /* 0x28ecd: the chosen unit's figures (state 9, 0x1f500) */
+        if ((tc_state == 1 || tc_state == 3 || tc_state == 5 || tc_state == 7 || tc_state == 12) &&
+            tc_selected >= 0)
+            tc_unit_info(tc_selected);
         break;
     case 17: /* 0x2d9c0 */
         tc_abort();

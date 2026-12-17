@@ -156,6 +156,7 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
     tc_fire_tile(sy, sx, x, y, z);
     tc_cloud_tile(sy, sx, x, y, z, shade);
     tc_cursor_front(sy, sx, x, y, z);
+    tc_waypoints_tile(sy, sx, x, y, z);
 }
 
 void tc_draw_map(void)
@@ -239,6 +240,7 @@ void tc_draw_screen(void)
     tc_draw_map();
     tc_walk_draw();
     tc_fire_draw();
+    tc_waypoints_draw();
     if (icons)
         tc_spk(icons, icons_size);
     tc_panel_draw();
