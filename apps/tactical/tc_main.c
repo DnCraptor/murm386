@@ -34,7 +34,7 @@ int gs_main(int argc, char **argv)
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
     if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
-        !tc_inv_load() || !tc_fire_load()) {
+        !tc_inv_load() || !tc_fire_load() || !tc_blast_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
@@ -87,7 +87,7 @@ int gs_main(int argc, char **argv)
                 dirty = true;
             }
         } else if (clicked && !tc_walking()) {
-            if ((tc_state == 3 || tc_state == 5) &&
+            if ((tc_state == 3 || tc_state == 5 || tc_state == 7) &&
                 ((clicked & GS_MOUSE_RIGHT) || ((clicked & GS_MOUSE_LEFT) && tc_cursor_on)))
                 tc_fire_click(clicked);
             else

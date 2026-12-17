@@ -152,12 +152,11 @@ static void drop_hands(int u) /* 0x38060 */
     ref[0x35] = ref[0x36] = 0xff;
 }
 
-/* a unit dead (0x24110: its corpse and items to come with the fighting) */
+/* a unit dead (0x24110) */
 static void unit_dies(int u)
 {
-    const int n = (tc_unipos[u][0xa] & 4) ? 4 : 1;
-    for (int q = 0; q < n && u + q < TC_UNITS; ++q)
-        tc_unipos[u + q][0xa] &= ~2;
+    tc_uniref[tc_unit_ref[u]][0xd] = 0;
+    tc_unit_down(u, true);
 }
 
 /* 0x29c30: the weight of its items */
@@ -232,6 +231,7 @@ static void panics(void)
 /* 0x29490: the turn of side */
 void tc_turn_begin(int side)
 {
+    tc_grenades_turn(); /* 0x352a0 */
     tc_side = side;
     for (int i = 0; i < TC_ITEMS; ++i)
         tc_obpos[i][0xc] &= side == 0 ? ~1 : ~2;
@@ -283,6 +283,7 @@ seen:
     }
     if (side == 0)
         tc_turn++;
+    tc_halfturn++; /* 0x72728 */
     tc_light_ambient();
     tc_light_units();
     if (side == 0 && tc_turn > 0)

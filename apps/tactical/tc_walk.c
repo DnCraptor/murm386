@@ -754,9 +754,11 @@ static bool step_end(void)
         }
         move_unit(u, e[0], e[1], z);
     }
-    (void)p;
     wk.at++;
     wk.steps++;
+    tc_mines(e[0], e[1], z); /* 0x35450 */
+    if (!(p[0xa] & 2))
+        return false;
     const int before = tc_spotted_new;
     tc_sight(u);
     tc_cam_z = z;

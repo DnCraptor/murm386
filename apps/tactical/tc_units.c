@@ -405,6 +405,11 @@ static const uint8_t *item_type(int t)
     return t != 0xff && (size_t)(t + 1) * 54 <= obdata_size ? obdata + t * 54 : NULL;
 }
 
+void tc_floorob(int frame, int y, int x, int shade)
+{
+    spr(&floorob, frame, y, x, shade);
+}
+
 const uint8_t *tc_obdata(int type)
 {
     return item_type(type);

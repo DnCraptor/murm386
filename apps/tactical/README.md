@@ -139,14 +139,34 @@ GEOSCAPE.
   corpse, the morale of both sides) or unconscious (0x245e0, its body);
   a part of a tile destroyed into its ruin (0x23980); the rounds used,
   the clip gone when empty (message 4); the right button ends aiming.
-- [ ] Not yet of shooting: throwing (state 7, 0x255a0), priming
-  (0x351c0), the medikit, scanner, psi-amp, mind probe, blaster launcher,
-  stun rod (0x34f00 ...); the blasts of high explosive, incendiary and
-  stun rounds and of exploding terrain (0x20a10), fire on a unit
-  (0x43b70); reaction fire (0x257c0); the units' falling animation
-  (0x269e0); dropped items falling (0x26da0); the chryssalid's zombies;
-  the cyberdisc's blast (0x1e3c0); the sounds (0x4b2db); the scores
-  (0x73ac8 ...); the sight's spotting by the same voxel line (0x455f0).
+- [ ] To check on the device: throwing and grenades (tc_fire.c,
+  tc_blast.c): the hand's "Бросить" (state 7, 0x25060): the arc to the
+  tile's floor found as the original (0x45760: the reach at 45 degrees by
+  the strength against the weight 0x45da0, the lowest arc halved to the
+  height 0x45ba0, else steeper ones, softer throws 0x458a0; too far:
+  message 11, no arc: 12), missed by the throwing accuracy, flown as the
+  item's FLOOROB picture with its shadow (0x255a0, 0x27ea0), dropped where
+  it lands (and falling, 0x26da0), the hand emptied. Priming (0x351c0):
+  the timer's 3 x 8 boxes (0x36270), the half turn it goes off on
+  (OBPOSREF 8, 0x72728); a proximity grenade armed (message 8) going off
+  when a unit steps next to it (0x35450). Primed grenades on the floor go
+  off at the end of the side's turn (0x352a0). Explosions (0x20a10): the
+  view on them, the power along the rays (0x20d50, 0x2de50, 0x21b50:
+  walls, big walls, objects), X1.PCK's flames over the dimmed map
+  (0x20820); items on the floor destroyed (0x22730), units hit from below
+  or the side (0x227b0, high explosive or stun), the tiles' parts
+  destroyed into their ruins (0x20e30, 0x21130), exploding parts going off
+  in turn; high explosive and stun rounds explode where they hit.
+- [ ] Not yet of shooting and explosions: the medikit, scanner, psi-amp,
+  mind probe, blaster launcher, stun rod (0x34f00 ...); smoke (0x215b0)
+  and fire (0x21810, 0x21540, a unit on fire 0x43b70) and their turns;
+  the second and later chained explosions' own rays (0x2e250, 0x2e0a0:
+  the first's used); the explosion's spreading up and down (0x225f0 as
+  the original writes only its own tile: nothing); reaction fire
+  (0x257c0); the units' falling animation (0x269e0); the chryssalid's
+  zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a wall hit; the
+  sounds (0x4b2db); the scores (0x73ac8 ...); the sight's spotting by the
+  same voxel line (0x455f0).
 - [ ] Not yet: smoke and fire, the doors' opening,
   the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,

@@ -97,6 +97,7 @@ void tc_unit_draw(uint8_t *ref, int y, int x, int phase, int shade, int part); /
 void tc_tile_contents(int sy, int sx, int x, int y, int z, int shade);
 bool tc_window_unit(int x, int y, int z);
 const uint8_t *tc_obdata(int type); /* GEODATA/OBDATA.DAT's record, NULL */
+void tc_floorob(int frame, int y, int x, int shade); /* UNITS/FLOOROB.PCK's */
 
 /* ---- the controls: tc_panel.c ---- */
 extern int tc_state;          /* 0x72404: 0 nothing chosen, 1 a unit */
@@ -140,6 +141,7 @@ void tc_inv_click(int mx, int my, unsigned clicked);
 void tc_inv_hands(void); /* 0x446b0 */
 int tc_inv_hand(int u, int hand); /* the hand's item (0: section 3, 1: 2), -1 */
 int tc_inv_clip(int item);        /* the clip in it, -1 */
+int tc_inv_section(int u, int slot); /* a slot's section (2, 3 the hands) */
 
 /* ---- texts: tc_text.c ---- */
 extern uint8_t *tc_tac00; /* UFOGRAPH/TAC00.SCR */
@@ -178,5 +180,16 @@ bool tc_firing(void);
 void tc_fire_frame(void);
 void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
 void tc_fire_draw(void);      /* its hit */
+void tc_hurt(int u, int side, int body, int power, int dtype, int actor); /* 0x23ba0 */
+void tc_unit_down(int u, bool dead); /* 0x24110, 0x245e0 */
+
+/* ---- explosions and grenades: tc_blast.c ---- */
+extern int tc_halfturn; /* 0x72728: the sides' turns */
+bool tc_blast_load(void);
+void tc_explode(int x, int y, int z, int power, int reach, int kind); /* 0x20a10 */
+void tc_items_fall(int x, int y, int z); /* 0x26da0 */
+void tc_grenades_turn(void);             /* 0x352a0 */
+void tc_mine_set(int item);
+void tc_mines(int x, int y, int z);      /* 0x35450 */
 
 #endif

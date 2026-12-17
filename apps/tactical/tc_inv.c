@@ -561,6 +561,11 @@ int tc_inv_hand(int u, int hand)
     return -1;
 }
 
+int tc_inv_section(int u, int slot)
+{
+    return table_of(u)[(slot & 0x1f) * 4 + 2];
+}
+
 int tc_inv_clip(int item)
 {
     for (int k = 0; k < TC_ITEMS; ++k)
