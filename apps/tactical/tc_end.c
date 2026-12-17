@@ -41,8 +41,6 @@ int tc_acting = -1;   /* the aliens' unit acting (0x8c2cc on their turn) */
  * score, the soldiers' and the tanks' (lost), the civilians killed by the
  * aliens and by X-COM */
 static int s_aliens, s_soldiers, s_tanks, v_aliens, v_soldiers, v_tanks, c_by_aliens, c_by_xcom;
-static uint8_t options[12]; /* MISSDAT/OPTION.DAT (0x8e560) */
-static bool have_options;
 
 enum { M_TYPE = 0x14, M_OUTCOME = 0x4e };
 
@@ -56,12 +54,17 @@ static void put16(int at, int v)
 
 bool tc_end_load(void)
 {
-    FILE *f = fopen("missdat/option.dat", "rb");
-    if (f) {
-        have_options = fread(options, 1, sizeof(options), f) == sizeof(options);
-        fclose(f);
-    }
     return true;
+}
+
+void tc_end_scores(int16_t v[7], bool set)
+{
+    int *const s[7] = {&s_aliens, &s_soldiers, &s_tanks, &v_aliens, &v_soldiers, &c_by_aliens, &c_by_xcom};
+    for (int i = 0; i < 7; ++i)
+        if (set)
+            *s[i] = v[i];
+        else
+            v[i] = (int16_t)*s[i];
 }
 
 /* 0x244e4: a unit dead */
@@ -132,7 +135,9 @@ static void write_results(void)
               write_file("missdat/mission2.dat", tc_mission, 0xaa) &&
               write_file("missdat/obpos2.dat", tc_obpos, sizeof(tc_obpos)) &&
               write_file("missdat/code.dat", code, sizeof(code));
-    if (ok && have_options)
+    uint8_t options[12]; /* MISSDAT/OPTION.DAT (0x8e560) */
+    tc_options_bytes(options);
+    if (ok)
         ok = write_file("missdat/option.dat", options, sizeof(options));
     if (!ok)
         puts("TACTICAL: cannot write the battle's results.");
@@ -319,7 +324,7 @@ bool tc_battle_end(bool abort)
 }
 
 /* 0x36810: a button, two bevels and its name */
-static void button(int y, int x, int h, int w, int c, const char *s)
+void tc_button(int y, int x, int h, int w, int c, const char *s)
 {
     int a = c, b = c + 8;
     for (int r = 0; r < 2; ++r) {
@@ -364,8 +369,8 @@ void tc_abort(void)
         tc_text(0x3c, 0x32, 1, line, large);
     }
     tc_text_center(0xa0, 0x4b, 1, tc_str(122), true);
-    button(0x6e, 0x10, 0x10, 0x78, 1, tc_str(77));
-    button(0x6e, 0xb8, 0x10, 0x78, 1, tc_str(88));
+    tc_button(0x6e, 0x10, 0x10, 0x78, 1, tc_str(77));
+    tc_button(0x6e, 0xb8, 0x10, 0x78, 1, tc_str(88));
     gs_input inp = {0};
     unsigned held = ~0u;
     int choice = 0;

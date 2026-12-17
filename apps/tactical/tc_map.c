@@ -265,10 +265,13 @@ static bool read_mission_file(const char *path, void *dst, size_t len)
     return ok;
 }
 
-bool tc_map_build(void)
+bool tc_map_build(const char *saved)
 {
-    if (!read_mission_file("missdat/geodata.dat", tc_geodata, sizeof(tc_geodata)) ||
-        !read_mission_file("missdat/mission.dat", tc_mission, sizeof(tc_mission)))
+    char gpath[32], mpath[32];
+    snprintf(gpath, sizeof(gpath), "%s/geodata.dat", saved ? saved : "missdat");
+    snprintf(mpath, sizeof(mpath), "%s/%s", saved ? saved : "missdat", saved ? "misdata.dat" : "mission.dat");
+    if (!read_mission_file(gpath, tc_geodata, sizeof(tc_geodata)) ||
+        !read_mission_file(mpath, tc_mission, sizeof(tc_mission)))
         return false;
     const int terrain = tc_le16(tc_geodata + G_TERRAIN);
     uint8_t t[TERRAIN_SIZE];
@@ -332,6 +335,8 @@ bool tc_map_build(void)
                 return false;
         }
     }
+    if (saved) /* 0x2d610: the sets only, the map as it was saved */
+        return tc_load_map(saved);
     /* the terrain's blocks: its name and the block's two digits */
     const int bw = tc_le16(tc_geodata + G_W), bl = tc_le16(tc_geodata + G_L);
     char tname[10];

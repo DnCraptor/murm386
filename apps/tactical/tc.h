@@ -59,7 +59,7 @@ extern int tc_w, tc_l, tc_h, tc_wl;
 extern uint8_t *tc_map, *tc_seen, *tc_light, *tc_light2;
 extern uint8_t tc_geodata[0x5c], tc_mission[0xaa];
 
-bool tc_map_build(void); /* 0x31360's map */
+bool tc_map_build(const char *saved); /* 0x31360's map; a saved battle's (0x2d610) */
 
 /* the sprite of a part's MCD at animation frame f (0..7), NULL if none */
 const uint8_t *tc_mcd_sprite(int mcd, int frame);
@@ -89,7 +89,8 @@ extern int tc_selected;               /* the chosen unit's place (0x8c2cc) */
 
 void tc_routes_reset(void);
 void tc_routes_load(const char *name, int x, int y, int levels);
-bool tc_units_load(void);
+bool tc_units_load(const char *saved);
+void tc_sky_light(uint8_t b[2]); /* 0x935ab, 0x935aa: BGLOB.DAT */
 void tc_light_ambient(void); /* 0x2efe0 */
 void tc_light_units(void);   /* 0x2edd0 */
 void tc_window_build(int x0, int y0); /* 0x3eaa0 */
@@ -222,6 +223,8 @@ bool tc_end_load(void);
 void tc_score_death(int u);  /* 0x244e4 */
 bool tc_battle_end(bool abort); /* 0x2ac10 */
 void tc_abort(void);         /* 0x2d9c0 */
+void tc_button(int y, int x, int h, int w, int c, const char *s); /* 0x36810 */
+void tc_end_scores(int16_t v[7], bool set); /* 0x73ac8 ... but the tanks' lost */
 
 /* ---- the aliens' turn: tc_ai.c ---- */
 void tc_ai_start(int u, int node); /* 0x33309: a unit placed at its node */
@@ -242,6 +245,7 @@ void tc_fire_effects(void);              /* 0x437f0 */
 void tc_fire_turn(void);                 /* X-COM's turn: 0x42c40 ... */
 int tc_smoke_on(int x, int y, int z);
 void tc_cloud_tile(int sy, int sx, int x, int y, int z, int shade);
+void tc_clouds_io(uint8_t *bits, size_t bits_len, uint8_t *refs, bool set); /* SMOKBIT, SMOKREF */
 
 /* ---- the scanner, the medikit, waking: tc_kit.c ---- */
 bool tc_kit_load(void);
@@ -249,5 +253,18 @@ void tc_scanner(void);        /* 0x1ff70 */
 void tc_medikit(int kit);     /* 0x20120 */
 bool tc_wake(int item);       /* 0x29a40 */
 void tc_bodies_turn(int side); /* 0x29880 */
+
+/* ---- the options, the battle saved and loaded: tc_save.c ---- */
+enum { TC_OPT_SCROLL, TC_OPT_MOVE, TC_OPT_XCOM, TC_OPT_ALIENS, TC_OPT_FIRE, TC_OPT_SCROLL_TYPE };
+extern int tc_opt[6]; /* 0x73e5a, 0x9357a, 0x73e5c, 0x73e5e, 0x73e60, 0x73e64 */
+void tc_options_load(void);          /* MISSDAT/OPTION.DAT */
+void tc_options_bytes(uint8_t b[12]);
+int tc_walk_ms(void);                /* a step of a walk: 0x9357a's retraces */
+int tc_scroll_ms(void);
+const char *tc_saved_dir(void);      /* 0x2f2c8: the saved battle's directory, NULL */
+bool tc_load_map(const char *dir);   /* 0x2cfd0 */
+bool tc_load_units(const char *dir);
+void tc_load_rest(const char *dir);
+void tc_options(void);               /* 0x2b840 */
 
 #endif

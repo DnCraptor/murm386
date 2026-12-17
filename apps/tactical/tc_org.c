@@ -79,9 +79,33 @@ int gs_rand(int n)
     return (int)(rng % (uint32_t)(n + 1));
 }
 
+/* GEOSCAPE's (gs_menu.c): a key's character for a name, 0 if none */
 char gs_key_char(int key, bool shift)
 {
-    (void)key;
-    (void)shift;
-    return 0;
+    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm";
+    char c = 0;
+    if (key >= 2 && key <= 10)
+        c = (char)('1' + key - 2);
+    else if (key == 11)
+        c = '0';
+    else if (key == 12)
+        c = '-';
+    else if (key == 57)
+        c = ' ';
+    else if (key >= 16 && key <= 25)
+        c = row1[key - 16];
+    else if (key >= 30 && key <= 38)
+        c = row2[key - 30];
+    else if (key >= 44 && key <= 50)
+        c = row3[key - 44];
+    if (shift && c >= 'a' && c <= 'z')
+        c = (char)(c - 32);
+    /* the Russian release's own letters on their keys: [ ], ; ' , . */
+    static const struct { uint8_t key, code; } ru[6] = {
+        {26, 0x84}, {27, 0x86}, {39, 0x82}, {40, 0x88}, {51, 0x80}, {52, 0x8a},
+    };
+    for (int i = 0; i < 6; ++i)
+        if (key == ru[i].key)
+            c = (char)(ru[i].code + (shift ? 1 : 0));
+    return c;
 }

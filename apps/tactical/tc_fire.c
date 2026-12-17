@@ -63,6 +63,7 @@
 typedef struct { int kind, acc, tu, power, dtype; } act_t; /* 0x8c288: 5 words */
 
 static act_t menu[MENU_MAX];
+static int shot_steps(void) { return tc_opt[TC_OPT_FIRE] < 1 ? 2 : tc_opt[TC_OPT_FIRE] * 2; } /* 0x73e60 */
 static int menu_n;         /* 0x8e590 */
 static int hover = -1;     /* 0x72428: under the mouse, then the one chosen */
 static int menu_mx, menu_my;
@@ -79,7 +80,6 @@ static uint8_t dots[37 * 9];      /* 0x74865 */
 static int16_t mods[8][14];       /* 0x74740 */
 static int16_t off_x[8], off_y[8], big_x[8], big_y[8]; /* 0x71f28/48, 0x71f68/88 */
 static int16_t floor_dy[9], floor_dx[9], loft_order[12]; /* 0x74bd6, 0x74be8, 0x74bfa */
-static int speed = 4;             /* 0x73e60 */
 static uint8_t *loft;             /* GEODATA/LOFTEMPS.DAT: 0x8dd24 */
 static size_t loft_size;
 
@@ -122,11 +122,6 @@ bool tc_fire_load(void)
     }
     for (int i = 0; i < 12; ++i)
         loft_order[i] = (int16_t)tc_le16(b + 36 + i * 2);
-    if (!tc_org_read(0x73e60L, b, 2))
-        return false;
-    speed = tc_le16(b);
-    if (speed < 1)
-        speed = 1;
     return true;
 }
 
@@ -1578,7 +1573,7 @@ void tc_fire_frame(void)
         next_or_end();
         return;
     }
-    for (int k = 0; k < speed * 2; ++k) {
+    for (int k = 0; k < shot_steps(); ++k) {
         const bool more = line_step(&shot);
         if (throwing) {
             follow(&shot);
@@ -2065,7 +2060,7 @@ static void blaster_fly(void)
         bool more = true;
         while (more && plat_running()) {
             const uint32_t t0 = plat_ms();
-            for (int k = 0; k < speed * 2 && more; ++k) {
+            for (int k = 0; k < shot_steps() && more; ++k) {
                 more = line_step(&shot);
                 follow(&shot);
                 trail_push(&shot);

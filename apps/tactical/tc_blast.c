@@ -66,6 +66,22 @@ typedef struct { int8_t x, y, z, density; uint8_t fuel, fresh, kind, seen, pic; 
 static cloud_t clouds[CLOUDS]; /* 0x86304 */
 static uint8_t *cloud_bits;    /* 0x8de66 */
 
+_Static_assert(sizeof(cloud_t) == 9, "SMOKREF.DAT's 9 bytes a cloud");
+
+/* SMOKBIT.DAT (the bits past the map's 0) and SMOKREF.DAT, out or in */
+void tc_clouds_io(uint8_t *bits, size_t bits_len, uint8_t *refs, bool set)
+{
+    const size_t have = (size_t)tc_wl * tc_h / 8 + 1, n = have < bits_len ? have : bits_len;
+    if (set) {
+        memcpy(cloud_bits, bits, n);
+        memcpy(clouds, refs, sizeof(clouds));
+    } else {
+        memset(bits, 0, bits_len);
+        memcpy(bits, cloud_bits, n);
+        memcpy(refs, clouds, sizeof(clouds));
+    }
+}
+
 typedef struct { int x, y, z, power, reach, kind; } blast_t;
 static blast_t queue[QUEUE];
 static int queued;

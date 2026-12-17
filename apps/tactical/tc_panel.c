@@ -523,6 +523,9 @@ static void action(int n) /* 0x28b60 */
             tc_selected >= 0)
             tc_unit_info(tc_selected);
         break;
+    case 16: /* 0x2b840 */
+        tc_options();
+        break;
     case 17: /* 0x2d9c0 */
         tc_abort();
         break;

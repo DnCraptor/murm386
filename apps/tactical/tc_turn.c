@@ -235,6 +235,7 @@ void tc_turn_begin(int side)
     if (tc_battle_end(false)) /* 0x294c2 */
         return;
     tc_side = side;
+    tc_opt[TC_OPT_MOVE] = tc_opt[side ? TC_OPT_ALIENS : TC_OPT_XCOM]; /* 0x9357a */
     tc_doors_close(); /* 0x2bb80 */
     if (side == 0)
         tc_fire_turn(); /* 0x42c40, 0x42f60, 0x43550, 0x437f0, 0x43f80 */

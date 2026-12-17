@@ -13,7 +13,9 @@ place. `UFOEXE\GEOSCAPE.ORG` (kept for the native GEOSCAPE) is read too, for
 the fonts' metrics.
 
 A battle ends as the original's (tc_end.c) and its results are written for
-GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
+GEOSCAPE; it is saved in the middle from the options (the panel's button
+16) into `GAME_n` as the original saves it, and run again from there when
+GEOSCAPE loads such a game (tc_save.c).
 
 ## TODO
 
@@ -73,7 +75,7 @@ GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
 - [ ] Not yet of the panel: the messages (not enough time units ...,
   0x72410), the buttons' pressed look, the end of the turn, the map, the
   inventory, the unit's up / down, the hands' items and their buttons, the
-  unit's statistics, the options, abort; the aliens seen (0x35ff0); the
+  unit's statistics, abort; the aliens seen (0x35ff0); the
   time units kept for a psionic / other kind (UNIREF 0x75).
 - [ ] To check on the device: the walk (tc_walk.c): a left click on a tile
   with no unit of X-COM's walks the chosen unit there by the original's
@@ -255,8 +257,24 @@ GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
   corpses, live aliens and artifacts not yet researched (OBDATA 0x35), the
   outcome, a base's blocks' damage, the UFO's parts (MCD 0x3b 2 ... 11, the
   alloys halved); UNITPOS, UNIREF2, MISSION2, OBPOS2, CODE.DAT 1 and
-  OPTION.DAT (as read) written, the program ended for GEOSCAPE "1".
-- [ ] Not yet: the saved battle
-  (`GAME_n\MAP.DAT` ...), the battle's starting explosions' scores kept
+  OPTION.DAT (the options) written, the program ended for GEOSCAPE "1".
+- [ ] To check on the device: the options (tc_save.c, the panel's button
+  16, 0x2b840): the rows of numbered buttons (0x36cf0) for the scrolling's
+  speed and kind, the shots' speed, X-COM's and the aliens' moving (the
+  delay of a walk's step: its retraces, 0x3a446), OK; MISSDAT/OPTION.DAT
+  read at the start. The scrolling's speed here sets the delay of a tile's
+  step (50 ms << (n - 1)); its kind 0: the edges only with a button held.
+- [ ] To check on the device: the battle saved (Save Game, 0x2bd90): the
+  slots GAME_1 .. GAME_10 with their names and dates, a slot's button, its
+  name typed (Enter), GEOSCAPE's 26 files copied from MISSDAT, then
+  GEODATA, SMOKBIT, SMOKREF, MISDATA, MAP, SOURCEMP, TERMP, SEEMAP, ROUTES,
+  UNITPOS, UNITREF, OBPOS, BGLOB, WGLOB and SAVEINFO.DAT (the battle's
+  flag); run again from GEOSCAPE's Load (MISSDAT/SAVEINFO.DAT's flag,
+  MISSDAT/DIRECT.DAT): the sets loaded, the map, light, sight, nodes, units,
+  items, smoke, turns, scores and options as saved, no turn begun, the next
+  unit chosen. A save made and loaded again here gives the same files (the
+  chosen unit's mark aside); the original's own saves are not yet tried.
+- [ ] Not yet: the proximity grenades set (0x7268c) are not saved, as in
+  the original; the battle's starting explosions' scores kept
   out (0x71d64),
   sound and music.

@@ -276,15 +276,17 @@ static void show(void)
     }
 }
 
-static void frame(void)
+static void frame_ms(int ms)
 {
     gs_input in = {0};
     const uint32_t t0 = plat_ms();
     do {
         plat_poll(&in);
         gs_ui_present(&in);
-    } while (plat_running() && shown && (uint32_t)(plat_ms() - t0) < 20);
+    } while (plat_running() && shown && (uint32_t)(plat_ms() - t0) < (uint32_t)ms);
 }
+
+static void frame(void) { frame_ms(20); }
 
 /* ---- the weapon ---- */
 
@@ -993,7 +995,7 @@ static void walk(int x, int y, int z)
         while (tc_walking() && plat_running()) {
             tc_walk_frame();
             show();
-            frame();
+            frame_ms(tc_walk_ms()); /* 0x3a446 */
         }
         why = tc_walk_why;
         here();

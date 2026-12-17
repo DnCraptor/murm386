@@ -10,8 +10,8 @@
  * choosing and turning units (tc_panel.c); sight, walking, the turns,
  * the inventory, shooting (tc_fire.c: the hand's menu, aiming, the shot
  * in flight a step of the loop at a time), the aliens' turn (tc_ai.c), the
- * battle's end and its results for GEOSCAPE (tc_end.c). Not yet: the saved
- * battle.
+ * battle's end and its results for GEOSCAPE (tc_end.c), the options and the
+ * battle saved, a saved one run again (tc_save.c).
  * The camera also moves with the arrow keys and the mouse at the screen's
  * edges, the levels with Page Up / Page Down; Esc ends.
  */
@@ -21,25 +21,29 @@
 #include <stdlib.h>
 
 #define ANIM_MS 100 /* the original turns its frame each pass of its loop, unpaced */
-#define SCROLL_MS 50
 #define MSG_MS 40 /* a pass of the original's loop for its messages */
-#define WALK_MS 20 /* a step of a walk on the screen: the original's pass of its loop */
+#define WALK_MS 20 /* a step of a shot: the original's pass of its loop (a walk's: tc_walk_ms) */
 
 int gs_main(int argc, char **argv)
 {
     if (argc < 2 || atoi(argv[1]) != 1)
         return 0;
-    if (!tc_map_build())
+    /* 0x2f2c8: a saved battle (MISSDAT/SAVEINFO.DAT's flag, DIRECT.DAT) */
+    const char *saved = tc_saved_dir();
+    tc_options_load(); /* 0x2f450 */
+    if (!tc_map_build(saved))
         return 1;
     tc_cam_z = tc_h - 1;
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
-    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
+    if (!tc_units_load(saved) || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
         !tc_inv_load() || !tc_fire_load() || !tc_blast_load() || !tc_kit_load() ||
         !tc_end_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
+    if (saved)
+        tc_load_rest(saved);
     if (!plat_init()) {
         puts("TACTICAL: no video.");
         return 1;
@@ -49,9 +53,14 @@ int gs_main(int argc, char **argv)
         puts("TACTICAL: cannot read the game's files.");
         return 1;
     }
-    /* 0x2f200: twice 0x29490, the aliens' turn, then X-COM's first */
-    tc_turn_begin(1);
-    tc_turn_begin(0);
+    if (saved) { /* 0x2f2f9: X-COM's side, no turn begun, the next unit */
+        tc_side = 0;
+        tc_opt[TC_OPT_MOVE] = tc_opt[TC_OPT_XCOM];
+        tc_next_unit();
+    } else { /* 0x2f200: twice 0x29490, the aliens' turn, then X-COM's first */
+        tc_turn_begin(1);
+        tc_turn_begin(0);
+    }
     gs_input in = {0};
     uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms(), msg_at = plat_ms();
     bool dirty = true;
@@ -116,7 +125,7 @@ int gs_main(int argc, char **argv)
             if (tc_message_tick())
                 dirty = true;
         }
-        if (tc_walking() && (int32_t)(now - walk_at) >= WALK_MS) {
+        if (tc_walking() && (int32_t)(now - walk_at) >= tc_walk_ms()) {
             walk_at = now;
             tc_walk_frame();
             dirty = true;
@@ -126,16 +135,18 @@ int gs_main(int argc, char **argv)
             tc_fire_frame();
             dirty = true;
         }
-        if (tc_state != 2 && !tc_firing() && (int32_t)(now - scroll_at) >= SCROLL_MS) {
+        if (tc_state != 2 && !tc_firing() && (int32_t)(now - scroll_at) >= tc_scroll_ms()) {
             scroll_at = now;
             int dx = 0, dy = 0; /* on the screen */
-            if (in.keys[GS_KEY_LEFT] || in.mouse_x <= 1)
+            /* the mouse at the edges: held there unless automatic (0x2a837) */
+            const bool edge = tc_opt[TC_OPT_SCROLL_TYPE] || in.buttons;
+            if (in.keys[GS_KEY_LEFT] || (edge && in.mouse_x <= 1))
                 dx = -1;
-            if (in.keys[GS_KEY_RIGHT] || in.mouse_x >= GS_W - 2)
+            if (in.keys[GS_KEY_RIGHT] || (edge && in.mouse_x >= GS_W - 2))
                 dx = 1;
-            if (in.keys[GS_KEY_UP] || in.mouse_y <= 1)
+            if (in.keys[GS_KEY_UP] || (edge && in.mouse_y <= 1))
                 dy = -1;
-            if (in.keys[GS_KEY_DOWN] || in.mouse_y >= GS_H - 2)
+            if (in.keys[GS_KEY_DOWN] || (edge && in.mouse_y >= GS_H - 2))
                 dy = 1;
             /* a tile's y + 1 is right and down, its x + 1 left and down */
             const int mx = dy - dx, my = dy + dx;

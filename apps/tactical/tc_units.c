@@ -256,7 +256,13 @@ void tc_light_units(void)
             light_at(tc_light, light_pat, (int8_t)tc_unipos[u][0], (int8_t)tc_unipos[u][1]);
 }
 
-bool tc_units_load(void)
+void tc_sky_light(uint8_t b[2])
+{
+    b[0] = sky;
+    b[1] = below;
+}
+
+bool tc_units_load(const char *saved)
 {
     static const char *const names[18] = {
         "xcom_0", "xcom_1", "xcom_2", "tanks", "sectoid", "snakeman", "ethereal", "muton",
@@ -270,11 +276,16 @@ bool tc_units_load(void)
         tc_uniref[u][0] = 0xff;
         tc_uniref[u][0x28] = 0xff;
     }
-    read_some("missdat/obposref.dat", tc_obpos, sizeof(tc_obpos));
-    read_some("missdat/unipos.dat", tc_unipos, sizeof(tc_unipos));
-    read_some("missdat/uniref.dat", tc_uniref, sizeof(tc_uniref));
-    for (int u = 0; u < TC_UNITS; ++u)
-        tc_uniref[u][0x29] = 0;
+    if (saved) {
+        if (!tc_load_units(saved))
+            return false;
+    } else {
+        read_some("missdat/obposref.dat", tc_obpos, sizeof(tc_obpos));
+        read_some("missdat/unipos.dat", tc_unipos, sizeof(tc_unipos));
+        read_some("missdat/uniref.dat", tc_uniref, sizeof(tc_uniref));
+        for (int u = 0; u < TC_UNITS; ++u)
+            tc_uniref[u][0x29] = 0;
+    }
     /* a big unit's four places one unit */
     for (int u = 0, r = 0; u < TC_UNITS && r < TC_UNITS; ++r) {
         const int n = (tc_unipos[u][0xa] & 4) ? 4 : 1;
@@ -296,7 +307,8 @@ bool tc_units_load(void)
         if (type == 0x0b && !unit_gfx[0x11].pck && !load_gfx(&unit_gfx[0x11], names[0x11]))
             return false;
     }
-    place_units();
+    if (!saved)
+        place_units();
     if (!tc_org_read(0x73070L, light_pat, sizeof(light_pat)) ||
         !tc_org_read(0x74820L, marker, sizeof(marker)))
         return false;
@@ -316,6 +328,8 @@ bool tc_units_load(void)
     } else {
         sky = below = type == 2 ? 8 : 16;
     }
+    if (saved) /* the light as it was saved; the next unit chosen (0x29130) */
+        return true;
     tc_light_ambient();
     tc_light_units();
     /* the first X-COM unit chosen, the view on it (0x28180) */
