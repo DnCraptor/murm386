@@ -124,7 +124,30 @@ GEOSCAPE.
 - [ ] Not yet of the inventory: an item put where another of its section
   overlaps on the other side, dropped items falling (0x26da0), a kind's
   own weapon in the panel's hands (UNIREF 0x75), the prime of grenades.
-- [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
+- [ ] To check on the device: shooting (tc_fire.c): a hand's button (13,
+  14 of 0x72da0) opens its actions' menu (0x33de0: throw, auto, snap,
+  aimed with the accuracy and the time units of 0x34260 / 0x34c90; a
+  kind's own weapon's, 0x73e6e); a snap or aimed shot (state 3) or the
+  auto's three (5) at the tile clicked: turned to it, the place aimed at
+  (0x44a10: a unit's 5 x 5 points, an object's, a wall's, the floor's
+  voxels the line reaches; else "no line of fire", message 7), missed by
+  the accuracy (0x23650), the line through the voxels (0x26fc0, LOFTEMPS)
+  drawn as its trail and shadow (0x749b2, 0x74865) with the view
+  following, the hit's pictures (SMOKE.PCK 16 + 10 n); the unit hit
+  (0x23ba0: its side's armour, the damage type against its kind 0x74740,
+  stun, morale, fatal wounds), dead (0x24110: its items dropped, its
+  corpse, the morale of both sides) or unconscious (0x245e0, its body);
+  a part of a tile destroyed into its ruin (0x23980); the rounds used,
+  the clip gone when empty (message 4); the right button ends aiming.
+- [ ] Not yet of shooting: throwing (state 7, 0x255a0), priming
+  (0x351c0), the medikit, scanner, psi-amp, mind probe, blaster launcher,
+  stun rod (0x34f00 ...); the blasts of high explosive, incendiary and
+  stun rounds and of exploding terrain (0x20a10), fire on a unit
+  (0x43b70); reaction fire (0x257c0); the units' falling animation
+  (0x269e0); dropped items falling (0x26da0); the chryssalid's zombies;
+  the cyberdisc's blast (0x1e3c0); the sounds (0x4b2db); the scores
+  (0x73ac8 ...); the sight's spotting by the same voxel line (0x455f0).
+- [ ] Not yet: smoke and fire, the doors' opening,
   the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
   sound and music.

@@ -1,0 +1,1236 @@
+/*
+ * Native TACTICAL: shooting, as the original.
+ *
+ * A hand's button (0x33d20): an artifact not researched only names itself
+ * (message 10); else its actions (0x34260) in a menu (state 4, 0x33de0):
+ * without a hand's item or a kind's own weapon a throw (the throwing
+ * accuracy, a quarter of the time units); a grenade's priming, a blaster
+ * launcher's, the medikit's, the motion scanner's, the psi-amp's two, the
+ * mind probe's; a firearm's auto, snap and aimed shots (OBDATA 0x23..0x25
+ * percents of the time units, 0x20..0x22 of the unit's accuracy: 0x34c90,
+ * the firing accuracy, 115% kneeling, 80% a two-handed one with both hands
+ * full, by the health (25 health / its most + 75) less 10 a fatal wound of
+ * the head and the arm (both for a two-handed), 10 at least); the stun
+ * rod's hit; a kind's own weapon (0x73e6e: 20 bytes, its damage type and
+ * power, then snap, auto and aimed, accuracy and time) its shots. The
+ * boxes (0x34d70) 40 rows apart up from the bottom, 8 rings (0x73470), the
+ * one under the mouse filled 0Bh, else 0Eh; their names (0x73488), the
+ * accuracy and the time units in the big letters.
+ *
+ * Aiming (state 3, the snap and aimed shots; 5 the auto, three in turn at
+ * the one place): turned to the place (its time units), the shot's start
+ * 4 voxels below the top of the unit by its facing (0x231a0); the place
+ * aimed at (0x44a10): a unit's middle, its height's 5 points then the 4
+ * round it by its LOFT's radius, the first a line (0x26fc0 tried) hits it;
+ * else an object's, a wall's or the floor's voxels (0x451e0, 0x44f40,
+ * 0x45090, 0x44ed0) the line hits; none: message 7. Missed by the
+ * accuracy (0x23650): the longer way's spread by a random 0..100 against
+ * the accuracy, about the place aimed at.
+ *
+ * The line (0x26fc0): voxels 16 a tile across, 24 a level down from the
+ * top (0x2dd00 across, 0x49b90 down); in each tile after the first its
+ * unit (in the battle, a level up or down by its height on the tile) hit
+ * where its LOFT (GEODATA/LOFTEMPS.DAT, 0x30 of the unit) holds the voxel
+ * between its bottom and its top (the head, the body, the legs by the
+ * tenths of its height); a part of the tile (MCD 0x08: 12 LOFTs from the
+ * bottom) hit then instead. The shot flies on to a hit or off the map:
+ * drawn (0x27ac0) as its trail of 3 x 3 dots (0x749b2 by the weapon's
+ * 0x73ade, the dots 0x74865) and their shadows on the floor, each 4 steps
+ * (0x73e60) a picture, the view following; then SMOKE.PCK's hit (10
+ * pictures from 16 + 10 by the weapon).
+ *
+ * A unit hit (0x23ba0): from its side by its facing (0x233c0), its armour
+ * there; the damage 0..2 x the power (high explosive 1/2..3/2 x) by its
+ * type against the unit's kind (0x74740), above the armour: the armour
+ * worn down by a tenth and 1; stun added, or the health less, a quarter
+ * at random as stun, the morale less (0x3b of it, by X-COM's best rank,
+ * 0x38100), X-COM's a fatal wound at random where hit; dead (0x24110: its
+ * items to the floor, its corpse, the morale of its side less and of the
+ * others more, 0x378e0) or unconscious (0x245e0). A part of a tile hit
+ * (0x23980): the damage 1/2..3/2 x the power above twice its armour (MCD
+ * 0x2a) destroys it, its ruin (0x2c) in its place, on down.
+ */
+#include "tc.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define MENU_MAX 8
+#define TRAIL_MAX 35
+#define STEP_MAX 4000
+#define HIT_FRAMES 10
+
+typedef struct { int kind, acc, tu, power, dtype; } act_t; /* 0x8c288: 5 words */
+
+static act_t menu[MENU_MAX];
+static int menu_n;         /* 0x8e590 */
+static int hover = -1;     /* 0x72428: under the mouse, then the one chosen */
+static int menu_mx, menu_my;
+static int weapon = -1, clip = -1; /* 0x72420, 0x72424: OBPOSREF entries */
+static int own = -1;       /* the unit's kind's own weapon (0x75) */
+static int hand_type;      /* the hand's item */
+
+static uint8_t rings[8];          /* 0x73470 */
+static int16_t names[14];         /* 0x73488 */
+static uint8_t kinds[8 * 20];     /* 0x73e6e */
+static uint8_t fx[80 * 8];        /* 0x73ade: the trail, sounds, the hit's pictures */
+static uint8_t trails[11 * 36];   /* 0x749b2 */
+static uint8_t dots[37 * 9];      /* 0x74865 */
+static int16_t mods[8][14];       /* 0x74740 */
+static int16_t off_x[8], off_y[8], big_x[8], big_y[8]; /* 0x71f28/48, 0x71f68/88 */
+static int16_t floor_dy[9], floor_dx[9], loft_order[12]; /* 0x74bd6, 0x74be8, 0x74bfa */
+static int speed = 4;             /* 0x73e60 */
+static uint8_t *loft;             /* GEODATA/LOFTEMPS.DAT: 0x8dd24 */
+static size_t loft_size;
+
+static inline uint8_t *tile(int z, int x, int y) { return tc_map + ((z * tc_w + x) * tc_l + y) * 4; }
+static inline uint8_t *ref_of(int u) { return tc_uniref[tc_unit_ref[u]]; }
+
+bool tc_fire_load(void)
+{
+    uint8_t b[64];
+    loft = tc_load("geodata/loftemps.dat", &loft_size);
+    if (!loft || !tc_org_read(0x73470L, rings, 8) || !tc_org_read(0x73488L, b, 28) ||
+        !tc_org_read(0x73e6eL, kinds, sizeof(kinds)) || !tc_org_read(0x73adeL, fx, sizeof(fx)) ||
+        !tc_org_read(0x749b2L, trails, sizeof(trails)) ||
+        !tc_org_read(0x74865L, dots, sizeof(dots)))
+        return false;
+    for (int i = 0; i < 14; ++i)
+        names[i] = (int16_t)tc_le16(b + i * 2);
+    for (int t = 0; t < 8; ++t) {
+        if (!tc_org_read(0x74740L + t * 28, b, 28))
+            return false;
+        for (int i = 0; i < 14; ++i)
+            mods[t][i] = (int16_t)tc_le16(b + i * 2);
+    }
+    static const long at[4] = {0x71f28L, 0x71f48L, 0x71f68L, 0x71f88L};
+    int16_t *dst[4] = {off_x, off_y, big_x, big_y};
+    for (int k = 0; k < 4; ++k) {
+        if (!tc_org_read(at[k], b, 16))
+            return false;
+        for (int i = 0; i < 8; ++i)
+            dst[k][i] = (int16_t)tc_le16(b + i * 2);
+    }
+    if (!tc_org_read(0x74bd6L, b, 18 + 18 + 24))
+        return false;
+    for (int i = 0; i < 9; ++i) {
+        floor_dy[i] = (int16_t)tc_le16(b + i * 2);
+        floor_dx[i] = (int16_t)tc_le16(b + 18 + i * 2);
+    }
+    for (int i = 0; i < 12; ++i)
+        loft_order[i] = (int16_t)tc_le16(b + 36 + i * 2);
+    if (!tc_org_read(0x73e60L, b, 2))
+        return false;
+    speed = tc_le16(b);
+    if (speed < 1)
+        speed = 1;
+    return true;
+}
+
+static bool loft_has(int l, int x, int y)
+{
+    if ((size_t)l * 32 + 32 > loft_size)
+        return false;
+    return (tc_le16u(loft + l * 32 + (x & 15) * 2) & (0x8000u >> (y & 15))) != 0;
+}
+
+/* ---- the menu ---- */
+
+/* 0x34c90: the unit's firing accuracy with the item in its hand */
+static int unit_accuracy(const uint8_t *ref, const uint8_t *o, int hand)
+{
+    int a = ref[0x17];
+    if (ref[0x78] & 0x40)
+        a = a * 115 / 100;
+    if (o[0x32] && ref[0x36] != 0xff && ref[0x35] != 0xff)
+        a = a * 80 / 100;
+    int h = ref[0x1a] ? ref[0xd] * 25 / ref[0x1a] + 75 : 75;
+    const int w = o[0x32] ? ref[0x41] + ref[0x42] : ref[0x3f + 3 - hand];
+    h -= (w + ref[0x3f]) * 10;
+    if (h < 10)
+        h = 10;
+    return a * h / 100;
+}
+
+static void add(int kind, int acc, int tu, int power, int dtype)
+{
+    if (menu_n < MENU_MAX)
+        menu[menu_n++] = (act_t){kind, acc, tu, power, dtype};
+}
+
+/* 0x34260 */
+static void build(int hand)
+{
+    uint8_t *ref = ref_of(tc_selected);
+    menu_n = 0;
+    weapon = clip = -1;
+    ref[0x78] = (uint8_t)((ref[0x78] & ~0x20) | (hand & 1) << 5);
+    hand_type = hand ? ref[0x36] : ref[0x35];
+    own = ref[0x75] != 0xff ? ref[0x75] : -1;
+    if (hand_type == 0xff && own < 0)
+        return;
+    const int tumax = ref[0x19];
+    const uint8_t *o = NULL;
+    if (own < 0) {
+        weapon = tc_inv_hand(tc_selected, hand);
+        if (weapon >= 0)
+            clip = tc_inv_clip(weapon);
+        o = tc_obdata(hand_type);
+        if (!o)
+            return;
+        if (!ref[0x71])
+            add(0, ref[0x18], tumax / 4, 0, 0);
+    }
+    if (own >= 0) { /* 0x34436 */
+        const uint8_t *k = kinds + (own < 8 ? own : 0) * 20;
+        int acc = ref[0x1a] ? ref[0xd] * 25 / ref[0x1a] + 75 : 75;
+        acc = acc * ref[0x17] / 100;
+        const int dtype = tc_le16(k), power = tc_le16(k + 4);
+        if (tc_le16(k + 0x12)) {
+            add(10, -1, tumax * 2 / 3, power, dtype);
+            return;
+        }
+        if (tc_le16(k + 6))
+            add(2, tc_le16(k + 6) * acc / 100, tumax * tc_le16(k + 8) / 100, power, dtype);
+        if (tc_le16(k + 10))
+            add(1, tc_le16(k + 10) * acc / 100, tumax * tc_le16(k + 12) / 100, power, dtype);
+        if (tc_le16(k + 14))
+            add(3, tc_le16(k + 14) * acc / 100, tumax * tc_le16(k + 16) / 100, power, dtype);
+        return;
+    }
+    const uint8_t *c = clip >= 0 ? tc_obpos[clip] : NULL;
+    if (o[0x2c] && weapon >= 0 && !tc_obpos[weapon][8])
+        add(7, -1, tumax / 2, 0, 0);
+    if (o[0x33] && c && c[8]) {
+        const uint8_t *co = tc_obdata(c[0]);
+        add(10, -1, tumax * 2 / 3, co ? co[0x16] : 0, co ? (int8_t)co[0x1f] : 0);
+    }
+    if (hand_type == 0x17)
+        add(8, -1, tumax / 4, 0, 0);
+    if (hand_type == 0x18)
+        add(9, -1, 10, 0, 0);
+    if (hand_type == 0x19 && ref[0x25]) {
+        add(11, -1, 25, 0, 0);
+        add(12, -1, 25, 0, 0);
+    }
+    if (hand_type == 0x2e)
+        add(13, -1, tumax / 2, 0, 0);
+    if (o[0x2e] && !o[0x33]) {
+        const int acc = unit_accuracy(ref, o, hand);
+        int power = 0, dtype = 0;
+        if ((int8_t)o[0x1f] == -1) {
+            const uint8_t *co = c ? tc_obdata(c[0]) : NULL;
+            if (co)
+                power = co[0x16], dtype = (int8_t)co[0x1f];
+        } else {
+            power = o[0x16], dtype = (int8_t)o[0x1f];
+        }
+        for (int s = 0; s < 3; ++s)
+            if (o[0x23 + s])
+                add(1 + s, acc * o[0x20 + s] / 100, tumax * o[0x23 + s] / 100, power, dtype);
+    }
+    if (hand_type == 0x1a)
+        add(6, 100, o[0x29] * tumax / 100, o[0x26], o[0x27]);
+}
+
+/* 0x33d20 */
+void tc_fire_menu(int hand)
+{
+    if (tc_selected < 0)
+        return;
+    const uint8_t *ref = ref_of(tc_selected);
+    const int type = hand ? ref[0x36] : ref[0x35];
+    if (type >= 0x22 && type <= 0x31 && !tc_mission[0x76 + type] &&
+        !(tc_unipos[tc_selected][0xa] & 0x40) && tc_side == 0) {
+        tc_message(10);
+        return;
+    }
+    if (type == 0xff && ref[0x75] == 0xff)
+        return;
+    build(hand);
+    tc_state = 4;
+}
+
+void tc_fire_mouse(int mx, int my)
+{
+    menu_mx = mx;
+    menu_my = my;
+}
+
+static int menu_at(int mx, int my)
+{
+    if (mx <= 0x17 || mx >= 0x128)
+        return -1;
+    const int i = (200 - my) / 40;
+    return i < menu_n ? i : -1;
+}
+
+/* 0x34d70: entry i's box */
+static void box(int i, uint8_t fill)
+{
+    const int x0 = 24, y0 = 160 - 40 * i;
+    for (int k = 0; k < 8; ++k) {
+        const int x1 = x0 + 271 - k, y1 = y0 + 39 - k;
+        const uint8_t c = rings[k];
+        for (int x = x0 + k; x <= x1; ++x) {
+            gs_fb[(y0 + k) * GS_W + x] = c;
+            gs_fb[y1 * GS_W + x] = c;
+        }
+        for (int y = y0 + k; y <= y1; ++y) {
+            gs_fb[y * GS_W + x0 + k] = c;
+            gs_fb[y * GS_W + x1] = c;
+        }
+    }
+    for (int y = y0 + 8; y < y0 + 32; ++y)
+        memset(gs_fb + y * GS_W + x0 + 8, fill, 256);
+}
+
+/* 0x33de0's picture */
+void tc_fire_menu_draw(void)
+{
+    hover = menu_at(menu_mx, menu_my);
+    char s[48];
+    for (int i = 0; i < menu_n; ++i) {
+        const int y = 0xad - 40 * i;
+        const bool on = hover == i;
+        const uint8_t color = on ? 0 : 1;
+        box(i, on ? 0x0b : 0x0e);
+        const int k = menu[i].kind;
+        tc_text(0x20, y, color, tc_str(k >= 0 && k < 14 ? names[k] : 0), true);
+        if (menu[i].acc != -1) {
+            snprintf(s, sizeof(s), "%s%d%%", tc_str(39), menu[i].acc);
+            tc_text(0xab, y, color, s, true);
+        }
+        snprintf(s, sizeof(s), "%s%d", tc_str(40), menu[i].tu);
+        tc_text(0xf1, y, color, s, true);
+    }
+}
+
+/* 0x33de0's clicks */
+void tc_fire_menu_click(int mx, int my, unsigned clicked)
+{
+    if (clicked & GS_MOUSE_RIGHT) {
+        tc_state = 1;
+        return;
+    }
+    if (!(clicked & GS_MOUSE_LEFT))
+        return;
+    hover = menu_at(mx, my);
+    tc_state = 1;
+    if (hover < 0)
+        return;
+    switch (menu[hover].kind) {
+    case 1:
+        tc_state = 5;
+        tc_cursor_mode = 4;
+        break;
+    case 2:
+    case 3:
+        tc_state = 3;
+        tc_cursor_mode = 4;
+        break;
+    default: /* throwing, priming, the medikit, scanner, psi, launcher, stun rod: later */
+        break;
+    }
+}
+
+/* ---- the line (0x26fc0) ---- */
+
+typedef struct {
+    int y, x, z;          /* 0x73a72, 0x73a74, 0x73a76: y the map's second axis */
+    int ty, tx, tz;       /* 0x73a7a, 0x73a7c, 0x73a7e */
+    int lng, sh2, lng2, err, s[2], d[2]; /* 0x2dd00 */
+    int ze, ze1, ze2, zinc, zdir; bool hmajor, zmoved; /* 0x49b90 */
+    int cx, cy, cl;       /* the tile: 0x5c, 0x60, the level */
+    int unit;             /* the tile's unit, -1 (0x73a66) */
+    bool first;           /* still in the first tile (0x24) */
+    bool real;            /* 0x40: drawn, past the place */
+    int hit;              /* 0 none, 1 a part of a tile, 2 a unit (0x9359a, 0x9359c) */
+    int part, body;       /* 0x93598, 0x9357c */
+    bool done, reached;
+    int steps;
+} line_t;
+
+static void line_init(line_t *l, bool real)
+{
+    l->first = true;
+    l->real = real;
+    l->unit = -1;
+    l->hit = 0;
+    l->done = l->reached = false;
+    l->steps = 0;
+    l->cx = l->x >> 4;
+    l->cy = l->y >> 4;
+    l->cl = l->z / 24;
+    /* 0x2dd00 on (y, x) */
+    int a = 0, b = 0, sa = 0, sb = 0;
+    if (l->y < l->ty) a = l->ty - l->y, sa = 1;
+    if (l->y > l->ty) a = l->y - l->ty, sa = -1;
+    if (l->tx > l->x) b = l->tx - l->x, sb = 1;
+    if (l->x > l->tx) b = l->x - l->tx, sb = -1;
+    l->s[0] = l->s[1] = 0;
+    l->d[0] = sa;
+    l->d[1] = sb;
+    int lo;
+    if (a >= b) {
+        l->lng = a, lo = b, l->s[0] = sa;
+    } else {
+        l->lng = b, lo = a, l->s[1] = sb;
+    }
+    l->err = l->lng;
+    l->sh2 = lo * 2;
+    l->lng2 = l->lng * 2;
+    /* 0x49b90 */
+    const int h = a > b ? a : b;
+    int dz = 0;
+    l->zdir = 0;
+    if (l->z < l->tz) dz = l->tz - l->z, l->zdir = 1;
+    if (l->z > l->tz) dz = l->z - l->tz, l->zdir = -1;
+    l->zinc = 0;
+    l->hmajor = false;
+    if (h > dz) {
+        l->ze2 = h, l->ze1 = dz, l->hmajor = true;
+    } else {
+        l->ze1 = h, l->ze2 = dz, l->zinc = l->zdir;
+    }
+    l->ze = l->ze2;
+    l->ze2 *= 2;
+    l->ze1 *= 2;
+}
+
+static void unit_in_tile(line_t *l)
+{
+    l->unit = -1;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || (int8_t)p[1] != l->cy || (int8_t)p[0] != l->cx)
+            continue;
+        const int z = (int8_t)p[2], tl = (int8_t)ref_of(u)[0x2f];
+        if (z == l->cl || (z - 1 == l->cl && tl < 0) || (z + 1 == l->cl && tl > 0))
+            l->unit = u;
+    }
+}
+
+/* a step on; true while it goes on */
+static bool line_step(line_t *l)
+{
+    if (l->done)
+        return false;
+    if (++l->steps > STEP_MAX) {
+        l->done = true;
+        return false;
+    }
+    l->ze -= l->ze1;
+    if (l->ze > 0) {
+        l->z += l->zinc;
+        l->zmoved = true;
+    } else {
+        l->ze += l->ze2;
+        l->z += l->zdir;
+        l->zmoved = false;
+    }
+    if (!l->zmoved || l->hmajor) {
+        int e = l->err - l->sh2;
+        if (e > 0) {
+            l->y += l->s[0];
+            l->x += l->s[1];
+        } else {
+            e += l->lng2;
+            l->y += l->d[0];
+            l->x += l->d[1];
+        }
+        l->err = e;
+    }
+    const int cx = l->x / 16, cy = l->y / 16, cl = l->z / 24;
+    bool moved = false;
+    if (cx != l->cx || cy != l->cy || cl != l->cl) {
+        moved = true;
+        l->first = false;
+    }
+    l->cx = cx, l->cy = cy, l->cl = cl;
+    if (cl >= tc_h || l->x < 0 || cx >= tc_w || l->y < 0 || cy >= tc_l || l->z < 0) {
+        if (l->cl >= tc_h)
+            l->cl = tc_h - 1;
+        l->done = true;
+        return false;
+    }
+    const int zin = l->z % 24;
+    if (!l->first) {
+        if (moved)
+            unit_in_tile(l);
+        if (l->unit >= 0) {
+            const uint8_t *p = tc_unipos[l->unit];
+            const uint8_t *ref = ref_of(l->unit);
+            const int bottom = 23 - ref[0x33] + (int8_t)ref[0x2f] + (int8_t)p[2] * 24;
+            const int top = bottom - ((ref[0x78] & 0x40) ? ref[0x32] : ref[0x31]);
+            if (bottom >= l->z && l->z >= top && bottom > top && loft_has(ref[0x30], l->x, l->y)) {
+                l->hit = 2;
+                const int t = (l->z - top) * 10 / (bottom - top);
+                l->body = t >= 6 ? 3 : t >= 2 ? 2 : 1;
+            }
+        }
+    }
+    const uint8_t *t = tile(cl, cx, cy);
+    for (int k = 0; k < 4; ++k) {
+        const int m = t[k];
+        if (!m || m >= tc_mcd_count)
+            continue;
+        const int lv = (23 - zin) / 2;
+        const int lf = tc_mcds[m].rec[MCD_LOFT + lv];
+        if (lf && loft_has(lf, l->x, l->y)) {
+            l->hit = 1;
+            l->part = k;
+            break;
+        }
+    }
+    if (!l->real && l->y == l->ty && l->x == l->tx && l->z == l->tz) {
+        l->reached = true;
+        l->done = true;
+        return false;
+    }
+    if (l->hit) {
+        l->done = true;
+        return false;
+    }
+    return true;
+}
+
+static void line_run(line_t *l)
+{
+    while (line_step(l))
+        ;
+}
+
+/* ---- aiming ---- */
+
+static int sx0, sy0, sz0; /* the start (0x231a0) */
+static int ax, ay, az;    /* the place aimed at */
+
+/* 0x231a0 */
+static void start_of(int u)
+{
+    const uint8_t *p = tc_unipos[u];
+    const uint8_t *ref = ref_of(u);
+    int y = (int8_t)p[1] * 16, x = (int8_t)p[0] * 16;
+    int z = (int8_t)p[2] * 24 + (int8_t)ref[0x2f];
+    z -= (ref[0x78] & 0x40) ? ref[0x32] : ref[0x31];
+    z += 0x1b - ref[0x33];
+    if (ref[0x71]) {
+        int d = (ref[0xa] & 7) + ref[0x18];
+        if (d > 7)
+            d -= 8;
+        x += big_x[d & 7];
+        y += big_y[d & 7];
+    } else if (p[0xa] & 4) {
+        x += big_x[ref[0xa] & 7];
+        y += big_y[ref[0xa] & 7];
+    } else {
+        y += off_y[ref[0xa] & 7];
+        x += off_x[ref[0xa] & 7];
+    }
+    sx0 = x, sy0 = y, sz0 = z;
+}
+
+/* 0x44cf0: a line tried to the place aimed at, mode 5 a unit, else that
+ * part of the tile hit */
+static bool try_line(int mode)
+{
+    line_t l = {.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az};
+    line_init(&l, false);
+    line_run(&l);
+    const int tx = ax >> 4, ty = ay >> 4, tz = az / 24;
+    if (mode == 5) {
+        if (l.hit != 2)
+            return false;
+        if (l.cy == ty && l.cx == tx && l.cl == tz)
+            return true;
+        /* a big unit's other parts */
+        const uint8_t *p = tc_unipos[l.unit];
+        if (!(p[0xa] & 4))
+            return false;
+        const int base = l.unit - ((p[0xa] >> 3) & 3);
+        for (int k = 0; k < 4; ++k) {
+            const uint8_t *q = tc_unipos[base + k];
+            if ((int8_t)q[1] == ty && (int8_t)q[0] == tx && (int8_t)q[2] == tz)
+                return true;
+        }
+        return false;
+    }
+    return l.hit == 1 && l.cy == ty && l.cx == tx && l.cl == tz && l.part == mode;
+}
+
+/* 0x386d0: a unit at the tile, seen or our own */
+static int unit_at(int x, int y, int z)
+{
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || (int8_t)p[0] != x || (int8_t)p[1] != y || (int8_t)p[2] != z)
+            continue;
+        if (p[9] == tc_side || (p[0xa] & 1))
+            return u;
+        return -1;
+    }
+    return -1;
+}
+
+static bool aim_wall(int x, int y, int z, int part)
+{
+    const uint8_t *m = tc_mcds[tile(z, x, y)[part]].rec;
+    if (part == 1) {
+        ax = x * 16 + 8, ay = y * 16;
+    } else {
+        ax = x * 16, ay = y * 16 + 8;
+    }
+    az = z * 24 + 11;
+    if (try_line(part))
+        return true;
+    static const int along[3] = {8, 1, 14};
+    for (int k = 0; k < 12; ++k) {
+        const int lv = loft_order[k];
+        if (lv < 0 || lv > 11 || !m[MCD_LOFT + lv])
+            continue;
+        az = z * 24 + 23 - lv * 2;
+        for (int r = 0; r < 3; ++r) {
+            if (part == 1)
+                ax = x * 16 + along[r];
+            else
+                ay = y * 16 + along[r];
+            if (try_line(part))
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool aim_object(int x, int y, int z)
+{
+    const uint8_t *m = tc_mcds[tile(z, x, y)[3]].rec;
+    ax = x * 16 + 8, ay = y * 16 + 8, az = z * 24 + 12;
+    if (try_line(3))
+        return true;
+    static const int8_t pts[9][2] = {{8, 8}, {3, 3}, {13, 13}, {3, 13}, {13, 3},
+                                     {8, 3}, {8, 13}, {3, 8},  {13, 8}};
+    for (int k = 0; k < 12; ++k) {
+        const int lv = loft_order[k];
+        if (lv < 0 || lv > 11 || !m[MCD_LOFT + lv])
+            continue;
+        az = z * 24 + 23 - lv * 2;
+        for (int i = 0; i < 9; ++i) {
+            ax = x * 16 + pts[i][0];
+            ay = y * 16 + pts[i][1];
+            if (try_line(3))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* 0x44a10: the place aimed at in the tile; false: no line to it */
+static bool aim_at(int x, int y, int z, bool self_ok)
+{
+    int u = unit_at(x, y, z);
+    if (!self_ok && u == tc_selected)
+        u = -1;
+    if (u >= 0) {
+        const uint8_t *p = tc_unipos[u];
+        const uint8_t *ref = ref_of(u);
+        const int cy = (int8_t)p[1] * 16 + 8, cx = (int8_t)p[0] * 16 + 8, r = ref[0x34];
+        const int py[5] = {cy, cy + r, cy - r, cy, cy};
+        const int px[5] = {cx, cx, cx, cx + r, cx - r};
+        const int tl = (int8_t)ref[0x2f], lz = (int8_t)p[2] * 24;
+        const int bottom = 23 - ref[0x33] + tl + lz;
+        const int top = 23 - ((ref[0x78] & 0x40) ? ref[0x32] : ref[0x31]) + tl + lz;
+        const int mid = (top + bottom) / 2;
+        const int hz[5] = {mid, mid + (top - mid) / 2, mid - (mid - bottom) / 2, top, bottom};
+        ay = py[0], ax = px[0];
+        for (int k = 0; k < 5; ++k) {
+            az = hz[k];
+            if (try_line(5))
+                return true;
+        }
+        for (int k = 0; k < 5; ++k)
+            for (int i = 1; i < 5; ++i) {
+                az = hz[k];
+                ay = py[i], ax = px[i];
+                if (try_line(5))
+                    return true;
+            }
+        return false;
+    }
+    const uint8_t *t = tile(z, x, y);
+    if (t[3])
+        return aim_object(x, y, z);
+    if (t[1])
+        return aim_wall(x, y, z, 1);
+    if (t[2])
+        return aim_wall(x, y, z, 2);
+    if (x + 1 < tc_w && tile(z, x + 1, y)[2])
+        return aim_wall(x + 1, y, z, 2);
+    if (y + 1 < tc_l && tile(z, x, y + 1)[1])
+        return aim_wall(x, y + 1, z, 1);
+    /* 0x44ed0: the floor */
+    az = z * 24 + 23;
+    for (int i = 0; i < 9; ++i) {
+        ay = y * 16 + 8 + floor_dy[i];
+        ax = x * 16 + 8 + floor_dx[i];
+        if (try_line(0))
+            return true;
+    }
+    return false;
+}
+
+/* 0x23650: missed by the accuracy */
+static void spread(int acc)
+{
+    const int a = ay > sy0 ? ay - sy0 : sy0 - ay;
+    const int b = ax > sx0 ? ax - sx0 : sx0 - ax;
+    int h = a / 2 > b ? (a + b) / 2 : (a / 2 + 2 * b) / 2;
+    const int c = az > sz0 ? az - sz0 : sz0 - az;
+    const int d = h > c ? (2 * h + c) / 2 : (h + 2 * c) / 2;
+    const int r = gs_rand(100);
+    int v = r < acc ? r + 10 - acc : r + 50 - acc;
+    if (v < 0)
+        v = 0;
+    if (!v)
+        v = 1;
+    int dev = d * v / 200;
+    if (!dev)
+        dev = 1;
+    int sy = dev, sx = dev;
+    if (a > b) {
+        if (dev / 2 >= a)
+            sy = 2 * a - 1;
+    } else if (dev / 2 >= b) {
+        sx = 2 * b - 1;
+    }
+    ay += gs_rand(sy) - sy / 2;
+    ax += gs_rand(sx) - sx / 2;
+    int dz = dev / 2;
+    if (!dz)
+        dz = 1;
+    az += gs_rand(dz / 2) - dz / 4;
+}
+
+/* ---- damage ---- */
+
+/* 0x38100: X-COM's best rank's leadership */
+static int leadership(void)
+{
+    int best = 0;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if ((p[0xa] & 2) && p[9] == 0 && ref_of(u)[0x2a] > best)
+            best = ref_of(u)[0x2a];
+    }
+    return best == 5 ? 150 : best == 4 ? 125 : best == 3 ? 115 : best == 2 ? 110 : 100;
+}
+
+/* 0x378e0: a side's morale after one of its own lost */
+static void morale_loss(int side, int shock)
+{
+    int own_f = 100, other_f = 100;
+    if (side == 1)
+        other_f = leadership();
+    else
+        own_f = leadership();
+    if (side == 2)
+        return;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || ((p[0xa] & 4) && (p[0xa] & 0x18)) || p[9] == 2)
+            continue;
+        uint8_t *ref = ref_of(u);
+        if (p[9] == side) {
+            const int loss = ref[0x3b] * 200 / own_f * shock / 100;
+            ref[0x3a] = (uint8_t)(ref[0x3a] < loss ? 0 : ref[0x3a] - loss);
+        } else {
+            const int m = ref[0x3a] + other_f * 10 / 100;
+            ref[0x3a] = (uint8_t)(m > 100 ? 100 : m);
+        }
+    }
+}
+
+static int free_item(void) /* 0x24990 */
+{
+    for (int i = 0; i < TC_ITEMS; ++i)
+        if (tc_obpos[i][0] == 0xff)
+            return i;
+    return -1;
+}
+
+/* 0x24110 (dead) and 0x245e0 (unconscious) */
+static void fall_down(int u, bool dead)
+{
+    uint8_t *p = tc_unipos[u];
+    uint8_t *ref = ref_of(u);
+    const bool seen = p[0xa] & 1;
+    int shock = 100;
+    if (p[9] == 0) {
+        const int r = ref[0x2a];
+        shock = r == 5 ? 175 : r == 4 ? 150 : r == 3 ? 130 : r == 2 ? 120 : 100;
+    }
+    int parts = 1;
+    if (p[0xa] & 4) {
+        parts = 4;
+        u -= (p[0xa] >> 3) & 3;
+        p = tc_unipos[u];
+    }
+    for (int k = 0; k < parts; ++k) {
+        uint8_t *q = tc_unipos[u + k];
+        q[0xa] &= (uint8_t)~2;
+        if (q[0xa] & 0x40)
+            q[9] = q[9] ? 0 : 1;
+    }
+    if (dead)
+        morale_loss(p[9], shock);
+    else
+        ref[0xc] = 0;
+    const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || (int8_t)o[4] != u)
+            continue;
+        o[4] = 0xff;
+        o[1] = (uint8_t)x, o[2] = (uint8_t)y, o[3] = (uint8_t)z;
+        o[0xb] = (uint8_t)tc_floor_height(x, y, z);
+    }
+    if (tc_selected >= 0 && (p[9] == 0 || p[9] == 2) && ref_of(tc_selected)[0] == 0xb)
+        return; /* a chryssalid's victim: its zombie, later */
+    int bx = x, by = y;
+    for (int k = 0; k < parts; ++k) {
+        const int i = free_item();
+        if (i >= 0) {
+            uint8_t *o = tc_obpos[i];
+            o[0] = (uint8_t)(ref[0x26] + k);
+            o[1] = (uint8_t)bx, o[2] = (uint8_t)by, o[3] = (uint8_t)z;
+            o[0xc] = (uint8_t)((o[0xc] & ~3) | (seen ? 3 : 0));
+            o[0xc] |= tc_side == 0 ? 1 : 2;
+            o[4] = 0xff;
+            o[6] = o[7] = 0xff;
+            o[8] = (uint8_t)u;
+            o[9] = ref[0];
+            o[0xa] = ref[0x2a];
+            o[0xc] &= (uint8_t)~4;
+            if (dead)
+                o[0xc] &= (uint8_t)~8;
+            else
+                o[0xc] |= 8;
+            o[0xb] = (uint8_t)tc_floor_height(bx, by, z);
+        }
+        if (k == 1)
+            --by, ++bx;
+        else
+            ++by;
+    }
+}
+
+/* 0x233c0: the side of the unit hit, by where in its tile */
+static int side_hit(int a, int b, int dir)
+{
+    int s;
+    if (a > 8) {
+        if (b > 8)
+            s = b > a ? 4 : 3;
+        else
+            s = a + b - 8 < 8 ? 1 : 2;
+    } else if (b > 8) {
+        s = b - 8 + a < 8 ? 6 : 5;
+    } else {
+        s = b > a ? 7 : 0;
+    }
+    s -= dir;
+    if (s < 0)
+        s += 8;
+    static const int8_t side[4] = {0, 2, 3, 1};
+    return side[(s / 2) & 3];
+}
+
+static int shot_power, shot_dtype; /* 0x73a62, 0x73a64 */
+
+/* 0x23ba0 */
+static void hurt(int u, int side, int body)
+{
+    uint8_t *p = tc_unipos[u];
+    uint8_t *ref = ref_of(u);
+    uint8_t *shooter = ref_of(tc_selected);
+    p[0xa] |= 0x80;
+    int armor = side >= 0 && side <= 4 ? ref[0x12 + side] : 0;
+    const int t = shot_dtype >= 0 && shot_dtype < 8 ? shot_dtype : 0;
+    const int mod = mods[t][ref[0x37] < 14 ? ref[0x37] : 0];
+    if (mod == 0xff)
+        return;
+    int dmg = shot_dtype == 2 ? gs_rand(shot_power) + shot_power / 2 : gs_rand(shot_power * 2);
+    dmg = dmg * mod / 100;
+    if (dmg <= armor)
+        return;
+    dmg -= armor;
+    if (shot_dtype == 5) {
+        if (!ref[0x71])
+            ref[0xe] = (uint8_t)(ref[0xe] + dmg);
+    } else {
+        armor -= dmg / 10 + 1;
+        if (armor < 0)
+            armor = 0;
+        if (ref[0xd] <= dmg) {
+            ref[0xd] = 0;
+            const int sside = tc_unipos[tc_selected][9];
+            if (p[9] == 2) {
+                if (sside == 0) {
+                    const int l = 1000 / leadership();
+                    shooter[0x3a] = (uint8_t)(shooter[0x3a] < l ? 0 : shooter[0x3a] - l);
+                } else {
+                    shooter[0x3a] = (uint8_t)(shooter[0x3a] + 10 > 100 ? 100 : shooter[0x3a] + 10);
+                }
+            } else {
+                const int f = sside == 0 ? leadership() : 100;
+                if (p[9] != sside) {
+                    const int m = shooter[0x3a] + f * 20 / 100;
+                    shooter[0x3a] = (uint8_t)(m > 100 ? 100 : m);
+                } else {
+                    const int l = 2000 / f;
+                    shooter[0x3a] = (uint8_t)(shooter[0x3a] < l ? 0 : shooter[0x3a] - l);
+                }
+            }
+        } else {
+            ref[0xd] = (uint8_t)(ref[0xd] - dmg);
+            if (!ref[0x71])
+                ref[0xe] = (uint8_t)(ref[0xe] + gs_rand(dmg / 4));
+            const int f = p[9] == 0 ? leadership() : 100;
+            const int l = dmg * ref[0x3b] / 10 * 100 / f;
+            ref[0x3a] = (uint8_t)(ref[0x3a] < l ? 0 : ref[0x3a] - l);
+            if (p[9] == 0 && gs_rand(10) < dmg && !ref[0x71]) {
+                const int n = gs_rand(2) + 1;
+                if (body == 1)
+                    ref[0x3f] = (uint8_t)(ref[0x3f] + n);
+                else if (body == 2)
+                    ref[side == 2 ? 0x41 : side == 1 ? 0x42 : 0x40] += (uint8_t)n;
+                else if (body == 3)
+                    ref[side == 2 ? 0x43 : side == 1 ? 0x44 : 0x43 + gs_rand(1)] += (uint8_t)n;
+            }
+        }
+    }
+    if (ref[0xd] == 0)
+        fall_down(u, true); /* 0x24110 (the cyberdisc's blast, 0x1e3c0: later) */
+    else if (ref[0xd] <= ref[0xe])
+        fall_down(u, false);
+    if (side >= 0 && side <= 4 && shot_dtype != 5)
+        ref[0x12 + side] = (uint8_t)armor;
+}
+
+static bool lights_ambient, lights_units; /* 0x93590, 0x9358e */
+
+/* 0x23980 */
+static void wreck(int x, int y, int z, int part)
+{
+    uint8_t *t = tile(z, x, y);
+    const int m = t[part];
+    if (!m || m >= tc_mcd_count)
+        return;
+    const int t0 = shot_dtype >= 0 && shot_dtype < 8 ? shot_dtype : 0;
+    const uint8_t *r = tc_mcds[m].rec;
+    const int mod = mods[t0][r[0x32] < 14 ? r[0x32] : 0];
+    if (mod == 0xff)
+        return;
+    int dmg = (gs_rand(shot_power) + shot_power / 2) * mod / 100;
+    int armor = r[0x2a] * 2;
+    while (dmg >= armor) {
+        if (r[MCD_LIGHT])
+            lights_ambient = true;
+        t[part] = 0;
+        if (r[0x37])
+            break; /* it explodes (0x20a10): later */
+        const int die = r[MCD_DIE];
+        if (die && die < tc_mcd_count) {
+            const uint8_t *dr = tc_mcds[die].rec;
+            t[dr[0x35] & 3] = (uint8_t)die;
+        }
+        if (part == 0 && z == tc_h - 1 && !t[0]) {
+            t[0] = 1;
+            break;
+        }
+        if (!die || die >= tc_mcd_count)
+            break;
+        const uint8_t *dr = tc_mcds[die].rec;
+        dmg -= armor;
+        if (dr[0x2a] == 0xff)
+            break;
+        armor = dr[0x2a] * 2;
+        dmg = dmg * mod / 100;
+        part = dr[0x35] & 3;
+        r = dr;
+    }
+}
+
+/* ---- the shot in flight ---- */
+
+typedef struct { int sx_off, y_off, shadow_off, x, y, z; } dot_t;
+static dot_t trail[TRAIL_MAX];
+static int trail_n, trail_at, trail_row; /* 0x93588, 0x9357e, 0x73adc */
+static line_t shot;
+static int shots_left, hit_frame = -1, hit_sx, hit_sy;
+static int fx_of; /* the weapon's entry of 0x73ade */
+static int cam_x0, cam_y0, cam_z0;
+static int fire_x, fire_y, fire_z;
+static int act_now; /* the menu's entry fired */
+static int keep_ax, keep_ay, keep_az; /* 0x80cd4: the auto's place */
+static bool firing;
+
+bool tc_firing(void) { return firing; }
+
+static void trail_push(const line_t *l)
+{
+    if (trail_n <= 0)
+        return;
+    if (++trail_at >= trail_n)
+        trail_at = 0;
+    const int a = l->y & 15, b = l->x & 15; /* 0x54, 0x58 */
+    dot_t *d = &trail[trail_at];
+    d->sx_off = 16 + a - b;
+    d->y_off = l->z % 24 + (a + b) / 2;
+    d->shadow_off = 23 + (a + b) / 2;
+    d->x = l->cx, d->y = l->cy, d->z = l->cl;
+}
+
+/* the screen's place of the line's voxel (0x27470), false off the map's view */
+static bool on_screen(const line_t *l, int *sx, int *sy)
+{
+    const int dx = l->cx - tc_cam_x, dy = l->cy - tc_cam_y;
+    const int a = l->y & 15, b = l->x & 15;
+    *sy = -32 + (dx + dy) * 8 + l->z % 24 + (a + b) / 2 + (l->cl - tc_cam_z) * 24;
+    *sx = 0x120 - dx * 16 + dy * 16 + 16 + a - b;
+    return *sy >= 0 && *sy < 0x90 && *sx >= 0 && *sx < GS_W;
+}
+
+/* the view following the shot (0x274ed) */
+static void follow(const line_t *l)
+{
+    int sx, sy;
+    tc_cam_z = l->cl;
+    on_screen(l, &sx, &sy);
+    if (sx < 0)
+        tc_cam_x += 10, tc_cam_y -= 10;
+    if (sx >= GS_W)
+        tc_cam_x -= 10, tc_cam_y += 10;
+    if (sy < 0)
+        tc_cam_x -= 9, tc_cam_y -= 9;
+    if (sy >= 0x90)
+        tc_cam_x += 9, tc_cam_y += 9;
+}
+
+static bool has_ammo(void)
+{
+    const uint8_t *ref = ref_of(tc_selected);
+    if (own >= 0)
+        return ref[0x76] != 0;
+    const uint8_t *o = tc_obdata(hand_type);
+    if (o && (int8_t)o[0x1f] != -1)
+        return true;
+    return clip >= 0 && tc_obpos[clip][0] != 0xff && tc_obpos[clip][8];
+}
+
+static void use_round(void)
+{
+    uint8_t *ref = ref_of(tc_selected);
+    if (own >= 0) {
+        if (ref[0x76])
+            ref[0x76]--;
+        return;
+    }
+    const uint8_t *o = tc_obdata(hand_type);
+    if (o && (int8_t)o[0x1f] == -1 && clip >= 0) {
+        uint8_t *c = tc_obpos[clip];
+        if (c[8] && !--c[8])
+            c[0] = 0xff;
+    }
+}
+
+static void shot_begin(void)
+{
+    start_of(tc_selected);
+    ax = keep_ax, ay = keep_ay, az = keep_az;
+    spread(menu[act_now].acc);
+    shot = (line_t){.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az};
+    line_init(&shot, true);
+    trail_n = trails[trail_row * 36];
+    if (trail_n > TRAIL_MAX)
+        trail_n = TRAIL_MAX;
+    trail_at = 0;
+    for (int i = 0; i < TRAIL_MAX; ++i)
+        trail[i].z = -1;
+    hit_frame = -1;
+}
+
+static void shots_end(void)
+{
+    uint8_t *ref = ref_of(tc_selected);
+    ref[0x6f] = 0;
+    firing = false;
+    tc_cam_x = cam_x0, tc_cam_y = cam_y0, tc_cam_z = cam_z0;
+    tc_sight(tc_selected);
+    if (!ref[0xd] || !(tc_unipos[tc_selected][0xa] & 2)) {
+        tc_state = 0;
+        tc_cursor_mode = 0;
+    }
+}
+
+/* the shot's end: what it hit (0x22c92) */
+static void shot_land(void)
+{
+    const line_t *l = &shot;
+    use_round();
+    lights_ambient = lights_units = false;
+    if (shot_dtype == 1 || shot_dtype == 2 || shot_dtype == 5) {
+        /* fire, high explosive, stun gas: their blasts (0x20a10), later */
+    } else {
+        if (l->hit == 1)
+            wreck(l->cx, l->cy, l->cl, l->part);
+        if (l->hit == 2) {
+            const uint8_t *ref = ref_of(l->unit);
+            hurt(l->unit, side_hit(l->x & 15, l->y & 15, ref[0xa] & 7), l->body);
+            lights_units = true;
+        }
+    }
+    if (lights_ambient)
+        tc_light_ambient();
+    if (lights_units || lights_ambient)
+        tc_light_units();
+}
+
+static void next_or_end(void)
+{
+    if (--shots_left > 0 && has_ammo() && (tc_unipos[tc_selected][0xa] & 2)) {
+        shot_begin();
+        return;
+    }
+    if (shots_left > 0 && !has_ammo())
+        tc_message(4);
+    shots_end();
+}
+
+/* a frame of the flight: twice the original's steps a picture */
+void tc_fire_frame(void)
+{
+    if (!firing)
+        return;
+    if (hit_frame >= 0) {
+        if (++hit_frame < HIT_FRAMES)
+            return;
+        hit_frame = -1;
+        shot_land();
+        next_or_end();
+        return;
+    }
+    for (int k = 0; k < speed * 2; ++k) {
+        const bool more = line_step(&shot);
+        if (!more && !shot.hit) { /* off the map */
+            shot_land();
+            next_or_end();
+            return;
+        }
+        follow(&shot);
+        trail_push(&shot);
+        if (!more) {
+            if (fx[fx_of * 8 + 6] && shot_dtype != 1 && shot_dtype != 2) {
+                on_screen(&shot, &hit_sx, &hit_sy);
+                hit_frame = 0;
+                return;
+            }
+            shot_land();
+            next_or_end();
+            return;
+        }
+    }
+}
+
+/* the trail's dots in a tile (0x3ffd0) */
+void tc_fire_tile(int sy, int sx, int x, int y, int z)
+{
+    if (!firing || hit_frame >= 0 || trail_n <= 0)
+        return;
+    const uint8_t *row = trails + trail_row * 36;
+    int i = trail_at;
+    for (int k = 0; k < trail_n; ++k) {
+        const dot_t *d = &trail[i];
+        const int pic = row[1 + k];
+        if (d->z == z && d->x == x && d->y == y && pic != 0xff && pic < 37) {
+            const uint8_t *dp = dots + pic * 9;
+            for (int pass = 0; pass < 2; ++pass) {
+                const int oy = sy + (pass ? d->y_off : d->shadow_off) - 1, ox = sx + d->sx_off - 1;
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) {
+                        const int px = ox + c, py = oy + r;
+                        if (!dp[r * 3 + c] || px < 0 || px >= 0x13d || py < 0 || py >= 0x8d)
+                            continue;
+                        gs_fb[py * GS_W + px] = pass ? dp[r * 3 + c] : 0x0f;
+                    }
+            }
+        }
+        if (--i < 0)
+            i = trail_n - 1;
+    }
+}
+
+/* the hit's pictures over the map (0x20680) */
+void tc_fire_draw(void)
+{
+    if (!firing || hit_frame < 0)
+        return;
+    const int f = fx[fx_of * 8 + 6] * 10 + 16 + hit_frame;
+    tc_sprite(tc_smoke(f), hit_sx - 16, hit_sy - 16, 32);
+}
+
+/* 0x22910 / 0x249c0: a click while aiming */
+void tc_fire_click(unsigned clicked)
+{
+    if (clicked & GS_MOUSE_RIGHT) {
+        tc_state = 1;
+        tc_cursor_mode = 0;
+        return;
+    }
+    if (!(clicked & GS_MOUSE_LEFT) || !tc_cursor_on || tc_selected < 0 || hover < 0 ||
+        hover >= menu_n)
+        return;
+    uint8_t *ref = ref_of(tc_selected);
+    const act_t *a = &menu[hover];
+    if (ref[0xc] < a->tu) {
+        tc_message(1);
+        return;
+    }
+    if (!has_ammo()) {
+        tc_message(4);
+        return;
+    }
+    fire_x = tc_cam_x + tc_cursor_x;
+    fire_y = tc_cam_y + tc_cursor_y;
+    fire_z = tc_cam_z;
+    if (fire_x < 0 || fire_y < 0 || fire_x >= tc_w || fire_y >= tc_l)
+        return;
+    /* 0x22f90: turned to it */
+    const uint8_t *p = tc_unipos[tc_selected];
+    tc_turn_to(tc_facing((int8_t)p[0], (int8_t)p[1], fire_x, fire_y));
+    if (ref[0xc] < a->tu) {
+        tc_message(1);
+        return;
+    }
+    start_of(tc_selected);
+    if (!aim_at(fire_x, fire_y, fire_z, false)) {
+        tc_message(7);
+        return;
+    }
+    keep_ax = ax, keep_ay = ay, keep_az = az;
+    ref[0xc] = (uint8_t)(ref[0xc] - a->tu);
+    ref[0x6f] = 1;
+    act_now = hover;
+    shot_power = a->power;
+    shot_dtype = a->dtype;
+    shots_left = tc_state == 5 ? 3 : 1;
+    fx_of = own >= 0 ? kinds[(own < 8 ? own : 0) * 20 + 2] : hand_type;
+    if (fx_of < 0 || fx_of >= 80)
+        fx_of = 0;
+    trail_row = fx[fx_of * 8];
+    if (trail_row > 10)
+        trail_row = 0;
+    cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
+    firing = true;
+    shot_begin();
+}

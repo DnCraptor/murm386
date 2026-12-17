@@ -126,6 +126,11 @@ void tc_cursor_front(int sy, int sx, int x, int y, int z)
                   sx, sy, 32);
 }
 
+const uint8_t *tc_smoke(int f)
+{
+    return frame_of(smoke_pck, smoke_pck_size, smoke_tab, smoke_tab_size, f);
+}
+
 /* 0x3ee40 */
 void tc_cursor_from_mouse(int mx, int my)
 {
@@ -413,7 +418,7 @@ int tc_facing(int x0, int y0, int x1, int y1)
 }
 
 /* 0x39d50: turned an eighth at a time, a time unit each */
-static void turn_to(int dir)
+void tc_turn_to(int dir)
 {
     uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
     const int cur = ref[0xa] & 7;
@@ -499,6 +504,11 @@ static void action(int n) /* 0x28b60 */
         if (++tc_cam_z == tc_h)
             tc_cam_z = 0;
         break;
+    case 13: /* 0x33d20: the hands' items */
+    case 14:
+        if (tc_state == 1)
+            tc_fire_menu(n - 13);
+        break;
     case 18: case 19: case 20: case 21:
         if (tc_state)
             tc_reserve = n - 18;
@@ -551,7 +561,7 @@ void tc_panel_click(int mx, int my, unsigned clicked)
     if (tc_state != 1 || tc_selected < 0)
         return;
     if (clicked & GS_MOUSE_RIGHT)
-        turn_to(tc_facing((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1], x, y));
+        tc_turn_to(tc_facing((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1], x, y));
     if (clicked & GS_MOUSE_LEFT) {
         const int u = own_unit_at(x, y, z);
         if (u >= 0 && u != tc_selected)

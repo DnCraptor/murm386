@@ -546,6 +546,29 @@ static int hand_rounds(int u, int type, int section)
     return -1;
 }
 
+/* 0x34312: the unit's item in a hand (0 the section 3, 1 the 2), -1 */
+int tc_inv_hand(int u, int hand)
+{
+    const uint8_t *t = table_of(u);
+    const bool any = tc_uniref[tc_unit_ref[u]][0x71] != 0;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || o[4] != (uint8_t)u || tc_le16(o + 6) != -1)
+            continue;
+        if (any || t[o[5] * 4 + 2] == 3 - hand)
+            return i;
+    }
+    return -1;
+}
+
+int tc_inv_clip(int item)
+{
+    for (int k = 0; k < TC_ITEMS; ++k)
+        if (tc_obpos[k][0] != 0xff && tc_le16(tc_obpos[k] + 6) == item)
+            return k;
+    return -1;
+}
+
 /* 0x446b0: the items in the chosen unit's hands on the panel */
 void tc_inv_hands(void)
 {

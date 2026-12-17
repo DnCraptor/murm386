@@ -7,8 +7,10 @@
  * first X-COM unit, the battlescape drawn as the original draws it.
  *
  * The map's cursor, the panel's buttons and the chosen unit's figures,
- * choosing and turning units (tc_panel.c). Not yet: sight, moving,
- * fighting, the turns, the saved battle and the results for GEOSCAPE.
+ * choosing and turning units (tc_panel.c); sight, walking, the turns,
+ * the inventory, shooting (tc_fire.c: the hand's menu, aiming, the shot
+ * in flight a step of the loop at a time). Not yet: the aliens' AI, the
+ * saved battle and the results for GEOSCAPE.
  * The camera also moves with the arrow keys and the mouse at the screen's
  * edges, the levels with Page Up / Page Down; Esc ends.
  */
@@ -32,7 +34,7 @@ int gs_main(int argc, char **argv)
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
     if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
-        !tc_inv_load()) {
+        !tc_inv_load() || !tc_fire_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
@@ -71,8 +73,25 @@ int gs_main(int argc, char **argv)
                 tc_inv_click(in.mouse_x, in.mouse_y, clicked);
                 dirty = true;
             }
+        } else if (tc_firing()) {
+            /* the shot in flight: nothing taken */
+        } else if (tc_state == 4) { /* the hand's menu */
+            static int last_h = -1;
+            tc_fire_mouse(in.mouse_x, in.mouse_y);
+            const int h = in.mouse_x > 0x17 && in.mouse_x < 0x128 ? (200 - in.mouse_y) / 40 : -1;
+            if (h != last_h)
+                dirty = true;
+            last_h = h;
+            if (clicked) {
+                tc_fire_menu_click(in.mouse_x, in.mouse_y, clicked);
+                dirty = true;
+            }
         } else if (clicked && !tc_walking()) {
-            tc_panel_click(in.mouse_x, in.mouse_y, clicked);
+            if ((tc_state == 3 || tc_state == 5) &&
+                ((clicked & GS_MOUSE_RIGHT) || ((clicked & GS_MOUSE_LEFT) && tc_cursor_on)))
+                tc_fire_click(clicked);
+            else
+                tc_panel_click(in.mouse_x, in.mouse_y, clicked);
             dirty = true;
         }
         bool quit = false;
@@ -98,7 +117,12 @@ int gs_main(int argc, char **argv)
             tc_walk_frame();
             dirty = true;
         }
-        if (tc_state != 2 && (int32_t)(now - scroll_at) >= SCROLL_MS) {
+        if (tc_firing() && (int32_t)(now - walk_at) >= WALK_MS) {
+            walk_at = now;
+            tc_fire_frame();
+            dirty = true;
+        }
+        if (tc_state != 2 && !tc_firing() && (int32_t)(now - scroll_at) >= SCROLL_MS) {
             scroll_at = now;
             int dx = 0, dy = 0; /* on the screen */
             if (in.keys[GS_KEY_LEFT] || in.mouse_x <= 1)

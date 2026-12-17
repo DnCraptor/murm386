@@ -148,6 +148,7 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
     }
     tc_clip_l = clip_l;
     tc_tile_contents(sy, sx, x, y, z, shade);
+    tc_fire_tile(sy, sx, x, y, z);
     tc_cursor_front(sy, sx, x, y, z);
 }
 
@@ -231,8 +232,11 @@ void tc_draw_screen(void)
     memset(gs_fb, 0, GS_W * 144);
     tc_draw_map();
     tc_walk_draw();
+    tc_fire_draw();
     if (icons)
         tc_spk(icons, icons_size);
     tc_panel_draw();
+    if (tc_state == 4)
+        tc_fire_menu_draw();
     tc_message_draw();
 }

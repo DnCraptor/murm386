@@ -115,6 +115,8 @@ void tc_panel_click(int mx, int my, unsigned clicked);
 void tc_view_on(int x, int y, int z); /* 0x28180 */
 void tc_select(int u);                /* 0x38780 */
 void tc_next_unit(void);              /* 0x29130 */
+void tc_turn_to(int dir);             /* 0x39d50: a time unit an eighth */
+const uint8_t *tc_smoke(int frame);   /* UFOGRAPH/SMOKE.PCK's */
 
 /* ---- sight: tc_sight.c ---- */
 extern int tc_spotted_count, tc_spotted[10]; /* 0x72412, 0x824dc */
@@ -136,6 +138,8 @@ void tc_inv_open(void);
 void tc_inv_draw(void);
 void tc_inv_click(int mx, int my, unsigned clicked);
 void tc_inv_hands(void); /* 0x446b0 */
+int tc_inv_hand(int u, int hand); /* the hand's item (0: section 3, 1: 2), -1 */
+int tc_inv_clip(int item);        /* the clip in it, -1 */
 
 /* ---- texts: tc_text.c ---- */
 extern uint8_t *tc_tac00; /* UFOGRAPH/TAC00.SCR */
@@ -162,5 +166,17 @@ bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
 bool tc_walking(void);
 void tc_walk_frame(void); /* a step of its animation */
 void tc_walk_draw(void);  /* the walking unit over the map */
+
+/* ---- shooting: tc_fire.c ---- */
+bool tc_fire_load(void);
+void tc_fire_menu(int hand);  /* 0x33d20: a hand's button */
+void tc_fire_mouse(int mx, int my);
+void tc_fire_menu_draw(void); /* 0x33de0 */
+void tc_fire_menu_click(int mx, int my, unsigned clicked);
+void tc_fire_click(unsigned clicked); /* aiming: 0x22910, 0x249c0 */
+bool tc_firing(void);
+void tc_fire_frame(void);
+void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
+void tc_fire_draw(void);      /* its hit */
 
 #endif
