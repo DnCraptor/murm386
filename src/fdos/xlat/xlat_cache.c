@@ -4095,41 +4095,17 @@ uint64_t XLAT_HOT_FN(xlat_rt_muldiv)(xlat_rt_t *rt, uint32_t ctl, uint32_t opera
 #include "ff.h"
 
 
-/* Called by DOS when a program has ended: no guest code and no FatFs call in
- * progress, so the SD card can be written here. Appends what was collected
- * since the previous call to SD_DATA_DIR/xlat.log. */
-void xlat_log_write(uint16_t psp, const char *name)
-{
-    static FIL lf;
-    static uint32_t last_translations, last_entries;
-#if XLAT_WORKLOAD_PROFILE
-    /* JIT entry is off in this build: the xlat state may not exist. */
-    workload_dump(psp, name);
-#endif
-    if (!st)
-        return;
-#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
-    const bool sampled = ps_pause();
-#else
-    const bool sampled = false;
-#endif
-#if XRIP_CLICK_PROFILE
-    const bool click_samples = click_profile_pending();
-#else
-    const bool click_samples = false;
-#endif
 #if XLAT_PM32
-    static pm32_stats_t last_pm32 PM32_SRAM_DATA(last_stats) = {0};
-    const bool pm32_changed = xlat_memcmp(&last_pm32, &pm32_stats, sizeof(last_pm32)) != 0;
-#else
-    const bool pm32_changed = false;
+static pm32_stats_t last_pm32 PM32_SRAM_DATA(last_stats) = {0};
 #endif
-    if (xlat_stats.translations == last_translations && xlat_stats.entries == last_entries &&
-        !st->log_len && !sampled && !click_samples && !pm32_changed)
-        return;
-    last_translations = xlat_stats.translations;
-    last_entries = xlat_stats.entries;
-    log_printf("== exit PSP %04X %s ==\r\n", psp, name);
+
+/* Buffer length where the page, profile and region details of the last
+ * log_collect() begin. */
+static uint32_t log_details_at;
+
+/* Print the counters of the interval and reset the per-interval ones. */
+static void log_collect(void)
+{
 #if XLAT_PM32
     last_pm32 = pm32_stats;
     log_printf("PM32 trans=%lu reject=%lu evict=%lu invalid=%lu checks=%lu bytes=%lu alloc_fail=%lu init_fail=%lu arena_kb=%lu\r\n",
@@ -4402,6 +4378,7 @@ void xlat_log_write(uint16_t psp, const char *name)
                    (unsigned long)st->compile_len[n].final_us);
     }
     memset(st->compile_len, 0, sizeof(st->compile_len));
+    log_details_at = st->log_len;
     log_pages();
     log_rejects();
     log_prof();
@@ -4414,6 +4391,43 @@ void xlat_log_write(uint16_t psp, const char *name)
     memset(xlat_stats.svc_hist, 0, sizeof(xlat_stats.svc_hist));
     xlat_stats.svc_n = xlat_stats.svc_max = 0;
     xlat_stats.svc_us = 0;
+}
+
+/* Called by DOS when a program has ended: no guest code and no FatFs call in
+ * progress, so the SD card can be written here. Appends what was collected
+ * since the previous call to SD_DATA_DIR/xlat.log. */
+void xlat_log_write(uint16_t psp, const char *name)
+{
+    static FIL lf;
+    static uint32_t last_translations, last_entries;
+#if XLAT_WORKLOAD_PROFILE
+    /* JIT entry is off in this build: the xlat state may not exist. */
+    workload_dump(psp, name);
+#endif
+    if (!st)
+        return;
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    const bool sampled = ps_pause();
+#else
+    const bool sampled = false;
+#endif
+#if XRIP_CLICK_PROFILE
+    const bool click_samples = click_profile_pending();
+#else
+    const bool click_samples = false;
+#endif
+#if XLAT_PM32
+    const bool pm32_changed = xlat_memcmp(&last_pm32, &pm32_stats, sizeof(last_pm32)) != 0;
+#else
+    const bool pm32_changed = false;
+#endif
+    if (xlat_stats.translations == last_translations && xlat_stats.entries == last_entries &&
+        !st->log_len && !sampled && !click_samples && !pm32_changed)
+        return;
+    last_translations = xlat_stats.translations;
+    last_entries = xlat_stats.entries;
+    log_printf("== exit PSP %04X %s ==\r\n", psp, name);
+    log_collect();
     /* The DOS guest may delete or replace the log between program exits.
      * Never retain its directory entry or a failed-open state across calls. */
     const FRESULT open = f_open(&lf, SD_DATA_DIR_SLASH "xlat.log",
@@ -4447,6 +4461,48 @@ void xlat_log_write(uint16_t psp, const char *name)
     st->log_len = 0;
     st->log_lost = 0;
     st->log_skipped = 0;
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    if (sampled)
+        ps_restart();
+#endif
+}
+
+/* Win+F9 (main.c): a measurement window inside one running program. The odd
+ * press drops what was buffered so far and starts the window with a summary
+ * of the counters (the cumulative ones are differenced against the end).
+ * The even press ends it: the full interval, the PC profile of the window
+ * when sampled. Nothing is written here: xlat_log_write appends the buffer
+ * at the next program exit. Handled on core0 between CPU slices, never
+ * inside translated code or while a translation job is pending. */
+static volatile bool log_mark_pending;
+static unsigned log_marks;
+
+void xlat_log_mark_request(void)
+{
+    log_mark_pending = true;
+}
+
+void xlat_log_mark_service(void)
+{
+    if (!log_mark_pending || !st || gap_rt || flush_pending || st->job.pending)
+        return;
+    log_mark_pending = false;
+    const bool start = (++log_marks & 1u) != 0;
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+    const bool sampled = ps_pause();
+#endif
+    if (start) {
+        st->log_len = st->log_lost = st->log_skipped = 0;
+        log_printf("== mark %u: window start ==\r\n", log_marks);
+        log_collect();
+        st->log_len = log_details_at; /* the details describe the time before */
+    } else {
+        log_printf("== mark %u: window end ==\r\n", log_marks);
+        log_collect();
+#if PC_SAMPLE && !defined(XLAT_HOST_TEST)
+        ps_dump(log_profile_printf);
+#endif
+    }
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
     if (sampled)
         ps_restart();

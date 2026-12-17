@@ -640,7 +640,8 @@ enum {
     HOST_KEY_LEFTALT   = 56,
     HOST_KEY_RIGHTCTRL = 97,
     HOST_KEY_RIGHTALT  = 100,
-    HOST_KEY_DELETE    = 111
+    HOST_KEY_DELETE    = 111,
+    HOST_KEY_F9        = 67
 };
 
 static __attribute__((noreturn)) void hard_reboot(void)
@@ -811,6 +812,14 @@ static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) 
     }
 #endif
 
+#if XLAT_LOG
+    // Win+F9: open, then close a measurement window in xlat.log.
+    if (hotkey_release && keycode == HOST_KEY_F9) {
+        xlat_log_mark_request();
+        return false;
+    }
+#endif
+
     // Win+F12: enter Disk Manager, or switch to it from Settings.
     if (hotkey_release && keycode == KEY_F12) {
         if (settingsui_is_open()) {
@@ -885,7 +894,7 @@ static bool process_keycode(int is_down, int keycode)
     /* These keys can cross the OSD boundary while held. Keep make/break
      * ownership until release, and arm a Win shortcut only on its make. */
     enum { KEY_IDLE, KEY_GUEST, KEY_HOST, KEY_HOTKEY };
-    static uint8_t owner[5];
+    static uint8_t owner[6];
     unsigned slot;
     bool shortcut = false;
     switch (keycode) {
@@ -899,6 +908,9 @@ static bool process_keycode(int is_down, int keycode)
         break;
     case KEY_F11:      slot = 3; shortcut = true; break;
     case KEY_F12:      slot = 4; shortcut = true; break;
+#if XLAT_LOG
+    case HOST_KEY_F9:  slot = 5; shortcut = true; break;
+#endif
     default:
         return process_keycode_impl(is_down, keycode, false);
     }
@@ -1314,6 +1326,9 @@ static void platform_poll(void *opaque) {
      */
     cpu_feature_warning_tick();
     poll_keyboard();
+#if XLAT_LOG
+    xlat_log_mark_service();
+#endif
 #ifdef MURM_EXT_HOST
     /* Native ELF/EZ code can yield here without returning to main(). Do
      * not return to the native caller while a modal menu owns VRAM. Also

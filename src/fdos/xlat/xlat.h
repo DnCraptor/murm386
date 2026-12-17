@@ -438,6 +438,11 @@ uint32_t xlat_pm32_arena_cap(void);
 /* XLAT_LOG builds: append the collected regions and counters to
  * SD_DATA_DIR/xlat.log. Only at a safe point (a DOS program has ended). */
 void xlat_log_write(uint16_t psp, const char *name);
+/* XLAT_LOG builds: Win+F9 opens, then closes a measurement window in the
+ * buffered log (see xlat_cache.c). The request may come from any core0
+ * context; the service runs between CPU slices. */
+void xlat_log_mark_request(void);
+void xlat_log_mark_service(void);
 
 /* Provided by the CPU side: the guest bytes [linear, linear + len) are at
  * rt->mem + linear, readable directly (conventional memory, and upper
