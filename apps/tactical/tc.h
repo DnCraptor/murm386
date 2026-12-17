@@ -159,6 +159,7 @@ bool tc_turn_load(void);
 void tc_turn_begin(int side); /* 0x29490 */
 void tc_end_turn(void);
 void tc_message(int m);       /* 0x72410 */
+void tc_hidden_movement(void); /* 0x36550 */
 bool tc_message_tick(void);
 void tc_message_draw(void);
 
@@ -173,6 +174,14 @@ void tc_doors_close(void);    /* 0x2bb80 */
 bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny); /* 0x28230 + 0x3bea0 */
 void tc_walk_frame(void); /* a step of its animation */
 void tc_walk_draw(void);  /* the walking unit over the map */
+/* the aliens' walks (0x16760): why one stopped (0x72740: 1 its time units,
+ * 3 the check before a step, 4 a unit seen or a reaction, 5 no way, 6 it
+ * fell), the time units kept (0x769e4) and the check before each step,
+ * false to stop */
+extern int tc_walk_why, tc_walk_keep;
+extern bool (*tc_walk_ahead)(int x, int y, int z);
+int tc_route_cost(int unit, int x, int y, int z); /* 0x3a610 */
+void tc_route_first(int *x, int *y, int *z);
 
 /* ---- shooting: tc_fire.c ---- */
 bool tc_fire_load(void);
@@ -191,6 +200,17 @@ int tc_damage_mod(int dtype, int kind); /* 0x74740 */
 bool tc_sees(int viewer, int u);        /* 0x455f0 */
 bool tc_react(int actor);               /* 0x257c0: reaction fire */
 bool tc_ahead_of(int vx, int vy, int tx, int ty, int dir); /* 0x49950 */
+extern bool tc_react_seen;    /* the actor seen by the other side (0x73aa0) */
+bool tc_ai_weapon(int u, int pct[3]); /* 0x17ba0, 0x18ae0 */
+bool tc_can_react(int u);             /* 0x25b10: a snap shot now */
+bool tc_ai_line(int u, int target);   /* 0x44a10, 0x184b0 */
+bool tc_ai_fire(int u, int target, int mode); /* 0x175c0's shot */
+
+/* ---- the aliens' turn: tc_ai.c ---- */
+void tc_ai_start(int u, int node); /* 0x33309: a unit placed at its node */
+void tc_ai_turn(void);             /* 0x156f0 */
+extern uint8_t tc_nodes[][24];     /* 0x80d6c: the route nodes */
+extern int tc_node_count;          /* 0x72822 */
 
 /* ---- explosions and grenades: tc_blast.c ---- */
 extern int tc_halfturn; /* 0x72728: the sides' turns */

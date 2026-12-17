@@ -67,8 +67,10 @@ GEOSCAPE.
   side, the aliens seen (only those drawn) and the red buttons of those
   the chosen unit sees (a click: the view on it), the items on the ground
   seen; at the start an X-COM base all seen, else the craft's blocks.
-- [ ] The aliens' weapons (0x33410) not yet given: they stand empty-handed
-  unless UNIREF.DAT has them.
+- [ ] To check on the device: the aliens' weapons (tc_ai.c): placed at its
+  node, an alien takes its weapon that hits hardest (0x18ae0, without the
+  target's armour and distance) in its first hand (0x188e0, 3 time units)
+  and loads it from its clips (0x18960, 15), again before each attack.
 - [ ] Not yet of the panel: the messages (not enough time units ...,
   0x72410), the buttons' pressed look, the end of the turn, the map, the
   inventory, the unit's up / down, the hands' items and their buttons, the
@@ -114,8 +116,34 @@ GEOSCAPE.
   strings, the small and big fonts with the original's widths and
   kerning (0x35520), centred; the messages (0x35f60: not enough time
   units / energy, time units kept) over the panel's bottom.
-- [ ] Not yet of the turns: the aliens' AI (0x156f0 on), berserk units'
-  shooting, the battle's end (0x2ac10), mind control's time.
+- [ ] To check on the device: the aliens' turn (tc_ai.c, 0x156f0): the
+  hidden movement's screen, the map shown while X-COM sees the alien
+  acting (its walk, its turning, its shots; while it is unseen its shots
+  seen at their target); each alien's AI (0x15a70): its time units kept
+  by its aggression, its mode chosen again by the odds (0x1c190: 30 patrol,
+  12 ambush, 20 fight, 15 escape, changed by its health, aggression, the
+  enemies seen and known; every alien fights after turn 20, or 10 with 2
+  left), up to three doings a turn: patrolling from node to node of its
+  rank (0x1caf0, 0x15fd0, 0x16230, the node route 0x40a20), ambushing by
+  cover (0x1cf30, 0x411c0, 0x418a0's step aside to shoot and back),
+  fighting from a node with a line of fire to its target (0x1d1b0,
+  0x1bdc0), escaping from node to node away from the enemies (0x1b510);
+  the walk (0x16760) stopped by an X-COM unit seen, a reaction shot, its
+  time units, the enemies ahead (0x174b0); the attack (0x175c0): turned
+  to the target, auto under 8, snap, aimed from 25 (0x17e20) while the time
+  units last and the target lives, then to a hiding place out of all
+  known enemies' sight (0x40f20) facing back. The tiles seen are swept on
+  X-COM's turn only (0x4823d).
+- [ ] Not yet of the aliens' turn: grenades (0x1a000), psionics (0x19710,
+  0x19160), melee (0x1add0), picking up weapons (0x190b0), the turn's last
+  look round (0x1de80), 0x1e290's stop, the civilians' turn (0x1da80), the
+  base defence's nodes (0x8ddd0); the cover's line beside it (0x41770); the
+  place beside an unreachable target (0x164e0). The blocks' exits
+  (0xfb ... 0xfe) are linked to the nearest node of another block with the
+  opposite exit (the original reads past its node table there); the
+  line of sight 0x49710 is the sight's 0x455f0.
+- [ ] Not yet of the turns: berserk units' shooting, the battle's end
+  (0x2ac10), mind control's time.
 - [ ] To check on the device: the inventory (tc_inv.c, the button 5,
   0x2f4e0): TAC01.SCR, the unit's and the ground's cells (0x72520 /
   0x72588 / 0x7242c), the sections' names, the soldier's figure
@@ -186,7 +214,6 @@ GEOSCAPE.
   the units' falling animation (0x269e0); the
   chryssalid's zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a
   wall hit; the sounds (0x4b2db); the scores (0x73ac8 ...).
-- [ ] Not yet: the doors' opening,
-  the turns, the soldiers' actions, the aliens' AI, the saved battle
+- [ ] Not yet: the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
   sound and music.

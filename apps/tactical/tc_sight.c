@@ -318,7 +318,8 @@ void tc_sight(int u)
         sweep_id = 1;
     }
     const int dir = tc_uniref[tc_unit_ref[u]][0xa] & 7;
-    unit_sight(x, y, z, dir, 20);
+    if (tc_side == 0) /* 0x4823d: the tiles seen on X-COM's turn */
+        unit_sight(x, y, z, dir, 20);
     spot(u, 20);
     items_seen();
 }

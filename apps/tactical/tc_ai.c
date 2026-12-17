@@ -1,0 +1,1657 @@
+/*
+ * Native TACTICAL: the aliens' turn, as the original's 0x156f0.
+ *
+ * The turn (0x156f0): X-COM's units' sight first, the nodes' danger
+ * forgotten (0x76698); late in the battle (after turn 10 with 2 aliens or
+ * fewer, after turn 20) every unit known to the aliens (0x71c96). Two
+ * rounds over the aliens not done (UNIREF 0x70), each one's AI (0x15a70).
+ *
+ * A unit's AI (0x15a70): its time units kept (half its most, 2/5 or 1/3 by
+ * its aggression, UNIREF 0x2c; 3/4 without a firearm), the enemies that
+ * could see it (0x17340), those it knows of (seen within its intelligence's
+ * turns, 0x1ca80), the nearest it sees with a line of fire (0x18280), its
+ * hiding place (0x40f20); then up to three times its mode's doing (UNIREF
+ * 0x4a, chosen again by 0x1c190 when it no longer fits): patrolling from
+ * node to node (0x1caf0), ambushing (0x1cf30), fighting (0x1d1b0),
+ * escaping (0x1b510).
+ *
+ * The mode (0x1c190): odds of 30 patrol, 12 ambush, 20 fight, 15 escape,
+ * changed by the mode it was in, its health, its aggression, the enemies
+ * seen and known; the fight's node (0x1bdc0: of the nodes with a line of
+ * fire to its target, the one least seen, nearest it and the target), the
+ * patrol's (0x1bb70 the nearest, 0x16230 one of its rank to go to), the
+ * ambush's place (0x411c0: by cover, out of the enemies' sight or facing
+ * them).
+ *
+ * The walk (0x16760, through tc_walk.c): the way found, a step at a time
+ * while its time units last over those kept, stopped by an X-COM unit seen,
+ * a reaction shot, no way on, and before a step by the enemies that would
+ * see it there unless it chooses to go on (0x174b0). The node route
+ * (0x40a20): a search through the nodes' links (at most 17 deep) for the
+ * cheapest, its links fit for the unit, the nodes seen by enemies left out
+ * when asked.
+ *
+ * The attack (0x15f10, 0x175c0): turned to the target, the shot by the
+ * distance (0x17e20: under 8 auto, else snap, else aimed; from 25 aimed,
+ * else snap under 40) while the time units last and the target lives;
+ * then to its hiding place, facing back.
+ */
+#include "tc.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static inline uint8_t *ref_of(int u) { return tc_uniref[tc_unit_ref[u]]; }
+
+static int me = -1;                 /* 0x7240e */
+static int mx, my, mz;              /* 0x72408, 0x7240a, 0x7240c */
+static int n_spot, n_known, n_vis;  /* 0x769d4, 0x769d2, 0x769dc */
+static bool vis_done;               /* 0x769c0 */
+static int tgt = -1;                /* 0x7688c / 0x769e8 */
+static int tgt_x, tgt_y, tgt_z;     /* 0x769e0, 0x769de, 0x769e2 */
+static int min_dist;                /* 0x769da */
+static bool rifle, melee;           /* 0x769c4, 0x769c6 */
+static int reserve;                 /* 0x769e4 */
+static int why;                     /* 0x72740 */
+static int keep;                    /* 0x72748: the hiding place's cost, time units kept */
+static int hide_x, hide_y;          /* 0x72742, 0x72744 */
+static bool hide_done, amb_done;    /* 0x769ce, 0x769d0 */
+static int amb_cost, amb_dir, amb_x, amb_y, amb_z; /* 0x93674 ... */
+static int peek_cost, peek_x, peek_y; /* 0x9366e, 0x93672, 0x93670 */
+static int round_no;                /* 0x769e6 */
+static bool all_known;              /* 0x71c96 */
+static bool shown;                  /* 0x7273e: the alien on the screen */
+static int16_t danger[250];         /* 0x76698: the nodes' spotters, -1 not yet */
+static uint8_t way[21];             /* 0x93644: the node route */
+static uint8_t picks[250];          /* 0x76894 */
+static int pick_n;                  /* 0x769ea */
+static uint8_t a_ranks[8 * 7];      /* 0x72d55 */
+static int16_t near8[25][2], round25[25][2]; /* 0x408d0, 0x40974 */
+static int8_t covers[8][4];         /* 0x40934 */
+static bool tables;
+
+enum { PATROL, AMBUSH, COMBAT, ESCAPE };
+
+static bool load(void)
+{
+    if (tables)
+        return true;
+    uint8_t b[100];
+    if (!tc_org_read(0x72d55L, a_ranks, sizeof(a_ranks)))
+        return false;
+    if (!tc_org_read(0x408d0L + 0x1b000L, b, 100))
+        return false;
+    for (int i = 0; i < 25; ++i)
+        near8[i][0] = (int16_t)tc_le16(b + i * 4), near8[i][1] = (int16_t)tc_le16(b + i * 4 + 2);
+    if (!tc_org_read(0x40974L + 0x1b000L, b, 100))
+        return false;
+    for (int i = 0; i < 25; ++i)
+        round25[i][0] = (int16_t)tc_le16(b + i * 4), round25[i][1] = (int16_t)tc_le16(b + i * 4 + 2);
+    if (!tc_org_read(0x40934L + 0x1b000L, b, 64))
+        return false;
+    for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < 4; ++k)
+            covers[i][k] = (int8_t)tc_le16(b + i * 8 + k * 2);
+    tables = true;
+    return true;
+}
+
+static void here(void)
+{
+    const uint8_t *p = tc_unipos[me];
+    mx = (int8_t)p[0], my = (int8_t)p[1], mz = (int8_t)p[2];
+}
+
+static bool alive(int u)
+{
+    const uint8_t *p = tc_unipos[u];
+    return (p[0xa] & 2) && !((p[0xa] & 4) && (p[0xa] & 0x18));
+}
+
+/* an enemy of the side whose turn it is, known to the unit (UNIPOS 8: the
+ * turns since it was seen, against its intelligence) */
+static bool known(int u)
+{
+    const uint8_t *p = tc_unipos[u];
+    return alive(u) && p[9] != tc_side && p[8] <= ref_of(me)[0x49];
+}
+
+static inline int tile_i(int x, int y, int z) { return (z * tc_w + x) * tc_l + y; }
+
+/* 0x49710: the line of sight from (x, y, z) to the unit, within 20: the
+ * sight's line (0x455f0) from the place */
+static bool sees_from(int x, int y, int z, int u)
+{
+    const uint8_t *p = tc_unipos[u];
+    if (tc_distance(x, y, (int8_t)p[0], (int8_t)p[1]) > 40)
+        return false;
+    uint8_t *m = tc_unipos[me];
+    const uint8_t s0 = m[0], s1 = m[1], s2 = m[2];
+    m[0] = (uint8_t)x, m[1] = (uint8_t)y, m[2] = (uint8_t)z;
+    const bool r = tc_sees(me, u);
+    m[0] = s0, m[1] = s1, m[2] = s2;
+    return r;
+}
+
+/* 0x184b0: a line of fire from (x, y, z) to the unit */
+static bool fire_from(int x, int y, int z, int u)
+{
+    uint8_t *m = tc_unipos[me];
+    const uint8_t s0 = m[0], s1 = m[1], s2 = m[2];
+    m[0] = (uint8_t)x, m[1] = (uint8_t)y, m[2] = (uint8_t)z;
+    const bool r = tc_ai_line(me, u);
+    m[0] = s0, m[1] = s1, m[2] = s2;
+    return r;
+}
+
+/* 0x17340: the known enemies facing (x, y, z) that would see a unit there;
+ * the nearest's distance in min_dist */
+static int spotters(int x, int y, int z)
+{
+    int n = 0;
+    min_dist = 100;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        if (!known(u))
+            continue;
+        const uint8_t *p = tc_unipos[u];
+        const int ux = (int8_t)p[0], uy = (int8_t)p[1];
+        if (!tc_ahead_of(ux, uy, x, y, ref_of(u)[0xa]))
+            continue;
+        if (!sees_from(x, y, z, u))
+            continue;
+        const int d = tc_distance(x, y, ux, uy);
+        if (d < min_dist)
+            min_dist = d;
+        n++;
+    }
+    return n;
+}
+
+/* 0x1ca80 */
+static int known_count(void)
+{
+    int n = 0;
+    for (int u = 0; u < TC_UNITS; ++u)
+        if (known(u))
+            n++;
+    return n;
+}
+
+/* 0x18280: the nearest known enemy seen with a line of fire, the count of
+ * those seen */
+static int targets(void)
+{
+    int n = 0, best = 100;
+    vis_done = true;
+    tgt = -1;
+    here();
+    for (int u = 0; u < TC_UNITS; ++u) {
+        if (!known(u))
+            continue;
+        const uint8_t *p = tc_unipos[u];
+        if (!sees_from(mx, my, mz, u))
+            continue;
+        n++;
+        const int d = tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]);
+        if (d >= best)
+            continue;
+        if (!tc_ai_line(me, u)) /* 0x44a10 (melee's 0x164e0 not yet) */
+            continue;
+        best = d;
+        tgt = u;
+        tgt_x = (int8_t)p[0], tgt_y = (int8_t)p[1], tgt_z = (int8_t)p[2];
+    }
+    return tgt >= 0 ? n : 0;
+}
+
+/* 0x1bab0: the nearest known enemy's distance, 3 a level */
+static int enemy_dist(int x, int y, int z)
+{
+    int best = 0xff;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        if (!known(u))
+            continue;
+        const uint8_t *p = tc_unipos[u];
+        const int d = tc_distance(x, y, (int8_t)p[0], (int8_t)p[1]) + 3 * abs(z - (int8_t)p[2]);
+        if (d < best)
+            best = d;
+    }
+    return best;
+}
+
+/* ---- showing it ---- */
+
+/* 0x16924: the alien on the screen while X-COM sees it, else the hidden
+ * movement */
+static void show(void)
+{
+    const uint8_t *p = tc_unipos[me];
+    const bool seen = (p[0xa] & 1) != 0;
+    here();
+    if (seen != shown) {
+        shown = seen;
+        if (!seen)
+            tc_hidden_movement();
+        else
+            tc_view_on(mx, my, mz);
+    }
+    if (seen) {
+        /* 0x283d0: the view on it again when it leaves the screen */
+        const int a = mx + my, c = tc_cam_x + tc_cam_y, d = tc_cam_y - tc_cam_x;
+        if (a < c || a >= c + 0x16 || my - mx > d + 2 || my - mx <= d - 0x15)
+            tc_view_on(mx, my, mz);
+        tc_draw_screen();
+    }
+}
+
+static void frame(void)
+{
+    gs_input in = {0};
+    const uint32_t t0 = plat_ms();
+    do {
+        plat_poll(&in);
+        gs_ui_present(&in);
+    } while (plat_running() && shown && (uint32_t)(plat_ms() - t0) < 20);
+}
+
+/* ---- the weapon ---- */
+
+/* 0x18a20: the weapon has its rounds (its own, a clip loaded with some) */
+static bool loaded(int w)
+{
+    const uint8_t *d = tc_obdata(tc_obpos[w][0]);
+    if (d && (int8_t)d[0x1f] != -1)
+        return true;
+    for (int i = 0; i < TC_ITEMS; ++i)
+        if (tc_obpos[i][0] != 0xff && tc_le16(tc_obpos[i] + 6) == w && tc_obpos[i][8])
+            return true;
+    return false;
+}
+
+static bool ammo_for(const uint8_t *d, int type)
+{
+    return d[0x1a] == type || d[0x1b] == type || d[0x1c] == type;
+}
+
+/* 0x18ae0 (without the target's armour and distance): the unit's weapon
+ * that hits hardest, its time units to take it in hand (3) and load it (15)
+ * counted; -1 */
+static int best_weapon(int u)
+{
+    const uint8_t *ref = ref_of(u);
+    int best = -1, score = 0;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || (int8_t)o[4] != u || tc_le16(o + 6) != -1)
+            continue;
+        const uint8_t *d = tc_obdata(o[0]);
+        if (!d || !d[0x2e])
+            continue;
+        int power = 0, rounds = 99;
+        bool to_load = false;
+        if (d[0x30]) {
+            if ((int8_t)d[0x1f] != -1) {
+                power = d[0x16];
+            } else {
+                for (int k = 0; k < TC_ITEMS && !power; ++k) {
+                    const uint8_t *c = tc_obpos[k];
+                    if (c[0] != 0xff && tc_le16(c + 6) == i && c[8]) {
+                        const uint8_t *cd = tc_obdata(c[0]);
+                        power = cd ? cd[0x16] : 0;
+                        rounds = c[8];
+                    }
+                }
+                for (int k = 0; k < TC_ITEMS && !power; ++k) {
+                    const uint8_t *c = tc_obpos[k];
+                    if (c[0] != 0xff && (int8_t)c[4] == u && ammo_for(d, c[0]) && c[8] &&
+                        tc_le16(c + 6) == -1) {
+                        const uint8_t *cd = tc_obdata(c[0]);
+                        power = cd ? cd[0x16] : 0;
+                        rounds = c[8];
+                        to_load = true;
+                    }
+                }
+            }
+        } else if (d[0x2f]) {
+            power = d[0x26];
+        }
+        if (!power)
+            continue;
+        const int tu = ref[0xc];
+        if (o[5])
+            power = tu > 3 ? power * (tu - 3) / tu : 0;
+        if (to_load)
+            power = tu > 15 ? power * (tu - 15) / tu : 0;
+        if (rounds < 5)
+            power = power * 80 / 100;
+        if (power > score)
+            score = power, best = i;
+    }
+    return best;
+}
+
+/* 0x188e0: the weapon to the first hand, what was there to the belt */
+static void to_hand(int u, int w)
+{
+    uint8_t *ref = ref_of(u);
+    if (ref[0xc] <= 3)
+        return;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        uint8_t *o = tc_obpos[i];
+        if (o[0] != 0xff && (int8_t)o[4] == u && o[5] == 0) {
+            o[5] = 2;
+            break;
+        }
+    }
+    tc_obpos[w][5] = 0;
+    ref[0x36] = tc_obpos[w][0];
+    ref[0xc] = (uint8_t)(ref[0xc] - 3);
+}
+
+/* 0x18960: a clip of the unit's for it loaded (15 time units) */
+static void load_clip(int u, int w)
+{
+    uint8_t *ref = ref_of(u);
+    if (ref[0xc] < 15)
+        return;
+    const uint8_t *d = tc_obdata(tc_obpos[w][0]);
+    if (!d)
+        return;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        uint8_t *c = tc_obpos[i];
+        if (c[0] == 0xff || (int8_t)c[4] != u || !ammo_for(d, c[0]) || tc_le16(c + 6) != -1)
+            continue;
+        for (int k = 0; k < TC_ITEMS; ++k) /* 0x18a90: the empty one out */
+            if (tc_obpos[k][0] != 0xff && tc_le16(tc_obpos[k] + 6) == w) {
+                tc_obpos[k][0] = 0xff;
+                break;
+            }
+        ref[0xc] = (uint8_t)(ref[0xc] - 15);
+        c[6] = (uint8_t)w;
+        c[7] = (uint8_t)(w >> 8);
+        return;
+    }
+}
+
+/* 0x3332a / 0x175e5: the best weapon in hand, loaded */
+static void arm(int u)
+{
+    const int w = best_weapon(u);
+    if (w < 0)
+        return;
+    if (tc_obpos[w][5] != 0 && tc_obpos[w][5] != 1)
+        to_hand(u, w);
+    if (!loaded(w))
+        load_clip(u, w);
+}
+
+/* ---- the shooting ---- */
+
+/* 0x17e20: the shot for the distance with the time units over keep:
+ * 1 auto, 2 snap, 3 aimed, 0 none */
+static int fire_mode(int d)
+{
+    int pct[3];
+    if (!tc_ai_weapon(me, pct))
+        return 0;
+    const uint8_t *ref = ref_of(me);
+    const int have = ref[0xc] - keep;
+#define CAN(s) (pct[s] && have >= ref[0x19] * pct[s] / 100)
+    if (d < 8) {
+        if (CAN(0))
+            return 1;
+        if (CAN(1))
+            return 2;
+        return CAN(2) ? 3 : 0;
+    }
+    if (d < 25) {
+        if (CAN(1))
+            return 2;
+        if (CAN(2))
+            return 3;
+        return CAN(0) ? 1 : 0;
+    }
+    if (CAN(2))
+        return 3;
+    return d < 40 && CAN(1) ? 2 : 0;
+#undef CAN
+}
+
+/* 0x39d50: turned an eighth at a time, a time unit each */
+static void turn_to(int dir)
+{
+    uint8_t *ref = ref_of(me);
+    const int cur = ref[0xa] & 7;
+    int step;
+    if (dir >= cur)
+        step = dir - 4 > cur ? -1 : 1;
+    else
+        step = cur - 4 > dir ? 1 : -1;
+    while ((ref[0xa] & 7) != dir && ref[0xc]) {
+        ref[0xc]--;
+        ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
+        tc_sight(me);
+    }
+}
+
+/* the other side's reaction to it, the alien shown while one sees it */
+static bool react(void)
+{
+    tc_react_seen = false;
+    const bool r = tc_react(me);
+    if (!tc_react_seen)
+        tc_unipos[me][0xa] &= ~1;
+    return r;
+}
+
+/* 0x175c0: the attack on the target, true when it shot */
+static bool attack(void)
+{
+    bool shot = false;
+    int pct[3];
+    if (tgt < 0)
+        return false;
+    arm(me);
+    if (!tc_ai_weapon(me, pct))
+        return false;
+    uint8_t *ref = ref_of(me);
+    react(); /* 0x1767c */
+    if (!ref[0xd] || !alive(me)) {
+        why = 6;
+        return false;
+    }
+    show();
+    here();
+    turn_to(tc_facing(mx, my, tgt_x, tgt_y));
+    if (!tc_ai_line(me, tgt)) {
+        why = 1;
+        return false;
+    }
+    for (;;) {
+        here();
+        const int mode = fire_mode(tc_distance(mx, my, tgt_x, tgt_y));
+        if (!mode)
+            break;
+        tc_react_seen = false;
+        if (!tc_ai_fire(me, tgt, mode)) /* its reaction in the shot's end */
+            break;
+        if (!tc_react_seen)
+            tc_unipos[me][0xa] &= ~1;
+        shot = true;
+        if (!ref[0xd] || !alive(me)) {
+            why = 6;
+            break;
+        }
+        if (!alive(tgt))
+            break;
+    }
+    if (!alive(tgt))
+        vis_done = false;
+    return shot;
+}
+
+/* ---- the places ---- */
+
+/* 0x40f20: the nearest place around out of all known enemies' sight that
+ * it can reach (keep its cost) */
+static void find_hiding(void)
+{
+    int best = 0xff;
+    hide_done = true;
+    keep = 0;
+    here();
+    for (int i = 1; i < 25 && !keep; ++i) {
+        const int x = mx + near8[i][0], y = my + near8[i][1];
+        if (x <= 0 || x >= tc_w || y <= 0 || y >= tc_l)
+            continue;
+        const int cost = tc_route_cost(me, x, y, mz);
+        if (!cost || cost >= best || ref_of(me)[0xc] < cost)
+            continue;
+        bool seen = false;
+        for (int u = 0; u < TC_UNITS && !seen; ++u)
+            seen = known(u) && sees_from(x, y, mz, u);
+        if (seen)
+            continue;
+        hide_x = x, hide_y = y;
+        keep = cost;
+        best = cost;
+    }
+}
+
+/* 0x411c0: a place by cover (a piece with 4 or more of its 12 layers solid
+ * beside it), reachable, out of the known enemies' sight or with its cover
+ * toward them; its facing from the cover's side */
+static void find_ambush(bool hard)
+{
+    int best = 0xff;
+    amb_done = true;
+    amb_cost = 0;
+    here();
+    for (int i = 0; i < 25 && !amb_cost; ++i) {
+        const int x = mx + round25[i][0], y = my + round25[i][1];
+        if (x <= 0 || x >= tc_w || y <= 0 || y >= tc_l)
+            continue;
+        int mask = 0;
+        for (int c = 0; c < 8; ++c) {
+            const int cx = x + covers[c][1], cy = y + covers[c][0];
+            if (cx < 0 || cy < 0 || cx >= tc_w || cy >= tc_l)
+                continue;
+            const int m = tc_map[tile_i(cx, cy, mz) * 4 + covers[c][2]];
+            if (!m)
+                continue;
+            const uint8_t *r = tc_mcds[m].rec;
+            if (hard && (r[0x1f] || r[0x30]))
+                continue;
+            int solid = 0;
+            for (int l = 0; l < 12; ++l)
+                if (r[0x08 + l])
+                    solid++;
+            if (solid >= 4)
+                mask |= covers[c][3]; /* the line beside it (0x41770) not yet */
+        }
+        if (!mask)
+            continue;
+        const int cost = (x == mx && y == my) ? 1 : tc_route_cost(me, x, y, mz);
+        if (!cost || cost >= best || ref_of(me)[0xc] < cost)
+            continue;
+        int dir = 0;
+        if (mask & 1)
+            dir = 6;
+        if (mask & 2)
+            dir = 0;
+        if (mask & 4)
+            dir = 4;
+        if (mask & 8)
+            dir = 2;
+        bool unseen = true, faced = false;
+        for (int u = 0; u < TC_UNITS && !faced; ++u) {
+            if (!known(u))
+                continue;
+            const uint8_t *p = tc_unipos[u];
+            const int ux = (int8_t)p[0], uy = (int8_t)p[1];
+            if (!tc_ahead_of(x, y, ux, uy, dir))
+                continue;
+            unseen = false;
+            const int f = tc_facing(x, y, ux, uy);
+            if (((mask & 1) && f >= 5 && f <= 7) || ((mask & 4) && f >= 3 && f <= 5) ||
+                ((mask & 8) && f >= 1 && f <= 3))
+                faced = true; /* the north's test never holds in the original (0x41652) */
+        }
+        if (!unseen && !faced)
+            continue;
+        amb_x = x, amb_y = y, amb_z = mz;
+        amb_cost = cost;
+        amb_dir = dir;
+        best = cost;
+    }
+}
+
+/* 0x418a0: a step aside from which a known enemy is seen with a line of
+ * fire */
+static void find_peek(void)
+{
+    peek_cost = 0;
+    here();
+    for (int d = 0; d < 8 && !peek_cost; ++d) {
+        static const int8_t dx[8] = {0, 1, 1, 1, 0, -1, -1, -1}, dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+        const int x = mx + dx[d], y = my + dy[d];
+        if (x < 0 || y < 0 || x >= tc_w || y >= tc_l)
+            continue;
+        const int cost = tc_route_cost(me, x, y, mz);
+        if (!cost)
+            continue;
+        for (int u = 0; u < TC_UNITS; ++u) {
+            if (!alive(u) || tc_unipos[u][9] == tc_side || tc_unipos[u][8] > ref_of(me)[0x49])
+                continue;
+            if (!sees_from(x, y, mz, u) || !fire_from(x, y, mz, u))
+                continue;
+            peek_x = x, peek_y = y;
+            peek_cost = cost;
+            break;
+        }
+    }
+}
+
+/* ---- the nodes ---- */
+
+/* the unit's way of moving against a link's (0x15fd0): 1 flying, 2 small,
+ * 4 its movement 2 */
+static int move_type(void)
+{
+    const uint8_t *ref = ref_of(me);
+    int t = 0;
+    if (ref[0x78] & 2)
+        t |= 1;
+    if (!(tc_unipos[me][0xa] & 4))
+        t |= 2;
+    if (ref[0xb] == 2)
+        t |= 4;
+    return t;
+}
+
+/* 0x16230: a node for the unit to go to, of its rank (a scout's, any
+ * other's), not taken; the taken marks cleared when there is none */
+static int pick_node(int u)
+{
+    const uint8_t *ref = ref_of(u);
+    const uint8_t *p = tc_unipos[u];
+    const bool scout = ref[0x2b] != 0;
+    const int rank = a_ranks[(ref[0x2a] & 7) * 7];
+    bool wide = scout, found = false;
+    int tries = 0, c = 0xff;
+    pick_n = 0;
+    for (;;) {
+        if (found || (tries >= 2 && wide))
+            break;
+        for (int i = 0; i < tc_node_count; ++i) {
+            const uint8_t *d = tc_nodes[i];
+            if (i == ref[0x46] || i == ref[0x45])
+                continue;
+            const bool ok = (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
+                            (d[0x14] == 0 && scout);
+            if (!ok)
+                continue;
+            const int f = d[0x13];
+            if ((f & 0x20) || ((f & 0x10) && tc_side != 2) || ((f & 1) && !(ref[0x78] & 2)) ||
+                ((f & 2) && (p[0xa] & 4)) || ((f & 4) && ref[0xb] != 2))
+                continue;
+            picks[pick_n++] = (uint8_t)i;
+            found = true;
+        }
+        if (found) {
+            c = picks[gs_rand(pick_n - 1)];
+            continue;
+        }
+        if (++tries == 2) {
+            if (!wide) {
+                wide = true;
+                tries = 0;
+            }
+            continue;
+        }
+        for (int i = 0; i < tc_node_count; ++i) {
+            uint8_t *d = tc_nodes[i];
+            const bool ok = (d[0x14] == rank && !scout && !wide) || (d[0x14] > 1 && !scout && wide) ||
+                            (d[0x14] == 0 && scout);
+            if (ok)
+                d[0x13] &= (uint8_t)~0x10;
+        }
+    }
+    return found ? c : 0xff;
+}
+
+/* 0x1bb70: of the 5 nodes nearest on the level, the cheapest to reach with
+ * a link fit for it; -1 */
+static int nearest_node(int x, int y, int z)
+{
+    int idx[5] = {-1, -1, -1, -1, -1}, dist[5] = {100, 100, 100, 100, 100};
+    int top = 100;
+    for (int i = 0; i < tc_node_count; ++i) {
+        const uint8_t *d = tc_nodes[i];
+        if (d[2] != z)
+            continue;
+        const int dd = tc_distance(y, x, d[1], d[0]);
+        if (dd >= top)
+            continue;
+        int slot = 0;
+        top = 0;
+        for (int k = 0; k < 5; ++k)
+            if (dist[k] >= top)
+                top = dist[k], slot = k;
+        dist[slot] = dd;
+        idx[slot] = i;
+    }
+    if (top == 100)
+        return -1;
+    int best = -1, cheapest = 100;
+    for (int k = 0; k < 5; ++k) {
+        if (idx[k] < 0)
+            continue;
+        const uint8_t *d = tc_nodes[idx[k]];
+        if (d[0] == x && d[1] == y)
+            return idx[k];
+        const int cost = tc_route_cost(me, d[0], d[1], d[2]);
+        if (!cost || cost >= cheapest)
+            continue;
+        bool ok = false;
+        for (int l = 0; l < 5 && !ok; ++l) {
+            const int t = d[4 + l * 3]; /* the link's node, as the original tests it (0x1bd38) */
+            if (t == 0xff)
+                break;
+            ok = !((t & 1) && !(ref_of(me)[0x78] & 2)) && !((t & 2) && (tc_unipos[me][0xa] & 4));
+        }
+        if (ok)
+            cheapest = cost, best = idx[k];
+    }
+    return best;
+}
+
+/* 0x1c130: no other fighting alien going for the node at the target */
+static bool node_free(int node, int target)
+{
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || p[9] != 1)
+            continue;
+        const uint8_t *r = ref_of(u);
+        if (r[0x4a] == COMBAT && r[0x46] == target && r[0x45] == node)
+            return false;
+    }
+    return true;
+}
+
+/* 0x1bdc0: a node with a line of fire to the target: least seen, near the
+ * unit and the target, free; -1 */
+static int node_at(int target)
+{
+    int list[7], n = 0;
+    const uint8_t *t = tc_unipos[target];
+    for (int i = 0; i < tc_node_count && n < 7; ++i) {
+        const uint8_t *d = tc_nodes[i];
+        if (!sees_from(d[0], d[1], d[2], target) || !fire_from(d[0], d[1], d[2], target))
+            continue;
+        list[n++] = i;
+    }
+    int best = -1, score = -50;
+    here();
+    for (int k = 0; k < n; ++k) {
+        const uint8_t *d = tc_nodes[list[k]];
+        int s = gs_rand(20) - 20 * spotters(d[0], d[1], d[2]);
+        int dd = tc_distance(mx, my, d[0], d[1]);
+        if (dd < 30)
+            s += 30 - dd;
+        dd = tc_distance(d[0], d[1], (int8_t)t[0], (int8_t)t[1]);
+        if (dd < 30)
+            s += 30 - dd;
+        if (node_free(list[k], target))
+            s += 40 - 5 * ref_of(me)[0x2c];
+        if (s > score)
+            score = s, best = list[k];
+    }
+    return best;
+}
+
+/* a link's node: a block's exits (0xfb ... 0xfe) taken as linked to the
+ * nearest node of another block with the opposite exit (the original reads
+ * on past its node table there); 0xff none */
+static uint8_t exit_to[250][5];
+static int exits_for = -1;
+
+static void link_exits(void)
+{
+    if (exits_for == tc_node_count)
+        return;
+    exits_for = tc_node_count;
+    for (int i = 0; i < tc_node_count; ++i)
+        for (int k = 0; k < 5; ++k) {
+            const uint8_t *a = tc_nodes[i];
+            const int e = a[4 + k * 3];
+            exit_to[i][k] = 0xff;
+            if (e < 0xfb || e > 0xfe)
+                continue;
+            const int want = e >= 0xfd ? e - 2 : e + 2;
+            int best = 31;
+            for (int j = 0; j < tc_node_count; ++j) {
+                const uint8_t *b = tc_nodes[j];
+                if (b[3] == a[3] || b[2] != a[2])
+                    continue;
+                bool has = false;
+                for (int l = 0; l < 5 && !has; ++l)
+                    has = b[4 + l * 3] == want;
+                const int d = tc_distance(a[0], a[1], b[0], b[1]);
+                if (has && d < best)
+                    best = d, exit_to[i][k] = (uint8_t)j;
+            }
+        }
+}
+
+static int link_node(int node, int k)
+{
+    const int ln = tc_nodes[node][4 + k * 3];
+    if (ln >= 0xfb && ln <= 0xfe)
+        return exit_to[node][k];
+    return ln < tc_node_count ? ln : 0xff;
+}
+
+/* 0x40bb0: the next node from the route's last toward the goal, the
+ * nearest to it by its links not tried, fit for the unit, not on the route,
+ * within the cheapest found; 0xff */
+static int sp;                   /* 0x93678 */
+static int cost_now, best_cost;  /* 0x74b40, 0x9367a */
+static struct { uint8_t node; int cost; } stack[18]; /* 0x935f0 */
+
+static int route_step(int node, int goal, int mt, int cost, bool safe)
+{
+    if (node == goal || sp == 17)
+        return 0xff;
+    uint8_t *n = tc_nodes[node];
+    int bestd = 500, pick = 0xff, pk = 0;
+    for (int k = 0; k < 5; ++k) {
+        uint8_t *l = n + 4 + k * 3;
+        const int ln = link_node(node, k);
+        if (ln == 0xff || (l[2] & 8))
+            continue;
+        if (cost + l[1] > best_cost) {
+            l[2] |= 8;
+            continue;
+        }
+        bool ok = true;
+        if (safe) {
+            if (danger[ln] == -1)
+                danger[ln] = (int16_t)spotters(tc_nodes[ln][0], tc_nodes[ln][1], tc_nodes[ln][2]);
+            if (danger[ln] > 0) {
+                l[2] |= 8;
+                ok = false;
+            }
+        }
+        const int t = l[2] & 7;
+        if (t && (mt & t) != t) {
+            ok = false;
+            l[2] |= 8;
+        }
+        for (int i = 0; ok && i <= sp; ++i)
+            if (stack[i].node == ln) {
+                l[2] |= 8;
+                ok = false;
+            }
+        if (!ok)
+            continue;
+        const uint8_t *a = tc_nodes[ln], *g = tc_nodes[goal];
+        int ax = abs(a[0] - g[0]), ay = abs(a[1] - g[1]);
+        int d = ax > ay ? 2 * ax + ay : 2 * ay + ax;
+        d = d / 2 + 4 * abs(a[2] - g[2]);
+        if (d < bestd)
+            bestd = d, pick = ln, pk = k;
+    }
+    if (pick != 0xff) {
+        uint8_t *l = n + 4 + pk * 3;
+        l[2] |= 8;
+        cost_now = cost + l[1];
+    }
+    return pick;
+}
+
+/* 0x40a20: the cheapest node route from to goal (way[]), its cost, 0 */
+static int node_route(int from, int goal, int mt, bool safe)
+{
+    if (from >= tc_node_count || goal >= tc_node_count)
+        return 0;
+    bool found = false;
+    best_cost = 100;
+    sp = 0;
+    stack[0].node = (uint8_t)from;
+    stack[0].cost = 0;
+    cost_now = 0;
+    for (int i = 0; i < tc_node_count; ++i)
+        for (int k = 0; k < 5; ++k)
+            tc_nodes[i][6 + k * 3] &= (uint8_t)~8;
+    while (sp >= 0) {
+        const int next = route_step(stack[sp].node, goal, mt, stack[sp].cost, safe);
+        if (next == 0xff) {
+            uint8_t *n = tc_nodes[stack[sp].node];
+            for (int k = 0; k < 5; ++k)
+                n[6 + k * 3] &= (uint8_t)~8;
+            --sp;
+            if (sp >= 0)
+                cost_now = stack[sp].cost;
+            continue;
+        }
+        ++sp;
+        stack[sp].node = (uint8_t)next;
+        stack[sp].cost = cost_now;
+        if (next == goal && cost_now < best_cost) { /* 0x40eb0 */
+            memset(way, 0, sizeof(way));
+            for (int i = 0; i <= sp && i < 21; ++i)
+                way[i] = stack[i].node;
+            best_cost = cost_now;
+            found = true;
+        }
+    }
+    return found ? best_cost : 0;
+}
+
+/* ---- the walk ---- */
+
+/* 0x174b0: going on toward n enemies that would see it (the nearest at
+ * dist): by its aggression, the shot it could take, its mode */
+static bool go_on(int n, int dist)
+{
+    uint8_t *ref = ref_of(me);
+    if (!tc_can_react(me) && ref[0x4a] != ESCAPE && !melee) /* 0x25b10 */
+        return false;
+    keep = 12;
+    const int v = melee ? ref[0x2c] : fire_mode(dist);
+    if (!v && ref[0x4a] != ESCAPE)
+        return false;
+    int c = 20 + 10 * v + 15 * ref[0x2c];
+    if (ref[0x4a] == ESCAPE) {
+        here();
+        n_spot = spotters(mx, my, mz);
+        c += n_spot ? 60 : -30;
+    }
+    if (ref[0x4a] == COMBAT)
+        c += 40;
+    c -= 10 * (n - 1);
+    c += 10 * (n_spot - 1);
+    return gs_rand(100) < c;
+}
+
+static bool walk_ahead(int x, int y, int z)
+{
+    if (keep)
+        return true;
+    const int n = spotters(x, y, z);
+    return !n || go_on(n, min_dist);
+}
+
+/* 0x16760: the walk to (x, y, z), why it stopped in why */
+static void walk(int x, int y, int z)
+{
+    here();
+    if (x == mx && y == my && z == mz)
+        return;
+    why = 0;
+    tc_walk_why = 0;
+    tc_walk_keep = reserve;
+    tc_walk_ahead = walk_ahead;
+    if (!tc_walk_to(me, x, y, z)) { /* 0x164e0's places beside it: not yet */
+        why = 5;
+    } else {
+        ref_of(me)[0x78] |= 1;
+        while (tc_walking() && plat_running()) {
+            tc_walk_frame();
+            show();
+            frame();
+        }
+        why = tc_walk_why;
+        here();
+        if (!why && (x != mx || y != my || z != mz))
+            why = 5;
+    }
+    tc_walk_ahead = NULL;
+    tc_walk_keep = 0;
+    ref_of(me)[0x78] &= (uint8_t)~1;
+    if (!ref_of(me)[0xd] || !alive(me))
+        why = 6;
+    vis_done = false;
+    hide_done = amb_done = false;
+}
+
+static void walk_node(int n)
+{
+    walk(tc_nodes[n][0], tc_nodes[n][1], tc_nodes[n][2]);
+}
+
+/* back to the hiding place, facing back (0x1cba5 ...) */
+static void hide(void)
+{
+    reserve = 0;
+    walk(hide_x, hide_y, mz);
+    uint8_t *ref = ref_of(me);
+    ref[0xa] = (uint8_t)((ref[0xa] + 4) & 7);
+}
+
+static void to_ambush(void)
+{
+    walk(amb_x, amb_y, amb_z);
+    ref_of(me)[0xa] = (uint8_t)amb_dir;
+    tc_sight(me);
+}
+
+/* ---- the modes ---- */
+
+/* 0x15f10: the attack on the target seen, if any */
+static bool attack_seen(void)
+{
+    if (!vis_done)
+        n_vis = targets();
+    if (!n_vis || !rifle)
+        return false; /* grenades (0x1a000), psionics (0x19710, 0x19160), melee (0x1add0): not yet */
+    if (!hide_done)
+        find_hiding();
+    const bool r = attack();
+    if (why == 6)
+        ref_of(me)[0x70] = 1;
+    return r;
+}
+
+static int decide(void);
+
+/* 0x15fd0: from node to node toward the target node while nothing stops it */
+static void patrol_walk(bool safe)
+{
+    uint8_t *ref = ref_of(me);
+    const int mt = move_type();
+    if (ref[0x46] == 0xff) {
+        why = 5;
+        return;
+    }
+    why = 0;
+    for (int hops = 0; !why && hops < 40; ++hops) {
+        int goal = ref[0x46];
+        int cost = node_route(ref[0x45], goal, mt, safe);
+        if (!cost) {
+            bool s2 = safe;
+            ref[0x46] = (uint8_t)pick_node(me);
+            for (int k = 0; k < 3; ++k) {
+                if (s2 && gs_rand(3) <= ref[0x2c])
+                    s2 = false;
+                goal = ref[0x46];
+                cost = node_route(ref[0x45], goal, mt, s2);
+                if (cost)
+                    break;
+                if (tc_side == 1 && goal < tc_node_count)
+                    tc_nodes[goal][0x13] |= 0x10;
+                ref[0x46] = pick_n ? picks[gs_rand(pick_n - 1)] : 0xff;
+                if (ref[0x46] == 0xff)
+                    break;
+            }
+        }
+        if (!cost) {
+            why = 5;
+            return;
+        }
+        for (int i = 1; !why && ref[0x45] != goal && i < 21; ++i) {
+            const int n = way[i];
+            walk_node(n);
+            if (!why)
+                ref[0x45] = (uint8_t)n;
+        }
+        if (ref[0x45] != goal)
+            return;
+        if (tc_side == 1)
+            tc_nodes[goal][0x13] |= 0x10;
+        ref[0x46] = (uint8_t)pick_node(me);
+    }
+}
+
+/* to the hiding place (0x72742) or the ambush's (0x9367e), with its time
+ * units, the alien's doing done */
+static void take_cover(void)
+{
+    if (tc_side != 1 || why == 6)
+        return;
+    if (!hide_done)
+        find_hiding();
+    if (!keep) {
+        if (!amb_done)
+            find_ambush(false);
+        keep = amb_cost;
+        attack_seen();
+        keep = 0;
+    } else {
+        attack_seen();
+    }
+    if ((keep || amb_cost) && why != 6) {
+        reserve = 0;
+        if (keep)
+            hide();
+        else
+            to_ambush();
+    }
+    ref_of(me)[0x70] = 1;
+}
+
+/* 0x1caf0 */
+static void patrol(void)
+{
+    uint8_t *ref = ref_of(me);
+    if (n_spot || n_vis) {
+        if (tc_side == 1 && n_vis && why != 6)
+            attack_seen();
+        if (keep && why != 6)
+            hide();
+        if (why != 6)
+            patrol_walk(true);
+        return;
+    }
+    if (tc_side == 1)
+        attack_seen(); /* the weapons on the ground (0x190b0): not yet */
+    if (why == 0 || why == 5) {
+        patrol_walk(false);
+        if (why == 3) {
+            patrol_walk(true);
+            if (why == 3 && tc_side == 1)
+                ref[0x4a] = (uint8_t)decide();
+        }
+        if (why == 5 && round_no && tc_side == 1)
+            ref[0x4a] = (uint8_t)decide();
+    }
+    if (why == 3 && tc_side == 1 && !vis_done)
+        n_vis = targets();
+    if (why != 4 && !n_spot && !n_vis)
+        return;
+    take_cover();
+}
+
+/* the step aside (0x418a0) to shoot and back, true when it shot */
+static bool peek_shot(void)
+{
+    uint8_t *ref = ref_of(me);
+    bool shot = false;
+    find_peek();
+    if (!peek_cost)
+        return false;
+    here();
+    const int x0 = mx, y0 = my, z0 = mz;
+    keep = peek_cost;
+    if (why != 6)
+        walk(peek_x, peek_y, z0);
+    if (why != 6)
+        shot = attack_seen();
+    const int dir = ref[0xa];
+    if (why != 6)
+        walk(x0, y0, z0);
+    keep = 0;
+    ref[0xa] = (uint8_t)dir;
+    return shot;
+}
+
+/* 0x1cf30: looking round for a target, else a step aside to shoot and back,
+ * then to the ambush's place */
+static void ambush(void)
+{
+    uint8_t *ref = ref_of(me);
+    bool shot = false;
+    if (n_vis) {
+        shot = attack_seen();
+        ref[0x46] = 0;
+        ref[0x70] = 1;
+    }
+    if (!shot) {
+        for (int k = 0; k < 8; ++k) {
+            turn_to((ref[0xa] + 1) & 7);
+            if (!vis_done)
+                n_vis = targets();
+            if (n_vis)
+                break;
+        }
+        if (n_vis) {
+            shot = attack_seen();
+            ref[0x46] = 0;
+            ref[0x70] = 1;
+        } else {
+            shot = peek_shot();
+            if (!shot)
+                ref[0x70] = 1;
+            if (++ref[0x46] >= 4)
+                ref[0x4a] = (uint8_t)decide();
+        }
+    }
+    if (!shot) {
+        attack_seen();
+        find_ambush(true);
+        here();
+        if (amb_cost && (amb_x != mx || amb_y != my || amb_z != mz)) {
+            walk(amb_x, amb_y, amb_z);
+            ref[0xa] = (uint8_t)amb_dir;
+            if (why == 4)
+                attack_seen();
+        }
+    }
+    if (n_spot > 2 || ref[0xd] < ref[0x1a] * 2 / 3 || (n_known && gs_rand(100) < 10) ||
+        (tc_unipos[me][0xa] & 0x40)) {
+        ref[0x4a] = (uint8_t)decide();
+        if (tc_unipos[me][0xa] & 0x40)
+            ref[0x70] = 0;
+    }
+}
+
+/* hiding after being seen or shot at (0x1d7d3 ...) */
+static void cover_after(void)
+{
+    if (keep) {
+        if (why != 6)
+            hide();
+    } else {
+        if (!amb_done)
+            find_ambush(false);
+        if (amb_cost && why != 6)
+            to_ambush();
+    }
+}
+
+/* the fight's node again by its aggression (0x1d322) */
+static void renode(int target)
+{
+    uint8_t *ref = ref_of(me);
+    if (gs_rand(3) > ref[0x2c]) {
+        const int n = node_at(target);
+        if (n >= 0)
+            ref[0x45] = (uint8_t)n;
+    }
+}
+
+/* 0x1d1b0: at the target from a node with a line of fire to it */
+static void combat(void)
+{
+    uint8_t *ref = ref_of(me);
+    int target = ref[0x46];
+    bool shot = false;
+    if (target >= TC_UNITS || !(tc_unipos[target][0xa] & 2) || tc_unipos[target][8] > ref[0x49]) {
+        ref[0x4a] = (uint8_t)decide();
+        if (ref[0x4a] == COMBAT)
+            target = ref[0x46];
+    }
+    if (ref[0x4a] != COMBAT || target >= TC_UNITS)
+        return;
+    reserve = 0;
+    if (n_vis) {
+        shot = attack_seen();
+        cover_after();
+        renode(target);
+        ref[0x70] = 1;
+    }
+    if (!shot && why != 6) {
+        if (n_spot && !n_vis) {
+            shot = peek_shot();
+            if (peek_cost)
+                ref[0x70] = 1;
+        }
+        if (why != 6)
+            attack_seen();
+        if (!shot && why != 6) { /* 0x1d47c: to the node at the target */
+            const int at = ref[0x45] < tc_node_count ? ref[0x45] : 0;
+            const uint8_t *d = tc_nodes[at];
+            if (!(sees_from(d[0], d[1], d[2], target) && fire_from(d[0], d[1], d[2], target))) {
+                const int n = node_at(target);
+                if (n < 0)
+                    ref[0x4a] = (uint8_t)decide();
+                else
+                    ref[0x45] = (uint8_t)n;
+            }
+            if (ref[0x4a] == COMBAT) {
+                const int goal = ref[0x45];
+                here();
+                const int from = nearest_node(mx, my, mz);
+                int cost = 0;
+                if (from >= 0) {
+                    const int mt = move_type();
+                    if (ref[0x2c] < 2) {
+                        cost = node_route(from, goal, mt, true);
+                        if (!cost)
+                            cost = node_route(from, goal, mt, false);
+                    } else {
+                        cost = node_route(from, goal, mt, false);
+                    }
+                }
+                if (cost) {
+                    why = 0;
+                    int cur = from;
+                    for (int i = 1; cur != goal && i < 21; ++i) {
+                        cur = way[i];
+                        walk_node(cur);
+                        if (why)
+                            break;
+                    }
+                }
+                if (!vis_done)
+                    n_vis = targets();
+                if (n_vis) {
+                    bool s2 = false;
+                    if (why != 6)
+                        s2 = attack_seen();
+                    if (!s2)
+                        ref[0x70] = 1;
+                    renode(target);
+                } else if (peek_shot() || peek_cost) {
+                    ref[0x70] = 1;
+                }
+            }
+        }
+    }
+    if (why == 4) {
+        if (!hide_done)
+            find_hiding();
+        cover_after();
+        ref[0x70] = 1;
+    }
+    if (why == 5)
+        ref[0x4a] = (uint8_t)decide();
+}
+
+/* 0x1b510: away from the enemies from node to node, hiding */
+static void escape(void)
+{
+    uint8_t *ref = ref_of(me);
+    here();
+    n_spot = spotters(mx, my, mz);
+    if (n_spot || n_vis) {
+        const int kept = reserve;
+        reserve = 0;
+        if (!hide_done)
+            find_hiding();
+        if (keep)
+            hide();
+        reserve = kept < ref[0xc] ? kept : ref[0xc];
+    }
+    if (why && !(why == 3 && n_spot))
+        return;
+    here();
+    if (nearest_node(mx, my, mz) < 0)
+        return;
+    n_spot = spotters(mx, my, mz);
+    if (n_spot)
+        reserve = 0;
+    int best = -1, last = -1;
+    for (int hops = 0; hops < 40; ++hops) {
+        if (why && !(why == 3 && n_spot && last == -1))
+            break;
+        last = best;
+        here();
+        const int from = nearest_node(mx, my, mz);
+        if (from < 0)
+            break;
+        best = from;
+        const uint8_t *fn = tc_nodes[from];
+        int far = enemy_dist(fn[0], fn[1], fn[2]);
+        const int far_me = enemy_dist(mx, my, mz);
+        for (int k = 0; k < 5; ++k) {
+            const int ln = link_node(from, k);
+            if (ln == 0xff)
+                continue;
+            const uint8_t *d = tc_nodes[ln];
+            if (!tc_route_cost(me, d[0], d[1], d[2]))
+                continue;
+            int fx, fy, fz;
+            tc_route_first(&fx, &fy, &fz);
+            if (spotters(d[0], d[1], d[2]) && !n_spot)
+                continue;
+            const int e = enemy_dist(d[0], d[1], d[2]);
+            if (e <= far || ln == last)
+                continue;
+            if (enemy_dist(fx, fy, fz) < far_me) /* its way's first step nearer them */
+                continue;
+            best = ln, far = e;
+        }
+        const uint8_t *d = tc_nodes[best];
+        if (d[0] == mx && d[1] == my && d[2] == mz) {
+            ref[0x70] = 1;
+            break;
+        }
+        walk_node(best);
+        if (why == 5) {
+            if (tc_side == 1)
+                ref[0x4a] = (uint8_t)decide();
+            break;
+        }
+    }
+    if (why == 3 && tc_side == 1 && !vis_done)
+        n_vis = targets();
+    if (why != 4 && !n_vis)
+        return;
+    take_cover();
+}
+
+/* 0x1c9d0: a known enemy, the nearest give or take 20; -1 */
+static int any_enemy(void)
+{
+    int t = -1, score = -100;
+    here();
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!alive(u) || p[9] == 1 || p[8] > ref_of(me)[0x49])
+            continue;
+        const int s = gs_rand(20) - tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]);
+        if (s > score)
+            score = s, t = u;
+    }
+    return t;
+}
+
+/* 0x1c190: the mode by the odds */
+static int decide(void)
+{
+    uint8_t *ref = ref_of(me);
+    int patrol_o = 30, ambush_o = 12, combat_o = 20, escape_o = 15;
+    const int was = ref[0x4a];
+    here();
+    n_spot = spotters(mx, my, mz);
+    if (!vis_done)
+        n_vis = targets();
+    n_known = known_count();
+    if (n_spot && !hide_done)
+        find_hiding();
+    if (rifle)
+        find_ambush(true);
+    else
+        amb_cost = 0;
+    if (!rifle) {
+        ambush_o = 0;
+        if (melee) {
+            combat_o = combat_o * 130 / 100;
+            escape_o = escape_o * 80 / 100;
+        }
+    }
+    if (!n_known)
+        escape_o = combat_o = 0;
+    if (n_known == 1)
+        combat_o = combat_o * 120 / 100;
+    if (was == PATROL)
+        patrol_o = patrol_o * (why == 5 ? 50 : 110) / 100;
+    if (was == AMBUSH)
+        ambush_o = ambush_o * 110 / 100;
+    if (was == COMBAT)
+        combat_o = combat_o * 110 / 100;
+    if (was == ESCAPE)
+        escape_o = escape_o * 110 / 100;
+    const int hp = ref[0xd], hpmax = ref[0x1a];
+    if (hpmax / 3 > hp) {
+        escape_o = escape_o * 170 / 100;
+        combat_o = combat_o * 60 / 100;
+        ambush_o = ambush_o * 75 / 100;
+    } else if (hpmax * 2 / 3 > hp) {
+        escape_o = escape_o * 140 / 100;
+        combat_o = combat_o * 80 / 100;
+        ambush_o = ambush_o * 80 / 100;
+    } else if (hp < hpmax) {
+        escape_o = escape_o * 110 / 100;
+    }
+    if (ref[0x2c] == 0) {
+        escape_o = escape_o * 140 / 100;
+        combat_o = combat_o * 70 / 100;
+    }
+    if (ref[0x2c] == 1)
+        ambush_o = ambush_o * 110 / 100;
+    if (ref[0x2c] == 2) {
+        combat_o = combat_o * 140 / 100;
+        escape_o = escape_o * 70 / 100;
+    }
+    if (was == COMBAT) {
+        const int t = ref[0x46];
+        if (t >= TC_UNITS || !(tc_unipos[t][0xa] & 2))
+            ambush_o = ambush_o * 150 / 100;
+    }
+    if (n_spot) {
+        escape_o = escape_o * (10 * n_spot + 100) / 100;
+        combat_o = combat_o * (5 * n_spot + 100) / 100;
+    } else {
+        escape_o /= 2;
+    }
+    if (n_vis)
+        combat_o = combat_o * (10 * n_vis + 100) / 100;
+    if (amb_cost)
+        ambush_o = ambush_o * 170 / 100;
+    int mode;
+    const int r = gs_rand(patrol_o + combat_o + ambush_o + escape_o) + 1;
+    if (r <= escape_o)
+        mode = ESCAPE;
+    else if (r <= escape_o + ambush_o)
+        mode = AMBUSH;
+    else if (r <= escape_o + ambush_o + combat_o)
+        mode = COMBAT;
+    else
+        mode = PATROL;
+    if (all_known)
+        mode = COMBAT;
+    if (mode == COMBAT) {
+        const int t = tgt >= 0 ? tgt : any_enemy();
+        const int n = t >= 0 ? node_at(t) : -1;
+        if (n < 0) {
+            mode = PATROL;
+        } else {
+            ref[0x45] = (uint8_t)n;
+            ref[0x46] = (uint8_t)t;
+        }
+    }
+    if (mode == PATROL) {
+        here();
+        const int n = nearest_node(mx, my, mz);
+        if (n < 0) {
+            mode = AMBUSH;
+        } else {
+            ref[0x45] = (uint8_t)n;
+            ref[0x46] = (uint8_t)pick_node(me);
+        }
+    }
+    if (mode == AMBUSH) {
+        here();
+        const uint8_t *t = tc_map + (size_t)tile_i(mx, my, mz) * 4;
+        if (tc_mcds[t[0]].rec[0x22]) { /* not on a lift */
+            mode = PATROL;
+        } else {
+            ref[0x46] = 0;
+            if (amb_cost)
+                to_ambush();
+        }
+    }
+    return mode;
+}
+
+/* 0x15a70: the unit's doing this turn */
+static void unit_ai(int u)
+{
+    uint8_t *ref = ref_of(u);
+    me = u;
+    here();
+    shown = !(tc_unipos[me][0xa] & 1);
+    show();
+    if (ref[0x2c] == 0)
+        reserve = ref[0x19] / 2;
+    else if (ref[0x2c] == 1)
+        reserve = ref[0x19] * 2 / 5;
+    else
+        reserve = ref[0x19] / 3;
+    hide_done = amb_done = vis_done = false;
+    keep = 0;
+    why = 0;
+    n_spot = spotters(mx, my, mz);
+    n_known = known_count();
+    int pct[3];
+    rifle = best_weapon(me) >= 0 || tc_ai_weapon(me, pct);
+    melee = false;
+    n_vis = targets();
+    if (n_spot)
+        find_hiding();
+    if (!rifle)
+        reserve = ref[0x19] / 4;
+    if ((ref[0] >= 10 && ref[0] <= 12) || ref[0] == 0x11) { /* the fighting ones */
+        melee = true;
+        rifle = false;
+    }
+    if (ref[0x75] != 0xff)
+        rifle = true;
+    const int mode = ref[0x4a];
+    bool again = false;
+    if (mode == ESCAPE)
+        again = (!n_spot || !n_known) && tc_side == 1;
+    else if (mode == PATROL)
+        again = n_spot || n_vis || (n_known && gs_rand(100) < 10);
+    else if (mode == COMBAT && !all_known) {
+        const int t = ref[0x46];
+        again = n_spot > 2 || ref[0x1a] * 2 / 3 > ref[0xd] || t >= TC_UNITS ||
+                !(tc_unipos[t][0xa] & 2) || tc_unipos[t][8] > ref[0x49];
+    } else if (mode == AMBUSH)
+        again = !rifle;
+    if (again)
+        ref[0x4a] = (uint8_t)decide();
+    if (all_known && ref[0x4a] != COMBAT)
+        ref[0x4a] = (uint8_t)decide();
+    bool done = false;
+    for (int k = 0; !done && k < 3 && plat_running(); ++k) {
+        switch (ref[0x4a]) {
+        case PATROL: patrol(); break;
+        case AMBUSH: ambush(); break;
+        case COMBAT: combat(); break;
+        case ESCAPE: escape(); break;
+        default: ref[0x4a] = (uint8_t)decide(); break;
+        }
+        if (why == 1 || why == 2 || why == 6)
+            ref[0x70] = 1;
+        if (ref[0x70] || why == 3 || why == 4 || why == 5)
+            done = true;
+        if (!ref[0xd] || !(tc_unipos[me][0xa] & 2))
+            done = true;
+    }
+    keep = 0; /* its turn's end (0x1de80): not yet */
+}
+
+/* 0x33309: an alien placed at its node, the node it goes to */
+void tc_ai_start(int u, int node)
+{
+    uint8_t *ref = ref_of(u);
+    if (!load())
+        return;
+    ref[0x46] = 0xff;
+    ref[0x45] = (uint8_t)node;
+    me = u;
+    link_exits();
+    ref[0x46] = (uint8_t)pick_node(u);
+    arm(u);
+}
+
+/* 0x156f0: the aliens' turn */
+void tc_ai_turn(void)
+{
+    if (!load()) {
+        tc_hidden_movement();
+        return;
+    }
+    const int s_reserve = tc_reserve;
+    tc_reserve = 0;
+    tc_cursor_on = 0;
+    tc_hidden_movement();
+    shown = false;
+    for (int i = 0; i < 250; ++i)
+        danger[i] = -1;
+    link_exits();
+    int aliens = 0;
+    tc_side = 0; /* 0x723ec 0: X-COM's units' sight */
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        ref_of(u)[0x70] = 0;
+        if (p[9] == 0 && alive(u))
+            tc_sight(u);
+        if (p[9] == 1 && alive(u))
+            aliens++;
+    }
+    tc_side = 1;
+    if ((tc_turn > 10 && aliens <= 2) || tc_turn > 20) {
+        all_known = true;
+        for (int u = 0; u < TC_UNITS; ++u) {
+            tc_unipos[u][8] = 0;
+            tc_unipos[u][0xa] |= 1;
+        }
+    }
+    for (round_no = 0; round_no < 2 && plat_running(); ++round_no) {
+        for (int u = 0; u < TC_UNITS && plat_running(); ++u) {
+            const uint8_t *p = tc_unipos[u];
+            if (!(p[0xa] & 2) || p[9] != 1 || ((p[0xa] & 4) && (p[0xa] & 0x18)))
+                continue;
+            if (ref_of(u)[0x70])
+                continue;
+            for (int k = 0; k < TC_UNITS; ++k) /* 0x2b820 */
+                tc_unipos[k][0xa] &= 0x7f;
+            tc_sight(u);
+            unit_ai(u);
+            if (shown) {
+                tc_hidden_movement();
+                shown = false;
+            }
+        }
+    }
+    me = -1;
+    tc_reserve = s_reserve;
+    tc_cursor_on = 1;
+    tc_selected = -1;
+}

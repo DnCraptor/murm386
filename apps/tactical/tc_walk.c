@@ -611,6 +611,9 @@ static walk_t wk;
 
 bool tc_walking(void) { return wk.on; }
 
+int tc_walk_why, tc_walk_keep;
+bool (*tc_walk_ahead)(int x, int y, int z);
+
 static void move_unit(int unit, int x, int y, int z)
 {
     const int n = (tc_unipos[unit][0xa] & 4) ? 4 : 1;
@@ -758,14 +761,20 @@ static bool step_begin(void)
     const int u = wk.unit;
     uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
     const int ux = (int8_t)p[0], uy = (int8_t)p[1], uz = (int8_t)p[2];
-    if (wk.steps >= 20 || wk.at > route_len)
+    if ((p[9] == 0 && wk.steps >= 20) || wk.at > route_len)
         return false;
     if (ux == wk.tx && uy == wk.ty && uz == wk.tz)
         return false;
     const uint8_t *e = route[wk.at];
     const int nx = e[0], ny = e[1], nz = e[2], dir = e[3];
-    if (abs(nx - ux) > 1 || abs(ny - uy) > 1)
+    if (abs(nx - ux) > 1 || abs(ny - uy) > 1) {
+        tc_walk_why = 5;
         return false;
+    }
+    if (tc_walk_ahead && !tc_walk_ahead(nx, ny, nz)) { /* 0x16aa3 */
+        tc_walk_why = 3;
+        return false;
+    }
     if (ref[0x78] & 0x40) { /* standing first */
         if (ref[0xc] < 8) {
             tc_message(1);
@@ -774,12 +783,21 @@ static bool step_begin(void)
         ref[0x78] &= ~0x40;
         ref[0xc] = (uint8_t)(ref[0xc] - 8);
     }
-    if (can_step(ux, uy, uz, dir, nx, ny, nz, u))
+    if (can_step(ux, uy, uz, dir, nx, ny, nz, u)) {
+        tc_walk_why = 5;
         return false;
+    }
     const int door = g_door;
-    if (nx != ux || ny != uy) {
-        if (!tc_spend(ref, g_cost))
+    if (ref[0xc] < g_cost + tc_walk_keep) { /* 0x16aea */
+        tc_walk_why = 1;
+        if (tc_walk_keep || tc_walk_ahead)
             return false;
+    }
+    if (nx != ux || ny != uy) {
+        if (!tc_spend(ref, g_cost)) {
+            tc_walk_why = 1;
+            return false;
+        }
     } else if (ref[0xc] < 8) {
         tc_message(1);
         return false;
@@ -789,8 +807,10 @@ static bool step_begin(void)
     if (wk.steps == 0) { /* turned free to the first step's facing */
         const int before = tc_spotted_new;
         tc_turn_free(u, dir);
-        if (tc_spotted_new != before)
+        if (tc_spotted_new != before) {
+            tc_walk_why = 4;
             return false;
+        }
     }
     if (door == 2)
         open_door(ux, uy, uz, nx, ny);
@@ -805,8 +825,9 @@ static bool step_begin(void)
     }
     ref[0xa] = (uint8_t)dir;
     wk.sub = 0;
-    /* 0x3d080: animated only when it is in view, from and to (0x283d0) */
-    if (in_view(ux, uy) && in_view(nx, ny)) {
+    /* 0x3d080: animated only when it is in view, from and to (0x283d0), an
+     * alien seen by X-COM */
+    if (in_view(ux, uy) && in_view(nx, ny) && (p[9] == 0 || (p[0xa] & 1))) {
         ref[0x78] |= 1;
         wk.subs = (dir & 1) ? 16 : 8;
         wk.mul = 1;
@@ -859,10 +880,24 @@ static bool step_end(void)
         return false;
     const int before = tc_spotted_new;
     tc_sight(u);
-    tc_cam_z = z;
-    if (tc_spotted_new != before)
+    if (p[9] == 0 || (p[0xa] & 1))
+        tc_cam_z = z;
+    if (tc_spotted_new != before) {
+        tc_walk_why = 4;
         return false;
-    return !tc_react(u); /* 0x39255 */
+    }
+    /* 0x171d6: the other side's reaction, the unit shown while one sees it */
+    tc_react_seen = false;
+    const bool reacted = tc_react(u);
+    if (tc_side && p[9] == tc_side && !tc_react_seen)
+        p[0xa] &= ~1;
+    if (!tc_uniref[tc_unit_ref[u]][0xd] || !(p[0xa] & 2)) {
+        tc_walk_why = 6;
+        return false;
+    }
+    if (reacted)
+        tc_walk_why = 4;
+    return !reacted; /* 0x39255 */
 }
 
 /* 0x29a40's: a free tile next to (x, y, z) the unit could step to */
@@ -876,6 +911,22 @@ bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny)
             return true;
         }
     return false;
+}
+
+/* 0x3a610's for the aliens: the cost of the way to (x, y, z), 0 none; its
+ * first step */
+int tc_route_cost(int unit, int x, int y, int z)
+{
+    if (unit < 0 || !on_map(x, y, z))
+        return 0;
+    g_level = z == (int8_t)tc_unipos[unit][2];
+    return find_route(x, y, z, unit);
+}
+
+void tc_route_first(int *x, int *y, int *z)
+{
+    const uint8_t *e = route[route_len > 0 ? 1 : 0];
+    *x = e[0], *y = e[1], *z = e[2];
 }
 
 /* the click: the walk begun when there is a way */

@@ -1787,6 +1787,7 @@ void tc_fire_click(unsigned clicked)
 /* ---- reaction fire (0x257c0) ---- */
 
 #define REACTORS 20
+bool tc_react_seen; /* the actor seen by one of them (0x73aa0 cleared) */
 static int reactors[REACTORS + 1]; /* 0x93288 */
 
 /* 0x25b10: the unit could take a snap shot now */
@@ -1819,6 +1820,8 @@ static bool can_react(int u)
     return false;
 }
 
+bool tc_can_react(int u) { return can_react(u); }
+
 /* 0x25880: the other side's units that see the actor and could shoot */
 static void reactors_find(int actor)
 {
@@ -1845,6 +1848,7 @@ static void reactors_find(int actor)
         if (!ok)
             continue;
         tc_unipos[actor][0xa] |= 1;
+        tc_react_seen = true; /* 0x25a88 */
         if (!can_react(u) || tc_side == 2)
             continue;
         start_of(u);
@@ -1876,14 +1880,19 @@ static int reactor_pick(int actor)
     return best;
 }
 
-/* 0x25db0: its snap shot at the actor, false with no line to it */
-static bool react_shot(int r, int actor)
+/* the shot of mode (1 auto, 2 snap, 3 aimed) by r at the target, played out
+ * here: its own weapon, else a firearm in a hand with ammunition and the
+ * time units for it (the hand last used first), false with none or no line
+ * to the target; the time units spent (0x25db0's snap shot, 0x175c0's) */
+static bool shoot(int r, int target, int mode)
 {
     uint8_t *ref = ref_of(r);
-    const uint8_t *p = tc_unipos[r], *a = tc_unipos[actor];
-    ref[0xa] = (uint8_t)tc_facing((int8_t)p[0], (int8_t)p[1], (int8_t)a[0], (int8_t)a[1]);
+    const uint8_t *p = tc_unipos[r], *a = tc_unipos[target];
+    const int s = mode - 1;
+    if (reacting)
+        ref[0xa] = (uint8_t)tc_facing((int8_t)p[0], (int8_t)p[1], (int8_t)a[0], (int8_t)a[1]);
     start_of(r);
-    if (!aim_unit(actor))
+    if (!aim_unit(target))
         return false;
     const int s_weapon = weapon, s_clip = clip, s_own = own, s_type = hand_type, s_fx = fx_of;
     const int tumax = ref[0x19];
@@ -1891,13 +1900,19 @@ static bool react_shot(int r, int actor)
     weapon = clip = -1;
     own = ref[0x75] != 0xff ? (ref[0x75] < 8 ? ref[0x75] : 0) : -1;
     if (own >= 0) {
+        static const uint8_t at[3] = {10, 6, 14}; /* auto, snap, aimed */
         const uint8_t *k = kinds + own * 20;
+        const int tu = tc_le16(k + at[s] + 2) * tumax / 100;
+        if (!tc_le16(k + at[s]) || ref[0xc] < tu) {
+            own = s_own;
+            return false;
+        }
         fx_of = k[2];
         fire_dtype = (int16_t)tc_le16(k);
         fire_power = tc_le16(k + 4);
-        ref[0xc] = (uint8_t)(ref[0xc] - tc_le16(k + 8) * tumax / 100);
+        ref[0xc] = (uint8_t)(ref[0xc] - tu);
         acc = ref[0x1a] ? ref[0xd] * 25 / ref[0x1a] + 75 : 75;
-        acc = ref[0x17] * acc / 100 * tc_le16(k + 6) / 100;
+        acc = ref[0x17] * acc / 100 * tc_le16(k + at[s]) / 100;
     } else {
         const int last = (ref[0x78] >> 5) & 1;
         int pick = -1, pick_clip = -1;
@@ -1906,7 +1921,7 @@ static bool react_shot(int r, int actor)
             if (o[0] == 0xff || (int8_t)o[4] != r || o[5] > 1 || tc_le16(o + 6) != -1)
                 continue;
             const uint8_t *d = tc_obdata(o[0]);
-            if (!d || !d[0x2e] || d[0x24] * tumax / 100 > ref[0xc])
+            if (!d || !d[0x2e] || !d[0x23 + s] || d[0x23 + s] * tumax / 100 > ref[0xc])
                 continue;
             int c = -1;
             if ((int8_t)d[0x1f] == -1) {
@@ -1935,8 +1950,8 @@ static bool react_shot(int r, int actor)
             ref[0x78] |= 0x20;
         else
             ref[0x78] &= (uint8_t)~0x20;
-        acc = unit_accuracy(ref, d, slot ? 0 : 1) * d[0x21] / 100;
-        ref[0xc] = (uint8_t)(ref[0xc] - d[0x24] * tumax / 100);
+        acc = unit_accuracy(ref, d, slot ? 0 : 1) * d[0x20 + s] / 100;
+        ref[0xc] = (uint8_t)(ref[0xc] - d[0x23 + s] * tumax / 100);
     }
     if (fx_of < 0 || fx_of >= 80)
         fx_of = 0;
@@ -1947,11 +1962,13 @@ static bool react_shot(int r, int actor)
     follow_on = (p[0xa] & 1) != 0;
     if (follow_on)
         tc_view_on((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+    else if (!reacting) /* 0x17721: the view on the target, not following */
+        tc_view_on((int8_t)a[0], (int8_t)a[1], (int8_t)a[2]);
     ref[0x6f] = 1;
     keep_ax = ax, keep_ay = ay, keep_az = az;
     shot_acc = acc;
     shooter = r;
-    shots_left = 1;
+    shots_left = mode == 1 ? 3 : 1;
     throwing = false;
     firing = true;
     shot_begin();
@@ -1970,6 +1987,60 @@ static bool react_shot(int r, int actor)
     return true;
 }
 
+/* ---- the aliens' shooting (tc_ai.c) ---- */
+
+/* 0x17ba0 / 0x18ae0's: the unit's firearm, its own weapon else one with
+ * ammunition in a hand; its auto, snap and aimed shots' time units' percents
+ * (0 none) */
+bool tc_ai_weapon(int u, int pct[3])
+{
+    const uint8_t *ref = ref_of(u);
+    pct[0] = pct[1] = pct[2] = 0;
+    if (ref[0x75] != 0xff) {
+        if (!ref[0x76] || ref[0] == 9)
+            return false;
+        const uint8_t *k = kinds + (ref[0x75] < 8 ? ref[0x75] : 0) * 20;
+        if (tc_le16(k + 0x12))
+            return false;
+        pct[0] = tc_le16(k + 10) ? tc_le16(k + 12) : 0;
+        pct[1] = tc_le16(k + 6) ? tc_le16(k + 8) : 0;
+        pct[2] = tc_le16(k + 14) ? tc_le16(k + 16) : 0;
+        return pct[0] || pct[1] || pct[2];
+    }
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || (int8_t)o[4] != u || o[5] > 1 || tc_le16(o + 6) != -1)
+            continue;
+        const uint8_t *d = tc_obdata(o[0]);
+        if (!d || !d[0x2e] || d[0x33])
+            continue;
+        bool ammo = (int8_t)d[0x1f] != -1;
+        for (int k = 0; !ammo && k < TC_ITEMS; ++k)
+            if (tc_obpos[k][0] != 0xff && tc_le16(tc_obpos[k] + 6) == i && tc_obpos[k][8])
+                ammo = true;
+        if (!ammo)
+            continue;
+        for (int s = 0; s < 3; ++s)
+            if (d[0x23 + s] > pct[s])
+                pct[s] = d[0x23 + s];
+    }
+    return pct[0] || pct[1] || pct[2];
+}
+
+/* 0x44a10 / 0x184b0: a line of fire from the unit's place to the target */
+bool tc_ai_line(int u, int target)
+{
+    start_of(u);
+    return aim_unit(target);
+}
+
+/* 0x175c0's shot (mode 1 auto, 2 snap, 3 aimed), then the other side's
+ * reaction to it; false with no weapon, time units or line */
+bool tc_ai_fire(int u, int target, int mode)
+{
+    return shoot(u, target, mode);
+}
+
 /* 0x257c0: the other side reacting to the actor's doing; true when one did */
 bool tc_react(int actor)
 {
@@ -1983,7 +2054,7 @@ bool tc_react(int actor)
     const uint8_t *ref = ref_of(actor);
     while (best >= 0 && best != actor && ref[0xd] && (tc_unipos[actor][0xa] & 2)) {
         ref_of(actor)[0x78] &= (uint8_t)~1;
-        if (!react_shot(best, actor))
+        if (!shoot(best, actor, 2))
             break;
         reacted = true;
         best = reactor_pick(actor);

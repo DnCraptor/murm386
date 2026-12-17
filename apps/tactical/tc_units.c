@@ -50,8 +50,11 @@ static tc_gfx unit_gfx[18], handob, floorob;
 static uint8_t marker[80]; /* 0x74820: the selected unit's arrow */
 
 #define NODES 250
-static uint8_t nodes[NODES][24];
-static int node_count, block_count;
+uint8_t tc_nodes[NODES][24];
+int tc_node_count;
+static int block_count;
+#define nodes tc_nodes
+#define node_count tc_node_count
 
 static const uint8_t *gfx_frame(const tc_gfx *g, int frame)
 {
@@ -164,7 +167,8 @@ static void place_units(void)
                 cand[n++] = (uint8_t)i;
             }
             if (n) {
-                uint8_t *d = nodes[cand[gs_rand(n - 1)]];
+                const int ni = cand[gs_rand(n - 1)];
+                uint8_t *d = nodes[ni];
                 d[0x13] += 8;
                 p[0] = d[0];
                 p[1] = d[1];
@@ -178,7 +182,12 @@ static void place_units(void)
                     }
                 }
                 ref[0xa] = (uint8_t)gs_rand(7);
-                break; /* the aliens' AI's start: later */
+                if (p[9] >= 1) { /* 0x332e9 */
+                    if (rank == 0)
+                        ref[0x2b] = 1;
+                    tc_ai_start(u, ni);
+                }
+                break;
             }
             if (k == 6) {
                 p[0xa] &= ~2;

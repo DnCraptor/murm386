@@ -18,7 +18,7 @@
  * items dropped, 0x38060, walking 15 at most each way at random), 3
  * berserk; a box tells (0x37f10); morale up 15.
  * The aliens' turn: "СКРЫТОЕ ПЕРЕМЕЩЕНИЕ" (0x36550) over the map while
- * they act (0x156f0, its AI not yet: they only stand).
+ * they act unseen (0x156f0, tc_ai.c).
  *
  * A message (0x35f60): over the panel's bottom, its colour (0x73950)
  * brightening 24 passes, the string 0x73930[message] centred.
@@ -52,7 +52,7 @@ bool tc_turn_load(void)
 
 void tc_message(int m)
 {
-    if (m <= 0 || m >= 20)
+    if (m <= 0 || m >= 20 || tc_side)
         return;
     msg = m;
     msg_left = 0;
@@ -105,7 +105,7 @@ static void wait_click(uint32_t ms_most)
 }
 
 /* 0x36550 */
-static void hidden_movement(void)
+void tc_hidden_movement(void)
 {
     tc_draw_screen();
     tc_box_back(0, 0, 144, GS_W, 6);
@@ -304,7 +304,6 @@ void tc_end_turn(void)
 {
     tc_cursor_mode = 0;
     tc_turn_begin(1);
-    hidden_movement(); /* 0x156f0: the aliens' AI to come */
-    wait_click(1000);
+    tc_ai_turn(); /* 0x156f0 */
     tc_turn_begin(0);
 }
