@@ -204,7 +204,10 @@ extern bool tc_react_seen;    /* the actor seen by the other side (0x73aa0) */
 bool tc_ai_weapon(int u, int pct[3]); /* 0x17ba0, 0x18ae0 */
 bool tc_can_react(int u);             /* 0x25b10: a snap shot now */
 bool tc_ai_line(int u, int target);   /* 0x44a10, 0x184b0 */
+int tc_ai_own_power(int u);           /* 0x17ba0's for its own weapon */
 bool tc_ai_fire(int u, int target, int mode); /* 0x175c0's shot */
+bool tc_ai_throw_aim(int u, int item, int x, int y, int z); /* 0x45720 */
+void tc_ai_throw(int u, int item, int x, int y, int z);     /* 0x19e20 */
 
 /* ---- the battle's end: tc_end.c ---- */
 extern bool tc_battle_over;  /* 0x73ac2: the results written */

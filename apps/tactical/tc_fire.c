@@ -1639,17 +1639,17 @@ static void throw_click(const act_t *a)
 /* 0x2532b: the item down where the throw ended */
 static void throw_land(void)
 {
-    uint8_t *ref = ref_of(tc_selected);
+    uint8_t *ref = ref_of(shooter);
     uint8_t *o = tc_obpos[weapon];
     const int slot = o[5];
     o[4] = 0xff;
     o[1] = (uint8_t)shot.cx, o[2] = (uint8_t)shot.cy, o[3] = (uint8_t)shot.cl;
     const uint8_t *d = tc_obdata(o[0]);
     if (d && d[0x2c])
-        o[9] = (uint8_t)tc_selected;
+        o[9] = (uint8_t)shooter;
     tc_items_fall(shot.cx, shot.cy, shot.cl);
     o[0xb] = (uint8_t)tc_floor_height((int8_t)o[1], (int8_t)o[2], (int8_t)o[3]);
-    const int sec = tc_inv_section(tc_selected, slot);
+    const int sec = tc_inv_section(shooter, slot);
     if (sec == 3)
         ref[0x35] = 0xff;
     if (sec == 2)
@@ -2031,6 +2031,13 @@ bool tc_ai_weapon(int u, int pct[3])
     return pct[0] || pct[1] || pct[2];
 }
 
+/* 0x17ba0's 0x73a62 for the unit's own weapon */
+int tc_ai_own_power(int u)
+{
+    const uint8_t *ref = ref_of(u);
+    return tc_le16(kinds + (ref[0x75] < 8 ? ref[0x75] : 0) * 20 + 4);
+}
+
 /* 0x44a10 / 0x184b0: a line of fire from the unit's place to the target */
 bool tc_ai_line(int u, int target)
 {
@@ -2043,6 +2050,55 @@ bool tc_ai_line(int u, int target)
 bool tc_ai_fire(int u, int target, int mode)
 {
     return shoot(u, target, mode);
+}
+
+/* 0x45720: an arc from the unit to the tile for the item's weight */
+bool tc_ai_throw_aim(int u, int item, int x, int y, int z)
+{
+    const uint8_t *o = tc_obdata(tc_obpos[item][0]);
+    start_of(u);
+    strength = ref_of(u)[0x11];
+    weight = o ? o[0x2b] : 0;
+    return aim_throw(x, y, z);
+}
+
+/* 0x19e20: the alien's throw of the item to the tile, played out here */
+void tc_ai_throw(int u, int item, int x, int y, int z)
+{
+    if (!tc_ai_throw_aim(u, item, x, y, z))
+        return;
+    const uint8_t *p = tc_unipos[u];
+    const int s_weapon = weapon;
+    weapon = item;
+    shooter = u;
+    spread(ref_of(u)[0x18]);
+    cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
+    follow_on = (p[0xa] & 1) != 0;
+    if (follow_on)
+        tc_view_on((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+    else
+        tc_view_on(x, y, z);
+    shot = (line_t){.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az, .thrown = true};
+    line_init(&shot, true);
+    throwing = true;
+    firing = true;
+    shots_left = 1;
+    trail_n = 1;
+    trail_at = 0;
+    trail[0].z = -1;
+    hit_frame = -1;
+    gs_input in = {0};
+    while (firing && plat_running()) {
+        const uint32_t t0 = plat_ms();
+        tc_fire_frame();
+        tc_draw_screen();
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 20);
+    }
+    follow_on = true;
+    weapon = s_weapon;
 }
 
 /* 0x257c0: the other side reacting to the actor's doing; true when one did */

@@ -336,7 +336,7 @@ static void button(int y, int x, int h, int w, int c, const char *s)
     }
     for (int j = y + 2; j < y + h - 2; ++j)
         memset(gs_fb + j * GS_W + x + 2, a, (size_t)(w - 4));
-    tc_text_center(x + w / 2, y + h / 2 - 4, (uint8_t)c, s, true);
+    tc_text_center(x + w / 2, y + h / 2 - 4, (uint8_t)c, s, false);
 }
 
 /* 0x2d9c0: the abort's question */
@@ -355,14 +355,15 @@ void tc_abort(void)
     tc_draw_screen();
     tc_box_back(0, 0, 0x90, 0x140, 6);
     char line[96];
-    const bool large = tc_mission[0xa8] != 0; /* 0x72d9c: not English */
+    /* 0x35520's flag: 0 the big font, 1 the small; the counts' 0x72d9c */
+    const bool large = tc_mission[0xa8] == 0;
     if (mission_type() != 2) {
         snprintf(line, sizeof(line), "%d%s", in, tc_str(120));
         tc_text(0x3c, 0x19, 1, line, large);
         snprintf(line, sizeof(line), "%d%s", out, tc_str(121));
         tc_text(0x3c, 0x32, 1, line, large);
     }
-    tc_text_center(0xa0, 0x4b, 1, tc_str(122), false);
+    tc_text_center(0xa0, 0x4b, 1, tc_str(122), true);
     button(0x6e, 0x10, 0x10, 0x78, 1, tc_str(77));
     button(0x6e, 0xb8, 0x10, 0x78, 1, tc_str(88));
     gs_input inp = {0};

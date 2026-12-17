@@ -31,6 +31,8 @@
  * cheapest, its links fit for the unit, the nodes seen by enemies left out
  * when asked.
  *
+ * Before it (0x15f10): a grenade (0x19710), a psionic attack (0x19160),
+ * blows (0x1add0).
  * The attack (0x15f10, 0x175c0): turned to the target, the shot by the
  * distance (0x17e20: under 8 auto, else snap, else aimed; from 25 aimed,
  * else snap under 40) while the time units last and the target lives;
@@ -51,6 +53,9 @@ static int tgt = -1;                /* 0x7688c / 0x769e8 */
 static int tgt_x, tgt_y, tgt_z;     /* 0x769e0, 0x769de, 0x769e2 */
 static int min_dist;                /* 0x769da */
 static bool rifle, melee;           /* 0x769c4, 0x769c6 */
+static bool grenades;               /* 0x769ca */
+static bool psionic;                /* 0x769c8 */
+static int psi_power;               /* 0x73abe */
 static int reserve;                 /* 0x769e4 */
 static int why;                     /* 0x72740 */
 static int keep;                    /* 0x72748: the hiding place's cost, time units kept */
@@ -177,6 +182,33 @@ static int known_count(void)
     return n;
 }
 
+/* 0x164e0: a free tile beside the unit the alien can reach, the cheapest;
+ * false none */
+static bool beside(int u, int *bx, int *by)
+{
+    static const int8_t dx[8] = {0, 1, 1, 1, 0, -1, -1, -1}, dy[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+    const uint8_t *p = tc_unipos[u];
+    const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
+    int best = 0x7fff;
+    here();
+    for (int d = 0; d < 8; ++d) {
+        const int nx = x + dx[d], ny = y + dy[d];
+        if (nx == mx && ny == my && z == mz) {
+            best = 0;
+            if (bx)
+                *bx = nx, *by = ny;
+            break;
+        }
+        const int c = tc_route_cost(me, nx, ny, z);
+        if (c && c < best) {
+            best = c;
+            if (bx)
+                *bx = nx, *by = ny;
+        }
+    }
+    return best != 0x7fff;
+}
+
 /* 0x18280: the nearest known enemy seen with a line of fire, the count of
  * those seen */
 static int targets(void)
@@ -195,7 +227,7 @@ static int targets(void)
         const int d = tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]);
         if (d >= best)
             continue;
-        if (!tc_ai_line(me, u)) /* 0x44a10 (melee's 0x164e0 not yet) */
+        if (!rifle && melee ? !beside(u, NULL, NULL) : !tc_ai_line(me, u)) /* 0x164e0, 0x44a10 */
             continue;
         best = d;
         tgt = u;
@@ -1000,13 +1032,371 @@ static void to_ambush(void)
 
 /* ---- the modes ---- */
 
+/* 0x19a00: a grenade of the alien's, -1 */
+static int grenade_item(void)
+{
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || (int8_t)o[4] != me)
+            continue;
+        const uint8_t *d = tc_obdata(o[0]);
+        if (d && d[0x2c] == 1)
+            return i;
+    }
+    return -1;
+}
+
+/* 0x19a70: the node to throw at, seen by the alien and seeing a known
+ * enemy, nearest it (the power less 5 the distance); -1 */
+static int throw_node(int power)
+{
+    int best = -1, score = 0;
+    here();
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || p[8] > ref_of(me)[0x49] || p[9] == 1)
+            continue;
+        for (int i = 0; i < tc_node_count; ++i) {
+            const uint8_t *d = tc_nodes[i];
+            if (!sees_from(d[0], d[1], d[2], u) || !sees_from(d[0], d[1], d[2], me))
+                continue;
+            const int dist = tc_distance(d[0], d[1], (int8_t)p[0], (int8_t)p[1]);
+            if (power - 5 * dist > score)
+                score = power - 5 * dist, best = i;
+        }
+    }
+    return best;
+}
+
+/* 0x19ca0: the units a blast at (x, y, z) of the power would reach on its
+ * level within power / 5: an enemy known 1, an alien -2 */
+static int blast_worth(int x, int y, int z, int power)
+{
+    int n = 0;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || (p[8] > ref_of(me)[0x49] && p[9] != 1) || (int8_t)p[2] != z)
+            continue;
+        const int ux = (int8_t)p[0], uy = (int8_t)p[1];
+        const bool hit = (ux == x && uy == y) ||
+                         (tc_distance(x, y, ux, uy) <= power / 5 && sees_from(x, y, z, u));
+        if (hit)
+            n += p[9] == 1 ? -2 : 1;
+    }
+    return n;
+}
+
+/* 0x19710: a grenade primed and thrown at the target or a node near the
+ * enemies, by the units it would reach */
+static void grenade(void)
+{
+    const int g = grenade_item();
+    if (g < 0)
+        return;
+    uint8_t *ref = ref_of(me);
+    const uint8_t *d = tc_obdata(tc_obpos[g][0]);
+    const int power = d ? d[0x16] : 0;
+    if (ref[0xc] < ref[0x19] / 2 + keep)
+        return;
+    int x, y, z;
+    if (tgt >= 0) {
+        x = tgt_x, y = tgt_y, z = tgt_z;
+    } else {
+        const int n = throw_node(power);
+        if (n < 0)
+            return;
+        x = tc_nodes[n][0], y = tc_nodes[n][1], z = tc_nodes[n][2];
+    }
+    if (!tc_ai_throw_aim(me, g, x, y, z))
+        return;
+    int c = 10 * blast_worth(x, y, z, power);
+    if (c <= 0)
+        return;
+    if (best_weapon(me) < 0)
+        c += 35;
+    if (ref[0xd] < ref[0x1a] * 2 / 3)
+        c += 25;
+    if (gs_rand(100) >= c)
+        return;
+    if (tc_obpos[g][5])
+        to_hand(me, g);
+    tc_obpos[g][8] = (uint8_t)tc_halfturn; /* goes off at this turn's end */
+    ref[0xc] = (uint8_t)(ref[0xc] - ref[0x19] / 4);
+    here();
+    turn_to(tc_facing(mx, my, x, y));
+    react();
+    if (!ref[0xd] || !alive(me)) {
+        why = 6;
+        return;
+    }
+    tc_ai_throw(me, g, x, y, z);
+    if (!ref[0xd] || !alive(me))
+        why = 6;
+}
+
+/* 0x1add0: the blows at the target beside it, its own (by its strength)
+ * or a weapon's, by the damage they would do against its armour */
+static void blows(void)
+{
+    if (tgt < 0)
+        return;
+    uint8_t *ref = ref_of(me);
+    const int w = best_weapon(me);
+    const uint8_t *d = w >= 0 ? tc_obdata(tc_obpos[w][0]) : NULL;
+    if ((!d || !d[0x2f] || d[0x30]) && !melee)
+        return;
+    int power, dtype;
+    if (!d) {
+        power = ref[0x11];
+        dtype = 6;
+    } else { /* the weapon's blow, whatever it is (0x1aea2) */
+        power = d[0x26];
+        dtype = d[0x27];
+    }
+    int c = 10;
+    const int eff = power * tc_damage_mod(dtype, ref_of(tgt)[0x37]) / 100;
+    if (eff > 50)
+        c += (eff - 50) / 2;
+    if (tc_spotted_count > 1)
+        c -= (tc_spotted_count - 1) * (rifle ? 20 : 5);
+    if (ref[0xd] < ref[0x1a] * 2 / 3 && rifle)
+        c = 0;
+    if (c <= 0)
+        return;
+    if (ref[0x2c] == 2)
+        c += 20;
+    if (ref[0x2c] == 0)
+        c -= 20;
+    if (!rifle)
+        c += 25;
+    if (gs_rand(100) >= c)
+        return;
+    if (w >= 0 && !(tc_unipos[me][0xa] & 4) && tc_obpos[w][5])
+        to_hand(me, w);
+    here();
+    const uint8_t *t = tc_unipos[tgt];
+    bool next_to = false;
+    const int parts = (tc_unipos[me][0xa] & 4) ? 4 : 1;
+    for (int q = 0; q < parts && !next_to; ++q) {
+        const uint8_t *m = tc_unipos[me + q];
+        next_to = tc_distance((int8_t)m[0], (int8_t)m[1], (int8_t)t[0], (int8_t)t[1]) < 4 &&
+                  m[2] == t[2];
+    }
+    if (next_to) {
+        why = 0;
+    } else {
+        int bx, by;
+        const bool kept = keep != 0;
+        if (!kept)
+            keep = 1;
+        reserve = 0;
+        if (beside(tgt, &bx, &by))
+            walk(bx, by, (int8_t)t[2]);
+        else
+            why = 5;
+        if (!kept)
+            keep = 0;
+    }
+    if (why)
+        return;
+    int chance = ref[0x1a] ? ref[0x38] * ref[0xd] / ref[0x1a] : 0;
+    if (d)
+        chance = chance * d[0x28] / 100;
+    here();
+    turn_to(tc_facing(mx, my, (int8_t)t[0], (int8_t)t[1]));
+    const int rel = (((ref_of(tgt)[0xa] & 7) - (ref[0xa] & 7)) & 7) / 2;
+    static const int8_t sides[4] = {3, 2, 0, 1};
+    if (!tc_sees(me, tgt))
+        return;
+    if (t[9] == 0)
+        tc_unipos[me][0xa] |= 1;
+    show();
+    while (ref[0xc] >= 15 && ref[0xd] && alive(tgt) && plat_running()) {
+        ref[0xc] = (uint8_t)(ref[0xc] - 15);
+        if (gs_rand(100) <= chance)
+            tc_hurt(tgt, sides[rel], 1, power, dtype, me);
+        if (shown)
+            tc_draw_screen();
+        frame();
+    }
+    ref[0x70] = 1; /* the silacoid's fire (0x43bd0) and the chryssalid's zombie: not yet */
+}
+
+/* 0x371b0: a psionic alien, its attack's strength */
+static bool psi_able(void)
+{
+    const uint8_t *ref = ref_of(me);
+    psi_power = ref[0x39] * ref[0x25] / 50;
+    return ref[0x25] != 0;
+}
+
+/* 0x17ba0's 0x73a62: the power of the alien's weapon */
+static int weapon_power(void)
+{
+    const uint8_t *ref = ref_of(me);
+    if (ref[0x75] != 0xff)
+        return tc_ai_own_power(me);
+    const int w = best_weapon(me);
+    if (w < 0)
+        return 0;
+    const uint8_t *d = tc_obdata(tc_obpos[w][0]);
+    if (!d)
+        return 0;
+    if ((int8_t)d[0x1f] != -1 || !d[0x30])
+        return d[0x16];
+    for (int i = 0; i < TC_ITEMS; ++i)
+        if (tc_obpos[i][0] != 0xff && tc_le16(tc_obpos[i] + 6) == w) {
+            const uint8_t *c = tc_obdata(tc_obpos[i][0]);
+            return c ? c[0x16] : 0;
+        }
+    return 0;
+}
+
+/* the view on the target a while (0x1945a ...) */
+static void psi_view(int t)
+{
+    const uint8_t *p = tc_unipos[t];
+    tc_view_on((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+    for (int k = 0; k < 5 && plat_running(); ++k) {
+        tc_draw_screen();
+        gs_input in = {0};
+        const uint32_t t0 = plat_ms();
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 55);
+    }
+    shown = false;
+}
+
+/* the attack's strength against the target's (0x193d9 / 0x195e9) */
+static bool psi_beats(int t, int base)
+{
+    const uint8_t *p = tc_unipos[t], *r = ref_of(t);
+    uint8_t *ref = ref_of(me);
+    ref[0xc] = (uint8_t)(ref[0xc] - 25);
+    here();
+    const int a = psi_power + gs_rand(55) - tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]) / 2;
+    int d = r[0x39] + base;
+    if (r[0x25] >= 5)
+        d += r[0x25] / 5;
+    return d < a;
+}
+
+/* 0x195a0: panic: the target's morale down by 10 its bravery, its panic's
+ * chance (0x377c0) */
+static void psi_panic(int t)
+{
+    if (psi_beats(t, 10)) {
+        uint8_t *r = ref_of(t);
+        r[0x3a] = (uint8_t)(r[0x3b] * 10 > r[0x3a] ? 0 : r[0x3a] - r[0x3b] * 10);
+        if (!r[0x3c] && r[0x3a] < 50) { /* 0x377c0 */
+            if (gs_rand(50) > r[0x3a])
+                r[0x3c] = (uint8_t)(gs_rand(2) + 1);
+            else if (tc_unipos[t][9] == 0)
+                r[0x55]++;
+        }
+        n_vis = 0;
+    }
+    psi_view(t);
+}
+
+/* 0x19390: mind control: the target the aliens' for its turn (0x37510),
+ * full of time units, ambushing, told in a box */
+static void psi_control(int t)
+{
+    const bool won = psi_beats(t, 30);
+    psi_view(t);
+    if (!won)
+        return;
+    uint8_t *p = tc_unipos[t], *r = ref_of(t);
+    p[0xa] |= 0x40; /* 0x37510 */
+    p[9] = (uint8_t)tc_side;
+    r[0xc] = r[0x19];
+    r[0xf] = (uint8_t)(r[0xf] + r[0x23] > r[0x1b] ? r[0x1b] : r[0xf] + r[0x23]);
+    r[0x70] = 0;
+    r[0x4a] = AMBUSH;
+    r[0x49] = 2;
+    r[0x2c] = 2;
+    n_vis = 0;
+    p[0xa] |= 1;
+    tc_draw_screen();
+    tc_box(12, 30, 120, 260, 0);
+    char name[26];
+    memcpy(name, r + 0x56, 25);
+    name[25] = 0;
+    tc_text_center(160, 0x3c, 1, name, true);
+    tc_text_center(160, 0x50, 1, tc_str(75), true);
+    gs_input in = {0};
+    unsigned held = ~0u;
+    const uint32_t t0 = plat_ms();
+    while (plat_running() && (uint32_t)(plat_ms() - t0) < 150 * 1000 / 18) {
+        plat_poll(&in);
+        gs_ui_present(&in);
+        if ((in.buttons & ~held) || in.pressed_count)
+            break;
+        held = in.buttons;
+    }
+}
+
+/* 0x19160: a psionic attack on the X-COM unit it beats best, when it is
+ * worth more than its weapon; panic or mind control by the target's
+ * bravery and morale */
+static void psi(void)
+{
+    uint8_t *ref = ref_of(me);
+    if (!psi_able() || ref[0xc] <= keep + 25)
+        return;
+    int best = -1, score = 0;
+    here();
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || p[9] != 0 || (p[0xa] & 4) || (p[0xa] & 0x40) || p[8] > ref[0x49])
+            continue;
+        const uint8_t *r = ref_of(u);
+        const int d = tc_distance(mx, my, (int8_t)p[0], (int8_t)p[1]);
+        const int s = psi_power - d / 2 + 55 - r[0x39] - r[0x25] / 5 + gs_rand(50);
+        if (s > score)
+            score = s, best = u;
+    }
+    if (!score)
+        return;
+    const bool go = tgt >= 0 ? score > weapon_power() : gs_rand(120) + 35 < score;
+    if (!go)
+        return;
+    if (score < 30) {
+        psi_panic(best);
+        return;
+    }
+    const uint8_t *r = ref_of(best);
+    int c = r[0x3b] > 6 ? 75 : 60;
+    if (r[0x3b] < 4)
+        c -= 15;
+    if (r[0x3a] < 40)
+        c -= 15;
+    else if (r[0x3a] - 10 * r[0x3b] < 50)
+        c += 15;
+    if (!r[0x3a])
+        c = 0;
+    if (gs_rand(100) < c)
+        psi_panic(best);
+    else
+        psi_control(best);
+}
+
 /* 0x15f10: the attack on the target seen, if any */
 static bool attack_seen(void)
 {
     if (!vis_done)
         n_vis = targets();
-    if (!n_vis || !rifle)
-        return false; /* grenades (0x1a000), psionics (0x19710, 0x19160), melee (0x1add0): not yet */
+    if (grenades) /* the blaster launcher (0x1a000): not yet */
+        grenade();
+    if (psionic && why != 6)
+        psi();
+    if (melee && why != 6)
+        blows();
+    if (!n_vis || !rifle || why == 6)
+        return false;
     if (!hide_done)
         find_hiding();
     const bool r = attack();
@@ -1540,9 +1930,6 @@ static void unit_ai(int u)
     int pct[3];
     rifle = best_weapon(me) >= 0 || tc_ai_weapon(me, pct);
     melee = false;
-    n_vis = targets();
-    if (n_spot)
-        find_hiding();
     if (!rifle)
         reserve = ref[0x19] / 4;
     if ((ref[0] >= 10 && ref[0] <= 12) || ref[0] == 0x11) { /* the fighting ones */
@@ -1551,6 +1938,11 @@ static void unit_ai(int u)
     }
     if (ref[0x75] != 0xff)
         rifle = true;
+    grenades = grenade_item() >= 0;
+    psionic = psi_able();
+    n_vis = targets(); /* the original's 0x18280 before these, with the last unit's */
+    if (n_spot)
+        find_hiding();
     const int mode = ref[0x4a];
     bool again = false;
     if (mode == ESCAPE)

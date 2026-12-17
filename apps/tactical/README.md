@@ -133,8 +133,20 @@ GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
   units last and the target lives, then to a hiding place out of all
   known enemies' sight (0x40f20) facing back. The tiles seen are swept on
   X-COM's turn only (0x4823d).
-- [ ] Not yet of the aliens' turn: grenades (0x1a000), psionics (0x19710,
-  0x19160), melee (0x1add0), picking up weapons (0x190b0), the turn's last
+- [ ] To check on the device: the aliens' grenades (0x19710): at the
+  target or the node near a known enemy both see (0x19a70), the throw's
+  arc for its weight (0x45720), by the enemies less twice the aliens its
+  blast would reach (0x19ca0), more without another weapon or wounded;
+  primed to go off at the turn's end, thrown (0x19e20, tc_fire.c). Their
+  blows (0x1add0): the fighting ones' (by strength) or a weapon's, by the
+  damage against the target's armour, beside it or walked to the tile
+  beside it (0x164e0), 15 time units a blow at their melee accuracy.
+  Their psionics (0x19160): the X-COM unit beaten best, when it is worth
+  more than the weapon; panic (0x195a0: morale down 10 a bravery) or mind
+  control (0x19390, 0x37510: the unit the aliens' for its turn, full of
+  time units, ambushing; "под управлением пришельцев").
+- [ ] Not yet of the aliens' turn: the blaster launcher (0x1a000 ...), the
+  silacoid's fire and the chryssalid's zombie, picking up weapons (0x190b0), the turn's last
   look round (0x1de80), 0x1e290's stop, the civilians' turn (0x1da80), the
   base defence's nodes (0x8ddd0); the cover's line beside it (0x41770); the
   place beside an unreachable target (0x164e0). The blocks' exits
