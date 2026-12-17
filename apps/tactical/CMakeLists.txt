@@ -29,6 +29,7 @@ add_executable(tactical
     tc_walk.c
     tc_text.c
     tc_turn.c
+    tc_inv.c
     ${GEOSCAPE_DIR}/gs_res.c
     ${GEOSCAPE_DIR}/gs_ui.c
     ${GEOSCAPE_DIR}/gs_sound.c

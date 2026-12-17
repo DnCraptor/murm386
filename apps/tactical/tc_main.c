@@ -31,7 +31,8 @@ int gs_main(int argc, char **argv)
     tc_cam_z = tc_h - 1;
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
-    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load()) {
+    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
+        !tc_inv_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
@@ -61,7 +62,16 @@ int gs_main(int argc, char **argv)
             if (on != tc_cursor_on || cx != tc_cursor_x || cy != tc_cursor_y)
                 dirty = true;
         }
-        if (clicked && !tc_walking()) {
+        if (tc_state == 2) { /* the inventory */
+            if (in.mouse_x != tc_inv_mx || in.mouse_y != tc_inv_my)
+                dirty = true;
+            tc_inv_mx = in.mouse_x;
+            tc_inv_my = in.mouse_y;
+            if (clicked) {
+                tc_inv_click(in.mouse_x, in.mouse_y, clicked);
+                dirty = true;
+            }
+        } else if (clicked && !tc_walking()) {
             tc_panel_click(in.mouse_x, in.mouse_y, clicked);
             dirty = true;
         }
@@ -88,7 +98,7 @@ int gs_main(int argc, char **argv)
             tc_walk_frame();
             dirty = true;
         }
-        if ((int32_t)(now - scroll_at) >= SCROLL_MS) {
+        if (tc_state != 2 && (int32_t)(now - scroll_at) >= SCROLL_MS) {
             scroll_at = now;
             int dx = 0, dy = 0; /* on the screen */
             if (in.keys[GS_KEY_LEFT] || in.mouse_x <= 1)
@@ -119,7 +129,10 @@ int gs_main(int argc, char **argv)
             dirty = true;
         }
         if (dirty) {
-            tc_draw_screen();
+            if (tc_state == 2)
+                tc_inv_draw();
+            else
+                tc_draw_screen();
             dirty = false;
         }
         gs_ui_present(&in);

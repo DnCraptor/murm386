@@ -111,6 +111,19 @@ GEOSCAPE.
   0x245e0), unconscious units waking (0x29880), primed grenades going
   off (0x352a0), fire and smoke each turn (0x42c40 ...), the UFO doors
   closing (0x2bb80), the battle's end (0x2ac10), mind control's time.
+- [ ] To check on the device: the inventory (tc_inv.c, the button 5,
+  0x2f4e0): TAC01.SCR, the unit's and the ground's cells (0x72520 /
+  0x72588 / 0x7242c), the sections' names, the soldier's figure
+  (MAN_*.SPK), the items (BIGOBS), the ground's on the unit's tile a page
+  at a time (the button at the bottom right); taking an item, putting it
+  where it fits and nothing lies for the time units of 0x72624, a clip
+  on a hand's weapon loading it (15), a weapon with its clip on the
+  unload button into both hands (8); the carried item's name, clip and
+  rounds; OK / the right button, the previous / next soldier. The
+  panel's hands (0x446b0): the items in them and their weapons' rounds.
+- [ ] Not yet of the inventory: an item put where another of its section
+  overlaps on the other side, dropped items falling (0x26da0), a kind's
+  own weapon in the panel's hands (UNIREF 0x75), the prime of grenades.
 - [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
   the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,

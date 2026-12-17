@@ -126,6 +126,17 @@ int tc_facing(int x0, int y0, int x1, int y1); /* 0x39c80 */
 bool tc_spend(uint8_t *ref, int cost);          /* 0x280a0 */
 void tc_turn_free(int u, int dir);
 
+void tc_spk(const uint8_t *p, size_t size); /* 0x131a3: an SPK picture */
+void tc_number(int x, int y, int v, uint8_t color); /* 0x1f3b0 */
+
+/* ---- the inventory: tc_inv.c ---- */
+extern int tc_inv_mx, tc_inv_my;
+bool tc_inv_load(void);
+void tc_inv_open(void);
+void tc_inv_draw(void);
+void tc_inv_click(int mx, int my, unsigned clicked);
+void tc_inv_hands(void); /* 0x446b0 */
+
 /* ---- texts: tc_text.c ---- */
 extern uint8_t *tc_tac00; /* UFOGRAPH/TAC00.SCR */
 bool tc_text_load(void);

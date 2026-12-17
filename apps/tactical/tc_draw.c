@@ -208,7 +208,7 @@ bool tc_draw_load(void)
 }
 
 /* an SPK over the screen: FFFFh n skips n words, FFFEh n copies n words */
-static void spk(const uint8_t *p, size_t size)
+void tc_spk(const uint8_t *p, size_t size)
 {
     size_t at = 0, i = 0;
     while (i + 4 <= size) {
@@ -232,7 +232,7 @@ void tc_draw_screen(void)
     tc_draw_map();
     tc_walk_draw();
     if (icons)
-        spk(icons, icons_size);
+        tc_spk(icons, icons_size);
     tc_panel_draw();
     tc_message_draw();
 }

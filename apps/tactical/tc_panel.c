@@ -150,7 +150,7 @@ static void put(int x, int y, uint8_t c)
 
 /* 0x1f3b0: up to three digits, 4 pixels apart from x on, the leading 0s
  * left out */
-static void number(int x, int y, int v, uint8_t color)
+void tc_number(int x, int y, int v, uint8_t color)
 {
     int d[3] = {0, 0, 0};
     while (v >= 100)
@@ -233,9 +233,10 @@ void tc_panel_draw(void)
             uint8_t *p = &gs_fb[(at[tc_reserve][1] + r) * GS_W + at[tc_reserve][0] + c];
             *p = (uint8_t)(k - *p);
         }
-    number(232, 150, tc_view_mode, 0x0f);
+    tc_number(232, 150, tc_view_mode, 0x0f);
     if (tc_selected < 0 || !tc_state)
         return;
+    tc_inv_hands();
     /* 0x35ff0: the aliens the unit sees, a red button each (its colour
      * pulsing), numbered, upwards from 300, 128 */
     pulse += pulse_step;
@@ -250,22 +251,22 @@ void tc_panel_draw(void)
             for (int c = 0; c < 15; ++c)
                 put(300 + c, y0 + r,
                     (r == 0 || r == 10 || c == 0 || c == 14) ? 0x0f : (uint8_t)pulse);
-        number(i == 9 ? 304 : 306, 131 - i * 12, i + 1, 0x10);
+        tc_number(i == 9 ? 304 : 306, 131 - i * 12, i + 1, 0x10);
     }
     const uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
     bar(170, 185, ref[0x19], ref[0xc], 0x47, 0x40);
-    number(136, 186, ref[0xc], 0x40);
+    tc_number(136, 186, ref[0xc], 0x40);
     bar(170, 189, ref[0x1b], ref[0xf], 0x15, 0x10);
-    number(154, 186, ref[0xf], 0x10);
+    tc_number(154, 186, ref[0xf], 0x10);
     bar(170, 193, ref[0x1a], ref[0xd], 0x25, 0x20);
-    number(136, 194, ref[0xd], 0x20);
+    tc_number(136, 194, ref[0xd], 0x20);
     {
         const int s = ref[0xe] > ref[0xd] ? ref[0xd] : ref[0xe];
         for (int i = 0; i < (s > 0x65 ? 0x65 : s); ++i)
             put(170 + i, 194, 4);
     }
     bar(170, 197, 100, ref[0x3a], 0xc5, 0xc0);
-    number(154, 194, ref[0x3a], 0xc0);
+    tc_number(154, 194, ref[0x3a], 0xc0);
     uint8_t name[26];
     memcpy(name, ref + 0x56, 25);
     name[25] = 0;
@@ -471,6 +472,10 @@ static void action(int n) /* 0x28b60 */
         if (tc_state && tc_selected >= 0)
             tc_view_on((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1],
                        (int8_t)tc_unipos[tc_selected][2]);
+        break;
+    case 5:
+        if (tc_state == 1 && tc_selected >= 0)
+            tc_inv_open();
         break;
     case 6:
         if (tc_state == 1 && tc_selected >= 0) {
