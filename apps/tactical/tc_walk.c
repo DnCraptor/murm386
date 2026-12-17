@@ -756,6 +756,7 @@ static bool step_end(void)
     }
     wk.at++;
     wk.steps++;
+    ref[0x3e] = (uint8_t)(ref[0x3e] + ref[0x3d]); /* 0x391d0: seen moving by the scanner */
     tc_mines(e[0], e[1], z); /* 0x35450 */
     if (!(p[0xa] & 2))
         return false;
@@ -763,6 +764,19 @@ static bool step_end(void)
     tc_sight(u);
     tc_cam_z = z;
     return tc_spotted_new == before;
+}
+
+/* 0x29a40's: a free tile next to (x, y, z) the unit could step to */
+bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny)
+{
+    neighbours(x, y, z);
+    for (int i = 0; i < 8; ++i)
+        if (cand[i].x >= 0 && cand[i].y >= 0 &&
+            !can_step(x, y, z, cand[i].dir, cand[i].x, cand[i].y, cand[i].z, unit)) {
+            *nx = cand[i].x, *ny = cand[i].y;
+            return true;
+        }
+    return false;
 }
 
 /* the click: the walk begun when there is a way */

@@ -233,10 +233,13 @@ void tc_turn_begin(int side)
 {
     tc_grenades_turn(); /* 0x352a0 */
     tc_side = side;
+    if (side == 0)
+        tc_fire_turn(); /* 0x42c40, 0x42f60, 0x43550, 0x437f0, 0x43f80 */
     for (int i = 0; i < TC_ITEMS; ++i)
         tc_obpos[i][0xc] &= side == 0 ? ~1 : ~2;
     for (int u = 0; u < TC_UNITS; ++u)
         tc_unipos[u][0xa] &= ~1;
+    tc_bodies_turn(side); /* 0x29880 */
     for (int u = 0; u < TC_UNITS; ++u) {
         uint8_t *p = tc_unipos[u];
         uint8_t *ref = tc_uniref[tc_unit_ref[u]];

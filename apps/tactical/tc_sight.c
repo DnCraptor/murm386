@@ -18,8 +18,8 @@
  * (0x49950), within 20 (2 the longer + the shorter of the distances,
  * 0x2eda0), in the dark (the lesser light 10 or more) within 9, marked
  * seen (UNIPOS 0x0a bit 0) and listed for the panel's red buttons (10 at
- * most, 0x824dc). The original's line to the unit (0x455f0, its voxels)
- * comes with shooting; until then a unit is seen when its tile is.
+ * most, 0x824dc), when the line from the viewer's eye to its head
+ * (0x455f0, through the voxels, thinned by smoke: tc_fire.c) reaches it.
  * The items on the ground on a seen tile (0x49610) are seen.
  */
 #include "tc.h"
@@ -263,7 +263,7 @@ static void spot(int viewer, int range)
         if (d > range * 2 || !ahead_of(vx, vy, tx, ty, dir))
             continue;
         const int i = tidx(tz, tx, ty);
-        if (swept[i] != sweep_id) /* the original's line, 0x455f0: later */
+        if (!tc_sees(viewer, u)) /* 0x455f0 */
             continue;
         if (d >= 0x13) {
             const int l = tc_light[i] < tc_light2[i] ? tc_light[i] : tc_light2[i];

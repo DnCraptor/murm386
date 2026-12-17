@@ -166,6 +166,7 @@ void tc_message_draw(void);
 int tc_floor_height(int x, int y, int z); /* 0x26f70 */
 bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
 bool tc_walking(void);
+bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny); /* 0x28230 + 0x3bea0 */
 void tc_walk_frame(void); /* a step of its animation */
 void tc_walk_draw(void);  /* the walking unit over the map */
 
@@ -182,6 +183,8 @@ void tc_fire_tile(int sy, int sx, int x, int y, int z); /* the shot's trail */
 void tc_fire_draw(void);      /* its hit */
 void tc_hurt(int u, int side, int body, int power, int dtype, int actor); /* 0x23ba0 */
 void tc_unit_down(int u, bool dead); /* 0x24110, 0x245e0 */
+int tc_damage_mod(int dtype, int kind); /* 0x74740 */
+bool tc_sees(int viewer, int u);        /* 0x455f0 */
 
 /* ---- explosions and grenades: tc_blast.c ---- */
 extern int tc_halfturn; /* 0x72728: the sides' turns */
@@ -191,5 +194,17 @@ void tc_items_fall(int x, int y, int z); /* 0x26da0 */
 void tc_grenades_turn(void);             /* 0x352a0 */
 void tc_mine_set(int item);
 void tc_mines(int x, int y, int z);      /* 0x35450 */
+void tc_burn(int u);                     /* 0x43b70 */
+void tc_fire_effects(void);              /* 0x437f0 */
+void tc_fire_turn(void);                 /* X-COM's turn: 0x42c40 ... */
+int tc_smoke_on(int x, int y, int z);
+void tc_cloud_tile(int sy, int sx, int x, int y, int z, int shade);
+
+/* ---- the scanner, the medikit, waking: tc_kit.c ---- */
+bool tc_kit_load(void);
+void tc_scanner(void);        /* 0x1ff70 */
+void tc_medikit(int kit);     /* 0x20120 */
+bool tc_wake(int item);       /* 0x29a40 */
+void tc_bodies_turn(int side); /* 0x29880 */
 
 #endif

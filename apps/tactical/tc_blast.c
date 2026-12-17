@@ -19,6 +19,22 @@
  * 0x37) queued (0x809fc, 50) and gone off the same way, the items above
  * falling (0x26da0).
  *
+ * Fire and smoke (0x86304: 400 of 9 bytes: x, y, z, density, fuel, new
+ * this turn, kind 1 fire / 2 smoke / 3 stun gas, seen, picture; and a bit
+ * a tile, 0x8de66): left by a part of a tile hit (0x21130: burning when
+ * the power passes twice its flammability 0x2d, the density 15 less a
+ * tenth of it, the fuel 0x39 + 1; else smoke when destroyed), an
+ * incendiary's tiles (0x21810), a smoke grenade's (0x215b0). Each X-COM
+ * turn (0x29490): fires burn down their fuel, spread to the next tiles
+ * their walls let through (MCD 0x24) by the flammability (0x43bd0), burnt
+ * out their object or floor gone into its ruin (0x42c40); smoke thins by
+ * 1, spreads round through walls letting it (0x25) and evens out
+ * (0x42f60, 0x43f80); fires smoke round and up (0x43550); units on fire
+ * burn, in fire hurt and set burning, in smoke stunned (not the aliens),
+ * bodies and items in fire burnt (0x437f0). Drawn with the tile:
+ * SMOKE.PCK 0..3 a fire, 8 on a smoke by its density. Smoke stops the
+ * sight's line (0x455f0) as it thickens.
+ *
  * Grenades (0x352a0): primed (OBPOSREF 8: the half turn they go off on,
  * 0x72728) lying on the floor go off at the end of the side's turn, high
  * explosive (OBDATA 0x2c 1) or smoke (3), reach 5; proximity grenades
@@ -45,6 +61,11 @@ static int mines[MINES] = {-1};   /* 0x7268c: proximity grenades' items */
 static bool smoky;                /* 0x80cc2: smoke, blocked by MCD 0x38 */
 static bool relight;              /* 0x93590 */
 
+typedef struct { int8_t x, y, z, density; uint8_t fuel, fresh, kind, seen, pic; } cloud_t;
+#define CLOUDS 400
+static cloud_t clouds[CLOUDS]; /* 0x86304 */
+static uint8_t *cloud_bits;    /* 0x8de66 */
+
 typedef struct { int x, y, z, power, reach, kind; } blast_t;
 static blast_t queue[QUEUE];
 static int queued;
@@ -60,6 +81,9 @@ static inline const uint8_t *mcd(int m) { return tc_mcds[m < tc_mcd_count ? m : 
 bool tc_blast_load(void)
 {
     grid = malloc((size_t)tc_wl * tc_h);
+    cloud_bits = calloc((size_t)tc_wl * tc_h / 8 + 1, 1);
+    if (!cloud_bits)
+        return false;
     x1_pck = tc_load("ufograph/x1.pck", &x1_pck_size);
     x1_tab = tc_load("ufograph/x1.tab", &x1_tab_size);
     uint8_t b[FLAMES * 10];
@@ -310,12 +334,111 @@ static void units_hit(bool stun, int x, int y, int z)
     }
 }
 
+/* ---- fire and smoke ---- */
+
+static int bit_of(int x, int y, int z) { return (z * tc_w + x) * tc_l + y; }
+static void bit_set(int x, int y, int z)
+{
+    const int i = bit_of(x, y, z);
+    cloud_bits[i >> 3] |= (uint8_t)(1 << (i & 7));
+}
+static void bit_clear(int x, int y, int z)
+{
+    const int i = bit_of(x, y, z);
+    cloud_bits[i >> 3] &= (uint8_t)~(1 << (i & 7));
+}
+static bool bit_on(int x, int y, int z)
+{
+    const int i = bit_of(x, y, z);
+    return cloud_bits[i >> 3] & (1 << (i & 7));
+}
+
+/* 0x44170: what lies on the tile, NULL */
+static cloud_t *cloud_at(int x, int y, int z)
+{
+    if (!on_map(x, y, z) || !bit_on(x, y, z))
+        return NULL;
+    for (int i = 0; i < CLOUDS; ++i) {
+        cloud_t *c = &clouds[i];
+        if (c->kind && c->x == x && c->y == y && c->z == z)
+            return c;
+    }
+    return NULL;
+}
+
+/* 0x21540: the tile's, else a free one, NULL */
+static cloud_t *cloud_here(int x, int y, int z)
+{
+    cloud_t *c = cloud_at(x, y, z);
+    if (c)
+        return c;
+    for (int i = 0; i < CLOUDS; ++i)
+        if (!clouds[i].kind)
+            return &clouds[i];
+    return NULL;
+}
+
+/* 0x43db0: a free one, else the thinnest smoke, else the fire with the
+ * least fuel */
+static cloud_t *cloud_new(void)
+{
+    for (int i = 0; i < CLOUDS; ++i)
+        if (!clouds[i].kind)
+            return &clouds[i];
+    cloud_t *best = &clouds[0];
+    bool fires = true;
+    int least = 0xff;
+    for (int i = 0; i < CLOUDS; ++i) {
+        cloud_t *c = &clouds[i];
+        if (c->kind == 1) {
+            if (fires && c->fuel < least)
+                least = c->fuel, best = c;
+        } else if (fires) {
+            best = c, least = c->density, fires = false;
+        } else if (c->density < least) {
+            least = c->density, best = c;
+        }
+    }
+    if (best->kind && on_map(best->x, best->y, best->z))
+        bit_clear(best->x, best->y, best->z);
+    return best;
+}
+
+static int mods_fire(int kind) /* 0x7475c: the incendiary's row of 0x74740 */
+{
+    return tc_damage_mod(1, kind);
+}
+
+static void cloud_put(cloud_t *c, int x, int y, int z)
+{
+    c->x = (int8_t)x, c->y = (int8_t)y, c->z = (int8_t)z;
+    c->seen = 0;
+    c->pic = (uint8_t)gs_rand(3);
+    bit_set(x, y, z);
+}
+
+static void fire_set(cloud_t *c, int x, int y, int z, const uint8_t *m)
+{
+    c->kind = 1;
+    c->fuel = (uint8_t)(m[0x39] + 1);
+    int d = 15 - m[0x2d] / 10;
+    c->density = (int8_t)(d < 1 ? 1 : d > 12 ? 12 : d);
+    c->fresh = 0;
+    relight = true;
+    cloud_put(c, x, y, z);
+}
+
+static int clamp15(int d) { return d < 0 ? 0 : d > 15 ? 15 : d; }
+
 /* 0x21130: a part of a tile at (x, y, z) taking the power */
 static void part_hit(int x, int y, int z, int part, int p)
 {
     uint8_t *t = tile(z, x, y);
     const uint8_t *m = mcd(t[part]);
     bool gone = false;
+    int lofts = 0;
+    for (int k = 0; k < 12; ++k)
+        lofts += m[MCD_LOFT + k] != 0;
     for (;;) {
         if (m[0x2a] * 2 > p || m[0x2a] == 0xff)
             break;
@@ -340,7 +463,65 @@ static void part_hit(int x, int y, int z, int part, int p)
     }
     if (gone)
         tc_items_fall(x, y, z);
-    /* the fire and smoke it leaves (0x21540): later */
+    if (m[0x2d] * 2 < p) { /* it burns */
+        cloud_t *c = cloud_here(x, y, z);
+        if (c)
+            fire_set(c, x, y, z, m);
+    } else if (gone) { /* it smokes */
+        relight = true;
+        cloud_t *c = cloud_here(x, y, z);
+        if (c && (c->kind == 0 || c->kind == 2)) {
+            if (!c->kind)
+                c->density = 0;
+            c->kind = 2;
+            c->fuel = 0;
+            const int d = gs_rand(lofts / 2 + 2) + lofts / 2 + 1;
+            if (d > c->density)
+                c->density = (int8_t)d;
+            c->density = (int8_t)clamp15(c->density);
+            c->fresh = 0;
+            cloud_put(c, x, y, z);
+        }
+    }
+}
+
+/* 0x215b0: a smoke grenade's tiles */
+static void smoke_grid(void)
+{
+    for (int z = 0; z < tc_h; ++z)
+        for (int x = 0; x < tc_w; ++x)
+            for (int y = 0; y < tc_l; ++y) {
+                if (!*cell(z, x, y))
+                    continue;
+                cloud_t *c = cloud_here(x, y, z);
+                if (!c)
+                    continue;
+                c->kind = 2;
+                c->fuel = 0;
+                c->density = (int8_t)(gs_rand(8) + 7);
+                c->fresh = 0;
+                cloud_put(c, x, y, z);
+            }
+}
+
+/* 0x21810: an incendiary's tiles */
+static void fire_grid(void)
+{
+    for (int z = 0; z < tc_h; ++z)
+        for (int x = 0; x < tc_w; ++x)
+            for (int y = 0; y < tc_l; ++y) {
+                const int p = *cell(z, x, y);
+                if (!p)
+                    continue;
+                const uint8_t *t = tile(z, x, y);
+                for (int k = 0; k < 4; ++k) {
+                    if (!t[k] || p <= gs_rand(20) + 10)
+                        continue;
+                    cloud_t *c = cloud_here(x, y, z);
+                    if (c)
+                        fire_set(c, x, y, z, mcd(t[k]));
+                }
+            }
 }
 
 /* 0x20e30 */
@@ -373,8 +554,14 @@ static void one(const blast_t *b, int flame_power)
     if (relight)
         tc_light_ambient();
     relight = false;
-    if (smoky || b->kind == 5)
-        return; /* smoke (0x215b0) and fire (0x21810): later */
+    if (b->kind == 5) {
+        fire_grid();
+        return;
+    }
+    if (smoky) {
+        smoke_grid();
+        return;
+    }
     if (b->kind == 0)
         items_hit();
     units_hit(b->kind == 6, b->x, b->y, b->z);
@@ -445,4 +632,311 @@ void tc_mines(int x, int y, int z)
         if (d)
             tc_explode((int8_t)o[1], (int8_t)o[2], z, d[0x16], 5, 0);
     }
+}
+
+/* ---- each X-COM turn ---- */
+
+static bool lets_fire(int m) { return !m || !mcd(m)[0x24]; }
+static bool lets_smoke(int m) { return !m || !mcd(m)[0x25]; }
+
+/* the walls between (x, y) and its next tiles let it through: x+1, x-1,
+ * y+1, y-1 */
+static bool way_out(int x, int y, int z, int k, bool smoke)
+{
+    static const int8_t dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    const int nx = x + dx[k], ny = y + dy[k];
+    if (!on_map(nx, ny, z))
+        return false;
+    int m;
+    if (k == 0)
+        m = tile(z, nx, ny)[2];
+    else if (k == 1)
+        m = tile(z, x, y)[2];
+    else if (k == 2)
+        m = tile(z, nx, ny)[1];
+    else
+        m = tile(z, x, y)[1];
+    return smoke ? lets_smoke(m) : lets_fire(m);
+}
+
+/* 0x43bd0: the next tile caught by a fire of density d */
+static void ignite(int x, int y, int z, int d)
+{
+    if (!on_map(x, y, z))
+        return;
+    const uint8_t *t = tile(z, x, y);
+    const uint8_t *m = mcd(t[3] ? t[3] : t[0]);
+    if (m[0x2d] == 0xff)
+        return;
+    int c = 15 - m[0x2d] / 10 + d;
+    if (c < 0)
+        c = 0;
+    if (c <= gs_rand(100))
+        return;
+    cloud_t *e = cloud_at(x, y, z);
+    if (e && e->kind == 1)
+        return;
+    if (e) /* 0x43eb0: its smoke gone */
+        e->kind = 0;
+    e = cloud_new();
+    fire_set(e, x, y, z, m);
+    e->fresh = 1;
+}
+
+/* 0x43fe0: smoke of kind added */
+static void smoke_add(int x, int y, int z, int d, int kind)
+{
+    if (!on_map(x, y, z))
+        return;
+    cloud_t *e = cloud_at(x, y, z);
+    if (e && e->kind == 1)
+        return;
+    if (e && e->kind == kind) {
+        e->density = (int8_t)(e->density + d > 15 ? 15 : e->density + d);
+        e->fresh++;
+        return;
+    }
+    if (e)
+        e->kind = 0;
+    e = cloud_new();
+    e->density = (int8_t)clamp15(d);
+    e->fresh = 1;
+    e->kind = (uint8_t)kind;
+    cloud_put(e, x, y, z);
+}
+
+static void cloud_gone(cloud_t *c)
+{
+    c->kind = 0;
+    if (on_map(c->x, c->y, c->z) && !cloud_at(c->x, c->y, c->z))
+        bit_clear(c->x, c->y, c->z);
+}
+
+/* 0x42c40 */
+static void fires_burn(void)
+{
+    for (int i = 0; i < CLOUDS; ++i) {
+        cloud_t *c = &clouds[i];
+        if (c->kind != 1 || c->fresh)
+            continue;
+        if (--c->fuel) {
+            static const int8_t dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+            for (int k = 0; k < 4; ++k)
+                if (way_out(c->x, c->y, c->z, k, false))
+                    ignite(c->x + dx[k], c->y + dy[k], c->z, c->density);
+            continue;
+        }
+        const int x = c->x, y = c->y, z = c->z;
+        cloud_gone(c);
+        if (!on_map(x, y, z))
+            continue;
+        uint8_t *t = tile(z, x, y);
+        const int part = t[3] ? 3 : 0;
+        const uint8_t *m = mcd(t[part]);
+        if (m[0x2d] != 0xff && m[0x2a] != 0xff) { /* burnt down */
+            t[part] = 0;
+            const int die = m[MCD_DIE];
+            t[mcd(die)[0x35] & 3] = (uint8_t)die;
+        }
+        if (z == tc_h - 1 && !t[0])
+            t[0] = 1;
+    }
+}
+
+/* 0x42f60 */
+static void smoke_spread(void)
+{
+    static const int8_t dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    for (int i = 0; i < CLOUDS; ++i) {
+        cloud_t *c = &clouds[i];
+        if ((c->kind != 2 && c->kind != 3) || c->fresh)
+            continue;
+        if (--c->density <= 0) {
+            cloud_gone(c);
+            continue;
+        }
+        for (int k = 0; k < 4; ++k) {
+            if (!way_out(c->x, c->y, c->z, k, true))
+                continue;
+            const int nx = c->x + dx[k], ny = c->y + dy[k];
+            cloud_t *n = cloud_here(nx, ny, c->z);
+            if (!n || (n->kind && !(n->kind == 2 && n->fresh)))
+                continue;
+            if (!n->kind)
+                n->density = 0;
+            n->kind = 2;
+            n->density = (int8_t)clamp15(n->fresh ? n->density + c->density : c->density);
+            n->fresh++;
+            cloud_put(n, nx, ny, c->z);
+        }
+    }
+}
+
+/* 0x43550: fires smoke round and up */
+static void fires_smoke(void)
+{
+    static const int8_t dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    for (int i = 0; i < CLOUDS; ++i) {
+        const cloud_t *c = &clouds[i];
+        if (c->kind != 1)
+            continue;
+        const int x = c->x, y = c->y, z = c->z, d = c->density / 2;
+        for (int k = 0; k < 4; ++k)
+            if (way_out(x, y, z, k, true))
+                smoke_add(x + dx[k], y + dy[k], z, d, 2);
+        if (z - 1 >= 0 && mcd(tile(z - 1, x, y)[0])[0x20])
+            smoke_add(x, y, z - 1, d, 2);
+    }
+}
+
+/* 0x43b70: a unit set burning */
+void tc_burn(int u)
+{
+    uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+    const int mod = mods_fire(ref[0x37]);
+    if (!mod)
+        return;
+    const int n = gs_rand(mod * 5 / 100);
+    if (ref[0x72] < n)
+        ref[0x72] = (uint8_t)n;
+}
+
+static void die(int u)
+{
+    tc_uniref[tc_unit_ref[u]][0xd] = 0;
+    tc_unit_down(u, true);
+}
+
+/* 0x437f0: fire and smoke on the units, bodies and items */
+void tc_fire_effects(void)
+{
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || ((p[0xa] & 4) && (p[0xa] & 0x18)))
+            continue;
+        uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+        if (!ref[0x72])
+            continue;
+        const int mod = mods_fire(ref[0x37]);
+        if (mod) {
+            const int dmg = (gs_rand(5) + 5) * mod / 100;
+            if (ref[0xd] > dmg) {
+                ref[0xd] = (uint8_t)(ref[0xd] - dmg);
+                if (ref[0xe] >= ref[0xd])
+                    tc_unit_down(u, true);
+            } else {
+                die(u);
+            }
+        }
+        ref[0x72]--;
+    }
+    for (int i = 0; i < CLOUDS; ++i) {
+        const cloud_t *c = &clouds[i];
+        if (!c->kind)
+            continue;
+        for (int u = 0; u < TC_UNITS; ++u) {
+            const uint8_t *p = tc_unipos[u];
+            if (!(p[0xa] & 2) || ((p[0xa] & 4) && (p[0xa] & 0x18)) || (int8_t)p[0] != c->x ||
+                (int8_t)p[1] != c->y || (int8_t)p[2] != c->z)
+                continue;
+            uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+            if (c->kind == 1) {
+                if (ref[0xd] > c->density) {
+                    const int mod = mods_fire(ref[0x37]);
+                    if (mod) {
+                        ref[0xd] = (uint8_t)(ref[0xd] - c->density * mod / 100);
+                        if (gs_rand(100) < mod * 40 / 100)
+                            tc_burn(u);
+                    }
+                } else {
+                    die(u);
+                }
+            }
+            if (!(p[0xa] & 2))
+                continue;
+            if (c->kind == 2 && p[9] != 1 && !(ref[0x78] & 0x80) && !ref[0x71]) {
+                ref[0xe] = (uint8_t)(ref[0xe] + c->density / 4 + 1);
+                if (ref[0xe] > ref[0xd])
+                    tc_unit_down(u, false);
+            }
+            if (c->kind >= 3 && !(ref[0x78] & 0x80) && !ref[0x71]) {
+                ref[0xe] = (uint8_t)(ref[0xe] + c->density / 2 + 1);
+                if (ref[0xe] > ref[0xd])
+                    tc_unit_down(u, false);
+            }
+        }
+        for (int k = 0; k < TC_ITEMS; ++k) {
+            uint8_t *o = tc_obpos[k];
+            if (o[0] == 0xff || (int8_t)o[1] != c->x || (int8_t)o[2] != c->y ||
+                (int8_t)o[3] != c->z)
+                continue;
+            if (o[0xc] & 8) { /* an unconscious unit's body */
+                const int u = o[8] < TC_UNITS ? o[8] : 0;
+                uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+                if (c->kind == 1)
+                    ref[0xd] = (uint8_t)(ref[0xd] > c->density ? ref[0xd] - c->density : 0);
+                if (c->kind == 2 && tc_unipos[u][9] != 1 && !(ref[0x78] & 0x80) && !ref[0x71])
+                    ref[0xe] = (uint8_t)(ref[0xe] + c->density / 4 + 1);
+                if (c->kind >= 3 && !(ref[0x78] & 0x80) && !ref[0x71])
+                    ref[0xe] = (uint8_t)(ref[0xe] + c->density / 2 + 1);
+                if (!ref[0xd])
+                    o[0xc] &= (uint8_t)~8; /* dead: a corpse now */
+            } else if (c->kind == 1) {
+                const uint8_t *d = tc_obdata(o[0]);
+                if (d && c->density >= d[0x2a])
+                    o[0] = 0xff;
+            }
+        }
+    }
+}
+
+/* 0x43f80 */
+static void smoke_even(void)
+{
+    for (int i = 0; i < CLOUDS; ++i) {
+        cloud_t *c = &clouds[i];
+        if (!c->fresh)
+            continue;
+        if (c->kind == 2) {
+            c->density = (int8_t)(c->density / c->fresh - 1);
+            if (c->density <= 0) /* 0x43eb0 */
+                cloud_gone(c);
+        }
+        c->fresh = 0;
+    }
+}
+
+/* 0x29490's, X-COM's turn beginning */
+void tc_fire_turn(void)
+{
+    fires_burn();
+    smoke_spread();
+    fires_smoke();
+    tc_fire_effects();
+    smoke_even();
+    tc_light_ambient();
+    tc_light_units();
+}
+
+/* the smoke on a tile thinning the sight's line (0x27313), 0 none */
+int tc_smoke_on(int x, int y, int z)
+{
+    const cloud_t *c = cloud_at(x, y, z);
+    return c && c->kind == 2 ? c->density : 0;
+}
+
+/* 0x3fbfe: a tile's fire or smoke */
+void tc_cloud_tile(int sy, int sx, int x, int y, int z, int shade)
+{
+    cloud_t *c = cloud_at(x, y, z);
+    if (!c)
+        return;
+    if (!c->seen && (tc_seen[(z * tc_w + x) * tc_l + y] & 4)) /* 0x496a0 */
+        c->seen = 1;
+    if (!c->seen)
+        return;
+    if (c->kind == 1)
+        tc_sprite32(tc_smoke((tc_anim4 + c->pic) & 3), sx, sy, 0);
+    else
+        tc_sprite32(tc_smoke(((tc_anim4 + c->pic) & 3) + 8 + c->density / 6), sx, sy, shade);
 }

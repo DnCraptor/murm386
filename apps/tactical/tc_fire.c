@@ -134,6 +134,11 @@ static bool loft_has(int l, int x, int y)
     return (tc_le16u(loft + l * 32 + (x & 15) * 2) & (0x8000u >> (y & 15))) != 0;
 }
 
+int tc_damage_mod(int dtype, int kind)
+{
+    return mods[dtype & 7][kind < 14 ? kind : 0];
+}
+
 /* ---- the menu ---- */
 
 /* 0x34c90: the unit's firing accuracy with the item in its hand */
@@ -338,7 +343,20 @@ void tc_fire_menu_click(int mx, int my, unsigned clicked)
     case 7: /* 0x351c0 */
         prime();
         break;
-    default: /* the medikit, scanner, psi, launcher, stun rod (0x34f00 ...): later */
+    case 8: { /* 0x34115: the motion scanner (state 10) */
+        uint8_t *ref = ref_of(tc_selected);
+        if (ref[0xc] < menu[hover].tu) {
+            tc_message(1);
+            break;
+        }
+        ref[0xc] = (uint8_t)(ref[0xc] - menu[hover].tu);
+        tc_scanner();
+        break;
+    }
+    case 9: /* the medikit (state 11) */
+        tc_medikit(weapon);
+        break;
+    default: /* psi, the blaster launcher, the stun rod, the mind probe (0x34f00 ...): later */
         break;
     }
 }
@@ -359,6 +377,8 @@ typedef struct {
     bool done, reached;
     int steps;
     bool thrown;          /* 0x73abc: its height by the arc (0x255a0) */
+    bool sight;           /* 0x74bd4: thinned by smoke */
+    int smoke, thinned;   /* 0x3c of the tile, 0x8e390 */
     int A, B, C, D, cnt;  /* 0x73aa8, 0x73aac, 0x73ab0, 0x73ab4, 0x73aa4 */
 } line_t;
 
@@ -594,6 +614,15 @@ static bool line_step(line_t *l)
     if (cx != l->cx || cy != l->cy || cl != l->cl) {
         moved = true;
         l->first = false;
+        if (l->sight) /* 0x27313 */
+            l->smoke = tc_smoke_on(cx, cy, cl) / 3 * 2;
+    }
+    if (l->sight) {
+        l->thinned += l->smoke;
+        if (l->thinned > 0x280) {
+            l->done = true;
+            return false;
+        }
     }
     l->cx = cx, l->cy = cy, l->cl = cl;
     if (cl >= tc_h || l->x < 0 || cx >= tc_w || l->y < 0 || cy >= tc_l || l->z < 0) {
@@ -686,9 +715,11 @@ static void start_of(int u)
 
 /* 0x44cf0: a line tried to the place aimed at, mode 5 a unit, else that
  * part of the tile hit */
+static bool sight_line; /* 0x74bd4 */
+
 static bool try_line(int mode)
 {
-    line_t l = {.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az};
+    line_t l = {.y = sy0, .x = sx0, .z = sz0, .ty = ay, .tx = ax, .tz = az, .sight = sight_line};
     line_init(&l, false);
     line_run(&l);
     const int tx = ax >> 4, ty = ay >> 4, tz = az / 24;
@@ -710,6 +741,27 @@ static bool try_line(int mode)
         return false;
     }
     return l.hit == 1 && l.cy == ty && l.cx == tx && l.cl == tz && l.part == mode;
+}
+
+/* 0x455f0: the viewer's line to the unit's head, smoke thinning it */
+bool tc_sees(int viewer, int u)
+{
+    const uint8_t *v = tc_unipos[viewer], *p = tc_unipos[u];
+    if (v[0xa] & 4) {
+        start_of(viewer);
+    } else {
+        const uint8_t *r = ref_of(viewer);
+        sy0 = (int8_t)v[1] * 16 + 8, sx0 = (int8_t)v[0] * 16 + 8;
+        sz0 = (int8_t)v[2] * 24 + (int8_t)r[0x2f] - ((r[0x78] & 0x40) ? r[0x32] : r[0x31]) + 0x19 -
+              r[0x33];
+    }
+    sight_line = true;
+    const uint8_t *r = ref_of(u);
+    ay = (int8_t)p[1] * 16 + 8, ax = (int8_t)p[0] * 16 + 8;
+    az = (int8_t)p[2] * 24 + (int8_t)r[0x2f] - ((r[0x78] & 0x40) ? r[0x32] : r[0x31]) + 0x19 - r[0x33];
+    const bool seen = try_line(5);
+    sight_line = false;
+    return seen;
 }
 
 /* 0x386d0: a unit at the tile, seen or our own */
@@ -1243,13 +1295,17 @@ static void shot_land(void)
     use_round();
     lights_ambient = lights_units = false;
     if (fire_dtype == 1 || fire_dtype == 2 || fire_dtype == 5) {
-        if (l->hit) { /* 0x20a10 (a unit set on fire, 0x43b70: later) */
+        if (l->hit) { /* 0x20a10 */
             if (fire_dtype == 2)
                 tc_explode(l->cx, l->cy, l->cl, fire_power, fire_power / 20, 0);
             else if (fire_dtype == 5)
                 tc_explode(l->cx, l->cy, l->cl, fire_power, fire_power / 20, 6);
-            else
+            else { /* 0x43b70, 0x437f0 */
+                if (l->hit == 2)
+                    tc_burn(l->unit);
                 tc_explode(l->cx, l->cy, l->cl, fire_power, fire_power / 30, 5);
+                tc_fire_effects();
+            }
         }
     } else {
         shot_power = fire_power;

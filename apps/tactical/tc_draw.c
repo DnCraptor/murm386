@@ -149,6 +149,7 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
     tc_clip_l = clip_l;
     tc_tile_contents(sy, sx, x, y, z, shade);
     tc_fire_tile(sy, sx, x, y, z);
+    tc_cloud_tile(sy, sx, x, y, z, shade);
     tc_cursor_front(sy, sx, x, y, z);
 }
 

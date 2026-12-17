@@ -67,9 +67,6 @@ GEOSCAPE.
   side, the aliens seen (only those drawn) and the red buttons of those
   the chosen unit sees (a click: the view on it), the items on the ground
   seen; at the start an X-COM base all seen, else the craft's blocks.
-- [ ] A unit seen when its tile is seen by the unit looking (and in the
-  dark within 9): the original's line to it through the voxels (0x455f0)
-  comes with shooting.
 - [ ] The aliens' weapons (0x33410) not yet given: they stand empty-handed
   unless UNIREF.DAT has them.
 - [ ] Not yet of the panel: the messages (not enough time units ...,
@@ -157,17 +154,31 @@ GEOSCAPE.
   or the side (0x227b0, high explosive or stun), the tiles' parts
   destroyed into their ruins (0x20e30, 0x21130), exploding parts going off
   in turn; high explosive and stun rounds explode where they hit.
-- [ ] Not yet of shooting and explosions: the medikit, scanner, psi-amp,
-  mind probe, blaster launcher, stun rod (0x34f00 ...); smoke (0x215b0)
-  and fire (0x21810, 0x21540, a unit on fire 0x43b70) and their turns;
-  the second and later chained explosions' own rays (0x2e250, 0x2e0a0:
-  the first's used); the explosion's spreading up and down (0x225f0 as
-  the original writes only its own tile: nothing); reaction fire
-  (0x257c0); the units' falling animation (0x269e0); the chryssalid's
-  zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a wall hit; the
-  sounds (0x4b2db); the scores (0x73ac8 ...); the sight's spotting by the
-  same voxel line (0x455f0).
-- [ ] Not yet: smoke and fire, the doors' opening,
+- [ ] To check on the device: fire and smoke (tc_blast.c): left by
+  tiles' parts hit by explosions (burning past twice their flammability,
+  else smoking when destroyed), incendiary rounds (the unit hit set
+  burning, 0x43b70) and smoke grenades; each X-COM turn fires burn down,
+  spread and smoke, burnt-out objects and floors fall to their ruins,
+  smoke thins, spreads and evens out (0x42c40 ... 0x43f80); units on fire
+  burn, in fire are hurt and set burning, in smoke (not the aliens) and
+  stun gas stunned, bodies and items in fire burnt (0x437f0); drawn as
+  SMOKE.PCK 0..3 / 8.. on the tiles once seen. The sight's line to a unit
+  (0x455f0: eye to head through the voxels, thinned by smoke) now decides
+  who is seen. The motion scanner (DETBORD2/DETBORD.PCK, DETBLOB.DAT:
+  the units within 9 by how much they moved, 0x1ff70) and the medikit
+  (MEDIBORD.PCK, MEDIBITS.DAT: the unit ahead or the body underneath,
+  painkiller, stimulant, healing a wound, 10 time units each, 0x20120);
+  the unconscious waking each turn when the stun falls below the health
+  (0x29880, 0x29a40), dying of their wounds.
+- [ ] Not yet of shooting and explosions: the psi-amp, mind probe, blaster
+  launcher, stun rod (0x34f00 ...); the second and later chained
+  explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
+  explosion's spreading up and down (0x225f0 as the original writes only
+  its own tile: nothing); the box of a unit dead of its wounds (0x29880);
+  reaction fire (0x257c0); the units' falling animation (0x269e0); the
+  chryssalid's zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a
+  wall hit; the sounds (0x4b2db); the scores (0x73ac8 ...).
+- [ ] Not yet: the doors' opening,
   the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
   sound and music.
