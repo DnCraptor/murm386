@@ -49,9 +49,9 @@ GEOSCAPE loads such a game (tc_save.c).
   edge's third up or down, across or along, the view kept within the
   map's width less 12 and 8 before it, its length less 2 and 1; the arrow
   keys as the edges; the levels with Page Up / Page Down, Esc ends.
-- [ ] Not yet of the scrolling: the original's steps of a tile by pixels
-  (0x42280: 2 ^ (speed - 1) steps, a tick each); here a tile at a time,
-  in that time.
+- [ ] To check on the device: the scrolling's steps (0x42280): a tile in
+  2 ^ (speed - 1) steps of its pixels (32 across or 16 down a tile, the
+  map drawn at each), a tick (1 / 72.8 s) each; speed 1 a tile at once.
 - [ ] The animation's frame turns every 100 ms here; the original turns it
   at each pass of its loop, which waits for nothing.
 - [ ] To check on the device: the units and items of a new battle

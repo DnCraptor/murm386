@@ -29,6 +29,7 @@
 #include <string.h>
 
 int tc_cam_x, tc_cam_y, tc_cam_z;
+int tc_scroll_ox, tc_scroll_oy;
 int tc_anim;
 int tc_clip_r = GS_W, tc_clip_l, tc_clip_b = 144, tc_clip_t;
 
@@ -168,7 +169,7 @@ void tc_draw_map(void)
     const int top = tc_view_top();
     int x0 = tc_cam_x - 5, y0 = tc_cam_y - 14;
     tc_window_build(x0, y0);
-    int row_sx = 144, row_sy = -184;
+    int row_sx = 144 + tc_scroll_ox, row_sy = -184 + tc_scroll_oy;
     for (int r = 0; r < 29; ++r, ++x0, row_sx -= 16, row_sy += 8) {
         int sx = row_sx, sy = row_sy;
         for (int c = 0; c < 29; ++c, sx += 16, sy += 8) {

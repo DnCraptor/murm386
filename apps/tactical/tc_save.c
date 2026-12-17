@@ -70,14 +70,14 @@ int tc_walk_ms(void)
     return 20 + (n > 0 ? n * 1000 / 70 : 0);
 }
 
-int tc_scroll_ms(void)
+int tc_scroll_steps(void)
 {
     int n = tc_opt[TC_OPT_SCROLL];
     if (n < 1)
         n = 1;
     if (n > 5)
         n = 5;
-    return (1000 << (n - 1)) / 73; /* 0x422e0: 2 ^ (n - 1) steps a tile, a tick each */
+    return 1 << (n - 1); /* 0x422e0: 2 ^ (n - 1) steps a tile, a tick each */
 }
 
 /* ---- the files ---- */

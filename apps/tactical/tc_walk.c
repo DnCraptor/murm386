@@ -1240,8 +1240,9 @@ void tc_walk_draw(void)
         const uint8_t *p = tc_unipos[u + q];
         const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
         const int dx = x - tc_cam_x, dy = y - tc_cam_y;
-        const int sx = 288 - 16 * dx + 16 * dy + dx8[dir] * wk.sub * wk.mul;
-        const int sy = -32 + 8 * (dx + dy) + (z - tc_cam_z) * 24 + (int8_t)ref[0x2f] + rise + dy8[dir] * wk.sub * wk.mul;
+        const int sx = 288 - 16 * dx + 16 * dy + dx8[dir] * wk.sub * wk.mul + tc_scroll_ox;
+        const int sy = -32 + 8 * (dx + dy) + (z - tc_cam_z) * 24 + (int8_t)ref[0x2f] + rise + dy8[dir] * wk.sub * wk.mul +
+                         tc_scroll_oy;
         const int i = (z * tc_w + x) * tc_l + y;
         const int shade = tc_light[i] < tc_light2[i] ? tc_light[i] : tc_light2[i];
         tc_unit_draw(ref, sy, sx, phase, shade, q);

@@ -65,6 +65,7 @@ bool tc_map_build(const char *saved); /* 0x31360's map; a saved battle's (0x2d61
 const uint8_t *tc_mcd_sprite(int mcd, int frame);
 
 /* ---- the battlescape: tc_draw.c ---- */
+extern int tc_scroll_ox, tc_scroll_oy; /* the view's pixels still to scroll (0x42280) */
 extern int tc_cam_x, tc_cam_y, tc_cam_z; /* 0x723f6, 0x723f8, 0x723fa */
 extern int tc_anim;                      /* 0x72705: 0..7 */
 extern int tc_clip_r, tc_clip_l, tc_clip_b, tc_clip_t; /* 0x93580/2/4/6 */
@@ -282,7 +283,7 @@ extern int tc_opt[6]; /* 0x73e5a, 0x9357a, 0x73e5c, 0x73e5e, 0x73e60, 0x73e64 */
 void tc_options_load(void);          /* MISSDAT/OPTION.DAT */
 void tc_options_bytes(uint8_t b[12]);
 int tc_walk_ms(void);                /* a step of a walk: 0x9357a's retraces */
-int tc_scroll_ms(void);
+int tc_scroll_steps(void);
 const char *tc_saved_dir(void);      /* 0x2f2c8: the saved battle's directory, NULL */
 bool tc_load_map(const char *dir);   /* 0x2cfd0 */
 bool tc_load_units(const char *dir);

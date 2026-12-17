@@ -25,6 +25,27 @@
 #define MSG_MS 40 /* a pass of the original's loop for its messages */
 #define WALK_MS 20 /* a step of a shot: the original's pass of its loop (a walk's: tc_walk_ms) */
 
+/* 0x42280 (0x422e0 ... 0x42ac0 by the direction): the view moved a tile in
+ * 2 ^ (speed - 1) steps of its pixels, a tick (1 / 72.8 s) each */
+static void scroll_smooth(int dcx, int dcy)
+{
+    const int n = tc_scroll_steps(), ox = 16 * (dcy - dcx), oy = 8 * (dcx + dcy);
+    tc_cam_x += dcx;
+    tc_cam_y += dcy;
+    for (int k = n - 1; k >= 0 && plat_running(); --k) {
+        const uint32_t t0 = plat_ms();
+        tc_scroll_ox = ox * k / n;
+        tc_scroll_oy = oy * k / n;
+        tc_draw_screen();
+        gs_input in = {0};
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 1000 / 73);
+    }
+    tc_scroll_ox = tc_scroll_oy = 0;
+}
+
 int gs_main(int argc, char **argv)
 {
     if (argc < 2 || atoi(argv[1]) != 1)
@@ -70,7 +91,7 @@ int gs_main(int argc, char **argv)
         tc_turn_begin(0);
     }
     gs_input in = {0};
-    uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms(), msg_at = plat_ms();
+    uint32_t anim_at = plat_ms(), walk_at = plat_ms(), msg_at = plat_ms();
     bool dirty = true;
     unsigned held = 0;
     while (plat_running() && !tc_battle_over) {
@@ -143,8 +164,7 @@ int gs_main(int argc, char **argv)
             tc_fire_frame();
             dirty = true;
         }
-        if (tc_state != 2 && !tc_firing() && (int32_t)(now - scroll_at) >= tc_scroll_ms()) {
-            scroll_at = now;
+        if (tc_state != 2 && !tc_firing()) {
             /* 0x2a800: the mouse at the edges (held there with a button
              * unless the scrolling is automatic, 0x2a837): by its third of
              * the edge up, down or across, the view kept within the map's
@@ -193,8 +213,7 @@ int gs_main(int argc, char **argv)
                     cy++, cx++;
             }
             if (cx != tc_cam_x || cy != tc_cam_y) {
-                tc_cam_x = cx;
-                tc_cam_y = cy;
+                scroll_smooth(cx - tc_cam_x, cy - tc_cam_y);
                 dirty = true;
             }
         }
