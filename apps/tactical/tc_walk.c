@@ -640,6 +640,101 @@ static void open_door(int ux, int uy, int uz, int nx, int ny)
     }
 }
 
+/* 0x39600's UFO door (1): the door's pieces along its wall (up to 3)
+ * slide open over 4 pictures (0x3f873), then turned to their open ones
+ * (MCD 0x2e, marked open: 0x2f) */
+tc_door_t tc_doors[3];
+int tc_door_pic = -1;
+
+static bool ufo_door(int x, int y, int z, int part)
+{
+    return on_map(x, y, z) && tile(z, x, y)[part] && mcd(tile(z, x, y)[part])[MCD_DOOR_UFO];
+}
+
+static void open_ufo_door(int ux, int uy, int uz, int nx, int ny)
+{
+    const int part = ny == uy ? 2 : 1;
+    int x = ux, y = uy;
+    if (ux < nx || uy < ny)
+        x = nx, y = ny;
+    if (tc_unipos[wk.unit][0xa] & 4) { /* a big unit: the piece beside */
+        if (!ufo_door(x, y, uz, part)) {
+            if (part == 1)
+                ++y;
+            else
+                ++x;
+        }
+    }
+    const int ax = part == 1 ? 1 : 0, ay = part == 1 ? 0 : 1; /* along the wall */
+    int n = 0;
+    tc_doors[n++] = (tc_door_t){x, y, uz, part};
+    int dir = 0;
+    if (ufo_door(x + ax, y + ay, uz, part))
+        dir = 1;
+    else if (ufo_door(x - ax, y - ay, uz, part))
+        dir = -1;
+    if (dir) {
+        tc_doors[n++] = (tc_door_t){x + dir * ax, y + dir * ay, uz, part};
+        int tx = x + 2 * dir * ax, ty = y + 2 * dir * ay;
+        if (!ufo_door(tx, ty, uz, part))
+            tx = x - dir * ax, ty = y - dir * ay;
+        if (ufo_door(tx, ty, uz, part))
+            tc_doors[n++] = (tc_door_t){tx, ty, uz, part};
+    }
+    for (int i = n; i < 3; ++i)
+        tc_doors[i].part = 0;
+    tc_uniref[tc_unit_ref[wk.unit]][0x78] &= ~1;
+    gs_input in = {0};
+    for (tc_door_pic = 0; tc_door_pic < 4 && plat_running(); ++tc_door_pic) {
+        const uint32_t t0 = plat_ms();
+        tc_draw_screen();
+        do {
+            plat_poll(&in);
+            gs_ui_present(&in);
+        } while (plat_running() && (uint32_t)(plat_ms() - t0) < 40);
+    }
+    tc_door_pic = -1;
+    for (int i = 0; i < 3; ++i) {
+        const tc_door_t *d = &tc_doors[i];
+        if (!d->part)
+            continue;
+        uint8_t *t = tile(d->z, d->x, d->y);
+        const int alt = tc_mcds[t[d->part]].rec[MCD_ALT];
+        t[d->part] = (uint8_t)alt;
+        if (alt && alt < tc_mcd_count)
+            tc_mcds[alt].rec[0x2f] = 1;
+        tc_doors[i].part = 0;
+    }
+}
+
+/* 0x2bb80: the open UFO doors shut but where a big unit stands in them */
+static bool big_in(int x, int y, int z)
+{
+    int n = 0;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || !(p[0xa] & 4) || (int8_t)p[2] != z || (int8_t)p[0] != x)
+            continue;
+        n += (int8_t)p[1] == y;
+        n += (int8_t)p[1] == y - 1;
+    }
+    return n >= 2;
+}
+
+void tc_doors_close(void)
+{
+    for (int z = 0; z < tc_h; ++z)
+        for (int x = 0; x < tc_w; ++x)
+            for (int y = 0; y < tc_l; ++y) {
+                uint8_t *t = tile(z, x, y);
+                for (int part = 1; part <= 2; ++part) {
+                    const int m = t[part];
+                    if (m && m < tc_mcd_count && tc_mcds[m].rec[0x2f] == 1 && !big_in(x, y, z))
+                        t[part] = tc_mcds[m].rec[MCD_ALT];
+                }
+            }
+}
+
 static void walk_end(void)
 {
     if (wk.unit >= 0)
@@ -699,6 +794,8 @@ static bool step_begin(void)
     }
     if (door == 2)
         open_door(ux, uy, uz, nx, ny);
+    if (door == 1)
+        open_ufo_door(ux, uy, uz, nx, ny);
     too_high(nx, ny, nz, (int8_t)ref[0x2f]);
     if (nx == ux && ny == uy) { /* a level up or down */
         move_unit(u, nx, ny, nz);
@@ -763,7 +860,9 @@ static bool step_end(void)
     const int before = tc_spotted_new;
     tc_sight(u);
     tc_cam_z = z;
-    return tc_spotted_new == before;
+    if (tc_spotted_new != before)
+        return false;
+    return !tc_react(u); /* 0x39255 */
 }
 
 /* 0x29a40's: a free tile next to (x, y, z) the unit could step to */

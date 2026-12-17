@@ -143,7 +143,12 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
         if (!mcd || mcd >= tc_mcd_count)
             continue;
         const uint8_t *r = tc_mcds[mcd].rec;
-        const int frame = r[MCD_DOOR_UFO] ? 0 : tc_anim;
+        int frame = r[MCD_DOOR_UFO] ? 0 : tc_anim;
+        if (tc_door_pic >= 0 && r[MCD_DOOR_UFO]) /* 0x3f873: one opening */
+            for (int i = 0; i < 3; ++i)
+                if (tc_doors[i].part == part && tc_doors[i].x == x && tc_doors[i].y == y &&
+                    tc_doors[i].z == z)
+                    frame = tc_door_pic;
         tc_sprite32(tc_mcd_sprite(mcd, frame), sx, sy - r[MCD_LEVEL], s);
     }
     tc_clip_l = clip_l;

@@ -166,6 +166,10 @@ void tc_message_draw(void);
 int tc_floor_height(int x, int y, int z); /* 0x26f70 */
 bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
 bool tc_walking(void);
+typedef struct { int x, y, z, part; } tc_door_t;
+extern tc_door_t tc_doors[3]; /* 0x7270a ...: a UFO door opening */
+extern int tc_door_pic;       /* its picture, -1 none */
+void tc_doors_close(void);    /* 0x2bb80 */
 bool tc_free_near(int unit, int x, int y, int z, int *nx, int *ny); /* 0x28230 + 0x3bea0 */
 void tc_walk_frame(void); /* a step of its animation */
 void tc_walk_draw(void);  /* the walking unit over the map */
@@ -185,6 +189,8 @@ void tc_hurt(int u, int side, int body, int power, int dtype, int actor); /* 0x2
 void tc_unit_down(int u, bool dead); /* 0x24110, 0x245e0 */
 int tc_damage_mod(int dtype, int kind); /* 0x74740 */
 bool tc_sees(int viewer, int u);        /* 0x455f0 */
+bool tc_react(int actor);               /* 0x257c0: reaction fire */
+bool tc_ahead_of(int vx, int vy, int tx, int ty, int dir); /* 0x49950 */
 
 /* ---- explosions and grenades: tc_blast.c ---- */
 extern int tc_halfturn; /* 0x72728: the sides' turns */

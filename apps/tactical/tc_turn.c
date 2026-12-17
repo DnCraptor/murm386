@@ -233,6 +233,7 @@ void tc_turn_begin(int side)
 {
     tc_grenades_turn(); /* 0x352a0 */
     tc_side = side;
+    tc_doors_close(); /* 0x2bb80 */
     if (side == 0)
         tc_fire_turn(); /* 0x42c40, 0x42f60, 0x43550, 0x437f0, 0x43f80 */
     for (int i = 0; i < TC_ITEMS; ++i)

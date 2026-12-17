@@ -220,7 +220,7 @@ static void unit_sight(int x, int y, int z, int dir, int range)
 }
 
 /* 0x49950: (tx, ty) in the two eighths ahead of dir from (vx, vy) */
-static bool ahead_of(int vx, int vy, int tx, int ty, int dir)
+bool tc_ahead_of(int vx, int vy, int tx, int ty, int dir)
 {
     const int s = vx - tx, d = ty - vy;
     switch (dir & 7) {
@@ -260,7 +260,7 @@ static void spot(int viewer, int range)
         if (tx < 0 || ty < 0 || tx >= tc_w || ty >= tc_l || tz < 0 || tz >= tc_h)
             continue;
         const int d = tc_distance(vx, vy, tx, ty);
-        if (d > range * 2 || !ahead_of(vx, vy, tx, ty, dir))
+        if (d > range * 2 || !tc_ahead_of(vx, vy, tx, ty, dir))
             continue;
         const int i = tidx(tz, tx, ty);
         if (!tc_sees(viewer, u)) /* 0x455f0 */

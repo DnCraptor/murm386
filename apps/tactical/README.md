@@ -84,12 +84,23 @@ GEOSCAPE.
   opened, the unit moved on the screen (0x3d080, 8 / 16 strides, twice
   as long for a big unit but a tank), its height on stairs, its sight at
   each step, stopping at an alien newly seen; the units' light after.
-- [ ] Not yet of the walk: a UFO door's opening (0x39600 type 1, its
-  frames; it is walked through), the original's own checks for falling
-  before a step (0x38a25), the sight from each tile walked (0x489e0),
-  primed grenades on the way (0x35450), reaction fire (0x257c0), the
+- [ ] To check on the device: a UFO door walked through (0x39600 type 1):
+  its pieces along the wall (up to 3) slide open over their first 4
+  pictures (0x3f873) and turn to their open ones (MCD 0x2e, marked 0x2f);
+  each side's turn they shut again unless a big unit stands in them
+  (0x2bb80). Reaction fire (0x257c0, tc_fire.c) after each step walked,
+  each shot and throw: the other side's units within 20 that have the
+  actor ahead (or were hit), see it (the sight's line) close or in its
+  light, with a snap shot's time units and ammunition and a line of fire
+  (0x25880, 0x25b10, 0x45440), the quickest (time units by reactions)
+  beating the actor's own (0x25ce0) turns and takes the snap shot
+  (0x25db0, the view on it when it is seen), again while one beats it;
+  the walk stops after one.
+- [ ] Not yet of the walk: the original's own checks for falling before a
+  step (0x38a25), the sight from each tile walked (0x489e0), the
   footsteps' sounds, the messages; a big unit's tiles drawn each from
-  its own while walking.
+  its own while walking; reaction fire's own line of sight (0x49710, the
+  sight's 0x455f0 used) and the reactor's turning animation.
 - [ ] To check on the device: the turns (tc_turn.c): the end button
   (0x28b60 1) gives the aliens' turn (their units' turn begun as
   0x29490, "СКРЫТОЕ ПЕРЕМЕЩЕНИЕ" over the map, 0x36550) and then X-COM's:
@@ -104,10 +115,7 @@ GEOSCAPE.
   kerning (0x35520), centred; the messages (0x35f60: not enough time
   units / energy, time units kept) over the panel's bottom.
 - [ ] Not yet of the turns: the aliens' AI (0x156f0 on), berserk units'
-  shooting, deaths' corpses and units falling unconscious (0x24110,
-  0x245e0), unconscious units waking (0x29880), primed grenades going
-  off (0x352a0), fire and smoke each turn (0x42c40 ...), the UFO doors
-  closing (0x2bb80), the battle's end (0x2ac10), mind control's time.
+  shooting, the battle's end (0x2ac10), mind control's time.
 - [ ] To check on the device: the inventory (tc_inv.c, the button 5,
   0x2f4e0): TAC01.SCR, the unit's and the ground's cells (0x72520 /
   0x72588 / 0x7242c), the sections' names, the soldier's figure
@@ -175,7 +183,7 @@ GEOSCAPE.
   explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
   explosion's spreading up and down (0x225f0 as the original writes only
   its own tile: nothing); the box of a unit dead of its wounds (0x29880);
-  reaction fire (0x257c0); the units' falling animation (0x269e0); the
+  the units' falling animation (0x269e0); the
   chryssalid's zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a
   wall hit; the sounds (0x4b2db); the scores (0x73ac8 ...).
 - [ ] Not yet: the doors' opening,
