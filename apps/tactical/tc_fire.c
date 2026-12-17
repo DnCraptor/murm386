@@ -1240,7 +1240,7 @@ void tc_unit_down(int u, bool dead)
         if (q[0xa] & 0x40)
             q[9] = q[9] ? 0 : 1;
     }
-    if (dead) {
+    if (dead && !tc_blast_start) { /* 0x24148, 0x2408f, 0x244ec */
         tc_sound(tc_death_sound(u)); /* 0x2417f */
         morale_loss(p[9], shock);
         tc_score_death(u); /* 0x244e4 */
@@ -1267,7 +1267,8 @@ void tc_unit_down(int u, bool dead)
             o[0] = (uint8_t)(ref[0x26] + k);
             o[1] = (uint8_t)bx, o[2] = (uint8_t)by, o[3] = (uint8_t)z;
             o[0xc] = (uint8_t)((o[0xc] & ~3) | (seen ? 3 : 0));
-            o[0xc] |= tc_side == 0 ? 1 : 2;
+            if (!tc_blast_start) /* 0x247aa */
+                o[0xc] |= tc_side == 0 ? 1 : 2;
             o[4] = 0xff;
             o[6] = o[7] = 0xff;
             o[8] = (uint8_t)u;
@@ -1392,7 +1393,9 @@ void tc_hurt(int u, int side, int body, int power, int dtype, int actor)
         armor -= dmg / 10 + 1;
         if (armor < 0)
             armor = 0;
-        if (ref[0xd] <= dmg) {
+        if (ref[0xd] <= dmg && tc_blast_start) { /* 0x23cf2 */
+            ref[0xd] = 0;
+        } else if (ref[0xd] <= dmg) {
             ref[0xd] = 0;
             const int sside = actor >= 0 ? tc_unipos[actor][9] : 1;
             if (p[9] == 2) {

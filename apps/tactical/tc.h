@@ -188,6 +188,7 @@ extern bool (*tc_walk_stop)(void); /* after a step: stopped when true (0x1e290) 
 int tc_route_cost(int unit, int x, int y, int z); /* 0x3a610 */
 void tc_route_first(int *x, int *y, int *z);
 bool tc_route_at(int i, int *x, int *y, int *z); /* 0x93152's places */
+bool tc_way_beside(int unit, int tx, int ty, int tz, int *bx, int *by); /* 0x164e0 */
 
 /* ---- shooting: tc_fire.c ---- */
 bool tc_fire_load(void);
@@ -245,6 +246,8 @@ extern int tc_node_count;          /* 0x72822 */
 
 /* ---- explosions and grenades: tc_blast.c ---- */
 extern int tc_halfturn; /* 0x72728: the sides' turns */
+extern bool tc_blast_start; /* 0x71d64 */
+void tc_start_blasts(void); /* 0x31f7e */
 bool tc_blast_load(void);
 void tc_explode(int x, int y, int z, int power, int reach, int kind); /* 0x20a10 */
 void tc_items_fall(int x, int y, int z); /* 0x26da0 */

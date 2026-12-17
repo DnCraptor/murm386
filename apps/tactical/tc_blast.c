@@ -51,6 +51,7 @@
 #define FLAME_MS 55
 
 int tc_halfturn; /* 0x72728 */
+bool tc_blast_start; /* 0x71d64: the crashed UFO's own explosions at the start */
 
 static uint8_t *grid; /* 0x908e4: the power over the map */
 static uint8_t *x1_pck, *x1_tab;
@@ -570,10 +571,12 @@ static void one(const blast_t *b, int flame_power)
     smoky = b->kind != 0 && b->kind != 5 && b->kind != 6;
     tc_view_on(b->x, b->y, b->z);
     spread(b->x, b->y, b->z, b->power, b->reach);
-    tc_sound(flame_power > 80 ? 0x19 : 0x18); /* 0x20b48 */
-    flames_show(flame_power);
-    if (relight)
-        tc_light_ambient();
+    if (!tc_blast_start) { /* 0x20ad1, 0x20b30, 0x20c0a */
+        tc_sound(flame_power > 80 ? 0x19 : 0x18); /* 0x20b48 */
+        flames_show(flame_power);
+        if (relight)
+            tc_light_ambient();
+    }
     relight = false;
     if (b->kind == 5) {
         fire_grid();
@@ -705,6 +708,31 @@ static void ignite(int x, int y, int z, int d)
 }
 
 void tc_ignite(int x, int y, int z, int d) { ignite(x, y, z, d); }
+
+/* 0x31f7e: a crashed UFO (MISSION 0x4F): each tile's part of the UFO's power
+ * source (MCD 0x3b 2) blows up 3 times in 4, 180 + a random 70, reach 10,
+ * as the start's (no flames, sounds, scores; the dead dead at once) */
+void tc_start_blasts(void)
+{
+    if (!tc_mission[0x4f])
+        return;
+    const int cx = tc_cam_x, cy = tc_cam_y, cz = tc_cam_z;
+    for (int z = 0; z < tc_h; ++z)
+        for (int x = 0; x < tc_w; ++x)
+            for (int y = 0; y < tc_l; ++y)
+                for (int part = 0; part < 4; ++part) {
+                    const int m = tile(z, x, y)[part];
+                    if (!m || m >= tc_mcd_count || tc_mcds[m].rec[0x3b] != 2)
+                        continue;
+                    if (gs_rand(100) >= 75)
+                        continue;
+                    const int power = gs_rand(70) + 180;
+                    tc_blast_start = true;
+                    tc_explode(x, y, z, power, 10, 0);
+                    tc_blast_start = false;
+                }
+    tc_cam_x = cx, tc_cam_y = cy, tc_cam_z = cz;
+}
 
 /* 0x43fe0: smoke of kind added */
 static void smoke_add(int x, int y, int z, int d, int kind)

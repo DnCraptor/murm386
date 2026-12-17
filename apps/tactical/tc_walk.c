@@ -942,6 +942,41 @@ void tc_route_first(int *x, int *y, int *z)
     *x = e[0], *y = e[1], *z = e[2];
 }
 
+/* 0x164e0: after a route not found, of the way it went (0x92ff4) the first
+ * place beside the target (0x281a0's eighth round it, 0x28060) not the
+ * unit's own, with no wall between it and the target (0x3b160); for a big
+ * unit one of whose tiles comes within 4 of it. False when none */
+bool tc_way_beside(int unit, int tx, int ty, int tz, int *bx, int *by)
+{
+    static const int8_t round8[8][2] = {{-1, 0}, {-1, 1}, {0, 1}, {1, 1}, {1, 0}, {1, -1}, {0, -1}, {-1, -1}};
+    const uint8_t *p = tc_unipos[unit];
+    const bool big = (p[0xa] & 4) != 0;
+    const uint8_t *ref = tc_uniref[tc_unit_ref[unit]];
+    const int mt = ref[0xb] < 3 ? ref[0xb] : 0;
+    for (int i = 0; i < 50 && way[i][0] != 0xff; ++i) {
+        const int wx = way[i][0], wy = way[i][1], wz = way[i][2];
+        if (wz != tz)
+            continue;
+        for (int k = 0; k < 8; ++k) {
+            const int nx = tx + round8[k][0], ny = ty + round8[k][1];
+            if (nx >= tc_w || ny >= tc_l || wx != nx || wy != ny)
+                continue;
+            if (wx == (int8_t)p[0] && wy == (int8_t)p[1] && wz == (int8_t)p[2])
+                continue;
+            if (!walls(nx, ny, tz, tx, ty, tc_facing(nx, ny, tx, ty), mt)) {
+                *bx = nx, *by = ny;
+                return true;
+            }
+        }
+        if (big && (tc_distance(tx, ty, wx + 1, wy) < 4 || tc_distance(tx, ty, wx, wy + 1) < 4 ||
+                    tc_distance(tx, ty, wx + 1, wy + 1) < 4)) {
+            *bx = wx, *by = wy;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* the route's place i (0 the unit's own) after tc_route_cost; false past it */
 bool tc_route_at(int i, int *x, int *y, int *z)
 {

@@ -1077,7 +1077,11 @@ static void walk(int x, int y, int z)
     tc_walk_keep = reserve;
     tc_walk_ahead = walk_ahead;
     tc_walk_stop = no_stop ? NULL : enemy_in_sight;
-    if (!tc_walk_to(me, x, y, z)) { /* 0x164e0's places beside it: not yet */
+    bool ok = tc_walk_to(me, x, y, z);
+    int bx, by;
+    if (!ok && tc_way_beside(me, x, y, z, &bx, &by)) /* 0x167f3: beside it instead */
+        ok = tc_walk_to(me, x = bx, y = by, z);
+    if (!ok) {
         why = 5;
     } else {
         ref_of(me)[0x78] |= 1;
@@ -1286,15 +1290,11 @@ static void blows(void)
     if (next_to) {
         why = 0;
     } else {
-        int bx, by;
         const bool kept = keep != 0;
         if (!kept)
             keep = 1;
         reserve = 0;
-        if (beside(tgt, &bx, &by))
-            walk_on(bx, by, (int8_t)t[2]);
-        else
-            why = 5;
+        walk_on((int8_t)t[0], (int8_t)t[1], (int8_t)t[2]); /* 0x1b107: beside it (0x164e0) */
         if (!kept)
             keep = 0;
     }

@@ -184,8 +184,12 @@ GEOSCAPE loads such a game (tc_save.c).
   original's columns going on down from where the last ended), walking to
   it when the shot cannot be made; escaping and ambushing less likely
   (0x1c634).
-- [ ] Not yet of the aliens' turn: the cover's line beside it (0x41770);
-  the place beside an unreachable target (0x164e0). The blocks' exits
+- [ ] To check on the device: a walk to a place the route does not reach
+  (a unit's: an alien's blows) goes instead to the first place of the way
+  it went (0x92ff4) beside it, not its own, with no wall between
+  (0x164e0, 0x167f3); for a big unit a place of the way within 4.
+- [ ] Not yet of the aliens' turn: the cover's line beside it (0x41770, a
+  line in the screen's projection, 0x23280). The blocks' exits
   (0xfb ... 0xfe) are linked to the nearest node of another block with the
   opposite exit (the original reads past its node table there); the
   line of sight 0x49710 is the sight's 0x455f0 (for a node: a voxel line
@@ -282,7 +286,9 @@ GEOSCAPE loads such a game (tc_save.c).
   fall's pictures (0x71fd0, waiting 0x71ff4's retraces; a zombie's 18, the
   chryssalid out of it); none for a chryssalid's victim.
 - [ ] Not yet of shooting and explosions: the second and later chained
-  explosions' own rays (0x2e250, 0x2e0a0: the first's used); the
+  explosions' own rays (0x2de50 with 0x73a69 clear: the power less 1 each
+  2 steps, 0x2e250's steps by MCD 0x33 and 0x72f74, 0x2e0a0 up and down:
+  the first's used); the
   explosion's spreading up and down (0x225f0 as the original writes only
   its own tile: nothing).
 - [ ] To check on the device: a cyberdisc shot down blows up where it was
@@ -326,7 +332,11 @@ GEOSCAPE loads such a game (tc_save.c).
   unit chosen. A save made and loaded again here gives the same files (the
   chosen unit's mark aside); the original's own saves are not yet tried.
 - [ ] Not yet: the proximity grenades set (0x7268c) are not saved, as in
-  the original; the battle's starting explosions' scores kept
-  out (0x71d64).
+  the original.
+- [ ] To check on the device: a crashed UFO's start (MISSION 0x4F,
+  0x31f7e): each part of its power source (MCD 0x3b 2) blows up 3 times in
+  4 (180 + a random 70, reach 10) after the units are placed, the light
+  made after them; these explosions (0x71d64) without flames, sounds,
+  scores, morale or the items' sight, their dead dead at once.
 - [ ] To check on the device: the battle's music, ADLIB.CAT's (or
   ROLAND.CAT's) track 17 from the start (0x4ad5b), by SOUND.CFG.

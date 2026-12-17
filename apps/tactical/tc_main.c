@@ -43,8 +43,13 @@ int gs_main(int argc, char **argv)
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
-    if (saved)
+    if (saved) {
         tc_load_rest(saved);
+    } else if (tc_mission[0x4f]) { /* 0x31f7e, the light made after it (0x320a7) */
+        tc_start_blasts();
+        tc_light_ambient();
+        tc_light_units();
+    }
     if (!plat_init()) {
         puts("TACTICAL: no video.");
         return 1;
