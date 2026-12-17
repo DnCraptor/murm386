@@ -58,6 +58,11 @@ bool plat_running(void);
 /* the OPL2 (AdLib) when the machine has one: a register and its value */
 bool plat_opl(void);
 void plat_opl_write(uint8_t reg, uint8_t val);
+/* the MPU-401 at 330h in UART mode: whether there is one, a command to its
+ * port 331h (FFh reset, 3Fh UART), a byte of MIDI out */
+bool plat_mpu(void);
+void plat_mpu_command(uint8_t cmd);
+void plat_midi_write(uint8_t b);
 /* the sound effects' bytes (unsigned 8-bit, mono) at rate on the Sound
  * Blaster at port and its DMA channel, taken from gs_sound_mix() as they
  * are played; false without one */
@@ -454,6 +459,7 @@ void gs_sound_play(int effect);
 void gs_sound_mix(uint8_t *out, unsigned n);
 void gs_sound_stop(void);
 bool gs_sound_music_wanted(void); /* SOUND.CFG: the music not "none" */
+bool gs_sound_music_roland(void); /* SOUND.CFG: the music on the Roland */
 
 /* the geoscape: gs_main.c */
 int gs_main(int argc, char **argv);

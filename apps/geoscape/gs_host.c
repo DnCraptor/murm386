@@ -149,6 +149,20 @@ uint32_t plat_ms(void) { return (uint32_t)frame * 40u; }
 
 bool plat_opl(void) { return false; }
 void plat_opl_write(uint8_t reg, uint8_t val) { (void)reg; (void)val; }
+static FILE *midi_log;
+bool plat_mpu(void) { return getenv("GS_MIDI") != NULL; }
+void plat_mpu_command(uint8_t cmd)
+{
+    if (!midi_log && getenv("GS_MIDI"))
+        midi_log = fopen(getenv("GS_MIDI"), "wb");
+    if (midi_log)
+        fprintf(midi_log, "cmd %02x\n", cmd);
+}
+void plat_midi_write(uint8_t b)
+{
+    if (midi_log)
+        fprintf(midi_log, "%02x\n", b);
+}
 
 bool plat_running(void)
 {

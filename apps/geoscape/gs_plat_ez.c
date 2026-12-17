@@ -373,6 +373,33 @@ void plat_opl_write(uint8_t reg, uint8_t val)
     outp(OPL_PORT + 1, val);
 }
 
+/* the original's MPU-401 calls (0x48c04, 0x48c5c), its waits bounded */
+#define MPU_DATA 0x330
+#define MPU_STATUS 0x331
+
+bool plat_mpu(void)
+{
+    return (sound_hw_mask() & SOUND_HW_MPU401) != 0;
+}
+
+void plat_mpu_command(uint8_t cmd)
+{
+    for (int i = 0; i < 1000 && (inp(MPU_STATUS) & 0x40); ++i)
+        ;
+    outp(MPU_STATUS, cmd);
+    for (int i = 0; i < 1000 && inp(MPU_DATA) != 0xfe; ++i)
+        ;
+}
+
+void plat_midi_write(uint8_t b)
+{
+    for (int i = 0; i < 100000 && (inp(MPU_STATUS) & 0x40); ++i)
+        ;
+    outp(MPU_DATA, b);
+    for (int i = 0; i < 1000 && !(inp(MPU_STATUS) & 0x80); ++i)
+        (void)inp(MPU_DATA); /* what it sends back, read away */
+}
+
 bool plat_running(void)
 {
     return true;

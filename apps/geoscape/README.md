@@ -513,6 +513,17 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   UltraSound), none with "none" or without the file; the music likewise
   (none with "none" or without the file).
 - [ ] Sound: the `ADLIB.CAT` music on the OPL2 (gs_music.c) is unchecked on
-  the device; `SOUND.CFG`'s Roland (`ROLAND.CAT`) is played as AdLib.
+  the device.
+- [ ] To check on the device: `SOUND.CFG`'s Roland (music card 1) played as
+  the original's own Roland driver plays it (gs_music.c, 0x48a01..0x49649)
+  on murm386's MPU-401 at 330h: reset, UART mode, every channel's
+  controllers reset, `SOUND/LAPC1.PAT`'s blocks as Roland sysex (F0 41 10
+  16 12 ... checksum F7), then `SOUND/ROLAND.CAT`'s track: its tempo, its
+  subtracks, its voices on their own MIDI channels, voices 1..9 played
+  each tick, notes, pitch bends, patches and controllers sent as they
+  come. Without an MPU-401 the AdLib music as before. murm386's MPU-401
+  is a General MIDI synthesizer, so the MT-32 patches will not sound as
+  on a Roland. The original's fade-out on stopping and its delays after
+  each sysex block are not kept.
 - [ ] Memory: an XIP build (paging firmware) needs the frame and the data
   outside the SRAM application heap; the current build is a PSRAM EZ image.

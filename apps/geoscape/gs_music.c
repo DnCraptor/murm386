@@ -19,8 +19,9 @@
  * (0 tempo, 7 volume, 7Eh/7Fh chorus voice on/off), Cx patch (7Eh: start
  * again), Ex pitch bend; FEh n calls subtrack n, FDh returns, FFh ends.
  *
- * None when SOUND.CFG has no music (or is missing), as the original; its
- * Roland played as AdLib.
+ * None when SOUND.CFG has no music (or is missing), as the original. Its
+ * Roland: SOUND/ROLAND.CAT on the MPU-401 as the original's own Roland
+ * driver plays it (below, roland_*); on AdLib when there is no MPU-401.
  *
  * gs_music_tick() runs GS_MUSIC_HZ times a second from the platform's
  * timer; the rest from the main code. The tick touches the OPL only while
@@ -385,11 +386,11 @@ static uint32_t le32(const uint8_t *p)
     return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* a track of ADLIB.CAT into memory, its size in *size */
-static uint8_t *load_track(int n, size_t *size)
+/* a track of a CAT (ADLIB.CAT, ROLAND.CAT) into memory, its size in *size */
+static uint8_t *load_track(const char *path, int n, size_t *size)
 {
     uint8_t head[8];
-    FILE *f = fopen("SOUND/ADLIB.CAT", "rb");
+    FILE *f = fopen(path, "rb");
     uint8_t *data = NULL;
 
     if (!f)
@@ -421,23 +422,295 @@ static void opl_reset(void)
     opl(0xbd, 0xc0); /* deep tremolo and vibrato, melodic mode */
 }
 
+/*
+ * The Roland (the original's driver at 0x48a01..0x49649, its timer's call
+ * 0x473ff). At the start (0x48d4d) the MPU-401 reset and put in UART mode,
+ * every channel's controllers reset (0x48cdf: B0h..B9h, then 78h 0, 79h 0,
+ * 7, 100, 0Ah 40h, 7Bh 0 as running status), SOUND/LAPC1.PAT's blocks sent
+ * as Roland sysex (0x48b4c: F0 41 10 16 12, the block up to its FFh, the
+ * checksum, F7). ROLAND.CAT's track (0x492bd): the tempo, the subtracks
+ * (each a uint32 length with its 4 bytes, then the stream), the voices
+ * (each its channel byte, then the same). A voice's stream (0x4904d): a
+ * delay (7-bit groups), then events, the status kept per voice: FEh n
+ * calls subtrack n, FDh returns, FFh ends the music, 8x/9x/Ex sent with
+ * their two bytes, Cx with one (7Eh: from the start again), Bx with two
+ * (7: the voice's volume, scaled by the fade's); any other status none.
+ * Each timer tick (0x48f48) the tempo taken from a counter refilled by 80
+ * at the original's 80 Hz (here 70 at 70); at 0 or under it, voices 1..9
+ * in turn: a voice at its delay's end runs its events, then its delay
+ * counts down.
+ */
+#define ROLAND_VOICES 16
+
+typedef struct {
+    uint8_t volume, channel, status;
+    uint16_t wait;
+    const uint8_t *pos, *start, *ret;
+} rvoice_t;
+
+static bool roland, roland_ready;
+static rvoice_t rvoices[ROLAND_VOICES];
+static const uint8_t *rsub[256];
+static int rtempo, racc;
+static bool rrestart;
+
+static void midi(uint8_t b)
+{
+    plat_midi_write(b);
+}
+
+static void roland_controllers(void) /* 0x48cdf */
+{
+    static const uint8_t reset[] = {0x78, 0x00, 0x79, 0x00, 0x07, 0x64, 0x0a, 0x40, 0x7b, 0x00};
+    for (unsigned st = 0xb0; st < 0xba; ++st) {
+        midi((uint8_t)st);
+        for (unsigned i = 0; i < sizeof(reset); ++i)
+            midi(reset[i]);
+    }
+}
+
+static void roland_init(void) /* 0x48d4d */
+{
+    if (roland_ready)
+        return;
+    roland_ready = true;
+    plat_mpu_command(0xff);
+    plat_mpu_command(0x3f);
+    roland_controllers();
+    FILE *f = fopen("SOUND/LAPC1.PAT", "rb");
+    if (!f)
+        return;
+    uint8_t *pat = malloc(0x2968 + 1); /* the original reads up to 2968h bytes */
+    const size_t n = pat ? fread(pat, 1, 0x2968, f) : 0;
+    fclose(f);
+    if (!pat)
+        return;
+    pat[n] = 0xff;
+    size_t i = 0;
+    while (i < n) {
+        static const uint8_t head[] = {0xf0, 0x41, 0x10, 0x16, 0x12};
+        for (unsigned k = 0; k < sizeof(head); ++k)
+            midi(head[k]);
+        uint8_t sum = 0;
+        for (; pat[i] != 0xff; ++i) {
+            sum = (uint8_t)(sum + pat[i]);
+            midi(pat[i]);
+        }
+        midi((uint8_t)((uint8_t)(-sum) & 0x7f));
+        midi(0xf7);
+        if (++i >= n || pat[i] == 0xff)
+            break;
+    }
+    free(pat);
+}
+
+static int rdelay(const uint8_t **p) /* 0x48e32 */
+{
+    int d = 0;
+    uint8_t c;
+    do {
+        c = *(*p)++;
+        d = (d << 7) + (c & 0x7f);
+    } while (c & 0x80);
+    return d;
+}
+
+/* a voice's events up to its next delay (0x4904d) */
+static int roland_events(int v)
+{
+    rvoice_t *vo = &rvoices[v];
+    const uint8_t *p = vo->pos;
+    for (;;) {
+        uint8_t b = *p++;
+        if (b == 0xfe) {
+            const uint8_t n = *p++;
+            vo->ret = p;
+            p = rsub[n];
+            if (!p) {
+                playing = false;
+                break;
+            }
+        } else if (b == 0xfd) {
+            p = vo->ret;
+            vo->ret = NULL;
+            if (!p) {
+                playing = false;
+                break;
+            }
+        } else if (b == 0xff) {
+            playing = false;
+            vo->pos = p;
+            return 0;
+        } else {
+            if (b >= 0x80) {
+                vo->status = b;
+                b = *p++;
+            }
+            const uint8_t st = vo->status;
+            switch (st & 0xf0) {
+            case 0x80:
+            case 0x90:
+            case 0xe0:
+                midi(st);
+                midi(b);
+                midi(*p++);
+                break;
+            case 0xc0:
+                if (b == 0x7e) {
+                    rrestart = true;
+                } else {
+                    midi(st);
+                    midi(b);
+                }
+                break;
+            case 0xb0: {
+                uint8_t val = *p++;
+                if (b == 7)
+                    vo->volume = val;
+                midi(st);
+                midi(b);
+                midi(val);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        const int d = rdelay(&p);
+        if (d) {
+            vo->pos = p;
+            return d;
+        }
+    }
+    vo->pos = p;
+    return 0;
+}
+
+static void roland_rewind(void) /* 0x49485 */
+{
+    for (int v = 0; v < ROLAND_VOICES; ++v) {
+        rvoice_t *vo = &rvoices[v];
+        if (vo->start) {
+            const uint8_t *p = vo->start;
+            vo->wait = (uint16_t)rdelay(&p);
+            vo->channel = *p & 0x0f;
+            vo->pos = p;
+        } else {
+            vo->pos = NULL;
+            vo->wait = 0;
+        }
+    }
+}
+
+/* ROLAND.CAT's track n (0x492bd) */
+static bool roland_parse(void)
+{
+    const uint8_t *p = track, *end = track + track_size;
+    memset(rsub, 0, sizeof(rsub));
+    for (int v = 0; v < ROLAND_VOICES; ++v)
+        rvoices[v].start = NULL;
+    if (track_size < 3)
+        return false;
+    rtempo = *p++;
+    const unsigned subs = *p++;
+    for (unsigned i = 0; i < subs; ++i) {
+        if (p + 4 > end)
+            return false;
+        rsub[i] = p + 4;
+        p += le32(p);
+    }
+    if (p >= end)
+        return false;
+    const unsigned count = *p++;
+    for (unsigned i = 0; i < count; ++i) {
+        if (p + 5 > end)
+            return false;
+        const uint8_t v = *p++;
+        if (v < ROLAND_VOICES)
+            rvoices[v].start = p + 4;
+        p += le32(p);
+    }
+    return true;
+}
+
+static void roland_stop(void) /* 0x4961c */
+{
+    playing = false;
+    roland_controllers();
+}
+
+/* 0x49548 */
+static bool roland_play(int n)
+{
+    if (playing)
+        roland_stop();
+    free(track);
+    track = load_track("SOUND/ROLAND.CAT", n, &track_size);
+    track_no = -1;
+    if (!track || !roland_parse()) {
+        free(track);
+        track = NULL;
+        return false;
+    }
+    track_no = n;
+    roland_rewind();
+    rtempo = rtempo * 24 / 60;
+    racc = rtempo;
+    rrestart = false;
+    playing = true;
+    return true;
+}
+
+static void roland_tick(void) /* 0x48f48 */
+{
+    racc -= rtempo;
+    if (racc > 0)
+        return;
+    racc += TEMPO_STEP;
+    do {
+        rrestart = false;
+        for (int v = 1; v < 10 && playing; ++v) {
+            rvoice_t *vo = &rvoices[v];
+            if (!vo->pos)
+                continue;
+            if (!vo->wait)
+                vo->wait = (uint16_t)roland_events(v);
+            vo->wait--;
+        }
+        if (rrestart)
+            roland_rewind();
+    } while (rrestart && playing);
+}
+
 void gs_music_stop(void)
 {
     if (!playing)
         return;
+    if (roland) {
+        roland_stop();
+        return;
+    }
     playing = false;
     silence();
 }
 
 bool gs_music_play(int n)
 {
-    if (!plat_opl() || !gs_sound_music_wanted())
+    if (!gs_sound_music_wanted())
         return false;
     if (n == track_no && playing)
         return true;
+    if (gs_sound_music_roland() && plat_mpu()) {
+        roland = true;
+        roland_init();
+        return roland_play(n);
+    }
+    if (!plat_opl())
+        return false;
     gs_music_stop();
+    roland = false;
     free(track);
-    track = load_track(n, &track_size);
+    track = load_track("SOUND/ADLIB.CAT", n, &track_size);
     track_no = -1;
     if (!track || !parse()) {
         free(track);
@@ -463,6 +736,10 @@ void gs_music_tick(void)
 {
     if (!playing)
         return;
+    if (roland) {
+        roland_tick();
+        return;
+    }
     tempo_acc -= tempo;
     if (tempo_acc > 0)
         return;

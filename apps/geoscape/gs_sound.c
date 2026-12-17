@@ -80,11 +80,18 @@ static void config(void)
     fclose(f);
 }
 
-/* the music unless SOUND.CFG has none: AdLib, also for Roland (not done) */
+/* the music unless SOUND.CFG has none */
 bool gs_sound_music_wanted(void)
 {
     config();
     return music_card != 3;
+}
+
+/* SOUND.CFG's Roland (its MT-32 / LAPC-I on the MPU-401) */
+bool gs_sound_music_roland(void)
+{
+    config();
+    return music_card == 1;
 }
 
 void gs_sound_init(void)
