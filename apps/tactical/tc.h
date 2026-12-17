@@ -122,5 +122,15 @@ bool tc_sight_load(void);
 void tc_sight(int u);       /* 0x48230 */
 void tc_sight_turn(void);   /* X-COM's units' sight at its turn's start */
 int tc_distance(int x0, int y0, int x1, int y1); /* 0x2eda0: 2 the longer + the shorter */
+extern int tc_spotted_new; /* counts the aliens newly seen (0x72414) */
+int tc_facing(int x0, int y0, int x1, int y1); /* 0x39c80 */
+bool tc_spend(uint8_t *ref, int cost);          /* 0x280a0 */
+void tc_turn_free(int u, int dir);
+
+/* ---- the walk: tc_walk.c ---- */
+bool tc_walk_to(int unit, int x, int y, int z); /* 0x38820 */
+bool tc_walking(void);
+void tc_walk_frame(void); /* a step of its animation */
+void tc_walk_draw(void);  /* the walking unit over the map */
 
 #endif

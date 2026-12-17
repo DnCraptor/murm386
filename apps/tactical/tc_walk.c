@@ -1,0 +1,819 @@
+/*
+ * Native TACTICAL: a unit's walk, as the original's 0x38820.
+ *
+ * The way (0x3a610): from the unit's tile towards the one clicked, up to
+ * 50 steps, each to the neighbour (the 8 round it, above, below: 0x28230)
+ * nearest the target (0x2eda0, its level's difference added, 4 times when
+ * the target is on another level: 0x3afb0) that can be stepped to
+ * (0x3bea0) and not yet passed (0x3ad00); of the first two such the one
+ * whose own best next step is nearer (0x3c270); stuck, from the start
+ * again. Then the route (0x3ad60): from its start, straight lines
+ * (0x2dd00 / 0x2ddd0) to the furthest point of the way reachable step by
+ * step, each step's time units kept.
+ * A step (0x3bea0): on the map, to a tile no other unit stands on
+ * (0x3b0d0), not shut by the walls and big walls between (0x3b160: each
+ * wall's or object's time units for the unit's kind of movement, MCD 0x27
+ * on, 0FFh shut; a UFO door's on a diagonal shut; doors kept, 0x72708),
+ * up a stair's step (0x3b160 one level up), the tile's floor and object
+ * passable (0x3bcc0), not more than 8 higher (0x3bd70); between levels a
+ * flying unit through no floor, others by a lift (MCD 0x22) both ends,
+ * 8 time units; a diagonal 1.5 times.
+ * Falling or climbing a level with a step (0x3a930): onto no floor (MCD
+ * 0x20) or a deep object (0x30 16 and more) down, from a high stair
+ * (-16) up.
+ *
+ * The walk (0x38820): at most 20 steps of the route, a kneeling unit
+ * first standing (8), turned free to the first step's facing; each step
+ * checked again (0x3bea0) and paid (0x280a0, a level's step 8), a door
+ * on the way opened (0x39600: a door's wall turned to its other one),
+ * the unit moving 8 (16 on a diagonal) steps on the screen (0x3d080), its
+ * height on the tile from the stairs (0x3bd70), up a level on a high
+ * stair (0x3a4b0), falling where there is no floor (0x39f40); its sight
+ * after each step, stopping at an alien newly seen (0x72414).
+ */
+#include "tc.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static int g_cost;     /* 0x73a9c */
+static int g_door;     /* 0x72708: 1 a UFO door, 2 a door */
+static bool g_level;   /* 0x8e7e3: the target on the unit's level */
+static int g_height;   /* 0x8e7da: the change of the unit's height stepping */
+static int g_tlevel;   /* 0x8e7dc: its height on the tile stepped to */
+static const uint8_t *g_last; /* the MCD last looked at (0x3b160's esi) */
+
+static inline uint8_t *tile(int z, int x, int y) { return tc_map + ((z * tc_w + x) * tc_l + y) * 4; }
+static inline const uint8_t *mcd(int m)
+{
+    static const uint8_t none[TC_MCD_SIZE];
+    return m < tc_mcd_count ? tc_mcds[m].rec : none;
+}
+static inline bool on_map(int x, int y, int z)
+{
+    return x >= 0 && y >= 0 && z >= 0 && x < tc_w && y < tc_l && z < tc_h;
+}
+/* the tile's object, else its floor */
+static inline const uint8_t *top(const uint8_t *t) { return mcd(t[3] ? t[3] : t[0]); }
+
+/* ---- 0x3b160: the walls between (cx, cy) and (nx, ny), dir 0..7 ---- */
+
+/* a wall: its time units, 0FFh shut; on a diagonal a UFO door shuts */
+static void wall(const uint8_t *t, int part, int mt, bool diag, bool *shut)
+{
+    const int m = t[part];
+    if (!m)
+        return;
+    const uint8_t *r = mcd(m);
+    g_last = r;
+    if (r[0x27 + mt] == 0xff)
+        *shut = true;
+    else
+        g_cost += r[0x27 + mt];
+    if (diag) {
+        if (r[0x1e])
+            *shut = true;
+    } else {
+        if (r[0x1e])
+            g_door = 1;
+        if (r[0x23])
+            g_door = 2;
+    }
+}
+
+/* a wall with no door looked at */
+static void wall_plain(const uint8_t *t, int part, int mt, bool *shut)
+{
+    const int m = t[part];
+    if (!m)
+        return;
+    const uint8_t *r = mcd(m);
+    g_last = r;
+    if (r[0x27 + mt] == 0xff)
+        *shut = true;
+    else
+        g_cost += r[0x27 + mt];
+}
+
+/* an object, when a big wall */
+static void object(const uint8_t *t, int mt, bool *shut)
+{
+    const int m = t[3];
+    if (!m)
+        return;
+    const uint8_t *r = mcd(m);
+    g_last = r;
+    if (!r[0x21])
+        return;
+    if (r[0x27 + mt] == 0xff)
+        *shut = true;
+    else
+        g_cost += r[0x27 + mt];
+}
+
+static bool walls(int cx, int cy, int cz, int nx, int ny, int dir, int mt)
+{
+    bool shut = false;
+    g_door = 0;
+    g_cost = 0;
+    const uint8_t *c = tile(cz, cx, cy), *n = tile(cz, nx, ny);
+    switch (dir & 7) {
+    case 0: wall(c, 2, mt, false, &shut); break;
+    case 1:
+        wall(c, 2, mt, true, &shut);
+        wall_plain(tile(cz, cx, cy + 1), 1, mt, &shut);
+        wall_plain(tile(cz, cx, cy + 1), 2, mt, &shut);
+        object(tile(cz, cx, cy + 1), mt, &shut);
+        wall(n, 1, mt, true, &shut);
+        object(tile(cz, nx, ny - 1), mt, &shut);
+        break;
+    case 2: wall(n, 1, mt, false, &shut); break;
+    case 3:
+        wall(tile(cz, cx + 1, cy), 2, mt, true, &shut);
+        object(tile(cz, cx + 1, cy), mt, &shut);
+        wall_plain(tile(cz, cx, cy + 1), 1, mt, &shut);
+        object(tile(cz, cx, cy + 1), mt, &shut);
+        wall(n, 1, mt, true, &shut);
+        wall(n, 2, mt, true, &shut);
+        break;
+    case 4: wall(n, 2, mt, false, &shut); break;
+    case 5:
+        wall(c, 1, mt, true, &shut);
+        wall(tile(cz, cx + 1, cy), 1, mt, true, &shut);
+        wall_plain(tile(cz, cx + 1, cy), 2, mt, &shut);
+        object(tile(cz, cx + 1, cy), mt, &shut);
+        object(tile(cz, cx, cy - 1), mt, &shut);
+        wall(n, 2, mt, true, &shut);
+        break;
+    case 6: wall(c, 1, mt, false, &shut); break;
+    default:
+        wall(c, 1, mt, true, &shut);
+        wall(c, 2, mt, true, &shut);
+        wall_plain(tile(cz, cx, cy - 1), 2, mt, &shut);
+        object(tile(cz, cx, cy - 1), mt, &shut);
+        wall(tile(cz, cx - 1, cy), 1, mt, true, &shut);
+        object(tile(cz, cx - 1, cy), mt, &shut);
+        break;
+    }
+    /* a door that needs an item (MCD 0x2f): the unit must carry one */
+    if (g_door && !shut && g_last && g_last[0x2f]) {
+        shut = true;
+        for (int i = 0; i < TC_ITEMS; ++i)
+            if (tc_obpos[i][0] == g_last[0x2f] && tc_obpos[i][4] == (uint8_t)tc_selected) {
+                shut = false;
+                break;
+            }
+    }
+    return shut;
+}
+
+/* 0x3b0d0: another unit (not a part of this one) at (x, y, z) */
+static bool occupied(int x, int y, int z, int unit)
+{
+    const int ref = tc_unit_ref[unit];
+    const bool big = (tc_unipos[unit][0xa] & 4) != 0;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || (int8_t)p[0] != x || (int8_t)p[1] != y || (int8_t)p[2] != z)
+            continue;
+        if (big && tc_unit_ref[u] == ref)
+            continue;
+        return true;
+    }
+    return false;
+}
+
+/* 0x3bcc0: the floor's and the object's time units */
+static bool floor_cost(int x, int y, int z, int mt)
+{
+    const uint8_t *t = tile(z, x, y);
+    bool shut = false;
+    const uint8_t *f = mcd(t[0]);
+    if (f[0x27 + mt] == 0xff)
+        shut = true;
+    else
+        g_cost += f[0x27 + mt];
+    if (t[3]) {
+        const uint8_t *o = mcd(t[3]);
+        if (o[0x27 + mt] == 0xff)
+            shut = true;
+        else
+            g_cost += o[0x27 + mt];
+    }
+    return shut;
+}
+
+/* 0x3bd70: the height stepped to, too high a step */
+static bool too_high(int x, int y, int z, int from)
+{
+    const uint8_t *t = tile(z, x, y);
+    if (mcd(t[0])[0x20] && z + 1 < tc_h) {
+        const int lt = (int8_t)top(tile(z + 1, x, y))[0x30];
+        g_tlevel = lt;
+        if (from + 24 - lt < 10) {
+            g_height = lt - from + 24;
+        } else {
+            g_tlevel = 0;
+            g_height = -from;
+        }
+        return false;
+    }
+    const int lt = (int8_t)(t[3] ? mcd(t[3]) : mcd(t[0]))[0x30];
+    g_tlevel = lt;
+    g_height = lt - from;
+    return g_height < -8;
+}
+
+/* 0x3bea0: 0 the step can be made (its time units g_cost), 1 not, 2 walls */
+static int can_step(int cx, int cy, int cz, int dir, int nx, int ny, int nz, int unit)
+{
+    if (!on_map(nx, ny, nz))
+        return 1;
+    const uint8_t *ref = tc_uniref[tc_unit_ref[unit]];
+    const int mt = ref[0xb] < 3 ? ref[0xb] : 0;
+    bool walled = false, shut = false;
+    g_door = 0;
+    if (cz == nz)
+        walled = walls(cx, cy, cz, nx, ny, dir, mt);
+    if (!g_door)
+        shut = occupied(nx, ny, nz, unit);
+    if (!shut) {
+        if (walled && cz > 0 && (int8_t)top(tile(cz, cx, cy))[0x30] <= -16)
+            walled = walls(cx, cy, cz - 1, nx, ny, dir, mt);
+        if (!walled) {
+            shut = floor_cost(nx, ny, nz, mt);
+            const uint8_t f = tc_unipos[unit][0xa];
+            if (!shut && !((f & 4) && (f & 0x18)))
+                shut = too_high(nx, ny, nz, (int8_t)top(tile(cz, cx, cy))[0x30]);
+        }
+        if (!shut && nz != cz) {
+            g_cost = 8;
+            if (ref[0x78] & 2) {
+                if (nz > cz) {
+                    if (!mcd(tile(cz, cx, cy)[0])[0x20])
+                        shut = true;
+                    if (!shut && cz + 1 < tc_h &&
+                        (int8_t)top(tile(cz + 1, cx, cy))[0x30] < -2)
+                        shut = true;
+                } else if (!mcd(tile(nz, cx, cy)[0])[0x20]) {
+                    shut = true;
+                }
+            }
+            if (!(ref[0x78] & 2) || shut) {
+                shut = !mcd(tile(cz, cx, cy)[0])[0x22] || !mcd(tile(nz, cx, cy)[0])[0x22];
+            }
+        }
+    }
+    if (dir & 1)
+        g_cost += g_cost / 2;
+    if (walled)
+        return 2;
+    return shut ? 1 : 0;
+}
+
+/* 0x3a930: the levels down (+) or up (-1) a step onto (nx, ny, nz) gives */
+static int fall(int cx, int cy, int cz, int nx, int ny, int nz, int unit)
+{
+    if (!on_map(nx, ny, nz) || !on_map(cx, cy, cz))
+        return 0;
+    int r = 0;
+    const uint8_t *c = tile(cz, cx, cy);
+    if (c[3] && (int8_t)mcd(c[3])[0x30] <= -16 && nz > 0) {
+        const uint8_t *a = tile(nz - 1, nx, ny);
+        const uint8_t *m = (a[0] && a[3]) ? mcd(a[3]) : mcd(a[0]);
+        if (!m[0x20])
+            r = -1;
+    }
+    const uint8_t *m = top(tile(nz, nx, ny));
+    if ((int8_t)m[0x30] >= 16 || m[0x20]) {
+        if (tc_uniref[tc_unit_ref[unit]][0x78] & 2)
+            return r;
+        r = 1;
+        if (!m[0x20])
+            return r;
+        int z = nz + 1;
+        while (z < tc_h) {
+            const uint8_t *b = top(tile(z, nx, ny));
+            if (!b[0x20])
+                break;
+            ++z;
+            ++r;
+        }
+    }
+    return r;
+}
+
+/* ---- the way (0x3a610) ---- */
+
+typedef struct { int x, y, z, dir; } step_t;
+static step_t cand[10];
+static int score[10];
+static uint8_t way[50][4]; /* 0x92ff4 */
+
+/* 0x28230 */
+static void neighbours(int x, int y, int z)
+{
+    static const int8_t d[8][2] = {{-1, 0}, {-1, 1}, {0, 1}, {1, 1}, {1, 0}, {1, -1}, {0, -1}, {-1, -1}};
+    for (int i = 0; i < 8; ++i) {
+        cand[i].x = x + d[i][0] == tc_w ? -1 : x + d[i][0];
+        cand[i].y = y + d[i][1] == tc_l ? -1 : y + d[i][1];
+        cand[i].z = z;
+        cand[i].dir = i;
+    }
+    cand[8] = (step_t){x, y, z ? z - 1 : -1, 0};
+    cand[9] = (step_t){x, y, z + 1 == tc_h ? -1 : z + 1, 0};
+}
+
+/* 0x3afb0: the neighbours by their nearness to the target */
+static void nearest(int tx, int ty, int tz, int cx, int cy, int cz, int unit)
+{
+    neighbours(cx, cy, cz);
+    int f = 0;
+    for (int i = 0; i < 10; ++i) {
+        const step_t *s = &cand[i];
+        if (s->x == -1 || s->y == -1 || s->z == -1) {
+            score[i] = 1000;
+            continue;
+        }
+        if (!g_level)
+            f = fall(cx, cy, cz, s->x, s->y, s->z, unit);
+        score[i] = tc_distance(s->x, s->y, tx, ty);
+        if (g_level) {
+            const int dz = tz - s->z; /* (the original's own odd index) */
+            score[i] += dz < 0 ? -dz : dz;
+        } else {
+            const int dz = tz - (s->z + f);
+            score[i] += (dz < 0 ? -dz : dz) * 4;
+        }
+    }
+    for (int p = 0; p < 9; ++p) /* 0x28340 */
+        for (int i = 8; i >= 0; --i)
+            if (score[i + 1] < score[i]) {
+                const step_t t = cand[i];
+                cand[i] = cand[i + 1];
+                cand[i + 1] = t;
+                const int s = score[i];
+                score[i] = score[i + 1];
+                score[i + 1] = s;
+            }
+}
+
+/* 0x3ad00 */
+static bool passed(int x, int y, int z)
+{
+    for (int i = 1; i < 50; ++i) {
+        if (way[i][0] == 0xff)
+            continue;
+        if (way[i][0] == x && way[i][1] == y && way[i][2] == z)
+            return true;
+    }
+    return false;
+}
+
+/* 0x3c270: the score of the best next step from (cx, cy, cz) */
+static int ahead(int tx, int ty, int tz, int cx, int cy, int cz, int unit)
+{
+    nearest(tx, ty, tz, cx, cy, cz, unit);
+    int i = 0;
+    for (; i < 10; ++i)
+        if (!can_step(cx, cy, cz, cand[i].dir, cand[i].x, cand[i].y, cand[i].z, unit))
+            break;
+    return score[i < 10 ? i : 9];
+}
+
+/* 0x3aa90: the next step into cand[0]; 0, 1 none, 2 only steps passed */
+static int next_step(int tx, int ty, int tz, int cx, int cy, int cz, int unit)
+{
+    nearest(tx, ty, tz, cx, cy, cz, unit);
+    step_t list[10];
+    int sc[10];
+    memcpy(list, cand, sizeof(list));
+    memcpy(sc, score, sizeof(sc));
+    bool seen_passed = false;
+    int r = 1;
+    step_t best = list[0];
+    for (int i = 0; i < 10; ++i) {
+        const step_t *s = &list[i];
+        if (s->x == -1 || s->y == -1 || s->z == -1)
+            r = 1;
+        else
+            r = can_step(cx, cy, cz, s->dir, s->x, s->y, s->z, unit);
+        if (r)
+            continue;
+        if (passed(s->x, s->y, s->z)) {
+            r = 1;
+            seen_passed = true;
+            continue;
+        }
+        best = *s;
+        if (i < 9 && sc[i] != 0) {
+            const step_t *o = &list[i + 1];
+            if (!(o->x == -1 || o->y == -1 || o->z == -1) &&
+                !can_step(cx, cy, cz, o->dir, o->x, o->y, o->z, unit)) {
+                const int a = ahead(tx, ty, tz, s->x, s->y, s->z, unit);
+                const int b = ahead(tx, ty, tz, o->x, o->y, o->z, unit);
+                if (a > b)
+                    best = *o;
+            }
+        }
+        break;
+    }
+    cand[0] = best;
+    if (r == 1 && seen_passed)
+        r = 2;
+    return r;
+}
+
+/* the route: 0x9314c, 6 bytes a step (x, y, z, dir, time units, door) */
+#define ROUTE_MAX 50
+static uint8_t route[ROUTE_MAX + 1][6];
+static int route_len; /* 0x8e7e2 */
+
+static int dda_long, dda_short2, dda_long2, dda_err, dda_dist;
+static int dda_s[2], dda_d[2]; /* straight and diagonal steps of (y, x) */
+
+/* 0x2dd00: a line from (y0, x0) to (y1, x1) */
+static void dda_init(int y0, int x0, int y1, int x1)
+{
+    int a = 0, b = 0, sa = 0, sb = 0;
+    if (y0 < y1)
+        a = y1 - y0, sa = 1;
+    if (y0 > y1)
+        a = y0 - y1, sa = -1;
+    if (x1 > x0)
+        b = x1 - x0, sb = 1;
+    if (x0 > x1)
+        b = x0 - x1, sb = -1;
+    dda_s[0] = dda_s[1] = 0;
+    dda_d[0] = sa;
+    dda_d[1] = sb;
+    int lo;
+    if (a >= b) {
+        dda_long = a;
+        lo = b;
+        dda_s[0] = sa;
+    } else {
+        dda_long = b;
+        lo = a;
+        dda_s[1] = sb;
+    }
+    dda_err = dda_long;
+    dda_short2 = lo * 2;
+    dda_dist = 0;
+    dda_long2 = dda_long * 2;
+}
+
+/* 0x2ddd0 */
+static void dda_step(int *y, int *x)
+{
+    int e = dda_err - dda_short2;
+    if (e > 0) {
+        *y += dda_s[0];
+        *x += dda_s[1];
+        dda_dist += 2;
+    } else {
+        e += dda_long2;
+        *y += dda_d[0];
+        *x += dda_d[1];
+        dda_dist += 3;
+    }
+    dda_err = e;
+}
+
+/* 0x3ad60: the route on from (x, y, z) in a line to (ex, ey, ez); its time
+ * units, 0 when it cannot be walked (nothing kept then) */
+static int segment(int x, int y, int z, int ex, int ey, int ez, int unit)
+{
+    int n = route_len, sum = 0, f = 0;
+    dda_init(y, x, ey, ex);
+    if (y == ey && x == ex && z == ez)
+        return 0;
+    for (;;) {
+        const int px = x, py = y, pz = z;
+        f = 0;
+        if (x == ex && y == ey && z != ez) {
+            z += z < ez ? 1 : -1;
+            if (z < 0 || z >= tc_h)
+                return 0;
+        } else {
+            dda_step(&y, &x);
+        }
+        const int dir = tc_facing(px, py, x, y);
+        if (can_step(px, py, pz, dir, x, y, z, unit))
+            return 0;
+        if (++n >= ROUTE_MAX)
+            return 0;
+        uint8_t *r = route[n];
+        r[0] = (uint8_t)x;
+        r[1] = (uint8_t)y;
+        r[2] = (uint8_t)z;
+        r[3] = (uint8_t)dir;
+        r[4] = (uint8_t)g_cost;
+        r[5] = (uint8_t)g_door;
+        sum += g_cost;
+        if (!g_level) {
+            f = fall(px, py, pz, x, y, z, unit);
+            z += f;
+        }
+        if (x == ex && y == ey && (z == ez || z - f == ez))
+            break;
+    }
+    route_len = n;
+    return sum;
+}
+
+/* 0x3a610: the route to (tx, ty, tz), its time units (0: none) */
+static int find_route(int tx, int ty, int tz, int unit)
+{
+    const uint8_t *p = tc_unipos[unit];
+    memset(way, 0xff, sizeof(way));
+    way[0][0] = p[0];
+    way[0][1] = p[1];
+    way[0][2] = p[2];
+    int last = 0, bz = 0, r = 0, i;
+    for (i = 0; i < 50; ++i) {
+        const uint8_t *w = way[last];
+        r = next_step(tx, ty, tz, w[0], w[1], w[2] + bz, unit);
+        if (r == 2) {
+            if (last + 1 >= 50) {
+                r = 1;
+                break;
+            }
+            ++last;
+            way[last][0] = p[0];
+            way[last][1] = p[1];
+            way[last][2] = p[2];
+            bz = 0;
+            continue;
+        }
+        if (r)
+            break;
+        if (last + 1 >= 50) {
+            r = 1;
+            break;
+        }
+        ++last;
+        way[last][0] = (uint8_t)cand[0].x;
+        way[last][1] = (uint8_t)cand[0].y;
+        way[last][2] = (uint8_t)cand[0].z;
+        way[last][3] = (uint8_t)cand[0].dir;
+        if (!g_level)
+            bz = fall(way[last - 1][0], way[last - 1][1], way[last - 1][2], cand[0].x, cand[0].y,
+                      cand[0].z, unit);
+        if (tx == cand[0].x && ty == cand[0].y && tz == cand[0].z + bz)
+            break;
+    }
+    if (i >= 50 || r)
+        return 0;
+    /* the route from the way */
+    route_len = 0;
+    route[0][0] = p[0];
+    route[0][1] = p[1];
+    route[0][2] = p[2];
+    int total = 0;
+    bz = 0;
+    for (;;) {
+        const uint8_t *c = route[route_len];
+        if (c[0] == tx && c[1] == ty && c[2] + bz == tz)
+            break;
+        int got = 0;
+        for (int k = last; k >= 0 && !got; --k)
+            got = segment(c[0], c[1], c[2] + bz, way[k][0], way[k][1], way[k][2], unit);
+        if (!got)
+            return 0;
+        if (route_len >= ROUTE_MAX - 1)
+            break;
+        if (!g_level && route_len > 0) {
+            const uint8_t *a = route[route_len - 1], *b = route[route_len];
+            bz = fall(a[0], a[1], a[2], b[0], b[1], b[2], unit);
+        }
+        total += got;
+    }
+    return total;
+}
+
+/* ---- the walk ---- */
+
+typedef struct {
+    bool on;
+    int unit, at, steps, sub, subs, mul;
+    int tx, ty, tz;
+} walk_t;
+static walk_t wk;
+
+bool tc_walking(void) { return wk.on; }
+
+static void move_unit(int unit, int x, int y, int z)
+{
+    const int n = (tc_unipos[unit][0xa] & 4) ? 4 : 1;
+    static const int8_t ox[4] = {0, 0, 1, 1}, oy[4] = {0, 1, 0, 1};
+    for (int q = 0; q < n && unit + q < TC_UNITS; ++q) {
+        tc_unipos[unit + q][0] = (uint8_t)(x + ox[q]);
+        tc_unipos[unit + q][1] = (uint8_t)(y + oy[q]);
+        tc_unipos[unit + q][2] = (uint8_t)z;
+    }
+}
+
+/* 0x39600's door (2): the crossed wall turned to its other one */
+static void open_door(int ux, int uy, int uz, int nx, int ny)
+{
+    int x = ux, y = uy;
+    if (ux < nx || uy < ny) /* the wall is the tile's further on */
+        x = nx, y = ny;
+    uint8_t *t = tile(uz, x, y);
+    const int part = nx != ux ? 2 : 1;
+    const uint8_t alt = mcd(t[part])[MCD_ALT];
+    if (part == 1) {
+        t[1] = 0;
+        t[2] = alt;
+    } else {
+        t[2] = 0;
+        t[1] = alt;
+    }
+}
+
+static void walk_end(void)
+{
+    if (wk.unit >= 0)
+        tc_uniref[tc_unit_ref[wk.unit]][0x78] &= ~1;
+    wk.on = false;
+    tc_light_units();
+    if (wk.unit >= 0)
+        tc_sight(wk.unit);
+}
+
+/* 0x283d0 */
+static bool in_view(int x, int y)
+{
+    const int s = x + y, c = tc_cam_x + tc_cam_y, d = tc_cam_y - tc_cam_x;
+    return s >= c && s < c + 0x16 && y - x <= d + 2 && y - x > d - 0x15;
+}
+
+/* the next step of the route begun, false at the walk's end */
+static bool step_begin(void)
+{
+    const int u = wk.unit;
+    uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
+    const int ux = (int8_t)p[0], uy = (int8_t)p[1], uz = (int8_t)p[2];
+    if (wk.steps >= 20 || wk.at > route_len)
+        return false;
+    if (ux == wk.tx && uy == wk.ty && uz == wk.tz)
+        return false;
+    const uint8_t *e = route[wk.at];
+    const int nx = e[0], ny = e[1], nz = e[2], dir = e[3];
+    if (abs(nx - ux) > 1 || abs(ny - uy) > 1)
+        return false;
+    if (ref[0x78] & 0x40) { /* standing first */
+        if (ref[0xc] < 8)
+            return false;
+        ref[0x78] &= ~0x40;
+        ref[0xc] = (uint8_t)(ref[0xc] - 8);
+    }
+    if (can_step(ux, uy, uz, dir, nx, ny, nz, u))
+        return false;
+    const int door = g_door;
+    if (nx != ux || ny != uy) {
+        if (!tc_spend(ref, g_cost))
+            return false;
+    } else if (ref[0xc] < 8) {
+        return false;
+    } else {
+        ref[0xc] = (uint8_t)(ref[0xc] - 8);
+    }
+    if (wk.steps == 0) { /* turned free to the first step's facing */
+        const int before = tc_spotted_new;
+        tc_turn_free(u, dir);
+        if (tc_spotted_new != before)
+            return false;
+    }
+    if (door == 2)
+        open_door(ux, uy, uz, nx, ny);
+    too_high(nx, ny, nz, (int8_t)ref[0x2f]);
+    if (nx == ux && ny == uy) { /* a level up or down */
+        move_unit(u, nx, ny, nz);
+        tc_view_on(nx, ny, nz);
+        wk.subs = 0;
+        return true;
+    }
+    ref[0xa] = (uint8_t)dir;
+    wk.sub = 0;
+    /* 0x3d080: animated only when it is in view, from and to (0x283d0) */
+    if (in_view(ux, uy) && in_view(nx, ny)) {
+        ref[0x78] |= 1;
+        wk.subs = (dir & 1) ? 16 : 8;
+        wk.mul = 1;
+        if ((p[0xa] & 4) && ref[0] != 3) { /* a big unit but a tank: twice the strides */
+            wk.subs /= 2;
+            wk.mul = 2;
+        }
+        tc_cam_z = uz;
+    } else {
+        wk.subs = 1;
+        wk.sub = 1;
+    }
+    return true;
+}
+
+/* the step done: the unit on its new tile */
+static bool step_end(void)
+{
+    const int u = wk.unit;
+    uint8_t *p = tc_unipos[u], *ref = tc_uniref[tc_unit_ref[u]];
+    const uint8_t *e = route[wk.at];
+    int z = e[2];
+    ref[0x78] &= ~1;
+    move_unit(u, e[0], e[1], z);
+    ref[0x2f] = (uint8_t)g_tlevel;
+    /* 0x3a4b0: up a level from a high stair */
+    if ((int8_t)ref[0x2f] <= -16 && z > 0) {
+        const uint8_t *a = tile(z - 1, e[0], e[1]);
+        const uint8_t *m = (a[0] && a[3]) ? mcd(a[3]) : mcd(a[0]);
+        if (!m[0x20] || (int8_t)ref[0x2f] == -24) {
+            ref[0x2f] = (uint8_t)((int8_t)ref[0x2f] + 24);
+            --z;
+            move_unit(u, e[0], e[1], z);
+        }
+    }
+    /* 0x39f40: falling where there is no floor */
+    if (!(ref[0x78] & 2)) {
+        while (z + 1 < tc_h && mcd(tile(z, e[0], e[1])[0])[0x20] &&
+               (int8_t)top(tile(z, e[0], e[1]))[0x30] != -24) {
+            ++z;
+            ref[0x2f] = 0;
+        }
+        move_unit(u, e[0], e[1], z);
+    }
+    (void)p;
+    wk.at++;
+    wk.steps++;
+    const int before = tc_spotted_new;
+    tc_sight(u);
+    tc_cam_z = z;
+    return tc_spotted_new == before;
+}
+
+/* the click: the walk begun when there is a way */
+bool tc_walk_to(int unit, int tx, int ty, int tz)
+{
+    if (unit < 0 || !on_map(tx, ty, tz))
+        return false;
+    const uint8_t *p = tc_unipos[unit];
+    g_level = tz == (int8_t)p[2];
+    if (!find_route(tx, ty, tz, unit))
+        return false;
+    wk = (walk_t){.on = true, .unit = unit, .at = 1, .tx = tx, .ty = ty, .tz = tz};
+    if (!step_begin()) {
+        walk_end();
+        return true;
+    }
+    return true;
+}
+
+/* a frame of the walk: the unit drawn on its way (0x3d080) */
+void tc_walk_frame(void)
+{
+    if (!wk.on)
+        return;
+    if (wk.subs == 0 || wk.sub >= wk.subs) {
+        if (wk.subs && !step_end()) {
+            walk_end();
+            return;
+        }
+        if (!wk.subs) { /* a level's step */
+            wk.at++;
+            wk.steps++;
+            tc_sight(wk.unit);
+        }
+        if (!step_begin()) {
+            walk_end();
+            return;
+        }
+    }
+    wk.sub++;
+}
+
+/* the walking unit over the map, wk.sub of its steps on its way */
+void tc_walk_draw(void)
+{
+    if (!wk.on || !wk.subs || !(tc_uniref[tc_unit_ref[wk.unit]][0x78] & 1))
+        return;
+    static const int8_t dy8[8] = {-1, 0, 1, 1, 1, 0, -1, -1}; /* 0x739b4 */
+    static const int8_t dx8[8] = {2, 2, 2, 0, -2, -2, -2, 0}; /* 0x739c4 */
+    const int u = wk.unit;
+    uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+    const int big = wk.mul == 2;
+    const int dir = ref[0xa] & 7, phase = (wk.sub - 1) % (big ? 4 : 8) + 1;
+    const int rise = g_height * wk.sub / wk.subs; /* 0x3d561 */
+    const int n = (tc_unipos[u][0xa] & 4) ? 4 : 1;
+    for (int q = 0; q < n; ++q) {
+        const uint8_t *p = tc_unipos[u + q];
+        const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
+        const int dx = x - tc_cam_x, dy = y - tc_cam_y;
+        const int sx = 288 - 16 * dx + 16 * dy + dx8[dir] * wk.sub * wk.mul;
+        const int sy = -32 + 8 * (dx + dy) + (z - tc_cam_z) * 24 + (int8_t)ref[0x2f] + rise + dy8[dir] * wk.sub * wk.mul;
+        const int i = (z * tc_w + x) * tc_l + y;
+        const int shade = tc_light[i] < tc_light2[i] ? tc_light[i] : tc_light2[i];
+        tc_unit_draw(ref, sy, sx, phase, shade, q);
+    }
+}
+

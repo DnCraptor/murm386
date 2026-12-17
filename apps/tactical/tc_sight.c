@@ -28,6 +28,7 @@
 #include <string.h>
 
 int tc_spotted_count;           /* 0x72412 */
+int tc_spotted_new;             /* aliens newly seen (0x72414 set) */
 int tc_spotted[10];             /* 0x824dc: their places */
 static uint8_t *swept;          /* this sight's tiles seen */
 static uint8_t sweep_id;
@@ -273,9 +274,12 @@ static void spot(int viewer, int range)
         if (p[0xa] & 4)
             first = u - ((p[0xa] >> 3) & 3);
         const int parts = (tc_unipos[first][0xa] & 4) ? 4 : 1;
-        if (!(tc_unipos[first][0xa] & 1))
+        if (!(tc_unipos[first][0xa] & 1)) {
             for (int q = 0; q < parts && first + q < TC_UNITS; ++q)
                 tc_unipos[first + q][0xa] |= 1;
+            if (!(side == 0 && tc_unipos[first][9] == 2)) /* civilians don't stop X-COM */
+                tc_spotted_new++;
+        }
         if (tc_spotted_count < 10)
             tc_spotted[tc_spotted_count] = first;
         tc_spotted_count++;

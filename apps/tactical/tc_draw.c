@@ -230,6 +230,7 @@ void tc_draw_screen(void)
 {
     memset(gs_fb, 0, GS_W * 144);
     tc_draw_map();
+    tc_walk_draw();
     if (icons)
         spk(icons, icons_size);
     tc_panel_draw();

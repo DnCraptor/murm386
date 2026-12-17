@@ -77,7 +77,23 @@ GEOSCAPE.
   inventory, the unit's up / down, the hands' items and their buttons, the
   unit's statistics, the options, abort; the aliens seen (0x35ff0); the
   time units kept for a psionic / other kind (UNIREF 0x75).
+- [ ] To check on the device: the walk (tc_walk.c): a left click on a tile
+  with no unit of X-COM's walks the chosen unit there by the original's
+  way (0x3a610: its greedy steps, 0x3aa90, and their route, 0x3ad60), its
+  steps' rules and time units (0x3bea0, 0x3b160: walls, big walls, doors,
+  a door's key, stairs, the height of a step, lifts, a diagonal 1.5),
+  falling and climbing (0x3a930); at most 20 steps, a kneeling unit
+  standing first, turned free to the first step, each step paid, a door
+  opened, the unit moved on the screen (0x3d080, 8 / 16 strides, twice
+  as long for a big unit but a tank), its height on stairs, its sight at
+  each step, stopping at an alien newly seen; the units' light after.
+- [ ] Not yet of the walk: a UFO door's opening (0x39600 type 1, its
+  frames; it is walked through), the original's own checks for falling
+  before a step (0x38a25), the sight from each tile walked (0x489e0),
+  primed grenades on the way (0x35450), reaction fire (0x257c0), the
+  footsteps' sounds, the messages; a big unit's tiles drawn each from
+  its own while walking.
 - [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
-  the walk (the left click elsewhere, 0x38820), the turns, the soldiers' actions, the aliens' AI, the saved battle
+  the turns, the soldiers' actions, the aliens' AI, the saved battle
   (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
   sound and music.

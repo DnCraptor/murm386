@@ -379,7 +379,7 @@ void tc_next_unit(void)
 }
 
 /* 0x280a0: the time units (and energy) spent, false (a message) when not */
-static bool spend(uint8_t *ref, int cost)
+bool tc_spend(uint8_t *ref, int cost)
 {
     if (cost > ref[0xc])
         return false;
@@ -411,7 +411,7 @@ static void kneel(void)
 }
 
 /* 0x39c80: the facing from (x0, y0) to (x1, y1) */
-static int facing(int x0, int y0, int x1, int y1)
+int tc_facing(int x0, int y0, int x1, int y1)
 {
     const int a = x1 - x0, d = y1 - y0;
     if (a - 2 * d < 0 && 2 * d + a <= 0)
@@ -442,10 +442,30 @@ static void turn_to(int dir)
     else
         step = cur - 4 > dir ? 1 : -1;
     while ((ref[0xa] & 7) != dir) {
-        if (!spend(ref, 1))
+        if (!tc_spend(ref, 1))
             break;
         ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
         tc_sight(tc_selected);
+    }
+}
+
+/* 0x39d50 with 0x7242a 1: turned free (the walk's first step), stopping at
+ * an alien newly seen */
+void tc_turn_free(int u, int dir)
+{
+    uint8_t *ref = tc_uniref[tc_unit_ref[u]];
+    const int cur = ref[0xa] & 7;
+    int step;
+    if (dir >= cur)
+        step = dir - 4 > cur ? -1 : 1;
+    else
+        step = cur - 4 > dir ? 1 : -1;
+    const int before = tc_spotted_new;
+    while ((ref[0xa] & 7) != dir) {
+        ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
+        tc_sight(u);
+        if (tc_spotted_new != before)
+            break;
     }
 }
 
@@ -542,11 +562,12 @@ void tc_panel_click(int mx, int my, unsigned clicked)
     if (tc_state != 1 || tc_selected < 0)
         return;
     if (clicked & GS_MOUSE_RIGHT)
-        turn_to(facing((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1], x, y));
+        turn_to(tc_facing((int8_t)tc_unipos[tc_selected][0], (int8_t)tc_unipos[tc_selected][1], x, y));
     if (clicked & GS_MOUSE_LEFT) {
         const int u = own_unit_at(x, y, z);
         if (u >= 0 && u != tc_selected)
             tc_select(u);
-        /* else: the unit's walk there (0x38820), later */
+        else if (u < 0)
+            tc_walk_to(tc_selected, x, y, z); /* 0x38820 */
     }
 }

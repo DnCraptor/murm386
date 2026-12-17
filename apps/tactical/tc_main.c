@@ -19,6 +19,7 @@
 
 #define ANIM_MS 100 /* the original turns its frame each pass of its loop, unpaced */
 #define SCROLL_MS 50
+#define WALK_MS 20 /* a step of a walk on the screen: the original's pass of its loop */
 
 int gs_main(int argc, char **argv)
 {
@@ -44,7 +45,7 @@ int gs_main(int argc, char **argv)
         return 1;
     }
     gs_input in = {0};
-    uint32_t anim_at = plat_ms(), scroll_at = plat_ms();
+    uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms();
     bool dirty = true;
     unsigned held = 0;
     while (plat_running()) {
@@ -57,7 +58,7 @@ int gs_main(int argc, char **argv)
             if (on != tc_cursor_on || cx != tc_cursor_x || cy != tc_cursor_y)
                 dirty = true;
         }
-        if (clicked) {
+        if (clicked && !tc_walking()) {
             tc_panel_click(in.mouse_x, in.mouse_y, clicked);
             dirty = true;
         }
@@ -74,6 +75,11 @@ int gs_main(int argc, char **argv)
         if (quit)
             break;
         const uint32_t now = plat_ms();
+        if (tc_walking() && (int32_t)(now - walk_at) >= WALK_MS) {
+            walk_at = now;
+            tc_walk_frame();
+            dirty = true;
+        }
         if ((int32_t)(now - scroll_at) >= SCROLL_MS) {
             scroll_at = now;
             int dx = 0, dy = 0; /* on the screen */
