@@ -29,10 +29,11 @@ int gs_main(int argc, char **argv)
     tc_cam_z = tc_h - 1;
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
-    if (!tc_units_load() || !tc_panel_load()) {
+    if (!tc_units_load() || !tc_panel_load() || !tc_sight_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
+    tc_sight_turn();
     if (!plat_init()) {
         puts("TACTICAL: no video.");
         return 1;

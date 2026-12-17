@@ -61,8 +61,15 @@ GEOSCAPE.
   the mission (MISSION.DAT 0x4a through 0x7343c), 4 darker below a floor,
   the light sources (MCD 0x3a) and X-COM's units lighting around them;
   the view on the first X-COM unit.
-- [ ] Sight: every tile and unit drawn seen (the original's 0x8dd54 and
-  the units' seen flag come from its sight, 0x482b0 on, not yet made).
+- [ ] To check on the device: sight (tc_sight.c) as the original's 0x48230:
+  each X-COM unit's at the start, the chosen unit's when chosen, turned
+  or kneeling; the tiles seen (the rest black), the walls seen from their
+  side, the aliens seen (only those drawn) and the red buttons of those
+  the chosen unit sees (a click: the view on it), the items on the ground
+  seen; at the start an X-COM base all seen, else the craft's blocks.
+- [ ] A unit seen when its tile is seen by the unit looking (and in the
+  dark within 9): the original's line to it through the voxels (0x455f0)
+  comes with shooting.
 - [ ] The aliens' weapons (0x33410) not yet given: they stand empty-handed
   unless UNIREF.DAT has them.
 - [ ] Not yet of the panel: the messages (not enough time units ...,

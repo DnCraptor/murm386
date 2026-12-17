@@ -116,4 +116,11 @@ void tc_view_on(int x, int y, int z); /* 0x28180 */
 void tc_select(int u);                /* 0x38780 */
 void tc_next_unit(void);              /* 0x29130 */
 
+/* ---- sight: tc_sight.c ---- */
+extern int tc_spotted_count, tc_spotted[10]; /* 0x72412, 0x824dc */
+bool tc_sight_load(void);
+void tc_sight(int u);       /* 0x48230 */
+void tc_sight_turn(void);   /* X-COM's units' sight at its turn's start */
+int tc_distance(int x0, int y0, int x1, int y1); /* 0x2eda0: 2 the longer + the shorter */
+
 #endif

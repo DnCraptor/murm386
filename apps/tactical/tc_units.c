@@ -334,7 +334,7 @@ void tc_window_build(int x0, int y0)
     memset(win_item, 0xff, sizeof(win_item));
     for (int u = 0; u < TC_UNITS; ++u) {
         const uint8_t *p = tc_unipos[u];
-        if (!(p[0xa] & 2)) /* (seen, 1: everything seen until the sight is done) */
+        if (!(p[0xa] & 2) || !(p[0xa] & 1)) /* in the battle and seen */
             continue;
         const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
         if (z < tc_view_top() || z >= 4)
@@ -349,7 +349,8 @@ void tc_window_build(int x0, int y0)
     const int ntypes = (int)(obdata_size / 54);
     for (int i = 0; i < TC_ITEMS; ++i) {
         const uint8_t *o = tc_obpos[i];
-        if (o[0] == 0xff || o[4] != 0xff || tc_le16(o + 6) != -1 || o[0] >= ntypes)
+        if (o[0] == 0xff || o[4] != 0xff || tc_le16(o + 6) != -1 || o[0] >= ntypes ||
+            !(o[0xc] & 1)) /* seen by X-COM (0x723ec 0) */
             continue;
         const int x = (int8_t)o[1], y = (int8_t)o[2], z = (int8_t)o[3];
         if (z < tc_view_top() || z >= 4 || x < x0 || y < y0 || x >= x0 + WIN || y >= y0 + WIN)

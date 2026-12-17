@@ -365,7 +365,16 @@ bool tc_map_build(void)
                 return false;
         }
     }
-    /* seen and lit everywhere until the battle's sight and light are done */
-    memset(tc_seen, 0xff, tiles);
+    /* what is seen at the start (0x3214d): an X-COM base all, else the
+     * craft's blocks (its size from the table, where it was placed first) */
+    memset(tc_seen, type == 2 ? 7 : 0, tiles);
+    if ((type < 2 || type == 4) && tc_geodata[G_PLACED]) {
+        const int x0 = tc_geodata[G_PLACED + 2], y0 = tc_geodata[G_PLACED + 3];
+        for (int z = tc_h - c[2]; z < tc_h; ++z)
+            for (int x = x0; x < x0 + c[0] * 10 && x < tc_w; ++x)
+                for (int y = y0; y < y0 + c[1] * 10 && y < tc_l; ++y)
+                    if (z >= 0)
+                        tc_seen[(z * tc_w + x) * tc_l + y] = 7;
+    }
     return true;
 }

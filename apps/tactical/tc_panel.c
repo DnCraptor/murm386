@@ -44,6 +44,8 @@ static uint8_t *small;               /* GEODATA/SMALLSET.DAT: 8 x 9 */
 static size_t small_size;
 static uint8_t small_adv[256];       /* 0x73486 */
 static uint8_t boxes[21 * 8];        /* 0x72da0 */
+static uint8_t alien_boxes[10 * 8];  /* 0x72e48 */
+static int pulse, pulse_step;        /* 0x73980, 0x73982 */
 
 static const uint8_t *frame_of(const uint8_t *pck, size_t pck_size, const uint8_t *tab,
                                size_t tab_size, int f)
@@ -52,6 +54,16 @@ static const uint8_t *frame_of(const uint8_t *pck, size_t pck_size, const uint8_
         return NULL;
     const unsigned at = tc_le16u(tab + f * 2);
     return at < pck_size ? pck + at : NULL;
+}
+
+static bool pulse_load(void)
+{
+    uint8_t b[4];
+    if (!tc_org_read(0x73980L, b, 4))
+        return false;
+    pulse = tc_le16(b);
+    pulse_step = tc_le16(b + 2);
+    return true;
 }
 
 bool tc_panel_load(void)
@@ -64,7 +76,8 @@ bool tc_panel_load(void)
     return cursor_pck && cursor_tab && smoke_pck && smoke_tab && small &&
            tc_org_read(0x71c9cL, digits, sizeof(digits)) &&
            tc_org_read(0x73486L, small_adv, sizeof(small_adv)) &&
-           tc_org_read(0x72da0L, boxes, sizeof(boxes));
+           tc_org_read(0x72da0L, boxes, sizeof(boxes)) &&
+           tc_org_read(0x72e48L, alien_boxes, sizeof(alien_boxes)) && pulse_load();
 }
 
 /* ---- the cursor in a tile (0x3f590) ---- */
@@ -140,7 +153,8 @@ static void put(int x, int y, uint8_t c)
         gs_fb[y * GS_W + x] = c;
 }
 
-/* 0x1f3b0: up to three digits, 4 pixels apart, the leading 0s left out */
+/* 0x1f3b0: up to three digits, 4 pixels apart from x on, the leading 0s
+ * left out */
 static void number(int x, int y, int v, uint8_t color)
 {
     int d[3] = {0, 0, 0};
@@ -150,7 +164,7 @@ static void number(int x, int y, int v, uint8_t color)
         d[1]++, v -= 10;
     d[2] = v;
     bool on = false;
-    for (int i = 0; i < 3; ++i, x += 4) {
+    for (int i = 0; i < 3; ++i) {
         if (i == 2)
             on = true;
         if (!d[i] && !on)
@@ -161,6 +175,7 @@ static void number(int x, int y, int v, uint8_t color)
             for (int c = 0; c < 3; ++c)
                 if (g[r * 3 + c])
                     put(x + c, y + r, color);
+        x += 4;
     }
 }
 
@@ -247,6 +262,22 @@ void tc_panel_draw(void)
     number(232, 150, tc_view_mode, 0x0f);
     if (tc_selected < 0 || !tc_state)
         return;
+    /* 0x35ff0: the aliens the unit sees, a red button each (its colour
+     * pulsing), numbered, upwards from 300, 128 */
+    pulse += pulse_step;
+    if (pulse == 0x2c)
+        pulse_step = -2;
+    if (pulse == 0x20)
+        pulse_step = 1;
+    const int n = tc_spotted_count > 10 ? 10 : tc_spotted_count;
+    for (int i = 0; i < n; ++i) {
+        const int y0 = 128 - i * 12;
+        for (int r = 0; r < 11; ++r)
+            for (int c = 0; c < 15; ++c)
+                put(300 + c, y0 + r,
+                    (r == 0 || r == 10 || c == 0 || c == 14) ? 0x0f : (uint8_t)pulse);
+        number(i == 9 ? 304 : 306, 131 - i * 12, i + 1, 0x10);
+    }
     const uint8_t *ref = tc_uniref[tc_unit_ref[tc_selected]];
     bar(170, 185, ref[0x19], ref[0xc], 0x47, 0x40);
     number(136, 186, ref[0xc], 0x40);
@@ -287,18 +318,9 @@ void tc_select(int u)
         u -= (tc_unipos[u][0xa] >> 3) & 3;
     tc_selected = u;
     reserves();
+    tc_sight(u);
 }
 
-static int dist(int x0, int y0, int x1, int y1) /* 0x2eda0 */
-{
-    int a = x1 - x0, b = y1 - y0;
-    if (a < 0)
-        a = -a;
-    if (b < 0)
-        b = -b;
-    const int lo = a < b ? a : b, hi = a < b ? b : a;
-    return (2 * hi + lo) / 2;
-}
 
 /* 0x29130: the next of X-COM's units not done, the nearest */
 void tc_next_unit(void)
@@ -334,7 +356,7 @@ void tc_next_unit(void)
             int dz = (int8_t)p[2] - z0;
             if (dz < 0)
                 dz = -dz;
-            const int d = dist(x0, y0, (int8_t)p[0], (int8_t)p[1]);
+            const int d = tc_distance(x0, y0, (int8_t)p[0], (int8_t)p[1]);
             if (best >= 0 && dz > bz)
                 continue;
             if (best < 0 || d < bd || dz < bz)
@@ -423,6 +445,7 @@ static void turn_to(int dir)
         if (!spend(ref, 1))
             break;
         ref[0xa] = (uint8_t)((ref[0xa] + step) & 7);
+        tc_sight(tc_selected);
     }
 }
 
@@ -450,8 +473,10 @@ static void action(int n) /* 0x28b60 */
                        (int8_t)tc_unipos[tc_selected][2]);
         break;
     case 6:
-        if (tc_state == 1 && tc_selected >= 0)
+        if (tc_state == 1 && tc_selected >= 0) {
             kneel();
+            tc_sight(tc_selected);
+        }
         break;
     case 8:
         if (tc_state == 1 && tc_selected >= 0)
@@ -481,6 +506,19 @@ static void action(int n) /* 0x28b60 */
 /* the mouse's clicks (0x28960, 0x38310) */
 void tc_panel_click(int mx, int my, unsigned clicked)
 {
+    /* 0x28a10: a red button, the view on that alien */
+    if ((clicked & GS_MOUSE_LEFT) && tc_state && tc_spotted_count)
+        for (int i = 0; i < 10; ++i) {
+            const uint8_t *b = alien_boxes + i * 8;
+            if (mx > tc_le16(b) && mx < tc_le16(b + 4) && my > tc_le16(b + 2) &&
+                my < tc_le16(b + 6)) {
+                if (i < tc_spotted_count && i < 10) {
+                    const uint8_t *p = tc_unipos[tc_spotted[i]];
+                    tc_view_on((int8_t)p[0], (int8_t)p[1], (int8_t)p[2]);
+                }
+                return;
+            }
+        }
     if (clicked & GS_MOUSE_LEFT)
         for (int i = 0; i < 21; ++i) {
             const uint8_t *b = boxes + i * 8;
