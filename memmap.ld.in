@@ -229,11 +229,11 @@ SECTIONS
         *libgcc.a:_muldc3.o(.text* .rodata*)
         *libgcc.a:_divsc3.o(.text* .rodata*)
         *libgcc.a:_divdc3.o(.text* .rodata*)
-        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libm.a: *emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o) .text*)
+        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libm.a: @OPL_SRAM_OBJECTS@) .text*)
     } > FLASH
 
     .rodata : {
-        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libm.a: *emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o) .rodata*)
+        *(EXCLUDE_FILE(*libgcc.a: *libc.a:*lib_a-mem*.o *libm.a: @OPL_SRAM_OBJECTS@) .rodata*)
         *(.srodata*)
         . = ALIGN(4);
         *(SORT_BY_ALIGNMENT(SORT_BY_NAME(.flashdata*)))

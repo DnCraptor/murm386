@@ -689,6 +689,13 @@ else()
     set(EXT_HOST_JIT_LENGTH 0)
     set(EXT_HOST_CODE_SECTIONS "")
 endif()
+# OPL synthesis code runs from SRAM. XLAT_LOG builds keep it in flash: the
+# log and its statics would otherwise leave too little heap to start.
+if(XLAT AND XLAT_LOG)
+    set(OPL_SRAM_OBJECTS "")
+else()
+    set(OPL_SRAM_OBJECTS "*emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o")
+endif()
 configure_file(memmap.ld.in memmap.ld @ONLY)
 pico_set_linker_script(${BUILD_NAME} ${CMAKE_CURRENT_BINARY_DIR}/memmap.ld)
 
