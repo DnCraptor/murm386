@@ -1,0 +1,93 @@
+/*
+ * Native TACTICAL: the program (the original's main, 0x2f200).
+ *
+ * Run as GO.COM runs it, TACTICAL "1" from the game's directory (anything
+ * else: nothing done, as the original). A new battle's map from MISSDAT
+ * (0x31360), the battlescape drawn as the original draws it (tc_draw.c).
+ *
+ * Not yet the battle: the units, the items, the panel's controls, sight
+ * and light, the turns, the saved battle and the results for GEOSCAPE.
+ * For now the camera moves with the arrow keys and the mouse at the
+ * screen's edges, the levels with Page Up / Page Down, Esc ends.
+ */
+#include "tc.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#define ANIM_MS 100 /* the original turns its frame each pass of its loop, unpaced */
+#define SCROLL_MS 50
+
+int gs_main(int argc, char **argv)
+{
+    if (argc < 2 || atoi(argv[1]) != 1)
+        return 0;
+    if (!tc_map_build())
+        return 1;
+    if (!plat_init()) {
+        puts("TACTICAL: no video.");
+        return 1;
+    }
+    if (!tc_draw_load()) {
+        plat_shutdown(true);
+        puts("TACTICAL: cannot read the game's files.");
+        return 1;
+    }
+    tc_cam_z = tc_h - 1;
+    tc_cam_x = tc_w / 2 - 10;
+    tc_cam_y = tc_l / 2 - 2;
+    gs_input in = {0};
+    uint32_t anim_at = plat_ms(), scroll_at = plat_ms();
+    bool dirty = true;
+    while (plat_running()) {
+        plat_poll(&in);
+        bool quit = false;
+        for (int k = 0; k < in.pressed_count; ++k) {
+            const int key = in.pressed[k];
+            if (key == GS_KEY_ESC)
+                quit = true;
+            else if (key == GS_KEY_PAGEUP && tc_cam_z > 0)
+                tc_cam_z--, dirty = true;
+            else if (key == GS_KEY_PAGEDOWN && tc_cam_z < tc_h - 1)
+                tc_cam_z++, dirty = true;
+        }
+        if (quit)
+            break;
+        const uint32_t now = plat_ms();
+        if ((int32_t)(now - scroll_at) >= SCROLL_MS) {
+            scroll_at = now;
+            int dx = 0, dy = 0; /* on the screen */
+            if (in.keys[GS_KEY_LEFT] || in.mouse_x <= 1)
+                dx = -1;
+            if (in.keys[GS_KEY_RIGHT] || in.mouse_x >= GS_W - 2)
+                dx = 1;
+            if (in.keys[GS_KEY_UP] || in.mouse_y <= 1)
+                dy = -1;
+            if (in.keys[GS_KEY_DOWN] || in.mouse_y >= GS_H - 2)
+                dy = 1;
+            /* a tile's y + 1 is right and down, its x + 1 left and down */
+            const int mx = dy - dx, my = dy + dx;
+            if (mx || my) {
+                tc_cam_x += mx;
+                tc_cam_y += my;
+                if (tc_cam_x < -20) tc_cam_x = -20;
+                if (tc_cam_x > tc_w - 5) tc_cam_x = tc_w - 5;
+                if (tc_cam_y < -10) tc_cam_y = -10;
+                if (tc_cam_y > tc_l + 5) tc_cam_y = tc_l + 5;
+                dirty = true;
+            }
+        }
+        if ((int32_t)(now - anim_at) >= ANIM_MS) {
+            anim_at = now;
+            tc_anim = (tc_anim + 1) & 7;
+            dirty = true;
+        }
+        if (dirty) {
+            tc_draw_screen();
+            dirty = false;
+        }
+        gs_ui_present(&in);
+    }
+    plat_shutdown(true);
+    return 0;
+}
