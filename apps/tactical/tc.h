@@ -206,6 +206,15 @@ bool tc_can_react(int u);             /* 0x25b10: a snap shot now */
 bool tc_ai_line(int u, int target);   /* 0x44a10, 0x184b0 */
 bool tc_ai_fire(int u, int target, int mode); /* 0x175c0's shot */
 
+/* ---- the battle's end: tc_end.c ---- */
+extern bool tc_battle_over;  /* 0x73ac2: the results written */
+extern bool tc_control_gone; /* 0x73f0e */
+extern int tc_acting;        /* the alien acting */
+bool tc_end_load(void);
+void tc_score_death(int u);  /* 0x244e4 */
+bool tc_battle_end(bool abort); /* 0x2ac10 */
+void tc_abort(void);         /* 0x2d9c0 */
+
 /* ---- the aliens' turn: tc_ai.c ---- */
 void tc_ai_start(int u, int node); /* 0x33309: a unit placed at its node */
 void tc_ai_turn(void);             /* 0x156f0 */

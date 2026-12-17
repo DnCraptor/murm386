@@ -994,8 +994,10 @@ void tc_unit_down(int u, bool dead)
         if (q[0xa] & 0x40)
             q[9] = q[9] ? 0 : 1;
     }
-    if (dead)
+    if (dead) {
         morale_loss(p[9], shock);
+        tc_score_death(u); /* 0x244e4 */
+    }
     else
         ref[0xc] = 0;
     const int x = (int8_t)p[0], y = (int8_t)p[1], z = (int8_t)p[2];
@@ -1154,6 +1156,8 @@ static void wreck(int x, int y, int z, int part)
         if (r[MCD_LIGHT])
             lights_ambient = true;
         t[part] = 0;
+        if (r[0x3b] == 0xe) /* 0x23a74: the alien base's control */
+            tc_control_gone = true;
         if (r[0x37]) { /* it explodes (0x20a10) */
             tc_items_fall(x, y, z);
             tc_explode(x, y, z, r[0x37], r[0x37] / 10, r[0x36]);

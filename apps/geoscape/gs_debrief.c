@@ -1,7 +1,7 @@
 /*
  * Back from TACTICAL (geoscape "1"), as the original GEOSCAPE.EXE takes a
- * battle's outcome (its 0x14a10): MISSDAT/MISSION2.DAT with UNIPOS, UNIREF
- * and OBPOSREF.DAT as TACTICAL left them (0x30ce0): the soldiers' deaths,
+ * battle's outcome (its 0x14a10): MISSDAT/MISSION2.DAT with UNITPOS.DAT,
+ * UNIREF2.DAT and OBPOS2.DAT as TACTICAL left them (0x30ce0): the soldiers' deaths,
  * wounds, missions, kills and experience, the tanks back in the stores, the
  * craft lost, the site gone, what was recovered into the base (live aliens
  * kept where there is containment), the UFO's parts; then the debriefing
@@ -695,9 +695,9 @@ bool gs_after_battle(gs_input *in, int month)
     bool ok = obdata && size >= 80 * OBDATA_SIZE && unipos && uniref && obpos;
     if (ok) {
         memset(obpos, 0xff, OBPOS_MAX * OBPOS_SIZE);
-        read_into("MISSDAT/UNIPOS.DAT", unipos, UNIPOS_MAX * UNIPOS_SIZE);
-        read_into("MISSDAT/UNIREF.DAT", uniref, UNIREF_MAX * UNIREF_SIZE);
-        read_into("MISSDAT/OBPOSREF.DAT", obpos, OBPOS_MAX * OBPOS_SIZE);
+        read_into("MISSDAT/UNITPOS.DAT", unipos, UNIPOS_MAX * UNIPOS_SIZE); /* 0x60724 */
+        read_into("MISSDAT/UNIREF2.DAT", uniref, UNIREF_MAX * UNIREF_SIZE);
+        read_into("MISSDAT/OBPOS2.DAT", obpos, OBPOS_MAX * OBPOS_SIZE);
         gs_ui_back("GEOGRAPH/BACK01.SCR");
         memcpy(gs_fb, gs_back, GS_W * GS_H);
         gs_ui_palette(0);

@@ -12,9 +12,8 @@ the game is in this repository) and put the built `TACTICAL.EXE` in its
 place. `UFOEXE\GEOSCAPE.ORG` (kept for the native GEOSCAPE) is read too, for
 the fonts' metrics.
 
-Until the battle is done, a campaign's battles need the original
-`TACTICAL.EXE`: this one does not yet write the battle's results for
-GEOSCAPE.
+A battle ends as the original's (tc_end.c) and its results are written for
+GEOSCAPE; a battle saved in the middle (`GAME_n\MAP.DAT` ...) is not yet.
 
 ## TODO
 
@@ -213,7 +212,22 @@ GEOSCAPE.
   its own tile: nothing); the box of a unit dead of its wounds (0x29880);
   the units' falling animation (0x269e0); the
   chryssalid's zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a
-  wall hit; the sounds (0x4b2db); the scores (0x73ac8 ...).
+  wall hit; the sounds (0x4b2db).
+- [ ] To check on the device: the battle's end (tc_end.c, 0x2ac10) at
+  each side's turn: no X-COM unit or no alien left (a unit under the other
+  side's control counted with it), the alien base's control destroyed
+  (MCD 0x3b 0xe, 0x211c2 / 0x23a74), or the abort (the panel's button 17,
+  0x2d9c0: the units in and out of the exit's tiles, "Прервать миссию ?",
+  OK / ОТМЕНИТЬ); MISSION2.DAT's results: the scores kept through the
+  battle (0x244e4: aliens, soldiers, tanks killed and their values, the
+  civilians killed by either side, a kill for the X-COM unit acting), the
+  units and items outside the exit lost when aborted (missing), all lost
+  with X-COM gone, the civilians saved, X-COM's stunned up again, the
+  corpses, live aliens and artifacts not yet researched (OBDATA 0x35), the
+  outcome, a base's blocks' damage, the UFO's parts (MCD 0x3b 2 ... 11, the
+  alloys halved); UNITPOS, UNIREF2, MISSION2, OBPOS2, CODE.DAT 1 and
+  OPTION.DAT (as read) written, the program ended for GEOSCAPE "1".
 - [ ] Not yet: the saved battle
-  (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
+  (`GAME_n\MAP.DAT` ...), the battle's starting explosions' scores kept
+  out (0x71d64),
   sound and music.

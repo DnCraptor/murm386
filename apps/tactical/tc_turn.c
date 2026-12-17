@@ -232,6 +232,8 @@ static void panics(void)
 void tc_turn_begin(int side)
 {
     tc_grenades_turn(); /* 0x352a0 */
+    if (tc_battle_end(false)) /* 0x294c2 */
+        return;
     tc_side = side;
     tc_doors_close(); /* 0x2bb80 */
     if (side == 0)
@@ -304,6 +306,8 @@ void tc_end_turn(void)
 {
     tc_cursor_mode = 0;
     tc_turn_begin(1);
-    tc_ai_turn(); /* 0x156f0 */
-    tc_turn_begin(0);
+    if (!tc_battle_over)
+        tc_ai_turn(); /* 0x156f0 */
+    if (!tc_battle_over)
+        tc_turn_begin(0);
 }

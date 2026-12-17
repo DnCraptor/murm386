@@ -444,6 +444,8 @@ static void part_hit(int x, int y, int z, int part, int p)
             break;
         t[part] = 0;
         p -= m[0x2a] * 2;
+        if (m[0x3b] == 0xe) /* 0x211c2: the alien base's control */
+            tc_control_gone = true;
         if (m[MCD_LIGHT])
             relight = true;
         gone = true;

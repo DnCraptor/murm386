@@ -466,7 +466,7 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   kept for the session, as the original keeps them.
 - [ ] To check on the device: back from TACTICAL (`geoscape "1"`, gs_debrief.c)
   as the original's code takes a crash or landing site's battle:
-  MISSION2.DAT, UNIPOS, UNIREF and OBPOSREF.DAT read; the soldiers' deaths,
+  MISSION2.DAT, UNITPOS, UNIREF2 and OBPOS2.DAT read; the soldiers' deaths,
   wounds, missions, kills and experience, the tanks and their ammunition
   back in the stores, the craft lost, the site gone, the items and the
   UFO's parts into the base, live aliens into containment (ASTORE.DAT) or

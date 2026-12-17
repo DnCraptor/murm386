@@ -9,8 +9,9 @@
  * The map's cursor, the panel's buttons and the chosen unit's figures,
  * choosing and turning units (tc_panel.c); sight, walking, the turns,
  * the inventory, shooting (tc_fire.c: the hand's menu, aiming, the shot
- * in flight a step of the loop at a time). Not yet: the aliens' AI, the
- * saved battle and the results for GEOSCAPE.
+ * in flight a step of the loop at a time), the aliens' turn (tc_ai.c), the
+ * battle's end and its results for GEOSCAPE (tc_end.c). Not yet: the saved
+ * battle.
  * The camera also moves with the arrow keys and the mouse at the screen's
  * edges, the levels with Page Up / Page Down; Esc ends.
  */
@@ -34,7 +35,8 @@ int gs_main(int argc, char **argv)
     tc_cam_x = tc_w / 2 - 10;
     tc_cam_y = tc_l / 2 - 2;
     if (!tc_units_load() || !tc_panel_load() || !tc_sight_load() || !tc_turn_load() ||
-        !tc_inv_load() || !tc_fire_load() || !tc_blast_load() || !tc_kit_load()) {
+        !tc_inv_load() || !tc_fire_load() || !tc_blast_load() || !tc_kit_load() ||
+        !tc_end_load()) {
         puts("TACTICAL: cannot read the units.");
         return 1;
     }
@@ -54,7 +56,7 @@ int gs_main(int argc, char **argv)
     uint32_t anim_at = plat_ms(), scroll_at = plat_ms(), walk_at = plat_ms(), msg_at = plat_ms();
     bool dirty = true;
     unsigned held = 0;
-    while (plat_running()) {
+    while (plat_running() && !tc_battle_over) {
         plat_poll(&in);
         const unsigned clicked = in.buttons & ~held;
         held = in.buttons;

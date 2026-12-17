@@ -513,6 +513,9 @@ static void action(int n) /* 0x28b60 */
         if (tc_state)
             tc_reserve = n - 18;
         break;
+    case 17: /* 0x2d9c0 */
+        tc_abort();
+        break;
     case 1: /* 0x29490 */
         if (tc_state <= 1)
             tc_end_turn();

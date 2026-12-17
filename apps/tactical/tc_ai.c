@@ -1643,7 +1643,9 @@ void tc_ai_turn(void)
             for (int k = 0; k < TC_UNITS; ++k) /* 0x2b820 */
                 tc_unipos[k][0xa] &= 0x7f;
             tc_sight(u);
+            tc_acting = u;
             unit_ai(u);
+            tc_acting = -1;
             if (shown) {
                 tc_hidden_movement();
                 shown = false;
