@@ -54,6 +54,10 @@ static int tgt_x, tgt_y, tgt_z;     /* 0x769e0, 0x769de, 0x769e2 */
 static int min_dist;                /* 0x769da */
 static bool rifle, melee;           /* 0x769c4, 0x769c6 */
 static bool grenades;               /* 0x769ca */
+static bool blasters;               /* 0x769cc */
+static void pick_up(void);          /* 0x190b0 */
+static void blaster(void);          /* 0x1a000 */
+static int launcher_item(void);
 static bool psionic;                /* 0x769c8 */
 static int psi_power;               /* 0x73abe */
 static int reserve;                 /* 0x769e4 */
@@ -978,6 +982,18 @@ static bool walk_ahead(int x, int y, int z)
     return !n || go_on(n, min_dist);
 }
 
+static bool no_stop; /* 0x7274a: a walk not stopped by an enemy in sight */
+
+/* 0x1e290: an enemy known to the unit in its sight, its line of fire open */
+static bool enemy_in_sight(void)
+{
+    here();
+    for (int u = 0; u < TC_UNITS; ++u)
+        if (known(u) && sees_from(mx, my, mz, u) && fire_from(mx, my, mz, u))
+            return true;
+    return false;
+}
+
 /* 0x16760: the walk to (x, y, z), why it stopped in why */
 static void walk(int x, int y, int z)
 {
@@ -988,6 +1004,7 @@ static void walk(int x, int y, int z)
     tc_walk_why = 0;
     tc_walk_keep = reserve;
     tc_walk_ahead = walk_ahead;
+    tc_walk_stop = no_stop ? NULL : enemy_in_sight;
     if (!tc_walk_to(me, x, y, z)) { /* 0x164e0's places beside it: not yet */
         why = 5;
     } else {
@@ -1003,6 +1020,7 @@ static void walk(int x, int y, int z)
             why = 5;
     }
     tc_walk_ahead = NULL;
+    tc_walk_stop = NULL;
     tc_walk_keep = 0;
     ref_of(me)[0x78] &= (uint8_t)~1;
     if (!ref_of(me)[0xd] || !alive(me))
@@ -1016,18 +1034,27 @@ static void walk_node(int n)
     walk(tc_nodes[n][0], tc_nodes[n][1], tc_nodes[n][2]);
 }
 
+/* a walk with 0x7274a set: to a hiding place, an ambush, beside a target */
+static void walk_on(int x, int y, int z)
+{
+    const bool s = no_stop;
+    no_stop = true;
+    walk(x, y, z);
+    no_stop = s;
+}
+
 /* back to the hiding place, facing back (0x1cba5 ...) */
 static void hide(void)
 {
     reserve = 0;
-    walk(hide_x, hide_y, mz);
+    walk_on(hide_x, hide_y, mz);
     uint8_t *ref = ref_of(me);
     ref[0xa] = (uint8_t)((ref[0xa] + 4) & 7);
 }
 
 static void to_ambush(void)
 {
-    walk(amb_x, amb_y, amb_z);
+    walk_on(amb_x, amb_y, amb_z);
     ref_of(me)[0xa] = (uint8_t)amb_dir;
     tc_sight(me);
 }
@@ -1193,7 +1220,7 @@ static void blows(void)
             keep = 1;
         reserve = 0;
         if (beside(tgt, &bx, &by))
-            walk(bx, by, (int8_t)t[2]);
+            walk_on(bx, by, (int8_t)t[2]);
         else
             why = 5;
         if (!kept)
@@ -1212,6 +1239,10 @@ static void blows(void)
         return;
     if (t[9] == 0)
         tc_unipos[me][0xa] |= 1;
+    /* 0x1b2d5: a chryssalid's victim, not a big one nor under control, its
+     * zombie after the blows (whatever they did, as the original) */
+    const bool zombie = ref[0] == 0xb && !(t[0xa] & 4) && !(t[0xa] & 0x40);
+    const int tx = (int8_t)t[0], ty = (int8_t)t[1], tz = (int8_t)t[2];
     show();
     while (ref[0xc] >= 15 && ref[0xd] && alive(tgt) && plat_running()) {
         ref[0xc] = (uint8_t)(ref[0xc] - 15);
@@ -1221,7 +1252,14 @@ static void blows(void)
             tc_draw_screen();
         frame();
     }
-    ref[0x70] = 1; /* the silacoid's fire (0x43bd0) and the chryssalid's zombie: not yet */
+    if (ref[0] == 0xa) /* 0x1b45b: the silacoid sets the target's tile on fire */
+        tc_ignite(tx, ty, tz, 15);
+    if (zombie) { /* 0x1b4c3 */
+        tc_chryssalid(tgt, true);
+        if (shown)
+            tc_draw_screen();
+    }
+    ref[0x70] = 1;
 }
 
 /* 0x371b0: a psionic alien, its attack's strength */
@@ -1391,7 +1429,9 @@ static bool attack_seen(void)
 {
     if (!vis_done)
         n_vis = targets();
-    if (grenades) /* the blaster launcher (0x1a000): not yet */
+    if (blasters) /* 0x1a000 */
+        blaster();
+    if (grenades && why != 6)
         grenade();
     if (psionic && why != 6)
         psi();
@@ -1498,7 +1538,9 @@ static void patrol(void)
         return;
     }
     if (tc_side == 1)
-        attack_seen(); /* the weapons on the ground (0x190b0): not yet */
+        attack_seen();
+    if (tc_side == 1)
+        pick_up(); /* 0x1cd08 */
     if (why == 0 || why == 5) {
         patrol_walk(false);
         if (why == 3) {
@@ -1575,7 +1617,7 @@ static void ambush(void)
         find_ambush(true);
         here();
         if (amb_cost && (amb_x != mx || amb_y != my || amb_z != mz)) {
-            walk(amb_x, amb_y, amb_z);
+            walk_on(amb_x, amb_y, amb_z);
             ref[0xa] = (uint8_t)amb_dir;
             if (why == 4)
                 attack_seen();
@@ -1702,10 +1744,13 @@ static void combat(void)
         ref[0x4a] = (uint8_t)decide();
 }
 
-/* 0x1b510: away from the enemies from node to node, hiding */
-static void escape(void)
+/* 0x1b510: away from the enemies from node to node, hiding (its walks with
+ * 0x7274a set) */
+static void escape_walks(void)
 {
     uint8_t *ref = ref_of(me);
+    if ((!n_spot || !n_known) && tc_side == 1)
+        pick_up(); /* 0x1b536 */
     here();
     n_spot = spotters(mx, my, mz);
     if (n_spot || n_vis) {
@@ -1773,6 +1818,13 @@ static void escape(void)
     if (why != 4 && !n_vis)
         return;
     take_cover();
+}
+
+static void escape(void)
+{
+    no_stop = true;
+    escape_walks();
+    no_stop = false;
 }
 
 /* 0x1c9d0: a known enemy, the nearest give or take 20; -1 */
@@ -1941,6 +1993,7 @@ static void unit_ai(int u)
     if (ref[0x75] != 0xff)
         rifle = true;
     grenades = grenade_item() >= 0;
+    blasters = launcher_item() >= 0;
     psionic = psi_able();
     n_vis = targets(); /* the original's 0x18280 before these, with the last unit's */
     if (n_spot)
@@ -1992,6 +2045,403 @@ void tc_ai_start(int u, int node)
     link_exits();
     ref[0x46] = (uint8_t)pick_node(u);
     arm(u);
+}
+
+/* ---- weapons on the ground (0x190b0) ---- */
+
+/* the cells of the alien's 25 its items leave free */
+static int cells_free(void)
+{
+    int n = 25;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        const uint8_t *d = o[0] != 0xff && (int8_t)o[4] == me ? tc_obdata(o[0]) : NULL;
+        if (d)
+            n -= d[0x18] * d[0x19];
+    }
+    return n;
+}
+
+/* 0x185f0, 0x18650: of the first 50 items on the ground the aliens have
+ * seen, the one of most value (OBDATA 0x2d) over its distance + 1; -1 */
+static int ground_best(void)
+{
+    int best = -1, score = 0, n = 0;
+    for (int i = 0; i < TC_ITEMS && n < 50; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff || o[4] != 0xff || !(o[0xc] & 2))
+            continue;
+        n++;
+        const uint8_t *d = tc_obdata(o[0]);
+        if (!d)
+            continue;
+        const int v = d[0x2d] / (tc_distance(mx, my, (int8_t)o[1], (int8_t)o[2]) + 1);
+        if (v > score)
+            score = v, best = i;
+    }
+    return best;
+}
+
+/* 0x18e60: worth the walk with no target: a weapon with rounds (its own,
+ * loaded or a clip of the alien's), a clip for its weapon, room for it;
+ * its value less the distance over 5 */
+static bool worth_taking(int i)
+{
+    const uint8_t *o = tc_obpos[i], *d = tc_obdata(o[0]);
+    if (!d)
+        return false;
+    int v = 0;
+    if (tgt < 0) {
+        v = d[0x2d];
+        if (d[0x30]) {
+            bool ok = (int8_t)d[0x1f] != -1;
+            for (int k = 0; k < TC_ITEMS && !ok; ++k)
+                ok = tc_obpos[k][0] != 0xff && tc_le16(tc_obpos[k] + 6) == i && tc_obpos[k][8];
+            for (int k = 0; k < TC_ITEMS && !ok; ++k)
+                ok = tc_obpos[k][0] != 0xff && (int8_t)tc_obpos[k][4] == me &&
+                     ammo_for(d, tc_obpos[k][0]);
+            if (!ok)
+                v = 0;
+        }
+        if (d[0x31]) {
+            bool ok = false;
+            for (int k = 0; k < TC_ITEMS && !ok; ++k) {
+                const uint8_t *c = tc_obpos[k];
+                const uint8_t *cd = c[0] != 0xff && (int8_t)c[4] == me ? tc_obdata(c[0]) : NULL;
+                ok = cd && ammo_for(cd, o[0]);
+            }
+            if (!ok)
+                v = 0;
+        }
+        if (v && cells_free() < d[0x18] * d[0x19])
+            v = 0;
+    }
+    return v - tc_distance(mx, my, (int8_t)o[1], (int8_t)o[2]) > 5;
+}
+
+/* 0x18710: the item at the alien's feet taken to its belt (6 time units) */
+static bool take(int i)
+{
+    uint8_t *o = tc_obpos[i], *ref = ref_of(me);
+    const uint8_t *d = tc_obdata(o[0]);
+    here();
+    if ((int8_t)o[1] != mx || (int8_t)o[2] != my || (int8_t)o[3] != mz || o[4] != 0xff || !d)
+        return false;
+    if (ref[0xc] < 6 || cells_free() < d[0x18] * d[0x19])
+        return false;
+    o[4] = (uint8_t)me;
+    o[5] = 2;
+    ref[0xc] = (uint8_t)(ref[0xc] - 6);
+    return true;
+}
+
+/* 0x190b0: an alien (not of the fighting kinds) to a weapon or clip on the
+ * ground worth it, taken, its best weapon in hand and loaded */
+static void pick_up(void)
+{
+    if (ref_of(me)[0] >= 9)
+        return;
+    here();
+    const int i = ground_best();
+    if (i < 0 || !worth_taking(i))
+        return;
+    const bool s = no_stop;
+    no_stop = false;
+    walk((int8_t)tc_obpos[i][1], (int8_t)tc_obpos[i][2], (int8_t)tc_obpos[i][3]);
+    no_stop = s;
+    if (why || !take(i))
+        return;
+    const int w = best_weapon(me);
+    if (w < 0)
+        return;
+    if (tc_obpos[w][5])
+        to_hand(me, w);
+    if (!loaded(w))
+        load_clip(me, w);
+}
+
+/* ---- the blaster launcher (0x1a000) ---- */
+
+static int pts[11][3], pts_n;  /* 0x935b6 ...: the waypoints after the eye, 0x74864 */
+
+/* 0x1a3d0: the alien's launcher (OBDATA 0x33 1), -1 */
+static int launcher_item(void)
+{
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        const uint8_t *d = o[0] != 0xff && (int8_t)o[4] == me ? tc_obdata(o[0]) : NULL;
+        if (d && d[0x33] == 1)
+            return i;
+    }
+    return -1;
+}
+
+/* 0x1a440: the bomb loaded in it, else (the last of) the alien's own; -1 */
+static int launcher_ammo(int l)
+{
+    const uint8_t *d = tc_obdata(tc_obpos[l][0]);
+    int a = -1;
+    for (int i = 0; i < TC_ITEMS; ++i) {
+        const uint8_t *o = tc_obpos[i];
+        if (o[0] == 0xff)
+            continue;
+        if (tc_le16(o + 6) == l)
+            return i;
+        if ((int8_t)o[4] == me && d && ammo_for(d, o[0]))
+            a = i;
+    }
+    return a;
+}
+
+/* a waypoint at a tile's middle, 8 voxels under its top */
+static void pt_add(int x, int y, int z)
+{
+    if (pts_n < 10) {
+        pts[pts_n][0] = y * 16 + 8;
+        pts[pts_n][1] = x * 16 + 8;
+        pts[pts_n][2] = z * 24 + 8;
+    }
+    pts_n++;
+}
+
+/* 0x1a800: the waypoints from the node nearest the alien it sees, along the
+ * route to goal (0x40a20) till a node seeing the unit, then the unit's
+ * place; 100 less 10 a waypoint when the missile would get there, 0 */
+static int blaster_way(int goal, int u)
+{
+    here();
+    int s = -1, bd = 100;
+    for (int i = 0; i < tc_node_count; ++i) {
+        const uint8_t *n = tc_nodes[i];
+        const int d = tc_distance(mx, my, n[0], n[1]);
+        if (d < bd && tc_place_seen(mx, my, mz, n[0], n[1], n[2]))
+            bd = d, s = i;
+    }
+    if (s < 0)
+        return 0;
+    pts_n = 0;
+    int last = goal;
+    if (s != goal) {
+        if (!node_route(s, goal, move_type(), false))
+            return 0;
+        const uint8_t *w1 = tc_nodes[way[1]];
+        int i = tc_place_seen(mx, my, mz, w1[0], w1[1], w1[2]) ? 1 : 0;
+        for (; i < 21; ++i) {
+            const int n = way[i];
+            const uint8_t *d = tc_nodes[n];
+            pt_add(d[0], d[1], d[2]);
+            last = n;
+            if (n == goal || sees_from(d[0], d[1], d[2], u) || pts_n >= 8)
+                break;
+        }
+    } else {
+        pt_add(tc_nodes[goal][0], tc_nodes[goal][1], tc_nodes[goal][2]);
+    }
+    const uint8_t *p = tc_unipos[u], *ln = tc_nodes[last];
+    const int tx = (int8_t)p[0], ty = (int8_t)p[1], tz = (int8_t)p[2];
+    if (ln[0] != tx || ln[1] != ty || ln[2] != tz)
+        pt_add(tx, ty, tz);
+    if (pts_n > 8)
+        return 0;
+    return tc_ai_blaster_way(me, (const int (*)[3])pts, pts_n, tx, ty, tz) ? 100 - pts_n * 10 : 0;
+}
+
+/* 0x1a630: of the enemies known, by the node nearest each that sees it,
+ * the one the missile gets to with the fewest waypoints; its waypoints
+ * kept (the original keeps the last one tried's) */
+static int blaster_target(void)
+{
+    int best = -1, bv = 0, keep_pts[11][3], keep_n = 0;
+    for (int u = 0; u < TC_UNITS; ++u) {
+        const uint8_t *p = tc_unipos[u];
+        if (!(p[0xa] & 2) || p[8] > ref_of(me)[0x49] || p[9] == 1)
+            continue;
+        int n = -1, nd = 100;
+        for (int i = 0; i < tc_node_count; ++i) {
+            const uint8_t *d = tc_nodes[i];
+            const int dd = tc_distance(d[0], d[1], (int8_t)p[0], (int8_t)p[1]);
+            if (dd < nd && sees_from(d[0], d[1], d[2], u))
+                nd = dd, n = i;
+        }
+        if (n < 0)
+            continue;
+        const int v = blaster_way(n, u);
+        if (v > bv) {
+            bv = v, best = u;
+            memcpy(keep_pts, pts, sizeof(keep_pts));
+            keep_n = pts_n;
+        }
+    }
+    memcpy(pts, keep_pts, sizeof(pts));
+    pts_n = keep_n;
+    return best;
+}
+
+/* 0x1a000: a blaster bomb at the target seen, else by waypoints at an
+ * enemy known, by the units its blast would reach */
+static void blaster(void)
+{
+    const int l = launcher_item();
+    if (l < 0)
+        return;
+    const int a = launcher_ammo(l);
+    if (a < 0)
+        return;
+    uint8_t *ref = ref_of(me);
+    const uint8_t *ad = tc_obdata(tc_obpos[a][0]);
+    if (!ad)
+        return;
+    const int power = ad[0x16];
+    int cost = ref[0x19] * ad[0x24] / 100;
+    if (tc_obpos[l][5])
+        cost += 3;
+    if (tc_le16(tc_obpos[a] + 6) == -1)
+        cost += 15;
+    if (ref[0xc] < cost + keep)
+        return;
+    int tx, ty, tz;
+    if (tgt >= 0) {
+        const uint8_t *p = tc_unipos[tgt], *r = ref_of(tgt);
+        tx = (int8_t)p[0], ty = (int8_t)p[1], tz = (int8_t)p[2];
+        pts[0][0] = ty * 16 + 8;
+        pts[0][1] = tx * 16 + 8;
+        pts[0][2] = tz * 24 + (int8_t)r[0x2f] - ((r[0x78] & 0x40) ? r[0x32] : r[0x31]) + 0x19 - r[0x33];
+        pts_n = 1;
+        if (!tc_ai_blaster_way(me, (const int (*)[3])pts, 1, tx, ty, tz))
+            return;
+    } else {
+        const int u = blaster_target();
+        if (u < 0)
+            return;
+        tx = (int8_t)tc_unipos[u][0], ty = (int8_t)tc_unipos[u][1], tz = (int8_t)tc_unipos[u][2];
+    }
+    int c = 10 * blast_worth(tx, ty, tz, power);
+    if (c <= 0)
+        return;
+    const int w = best_weapon(me);
+    if (w < 0 || w == l)
+        c += 35;
+    if (ref[0xd] < ref[0x1a] * 2 / 3)
+        c += 25;
+    if (gs_rand(100) >= c)
+        return;
+    if (tc_obpos[l][5])
+        to_hand(me, l);
+    if (tc_le16(tc_obpos[a] + 6) == -1)
+        load_clip(me, l);
+    here();
+    turn_to(tc_facing(mx, my, tx, ty));
+    if (tc_le16(tc_obpos[a] + 6) == -1 || !alive(me))
+        return;
+    const bool seen = (tc_unipos[me][0xa] & 1) != 0;
+    if (seen)
+        tc_view_on(mx, my, mz);
+    else
+        tc_view_on(tx, ty, tz);
+    ref[0xc] = (uint8_t)(ref[0xc] - ref[0x19] * ad[0x24] / 100);
+    tc_obpos[a][0] = 0xff; /* the bomb gone */
+    tc_ai_blaster(me, tc_obpos[l][0], power, (const int (*)[3])pts, pts_n, seen);
+    if (!seen && !shown)
+        tc_hidden_movement();
+    if (!ref[0xd] || !alive(me))
+        why = 6;
+}
+
+/* ---- the civilians' turn on a terror site (0x1da80) ---- */
+
+/* 0x1dc40: a civilian away to hiding or from node to node */
+static void civilian(int u)
+{
+    uint8_t *ref = ref_of(u);
+    me = u;
+    here();
+    const int s_why = why;
+    reserve = 0, why = 0, keep = 0;
+    hide_done = amb_done = vis_done = false;
+    rifle = melee = grenades = psionic = blasters = false;
+    n_spot = spotters(mx, my, mz);
+    n_vis = targets();
+    if (n_spot || n_vis)
+        find_hiding();
+    ref[0x4a] = PATROL;
+    if (n_spot) {
+        if (keep)
+            walk_on(hide_x, hide_y, mz);
+        else
+            no_stop = true;
+    }
+    int prev = why;
+    bool done = false;
+    for (int k = 0; !done && k < 2 && plat_running(); ++k) {
+        why = prev;
+        patrol();
+        prev = why;
+        no_stop = false;
+        if (why && why != 4)
+            done = true;
+        if (why == 4 || why == 3) {
+            if (!hide_done)
+                find_hiding();
+            if (keep) {
+                walk_on(hide_x, hide_y, mz);
+                done = true;
+            }
+        }
+        if (ref[0x70])
+            done = true;
+        if (!ref[0xd] || !(tc_unipos[me][0xa] & 2))
+            break;
+    }
+    no_stop = false;
+    why = s_why;
+}
+
+static void civilians(void)
+{
+    for (int u = 0; u < TC_UNITS; ++u)
+        if (tc_unipos[u][9] != 0)
+            tc_unipos[u][0xa] &= ~1;
+    for (int u = 0; u < TC_UNITS; ++u)
+        if (tc_unipos[u][9] == 0 && (tc_unipos[u][0xa] & 2))
+            tc_sight(u);
+    tc_side = 2;
+    tc_bodies_turn(2); /* 0x29880 */
+    for (int u = 0; u < TC_UNITS; ++u) { /* their figures as at a turn's start */
+        uint8_t *p = tc_unipos[u], *r = ref_of(u);
+        if (p[9] != 2 || !(p[0xa] & 2))
+            continue;
+        if (p[8] != 0xff)
+            p[8]++;
+        int wounds = 0;
+        for (int k = 0; k < 6; ++k)
+            wounds += r[0x3f + k];
+        if (wounds >= r[0xd])
+            tc_unit_down(u, true);
+        else
+            r[0xd] = (uint8_t)(r[0xd] - wounds);
+        if ((p[0xa] & 2) && r[0xe] >= r[0xd])
+            tc_unit_down(u, false);
+        if (r[0xe])
+            r[0xe]--;
+        r[0xc] = (uint8_t)(r[0x19] * (100 - 10 * (r[0x43] + r[0x44])) / 100);
+        const int e = r[0xf] + (100 - 10 * r[0x42]) * r[0x23] / 100;
+        r[0xf] = (uint8_t)(e > r[0x1b] ? r[0x1b] : e);
+        r[0x3e] = 0;
+        tc_sight(u);
+    }
+    for (int u = 0; u < TC_UNITS && plat_running(); ++u) {
+        if (tc_unipos[u][9] != 2 || !(tc_unipos[u][0xa] & 2))
+            continue;
+        tc_sight(u);
+        tc_acting = u;
+        civilian(u);
+        tc_acting = -1;
+        if (shown) {
+            tc_hidden_movement();
+            shown = false;
+        }
+    }
+    tc_side = 1;
 }
 
 /* 0x156f0: the aliens' turn */
@@ -2046,6 +2496,8 @@ void tc_ai_turn(void)
             }
         }
     }
+    if (tc_le16(tc_mission + 0x14) == 1) /* 0x159e8: a terror site */
+        civilians();
     me = -1;
     tc_reserve = s_reserve;
     tc_cursor_on = 1;

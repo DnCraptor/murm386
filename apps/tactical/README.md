@@ -147,14 +147,41 @@ GEOSCAPE loads such a game (tc_save.c).
   more than the weapon; panic (0x195a0: morale down 10 a bravery) or mind
   control (0x19390, 0x37510: the unit the aliens' for its turn, full of
   time units, ambushing; "под управлением пришельцев").
-- [ ] Not yet of the aliens' turn: the blaster launcher (0x1a000 ...), the
-  silacoid's fire and the chryssalid's zombie, picking up weapons (0x190b0), the turn's last
-  look round (0x1de80), 0x1e290's stop, the civilians' turn (0x1da80), the
-  base defence's nodes (0x8ddd0); the cover's line beside it (0x41770); the
-  place beside an unreachable target (0x164e0). The blocks' exits
+- [ ] To check on the device: the chryssalid (0x1add0, 0x1e3c0): its
+  victim (not a big unit nor one under control) made a zombie after its
+  blows, whatever they did (as the original), without a corpse when it
+  died (0x243c0: the acting unit a chryssalid); a zombie dead or knocked
+  out a chryssalid (0x23fcc); their figures and names ("Крисалид",
+  "Зомби", 0x156b8) as the original sets them. The silacoid's blows set
+  its target's tile on fire (0x43bd0, density 15; 0x23980 after it not
+  yet).
+- [ ] To check on the device: the aliens' blaster launcher (0x1a000): the
+  launcher (OBDATA 0x33 1) and its bomb, the target seen (the line to it,
+  0x1acb0) or, by the nodes, an enemy known (0x1a630: the node nearest it
+  seeing it; 0x1a800: from the node nearest the alien it sees, the route
+  0x40a20 till a node seeing the unit, then its place; at most 8 waypoints,
+  100 less 10 each), by the units the blast would reach (0x19ca0, +35
+  without another weapon, +25 hurt), turned to it, flown (0x1a4d0) with
+  the camera on the alien when seen, else on the target. The original
+  keeps the waypoints of the last enemy tried; here the chosen one's. Its
+  time units by the bomb's OBDATA 0x24 (0 in this release), as the
+  original.
+- [ ] To check on the device: an alien's walk from node to node stopped by
+  an enemy known in its sight with its line of fire (0x1e290); not when
+  going to hide, to its ambush, beside its target, escaping (0x7274a).
+- [ ] To check on the device: the civilians' turn on a terror site after
+  the aliens' (0x1da80): X-COM's sight again, their figures as at a turn's
+  start, each away to hiding when seen or from node to node (0x1dc40).
+- [ ] The aliens' weapons on the ground (0x190b0, 0x18650, 0x18e60): as
+  the original, with this release's values (OBDATA 0x2d 0 or 1) an item is
+  never worth the walk (its value less its distance over 5).
+- [ ] Not yet of the aliens' turn: the turn's last look round (0x1de80),
+  the base defence's nodes (0x8ddd0); the cover's line beside it (0x41770);
+  the place beside an unreachable target (0x164e0). The blocks' exits
   (0xfb ... 0xfe) are linked to the nearest node of another block with the
   opposite exit (the original reads past its node table there); the
-  line of sight 0x49710 is the sight's 0x455f0.
+  line of sight 0x49710 is the sight's 0x455f0 (for a node: a voxel line
+  between the tiles' middles, through the units).
 - [ ] Not yet of the turns: berserk units' shooting, the battle's end
   (0x2ac10), mind control's time.
 - [ ] To check on the device: the inventory (tc_inv.c, the button 5,
@@ -242,7 +269,7 @@ GEOSCAPE loads such a game (tc_save.c).
   explosion's spreading up and down (0x225f0 as the original writes only
   its own tile: nothing); the box of a unit dead of its wounds (0x29880);
   the units' falling animation (0x269e0); the
-  chryssalid's zombies; the cyberdisc's blast (0x1e3c0); 0x40780 after a
+  cyberdisc's blast; 0x40780 after a
   wall hit; the sounds (0x4b2db).
 - [ ] To check on the device: the battle's end (tc_end.c, 0x2ac10) at
   each side's turn: no X-COM unit or no alien left (a unit under the other

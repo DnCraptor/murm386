@@ -84,6 +84,54 @@ static bool load_gfx(tc_gfx *g, const char *name)
     return true;
 }
 
+static const char *const names[18] = {
+    "xcom_0", "xcom_1", "xcom_2", "tanks", "sectoid", "snakeman", "ethereal", "muton",
+    "floater", "celatid", "silacoid", "chrys", "x_reap", "x_rob", "cyber", "civm",
+    "civf", "zombie",
+};
+
+/*
+ * 0x1e3c0: the unit made a chryssalid (a zombie's end) or a zombie (a
+ * chryssalid's victim), the aliens' and in the battle again: its figures
+ * as the original sets them, its name (0x156b8, 0x156d1), no time units
+ */
+void tc_chryssalid(int u, bool zombie)
+{
+    static const uint8_t common[][2] = {
+        {0x01, 0}, {0x0a, 3}, {0x0b, 0}, {0x0e, 0}, {0x17, 0}, {0x18, 0}, {0x22, 0},
+        {0x23, 0x14}, {0x24, 0}, {0x25, 0}, {0x26, 0x39}, {0x27, 0x12}, {0x29, 0},
+        {0x2a, 7}, {0x2b, 0}, {0x2c, 2}, {0x2d, 1}, {0x2e, 0}, {0x30, 3}, {0x33, 0},
+        {0x34, 3}, {0x35, 0xff}, {0x36, 0xff}, {0x38, 0x50}, {0x3a, 0x64}, {0x3c, 0},
+        {0x3d, 4}, {0x3e, 0}, {0x3f, 0}, {0x40, 0}, {0x41, 0}, {0x42, 0}, {0x43, 0},
+        {0x44, 0}, {0x45, 0}, {0x46, 0}, {0x47, 0}, {0x4a, 0xff}, {0x6f, 0}, {0x70, 0},
+        {0x71, 0}, {0x0c, 0},
+    };
+    /* type, health, energy, strength, armour (5), time units, health, energy,
+     * reactions, armour (5), height, standing, psi, morale, intelligence, the
+     * damage modifier's kind */
+    static const uint8_t own[2][19] = {
+        {0x0b, 0x60, 0x8c, 0x46, 0x6e, 0x22, 0x6e, 0x60, 0x8c, 0x46, 0x22, 0x15, 0x15, 0x32, 1, 4, 9},
+        {0x11, 0x54, 0x8c, 0x28, 0x54, 0x04, 0x28, 0x54, 0x6e, 0x28, 0x04, 0x12, 0x12, 0x50, 0, 3, 0xd},
+    };
+    tc_unipos[u][9] = 1;
+    tc_unipos[u][0xa] |= 2;
+    uint8_t *r = tc_uniref[tc_unit_ref[u]];
+    for (size_t i = 0; i < sizeof(common) / sizeof(common[0]); ++i)
+        r[common[i][0]] = common[i][1];
+    r[0x78] &= 0x18;
+    const uint8_t *o = own[zombie ? 1 : 0];
+    r[0] = o[0], r[0xd] = o[1], r[0xf] = o[2], r[0x10] = o[3], r[0x11] = o[4];
+    for (int k = 0; k < 5; ++k)
+        r[0x12 + k] = o[5], r[0x1d + k] = o[10];
+    r[0x19] = o[6], r[0x1a] = o[7], r[0x1b] = o[8], r[0x1c] = o[9];
+    r[0x31] = o[11], r[0x32] = o[12], r[0x39] = o[13], r[0x3b] = o[14], r[0x49] = o[15];
+    r[0x37] = o[16];
+    tc_org_read((zombie ? 0x156d1L : 0x156b8L) + 0x1b000L, r + 0x56, 25);
+    const int type = o[0];
+    if (!unit_gfx[type].pck)
+        load_gfx(&unit_gfx[type], names[type]);
+}
+
 /* MISSDAT/name: as much as there is, the rest as it was */
 static size_t read_some(const char *path, void *dst, size_t len)
 {
@@ -264,11 +312,6 @@ void tc_sky_light(uint8_t b[2])
 
 bool tc_units_load(const char *saved)
 {
-    static const char *const names[18] = {
-        "xcom_0", "xcom_1", "xcom_2", "tanks", "sectoid", "snakeman", "ethereal", "muton",
-        "floater", "celatid", "silacoid", "chrys", "x_reap", "x_rob", "cyber", "civm",
-        "civf", "zombie",
-    };
     memset(tc_unipos, 0, sizeof(tc_unipos));
     memset(tc_uniref, 0, sizeof(tc_uniref));
     memset(tc_obpos, 0xff, sizeof(tc_obpos));
@@ -305,6 +348,8 @@ bool tc_units_load(const char *saved)
         if (!load_gfx(&unit_gfx[type], names[type]))
             return false;
         if (type == 0x0b && !unit_gfx[0x11].pck && !load_gfx(&unit_gfx[0x11], names[0x11]))
+            return false;
+        if (type == 0x11 && !unit_gfx[0x0b].pck && !load_gfx(&unit_gfx[0x0b], names[0x0b]))
             return false;
     }
     if (!saved)

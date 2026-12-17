@@ -573,6 +573,7 @@ typedef struct {
     int steps;
     bool thrown;          /* 0x73abc: its height by the arc (0x255a0) */
     bool sight;           /* 0x74bd4: thinned by smoke */
+    bool ghost;           /* through the units (a place's sight) */
     int smoke, thinned;   /* 0x3c of the tile, 0x8e390 */
     int A, B, C, D, cnt;  /* 0x73aa8, 0x73aac, 0x73ab0, 0x73ab4, 0x73aa4 */
 } line_t;
@@ -832,7 +833,7 @@ static bool line_step(line_t *l)
         return false;
     }
     const int zin = l->z % 24;
-    if (!l->first) {
+    if (!l->first && !l->ghost) {
         if (moved)
             unit_in_tile(l);
         if (l->unit >= 0) {
@@ -957,6 +958,20 @@ bool tc_sees(int viewer, int u)
     const bool seen = try_line(5);
     sight_line = false;
     return seen;
+}
+
+/* 0x49710 for a place (a node): the sight from tile to tile within 20,
+ * their middles 16 voxels over the floor, through smoke but not the units */
+bool tc_place_seen(int x0, int y0, int z0, int x1, int y1, int z1)
+{
+    if (tc_distance(x0, y0, x1, y1) > 40)
+        return false;
+    line_t l = {.y = y0 * 16 + 8, .x = x0 * 16 + 8, .z = z0 * 24 + 8,
+                .ty = y1 * 16 + 8, .tx = x1 * 16 + 8, .tz = z1 * 24 + 8,
+                .sight = true, .ghost = true};
+    line_init(&l, false);
+    line_run(&l);
+    return l.reached || (!l.hit && l.cx == x1 && l.cy == y1 && l.cl == z1);
 }
 
 /* 0x386d0: a unit at the tile, seen or our own */
@@ -1204,8 +1219,9 @@ void tc_unit_down(int u, bool dead)
         o[1] = (uint8_t)x, o[2] = (uint8_t)y, o[3] = (uint8_t)z;
         o[0xb] = (uint8_t)tc_floor_height(x, y, z);
     }
-    if (tc_selected >= 0 && (p[9] == 0 || p[9] == 2) && ref_of(tc_selected)[0] == 0xb)
-        return; /* a chryssalid's victim: its zombie, later */
+    const int actor = tc_acting >= 0 ? tc_acting : tc_selected; /* 0x8c2c8 */
+    if (actor >= 0 && (p[9] == 0 || p[9] == 2) && ref_of(actor)[0] == 0xb)
+        return; /* a chryssalid's victim: no corpse, its zombie made (0x1b4cf) */
     int bx = x, by = y;
     for (int k = 0; k < parts; ++k) {
         const int i = free_item();
@@ -1323,10 +1339,13 @@ void tc_hurt(int u, int side, int body, int power, int dtype, int actor)
             }
         }
     }
-    if (ref[0xd] == 0)
-        tc_unit_down(u, true); /* 0x24110 (the cyberdisc's blast, 0x1e3c0: later) */
-    else if (ref[0xd] <= ref[0xe])
-        tc_unit_down(u, false);
+    /* 0x23fb1: dead or knocked out; a zombie's chryssalid out of it (0x1e3c0) */
+    if (ref[0xd] == 0 || ref[0xd] <= ref[0xe]) {
+        if (ref[0] == 0x11)
+            tc_chryssalid(u, false);
+        else
+            tc_unit_down(u, ref[0xd] == 0);
+    }
     if (side >= 0 && side <= 4 && shot_dtype != 5)
         ref[0x12 + side] = (uint8_t)armor;
 }
@@ -2025,19 +2044,18 @@ void tc_waypoints_draw(void)
 
 /* the flight along the waypoints, the last leg on to what it hits; its
  * blast (0x20a10, reach 10) there */
-static void blaster_fly(void)
+static void blaster_fly(int u, int type, int power, bool follow_it)
 {
-    uint8_t *ref = ref_of(tc_selected);
-    const int u = tc_selected;
+    uint8_t *ref = ref_of(u);
     shooter = u;
-    fx_of = own >= 0 ? kinds[(own < 8 ? own : 0) * 20 + 2] : hand_type;
+    fx_of = type;
     if (fx_of < 0 || fx_of >= 80)
         fx_of = 0;
     trail_row = fx[fx_of * 8];
     if (trail_row > 10)
         trail_row = 0;
     cam_x0 = tc_cam_x, cam_y0 = tc_cam_y, cam_z0 = tc_cam_z;
-    follow_on = true;
+    follow_on = follow_it;
     firing = true;
     throwing = false;
     gs_input in = {0};
@@ -2072,7 +2090,7 @@ static void blaster_fly(void)
             } while (plat_running() && (uint32_t)(plat_ms() - t0) < 20);
         }
         if (shot.hit) {
-            tc_explode(shot.cx, shot.cy, shot.cl, blaster_act.power, 10, 0);
+            tc_explode(shot.cx, shot.cy, shot.cl, power, 10, 0);
             break;
         }
         if (own < 0 && clip >= 0) /* 0x405f7 */
@@ -2106,7 +2124,8 @@ static void blaster_click(unsigned clicked, int mx, int my)
         } else {
             ref[0xc] = (uint8_t)(ref[0xc] - blaster_act.tu);
             use_round();
-            blaster_fly();
+            blaster_fly(tc_selected, own >= 0 ? kinds[(own < 8 ? own : 0) * 20 + 2] : hand_type,
+                        blaster_act.power, true);
         }
         way_n = 0;
         tc_state = 1;
@@ -2125,6 +2144,46 @@ static void blaster_click(unsigned clicked, int mx, int my)
     way_v[way_n][0] = (tc_cam_y + tc_cursor_y) * 16 + 8;
     way_v[way_n][1] = (tc_cam_x + tc_cursor_x) * 16 + 8;
     way_v[way_n][2] = tc_cam_z * 24 + 8;
+}
+
+/* 0x1acb0: the missile's way through the waypoints (from the unit's eye)
+ * ends at (x, y, z), its last leg reaching the place or hitting a unit
+ * there; the legs before stopped by anything hit */
+bool tc_ai_blaster_way(int u, const int (*pts)[3], int n, int x, int y, int z)
+{
+    start_of(u);
+    int from[3] = {sy0, sx0, sz0};
+    bool ok = false;
+    for (int leg = 0; leg < n; ++leg) {
+        line_t l = {.y = from[0], .x = from[1], .z = from[2],
+                    .ty = pts[leg][0], .tx = pts[leg][1], .tz = pts[leg][2]};
+        line_init(&l, false);
+        line_run(&l);
+        if (leg == n - 1 && (l.reached || (l.hit == 2 && l.cx == x && l.cy == y && l.cl == z)))
+            ok = true;
+        if (l.hit)
+            break;
+        from[0] = pts[leg][0], from[1] = pts[leg][1], from[2] = pts[leg][2];
+    }
+    return ok;
+}
+
+/* 0x1a4d0: the alien's missile along its waypoints (0x935b0 ...), the
+ * camera on the alien when X-COM sees it, else on the target */
+void tc_ai_blaster(int u, int type, int power, const int (*pts)[3], int n, bool seen)
+{
+    start_of(u);
+    way_v[0][0] = sy0, way_v[0][1] = sx0, way_v[0][2] = sz0;
+    if (n > 10)
+        n = 10;
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k)
+            way_v[i + 1][k] = pts[i][k];
+    way_n = n;
+    const int s_own = own, s_clip = clip;
+    own = -1, clip = -1;
+    blaster_fly(u, type, power, seen);
+    own = s_own, clip = s_clip;
 }
 
 /* ---- reaction fire (0x257c0) ---- */

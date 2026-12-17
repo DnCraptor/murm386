@@ -701,6 +701,8 @@ static void ignite(int x, int y, int z, int d)
     e->fresh = 1;
 }
 
+void tc_ignite(int x, int y, int z, int d) { ignite(x, y, z, d); }
+
 /* 0x43fe0: smoke of kind added */
 static void smoke_add(int x, int y, int z, int d, int kind)
 {

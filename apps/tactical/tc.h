@@ -91,6 +91,7 @@ void tc_routes_reset(void);
 void tc_routes_load(const char *name, int x, int y, int levels);
 bool tc_units_load(const char *saved);
 void tc_sky_light(uint8_t b[2]); /* 0x935ab, 0x935aa: BGLOB.DAT */
+void tc_chryssalid(int u, bool zombie); /* 0x1e3c0 */
 void tc_light_ambient(void); /* 0x2efe0 */
 void tc_light_units(void);   /* 0x2edd0 */
 void tc_window_build(int x0, int y0); /* 0x3eaa0 */
@@ -182,6 +183,7 @@ void tc_walk_draw(void);  /* the walking unit over the map */
  * false to stop */
 extern int tc_walk_why, tc_walk_keep;
 extern bool (*tc_walk_ahead)(int x, int y, int z);
+extern bool (*tc_walk_stop)(void); /* after a step: stopped when true (0x1e290) */
 int tc_route_cost(int unit, int x, int y, int z); /* 0x3a610 */
 void tc_route_first(int *x, int *y, int *z);
 
@@ -214,6 +216,9 @@ int tc_ai_own_power(int u);           /* 0x17ba0's for its own weapon */
 bool tc_ai_fire(int u, int target, int mode); /* 0x175c0's shot */
 bool tc_ai_throw_aim(int u, int item, int x, int y, int z); /* 0x45720 */
 void tc_ai_throw(int u, int item, int x, int y, int z);     /* 0x19e20 */
+bool tc_ai_blaster_way(int u, const int (*pts)[3], int n, int x, int y, int z); /* 0x1acb0 */
+void tc_ai_blaster(int u, int type, int power, const int (*pts)[3], int n, bool seen); /* 0x1a4d0 */
+bool tc_place_seen(int x0, int y0, int z0, int x1, int y1, int z1); /* 0x49710's for a place */
 
 /* ---- the battle's end: tc_end.c ---- */
 extern bool tc_battle_over;  /* 0x73ac2: the results written */
@@ -242,6 +247,7 @@ void tc_mine_set(int item);
 void tc_mines(int x, int y, int z);      /* 0x35450 */
 void tc_burn(int u);                     /* 0x43b70 */
 void tc_fire_effects(void);              /* 0x437f0 */
+void tc_ignite(int x, int y, int z, int d); /* 0x43bd0 */
 void tc_fire_turn(void);                 /* X-COM's turn: 0x42c40 ... */
 int tc_smoke_on(int x, int y, int z);
 void tc_cloud_tile(int sy, int sx, int x, int y, int z, int shade);

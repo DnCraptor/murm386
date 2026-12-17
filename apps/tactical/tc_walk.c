@@ -613,6 +613,7 @@ bool tc_walking(void) { return wk.on; }
 
 int tc_walk_why, tc_walk_keep;
 bool (*tc_walk_ahead)(int x, int y, int z);
+bool (*tc_walk_stop)(void);
 
 static void move_unit(int unit, int x, int y, int z)
 {
@@ -897,6 +898,10 @@ static bool step_end(void)
     }
     if (reacted)
         tc_walk_why = 4;
+    if (!reacted && tc_walk_stop && tc_walk_stop()) { /* 0x1728c: 0x1e290 */
+        tc_walk_why = 4;
+        return false;
+    }
     return !reacted; /* 0x39255 */
 }
 
