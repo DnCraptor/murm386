@@ -187,6 +187,19 @@ GEOSCAPE.EXE run in DOSBox, its screens and files compared.
   blocks, the soldiers placed by TACTICAL and their equipment in the supply
   rooms, the base's crew (the crew table's "UFO" 13, the base's race),
   Elerium-115 in its rooms, the briefing over BACK01.
+- [ ] To check on the device: a click on the globe turned into its
+  longitude and latitude as the original's 0x416d0 does it, in floats
+  (the base's place, a craft's waypoint, the objects about it): the
+  latitude by asin(sin(turn) cos(x)), the longitude's two candidates from
+  asin(x / cos(lat)) put after the view's turn, the one facing us (or
+  nearer in y) taken, both rounded to 1/8 degree with halves towards 0;
+  its quirk kept (the "no second candidate" mark tested after the turn
+  is added to it). The markers and the cities placed as its 0x2bca0
+  places them: x up by 1 on its half bit, y up by 1 when either product's
+  half bit is set (never by 2: its test for both cannot hold).
+- [ ] To check on the device: an interception's frame every 2 retraces
+  (2/70 s), as the original's loop waits them before each pass (0x2f12a);
+  it was 50 ms here.
 - [ ] To check on the device: the terrain under a point (a battle's site,
   a crash at sea, a new base's place) as the original's 0x41f00 finds it:
   the globe at radius 720 about the point, every polygon walked as its

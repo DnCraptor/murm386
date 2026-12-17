@@ -1628,14 +1628,13 @@ static bool register_leaf(const pm32_graph_t *g,const uint16_t *block,unsigned n
  * debits its cost (in limited mode the budget may go negative by at most
  * one acyclic path; the next full head exits). Exported entries use a
  * cold stub (entry_stub) or a separate checked copy, so an outside
- * entry cannot bypass them. Return sites (CALL falls), strings and the
- * root keep full heads, being re-entered from outside most often. */
+ * entry cannot bypass them. Strings and the root always poll. Internal
+ * returns keep full checks except for the counter tail below. */
 typedef enum { HEAD_FULL, HEAD_LIGHT, HEAD_LEAF, HEAD_REGISTER_LEAF, HEAD_RETURN_IRQ } head_kind_t;
 static bool light_candidate(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i)
 {
     return PM32_LIGHT_HEADS&&i&&ws->preds[i]==1&&g->nodes[i].insn.op!=PM32_STRING;
 }
-#if XLAT_PM32_POLL_AB
 /* Keep the original budget and IRQ branches. Only the internal
  * edge can omit the clock. A full cold table uses a full inline poll. */
 static void return_irq_block(arm_emit_t *e,uint32_t ip,unsigned cost)
@@ -1648,10 +1647,10 @@ static void return_irq_block(arm_emit_t *e,uint32_t ip,unsigned cost)
     s->slot[0]=(uint16_t)slots.budget; s->cc[0]=C_LT;
     s->slot[1]=(uint16_t)slots.irq; s->cc[1]=C_NE;
 }
-/* A two-instruction counter tail after a local register leaf may
- * postpone time (B and C) and IRQ (B only) until the loop head
- * (taken) or the dispatcher (fall). Both paths still check the budget
- * at the return EIP. An independent entry must use the full stub. */
+/* After a register-only leaf, defer the deadline read across exactly
+ * INC/DEC r32 and JZ/JNZ. The taken edge reaches a fully polled head,
+ * the fall exits this region. Check IRQ and budget at the return EIP.
+ * Independent entries still use the full stub. */
 static bool short_return(const pm32_graph_t *g,const pm32_native_workspace_t *ws,
                          unsigned i,unsigned n)
 {
@@ -1680,14 +1679,16 @@ static bool short_return(const pm32_graph_t *g,const pm32_native_workspace_t *ws
     }
     return false;
 }
-#endif
 static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_t *ws,unsigned i,unsigned n)
 {
+    if(!light_candidate(g,ws,i)) {
+        if(!short_return(g,ws,i,n)) return HEAD_FULL;
 #if XLAT_PM32_POLL_AB
-    if((pm32_ab_mode==PM32_AB_RETURN||pm32_ab_mode==PM32_AB_RETURN_IRQ)&&short_return(g,ws,i,n))
-        return pm32_ab_mode==PM32_AB_RETURN ? HEAD_LEAF : HEAD_RETURN_IRQ;
+        if(pm32_ab_mode==PM32_AB_RETURN) return HEAD_LEAF;
+        if(pm32_ab_mode!=PM32_AB_DEFAULT) return HEAD_FULL;
 #endif
-    if(!light_candidate(g,ws,i)) return HEAD_FULL;
+        return HEAD_RETURN_IRQ;
+    }
     for(unsigned k=0;k<g->count;k++) {
         const pm32_node_t *p=&g->nodes[k];
         if(p->taken!=i&&p->fall!=i) continue;
@@ -1696,8 +1697,8 @@ static head_kind_t block_head(const pm32_graph_t *g,const pm32_native_workspace_
         if(op==PM32_JCC||op==PM32_LOOP) return HEAD_LIGHT;
         if(p->taken==i) {
             /* Only local_leaf in pm32_decode.c adds a CALL edge. Poll
-             * IRQ/time after at most eight straight-line instructions
-             * including RET. CALL.fall + RET.taken keep that head full. */
+             * IRQ after at most eight instructions including RET. Only
+             * short_return may delay the deadline poll by two more. */
             if(op==PM32_CALL) return register_leaf(g,ws->block,n,p)?HEAD_REGISTER_LEAF:HEAD_LEAF;
             return op==PM32_JMP?HEAD_LIGHT:HEAD_FULL;
         }
@@ -2509,9 +2510,7 @@ bool pm32_emit_region_mode(uint8_t *buf,uint32_t cap,const pm32_graph_t *g,
         } else if(head!=HEAD_FULL) ws->light_entry[nlight++]=(uint8_t)count;
         out->entries[count++]=(pm32_native_entry_t){g->nodes[i].insn.ip,c.e.pos};
         if(head==HEAD_LIGHT) light_block(&c.e,n);
-#if XLAT_PM32_POLL_AB
         else if(head==HEAD_RETURN_IRQ) return_irq_block(&c.e,g->nodes[i].insn.ip,n);
-#endif
         else begin_block(&c.e,g->nodes[i].insn.ip,n,head==HEAD_LEAF);
         unsigned prev=0;
         for(j=0;j<n&&!c.e.full;) {

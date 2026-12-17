@@ -1156,9 +1156,12 @@ static void jit_2fh(CPU *cpu)
 #if XLAT_PM32 && XLAT_PM32_POLL_AB
             pm32_ab_mode = PM32_AB_DEFAULT;
             if (CPU_AL == 5) {
+                /* Keep the original control in JITAB/PRE/SP/RET/CLK.
+                 * Only CK/2 uses the new production policy here. */
+                pm32_ab_mode = PM32_AB_FULL;
                 if (CPU_DX == 0x5254 || CPU_DX == 0x434b) {
                     if (CPU_DI == 1) pm32_ab_mode = PM32_AB_RETURN;
-                    if (CPU_DI == 2) pm32_ab_mode = PM32_AB_RETURN_IRQ;
+                    if (CPU_DI == 2) pm32_ab_mode = PM32_AB_DEFAULT;
                 } else if (!CPU_DI) {
                     pm32_ab_mode = CPU_DX == 0x5350 ? PM32_AB_OLD_SP : PM32_AB_OLD_POLL;
                 }

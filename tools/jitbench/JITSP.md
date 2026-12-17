@@ -95,3 +95,26 @@ The same two-instruction restriction applies in B and C. Independent
 entries always poll all three. A full cold table falls back to the full
 inline poll. Compare C with A to measure the effect of deferring the
 clock check alone, and C with B for the cost of retaining the IRQ check.
+
+## JITCLK result and production policy
+
+[One FCOM run at CS 1756](jitclk-1.0.csv) had 336 KiB, 65 preset
+regions, 512 native instructions per chunk and zero New, Evict and Inv
+on all 18 rows. JITMEM was restored.
+
+| Mode | First group, chunks/s | Second group, chunks/s | Mean | Gain over A |
+|---|---:|---:|---:|---:|
+| A | 13563.3 | 13582.7 | 13573.0 | — |
+| B | 14095.0 | 14105.0 | 14100.0 | 3.88% |
+| C | 14062.0 | 14036.7 | 14049.3 | 3.51% |
+
+C retained 90.4% of the measured gain of B over A. The B and C ranges
+overlap. The production PM32 generator now uses C. At eligible local
+returns it still polls the interrupt flag and enforces the instruction
+budget before the counter update. The deadline check may move past the
+two guest instructions. The diagnostic selectors retain their previous
+comparisons. JITMEM restore returns to C.
+
+These rates describe this preset workload. For ordinary compilation use
+[JITWARM 1.1](JITWARM.md) from FCOM, recording both arena sizes and the
+interpreter row. The measured code in JITWRM11.EXE is unchanged.

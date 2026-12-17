@@ -15,6 +15,9 @@ endif()
 cmake_minimum_required(VERSION 3.13)
 
 set(SELECTED_BOARD M2 CACHE STRING "Board variant: M1, M2, PC, Z2, C0 or C2")
+# Enable LTEMM support (performance degradation is expected)
+option(EMM "Enable LTEMM support" OFF)
+option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)
 
 # EXT coprocessor test bench. No role keeps the original standalone build.
 option(HOST "Build the M1P2 EXT host" OFF)
@@ -53,9 +56,7 @@ endif()
 if(BOARD STREQUAL "C0" AND NOT SLAVE)
     message(FATAL_ERROR "BOARD=C0 is currently a SLAVE-only bring-up profile")
 endif()
-# Enable LTEMM support (performance degradation is expected)
-option(EMM "Enable LTEMM support" OFF)
-option(NO_PAGING "Disable guest-RAM paging and use direct QSPI PSRAM access" ON)
+
 if (NO_PAGING)
 # Video adapter profile: one mutually exclusive build mode.
     set(VIDEO_MODE "VGA256" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")

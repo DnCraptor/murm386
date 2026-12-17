@@ -1590,14 +1590,21 @@ static void native_check(void)
         CHECK(rt.x.ip==regs[1]&&regs[4]==top&&regs[0]==5&&rd32(slot)==a+5);
         CHECK(rt.x.budget==95);
     }
-#if XLAT_PM32_POLL_AB && (!defined(PM32_LIGHT_HEADS) || PM32_LIGHT_HEADS)
+#if !defined(PM32_LIGHT_HEADS) || PM32_LIGHT_HEADS
     /* CALL leaf / DEC ECX / JNZ caller / INC EAX / RET. Exercise the
      * internal back edge and the independently exported return site. */
     {
         const uint8_t loop[]={0xe8,3,0,0,0,0x49,0x75,0xf8,0x40,0xc3};
-        const uint8_t modes[]={PM32_AB_DEFAULT,PM32_AB_RETURN,PM32_AB_RETURN_IRQ};
+#if XLAT_PM32_POLL_AB
+        const uint8_t modes[]={PM32_AB_FULL,PM32_AB_OLD_POLL,PM32_AB_OLD_SP,PM32_AB_RETURN,PM32_AB_DEFAULT};
         for(unsigned variant=0;variant<sizeof modes;variant++) {
             pm32_ab_mode=modes[variant];
+            const bool defer_irq=pm32_ab_mode==PM32_AB_RETURN;
+            const bool defer_time=defer_irq||pm32_ab_mode==PM32_AB_DEFAULT;
+#else
+        {
+            const bool defer_irq=false, defer_time=true;
+#endif
             reset();entry=compile(loop,sizeof loop,a);
             const uint32_t tail=links[pm32_link_slot(a+5)].code;
             CHECK(tail);
@@ -1630,8 +1637,7 @@ static void native_check(void)
                     CHECK(regs[4]==slot&&rt.x.budget==99);
                 } else {
                     CHECK(regs[0]==1&&regs[4]==slot+4);
-                    const bool defer=pm32_ab_mode==PM32_AB_RETURN||
-                                     (timer&&pm32_ab_mode==PM32_AB_RETURN_IRQ);
+                    const bool defer=timer?defer_time:defer_irq;
                     const bool delayed=rt.x.ip==a;
                     CHECK(delayed==defer||(!delayed&&PM32_COLD_STUBS<8));
                     CHECK(rt.x.ip==(delayed?a:a+5)&&regs[1]==(delayed?1u:2u));
@@ -1639,7 +1645,16 @@ static void native_check(void)
                 }
             }
         }
-        pm32_ab_mode=PM32_AB_DEFAULT;
+        /* DEC CX has a 16-bit operand. This otherwise identical loop
+         * must observe the new deadline before touching CX. */
+        const uint8_t narrow[]={0xe8,4,0,0,0,0x66,0x49,0x75,0xf7,0x40,0xc3};
+        reset();entry=compile(narrow,sizeof narrow,a);
+        wr32(0x13fffc,0);
+        rt.x.clock=(const volatile uint32_t *)(const void *)(mem+0x13fffc);
+        regs[1]=2;regs[4]=0x140000;run(a,entry);
+        CHECK(rt.x.exit_kind==XLAT_EXIT_BUDGET&&regs[1]==2);
+        CHECK((rt.x.ip==a+5&&rt.x.budget==97&&regs[4]==0x140000)||
+              (PM32_COLD_STUBS<8&&rt.x.ip==a+9&&rt.x.budget==99&&regs[4]==0x13fffc));
     }
 #endif
     /* Reuse the same full head and exported branch target after changing

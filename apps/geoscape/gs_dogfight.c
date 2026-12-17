@@ -15,8 +15,9 @@
  *
  * A craft reaching the UFO it follows, faster than it and in the air,
  * starts one: the geoscape stands while a window is open (minimised, its
- * craft's icon on the left, the interception stands too). Each frame (50
- * ms here, the original's as fast as it draws) the shots fly (missiles and
+ * craft's icon on the left, the interception stands too). Each frame (2
+ * retraces, as the original's loop waits them at 0x2f12a before each
+ * pass, its drawing's own time not counted) the shots fly (missiles and
  * shells 16 or 24 a frame, beams at once), the weapons fire within range
  * at the attack's rate, the distance follows the one wanted (its speed
  * -2..4), the UFO fires within its range, breaks off after its time
@@ -50,7 +51,6 @@ enum {
     TYPES = 13, WEAPONS = 6, WEAPON_SIZE = 18, LOCS = 50, CRAFTS = 50, BASE_SIZE = 292,
     WIN_W = 160, WIN_H = 96, SPRITE = 169, SPRITES = 9,
     LOC_UFO = 1, LOC_CRAFT = 2, LOC_CRASH = 5,
-    FRAME_MS = 50,
     RADAR = 0x70,
 };
 
@@ -783,7 +783,7 @@ bool gs_dogfight_run(gs_input *in, const uint8_t *backdrop, int this_month)
     if (!load_pictures())
         return true;
     unsigned prev = in->buttons;
-    uint32_t next = plat_ms();
+    uint32_t start = plat_ms(), frames = 0, next = start;
     int turn = 0;
     while (open_count() && plat_running()) {
         plat_poll(in);
@@ -795,9 +795,11 @@ bool gs_dogfight_run(gs_input *in, const uint8_t *backdrop, int this_month)
             gs_ui_present(in);
             continue;
         }
-        next += FRAME_MS;
-        if ((int32_t)(plat_ms() - next) > 500)
-            next = plat_ms();
+        next = start + ++frames * 2000 / 70; /* 2 retraces at 70 Hz */
+        if ((int32_t)(plat_ms() - next) > 500) {
+            start = next = plat_ms();
+            frames = 0;
+        }
 
         const int count = gs_dogfight_count();
         if (++turn > 3)

@@ -9,6 +9,7 @@
  */
 #include "gs.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -729,37 +730,162 @@ int gs_globe_texture(int polygon_index)
     return polygon_index >= 0 && polygon_index < poly_count ? polys[polygon_index].texture : -1;
 }
 
-/* The screen point's longitude and latitude; false off the globe. */
+/*
+ * The screen point's longitude and latitude, false off the globe, as the
+ * original's 0x416d0 finds them, in floats (its x87's, each stored value
+ * a float): the latitude by asin(sin(turn) cos(x)), turn the angle about
+ * the view's axis less the tilt; the longitude's two candidates from
+ * asin(x / cos(lat)), each put after the view's turn, the one facing us
+ * (or nearer in y) taken; both rounded to 1/8 degree, halves towards 0.
+ */
+static double org_asin(double x)
+{
+    if (x >= 1.0)
+        return 3.14159265358979 / 2;
+    if (x <= -1.0)
+        return -3.14159265358979 / 2;
+    return atan(x / sqrt(1.0 - x * x));
+}
+
+static int eighths(float v)
+{
+    int i = (int)v; /* truncated (0x4bad0) */
+    const float frac = v - (float)i;
+    if (v < 0) {
+        if (frac < -0.5f)
+            --i;
+    } else if (frac > 0.5f) {
+        ++i;
+    }
+    return i;
+}
+
 bool gs_globe_point(const gs_globe *g, int sx, int sy, int *lon, int *lat)
 {
-    const int32_t x = (int32_t)(sx - g->cen_x) * 1024 / g->radius;
-    const int32_t y = (int32_t)(sy - g->cen_y) * 1024 / g->radius;
-    const int32_t q = 1024 * 1024 - x * x - y * y;
-    if (q < 0)
+    const float pi = 3.1415927410125732f; /* 0x6851c */
+    const int r = g->radius;
+    const int rot = g->cen_lon ? 2880 - gs_wrap(g->cen_lon) : 0;
+    const int tilt = g->cen_lat < 0 ? -g->cen_lat : 2880 - g->cen_lat;
+    const float X = (float)(sx - g->cen_x), Y = (float)(sy - g->cen_y);
+    if (abs((int)X) > r || abs((int)Y) > r)
         return false;
-    const int32_t z = gs_isqrt((uint32_t)q);
-    const int clat = gs_wrap(g->cen_lat);
-    const int32_t sc = gs_sin[clat], cc = gs_cos[clat];
-    *lat = gs_asin((y * cc + z * sc) >> 10);
-    *lon = gs_wrap(g->cen_lon + gs_atan2(x << 10, z * cc - y * sc));
+    const float inv = (float)(1.0 / r);
+    const float xn = X * inv, yn = inv * Y;
+    const float xx = xn * xn, yy = yn * yn;
+    if (1.0f < xx + yy)
+        return false;
+    const float a = (float)sqrt(1.0 - xx - yy), b = (float)sqrt(1.0 - xx);
+    float q = a / b;
+    if (!(1.0f >= q))
+        q = 1.0f;
+    else if (!(q >= -1.0f))
+        q = -1.0f;
+    float t = (float)((3.14159265358979 / 2 - org_asin(q)) * 180.0 / pi);
+    if (0.0f > yn)
+        t = 360.0f - t;
+    float u = (float)(360.0 - tilt * 0.125 + t);
+    if (u >= 360.0f)
+        u = (float)(u + -360.0);
+    const float v = (float)org_asin(sin(u * (1.0 / 180) * pi) * b);
+    const float lat_deg = (float)(v * 180.0 / pi);
+    const float w = (lat_deg == 90.0f || lat_deg == -90.0f) ? 0.0f : (float)(xn / cos(v));
+    const float p = (float)(org_asin(w) * 180.0 / pi);
+    const float qq = 180.0f - p, q360 = (float)(qq + 360.0);
+    float c1 = p, c2, alt1, alt2;
+    if (0.0f > p) {
+        c2 = (float)(540.0 - qq);
+        c1 = qq;
+        alt1 = q360;
+        alt2 = (float)(900.0 - qq);
+    } else {
+        c2 = qq;
+        alt1 = (float)(p + 360.0);
+        alt2 = q360;
+    }
+    /* the candidates put after the view's turn (0x4196c) */
+    const float frot = (float)rot, rot2 = (float)(rot + 2880);
+    if (c1 * 8 > frot) {
+        if (!(rot2 >= c2 * 8))
+            c2 = -1.0f;
+    } else if (c2 * 8 > frot) {
+        c1 = c2;
+        c2 = alt1 * 8 > rot2 ? -1.0f : alt1;
+    } else {
+        c1 = alt1;
+        c2 = alt2 * 8 >= rot2 ? -1.0f : alt2;
+    }
+    c1 = (float)((c1 * 8 - rot) * 0.125);
+    if (0.0f > c1)
+        c1 = (float)(c1 + 360.0);
+    c2 = (float)((c2 * 8 - rot) * 0.125);
+    if (0.0f > c2)
+        c2 = (float)(c2 + 360.0);
+    float res = c1;
+    if (c2 != -1.0f) {
+        const double lr = lat_deg * (1.0 / 180) * pi, tr = tilt * 0.125 * (1.0 / 180) * pi;
+        const float cl = (float)cos(lr), sl = (float)sin(lr);
+        const float ct = (float)cos(tr), st = (float)sin(tr);
+        float l1 = (float)((c1 * 8 + rot) * 0.125), l2 = (float)((c2 * 8 + rot) * 0.125);
+        if (l1 > 360.0f)
+            l1 = (float)(l1 + -360.0);
+        if (l2 > 360.0f)
+            l2 = (float)(l2 + -360.0);
+        const float cos1 = (float)cos(l1 * (1.0 / 180) * pi), cos2 = (float)cos(l2 * (1.0 / 180) * pi);
+        const double behind = (double)sl * st;
+        if (behind > (double)cl * ct * cos1) {
+            res = c2;
+        } else if (behind > (double)cl * ct * cos2) {
+            res = c1;
+        } else {
+            float e2 = (float)(yn - ((double)cos2 * st * cl + (double)sl * ct));
+            float e1 = (float)(yn - ((double)cos1 * st * cl + (double)sl * ct));
+            if (0.0f > e1)
+                e1 = -e1;
+            if (0.0f > e2)
+                e2 = -e2;
+            res = e1 >= e2 ? c2 : c1;
+        }
+    }
+    int lo = eighths(res * 8);
+    if (lo >= 2880)
+        lo -= 2880;
+    *lon = lo;
+    *lat = eighths(lat_deg * 8);
     return true;
 }
 
-/* The point's place on the screen; false on the far side of the globe. */
+/* The point's place on the screen, false on the far side of the globe, as
+ * the original's 0x2bca0 places its markers and cities: 0x2c4b0's sums,
+ * x up by 1 when its half bit is set, y up by 1 when either of its two
+ * products' half bit is (by 2 for both, as the original meant, never: its
+ * test for 6 cannot hold) */
 bool gs_globe_project(const gs_globe *g, int lon, int lat, int *sx, int *sy)
 {
-    const int clat = gs_wrap(g->cen_lat), plat = gs_wrap(lat), d = gs_wrap(lon - g->cen_lon);
-    const int32_t sin_clat = gs_sin[clat], cos_clat = gs_cos[clat];
-    const int32_t sl = gs_sin[plat], cl = gs_cos[plat], sd = gs_sin[d], cd = gs_cos[d];
-    const int32_t z = (cos_clat * cl >> 10) * cd + sin_clat * sl;
-    if (z < 0)
+    int l = lon + gs_wrap(-g->cen_lon);
+    if (l > 2880)
+        l -= 2880;
+    int32_t a, b;
+    if (lat >= 0) {
+        a = gs_cos[lat];
+        b = gs_sin[lat];
+    } else {
+        a = gs_sin[720 + lat];
+        b = -gs_sin[-lat];
+    }
+    const int tilt = gs_wrap(-g->cen_lat);
+    const int32_t ct = gs_cos[tilt], st = gs_sin[tilt], cl = gs_cos[l], sl = gs_sin[l];
+    if (a * ct * cl < (st * b) << 10)
         return false;
-    const int64_t x = (int64_t)g->radius * cl * sd;
-    const int64_t y = (int64_t)g->radius *
-                      ((int64_t)cos_clat * sl - (((int64_t)sin_clat * cl * cd) >> 10));
-    /* rounded, as the original places its markers */
-    *sx = g->cen_x + (int)((x + (1 << 19)) >> 20);
-    *sy = g->cen_y + (int)((y + (1 << 19)) >> 20);
+    const int32_t y1 = b * ct * g->radius, y2 = ((st * cl) >> 10) * a * g->radius;
+    int y = (y2 >> 20) + (y1 >> 20);
+    if (((y1 >> 18) & 2) + ((y2 >> 18) & 2) >= 2)
+        ++y;
+    const int32_t x1 = a * sl * g->radius;
+    int x = x1 >> 20;
+    if ((x1 >> 19) & 1)
+        ++x;
+    *sx = g->cen_x + (int16_t)x;
+    *sy = g->cen_y + (int16_t)y;
     return true;
 }
 
