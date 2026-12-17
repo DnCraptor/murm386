@@ -6,8 +6,8 @@
  * the levels, the craft's and the UFO's types, the terrain, the 6x6
  * blocks' numbers (0x0c), their flags (0x30), the crafts and UFOs placed
  * (0x54: their count, then their type, x and y in tiles). MISSION.DAT's
- * type (0x14): 0 a crash site, 1 a landing site, 2 an X-COM base, 3 an
- * alien base, 4 a terror site, 5 Cydonia.
+ * type (0x14): 0 a UFO's site, 1 a terror site, 2 an X-COM base's defence,
+ * 3 an alien base, 4 and 5 Cydonia's two stages.
  *
  * The terrain sets (0x322f0): TERRAIN/name.TAB, .PCK and .MCD, the MCD's
  * dead and altered numbers moved past the sets before (the dead one only
@@ -18,7 +18,9 @@
  * the MAP's name at 0x32). A block (0x32610): MAPS/name.MAP, its size
  * across, down and its levels, placed on the lowest levels; a part above 1
  * written (plus the set's first MCD less 2 for a craft's or UFO's),
- * a block whose floor is above 1 clearing the objects where it has none.
+ * a block whose floor is above 1 clearing the objects where it has none;
+ * its routes (tc_units.c) for a craft's, a UFO's and a terrain's block
+ * where nothing landed (GEODATA.DAT 0x30).
  */
 #include "tc.h"
 
@@ -114,7 +116,7 @@ const uint8_t *tc_mcd_sprite(int mcd, int frame)
 }
 
 /* 0x32610: MAPS/name.MAP at (x, y) on the lowest levels */
-static bool load_block(const char *name, int x, int y, int base)
+static bool load_block(const char *name, int x, int y, int base, bool routes)
 {
     char path[40];
     snprintf(path, sizeof(path), "maps/%s.map", name);
@@ -170,6 +172,8 @@ static bool load_block(const char *name, int x, int y, int base)
             }
         }
     free(b);
+    if (routes)
+        tc_routes_load(name, x, y, levels);
     return true;
 }
 
@@ -288,6 +292,7 @@ bool tc_map_build(void)
         return false;
     }
     tc_mcd_count = tc_set_count = 0;
+    tc_routes_reset();
     if (!load_set("blanks"))
         return false;
     for (int i = 0; i < t[0x0a] && i < 5; ++i) {
@@ -339,7 +344,7 @@ bool tc_map_build(void)
                 continue;
             char name[16];
             snprintf(name, sizeof(name), "%s%c%c", tname, '0' + code / 10, '0' + code % 10);
-            if (!load_block(name, bx * 10, by * 10, 0))
+            if (!load_block(name, bx * 10, by * 10, 0, tc_geodata[G_FLAG + bx * bl + by] != 0))
                 return false;
         }
     if (type == 2)
@@ -356,7 +361,7 @@ bool tc_map_build(void)
             char name[10];
             memcpy(name, which + 0x32, 9);
             name[9] = 0;
-            if (!load_block(name, e[1], e[2], (k[3] ? ufo_base : craft_base) & 0xff))
+            if (!load_block(name, e[1], e[2], (k[3] ? ufo_base : craft_base) & 0xff, true))
                 return false;
         }
     }

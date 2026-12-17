@@ -3,10 +3,11 @@
  *
  * Run as GO.COM runs it, TACTICAL "1" from the game's directory (anything
  * else: nothing done, as the original). A new battle's map from MISSDAT
- * (0x31360), the battlescape drawn as the original draws it (tc_draw.c).
+ * (0x31360) with its units, items and light (tc_units.c), the view on the
+ * first X-COM unit, the battlescape drawn as the original draws it.
  *
- * Not yet the battle: the units, the items, the panel's controls, sight
- * and light, the turns, the saved battle and the results for GEOSCAPE.
+ * Not yet the battle: the panel's controls, sight, moving, fighting, the
+ * turns, the saved battle and the results for GEOSCAPE.
  * For now the camera moves with the arrow keys and the mouse at the
  * screen's edges, the levels with Page Up / Page Down, Esc ends.
  */
@@ -24,6 +25,13 @@ int gs_main(int argc, char **argv)
         return 0;
     if (!tc_map_build())
         return 1;
+    tc_cam_z = tc_h - 1;
+    tc_cam_x = tc_w / 2 - 10;
+    tc_cam_y = tc_l / 2 - 2;
+    if (!tc_units_load()) {
+        puts("TACTICAL: cannot read the units.");
+        return 1;
+    }
     if (!plat_init()) {
         puts("TACTICAL: no video.");
         return 1;
@@ -33,9 +41,6 @@ int gs_main(int argc, char **argv)
         puts("TACTICAL: cannot read the game's files.");
         return 1;
     }
-    tc_cam_z = tc_h - 1;
-    tc_cam_x = tc_w / 2 - 10;
-    tc_cam_y = tc_l / 2 - 2;
     gs_input in = {0};
     uint32_t anim_at = plat_ms(), scroll_at = plat_ms();
     bool dirty = true;

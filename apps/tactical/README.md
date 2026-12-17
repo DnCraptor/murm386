@@ -37,12 +37,26 @@ GEOSCAPE.
   (its panel's buttons, its scrolling).
 - [ ] The animation's frame turns every 100 ms here; the original turns it
   at each pass of its loop, which waits for nothing.
-- [ ] Sight and light: every tile drawn seen and lit (the original's
-  0x8dd54, 0x8dd5c, 0x8dd58 not yet made), so no night and no unseen
-  black.
-- [ ] Not yet: the routes (`ROUTES\*.RMP`, 0x32610 with its flag), the
-  units (UNIPOS, UNIREF, their sprites), the items (OBPOSREF), smoke and
-  fire, the doors' opening, the map's cursor, the panel's controls and
-  its unit's figures, the turns, the soldiers' actions, the aliens, the
-  saved battle (`GAME_n\MAP.DAT` ...), the battle's end and its results
-  for GEOSCAPE, sound and music.
+- [ ] To check on the device: the units and items of a new battle
+  (tc_units.c): `MISSDAT\OBPOSREF.DAT`, `UNIPOS.DAT`, `UNIREF.DAT` (a big
+  unit's four places one unit), the units' pictures (`UNITS\name.PCK`),
+  the routes (`ROUTES\name.RMP`: a craft's, a UFO's, a terrain block's
+  where nothing landed) and the units still to place put on their nodes
+  (0x33130); the units drawn as the original's 0x45fc0 draws each kind
+  (soldiers, sectoids, mutons, snakemen, floaters, ethereals, chryssalids,
+  celatids, silacoids, tanks, reapers, sectopods, cyberdiscs, civilians,
+  zombies) with their hands' items (`HANDOB.PCK`) in the facing's order;
+  the items on the ground (`FLOOROB.PCK`); the chosen unit's arrow.
+- [ ] To check on the device: the light (0x2efe0, 0x2edd0): the sky's by
+  the mission (MISSION.DAT 0x4a through 0x7343c), 4 darker below a floor,
+  the light sources (MCD 0x3a) and X-COM's units lighting around them;
+  the view on the first X-COM unit.
+- [ ] Sight: every tile and unit drawn seen (the original's 0x8dd54 and
+  the units' seen flag come from its sight, 0x482b0 on, not yet made).
+- [ ] The aliens' weapons (0x33410) not yet given: they stand empty-handed
+  unless UNIREF.DAT has them.
+- [ ] Not yet: smoke and fire, the hit's animation, the doors' opening,
+  the map's cursor, the panel's controls and its unit's figures, the
+  turns, the soldiers' actions, the aliens' AI, the saved battle
+  (`GAME_n\MAP.DAT` ...), the battle's end and its results for GEOSCAPE,
+  sound and music.

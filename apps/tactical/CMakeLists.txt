@@ -23,6 +23,7 @@ add_executable(tactical
     tc_map.c
     tc_draw.c
     tc_org.c
+    tc_units.c
     ${GEOSCAPE_DIR}/gs_res.c
     ${GEOSCAPE_DIR}/gs_ui.c
     ${GEOSCAPE_DIR}/gs_sound.c

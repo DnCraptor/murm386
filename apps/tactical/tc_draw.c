@@ -11,7 +11,8 @@
  * animation's frame (a UFO door's always the first) raised by its level
  * (MCD 0x31), with the tile's shade: 16 (black) when not seen, else the
  * lesser of its two lights, a wall seen from its side 3 at most; a north
- * wall cut left of the tile's middle when the tile has a west wall.
+ * wall cut left of the tile's middle when the tile has a west wall; then
+ * its item, its unit and the chosen unit's arrow (tc_units.c).
  * Pictures (0x14b38): 32 pixels wide, the TAB's offset into the PCK: the
  * rows skipped first, then 0xFE n to skip n pixels, 0xFF to end, else a
  * pixel, shaded by adding the shade (the low nibble's carry: 0Fh), 16 and
@@ -144,6 +145,7 @@ static void draw_tile(int sy, int sx, int x, int y, int z)
         tc_sprite32(tc_mcd_sprite(mcd, frame), sx, sy - r[MCD_LEVEL], s);
     }
     tc_clip_l = clip_l;
+    tc_tile_contents(sy, sx, x, y, z, shade);
 }
 
 void tc_draw_map(void)
@@ -154,6 +156,7 @@ void tc_draw_map(void)
     tc_clip_t = 0;
     const int top = tc_cam_z; /* the view's level; all levels in its mode 2 */
     int x0 = tc_cam_x - 5, y0 = tc_cam_y - 14;
+    tc_window_build(x0, y0);
     int row_sx = 144, row_sy = -184;
     for (int r = 0; r < 29; ++r, ++x0, row_sx -= 16, row_sy += 8) {
         int sx = row_sx, sy = row_sy;
