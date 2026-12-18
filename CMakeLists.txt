@@ -983,6 +983,13 @@ option(CORE0_DIRECT_PERIODIC "Dedicated alarm for core-0 TSR0 and audio deadline
 if(CORE0_DIRECT_PERIODIC)
     target_compile_definitions(${BUILD_NAME} PRIVATE CORE0_DIRECT_PERIODIC=1)
 endif()
+# The 44.1-kHz mixer (timer_callback0) on an alarm pool core 1 owns, as in
+# frank-dos, instead of core 0's interrupts. Core 1's HSTX line IRQ keeps
+# priority 0 and preempts it. TSR0 and the OPL synth stay on core 0.
+option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" OFF)
+if(AUDIO_MIXER_CORE1)
+    target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
+endif()
 
 # Basic-block discovery and reuse profiling. Stage 1 of the JIT.
 # SD block cache in the slave RP2350's PSRAM (C2 only). See src/diskcache.h.

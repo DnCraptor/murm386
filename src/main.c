@@ -121,6 +121,7 @@ int psram_cs_override = -1;  // see get_psram_pin()
 static PCConfig config;
 volatile bool initialized = false;
 static volatile bool audio_timer_ready = false;
+static volatile bool audio_mixer_core1 = false; /* AUDIO_MIXER_CORE1: core 1 runs it */
 static volatile bool early_psram_missing = false;
 #ifdef MURM_EXT_HOST
 /* Published by core 0 only once no further boot-time clock changes occur. */
@@ -2725,8 +2726,23 @@ static void __not_in_flash_func(core1_entry)(void) {
         __dmb();
     }
     __dmb();  /* observe the periodic-source choice published by core 0 */
+#if AUDIO_MIXER_CORE1
+    {
+        /* As frank-dos does: a pool of core 1's own. The default pool and
+         * core0_periodic_isr run the mixer in core 0's interrupts. The HSTX
+         * line IRQ (DMA_IRQ_1, priority 0) preempts this alarm (default
+         * priority). Without a free hardware alarm, fall back below. */
+        static repeating_timer_t c1_timer = { 0 };
+        alarm_pool_t *pool = alarm_pool_create_with_unused_hardware_alarm(4);
+        audio_mixer_core1 = pool &&
+            alarm_pool_add_repeating_timer_us(pool, -1000000 / SOUND_FREQUENCY,
+                                              timer_callback0, pc, &c1_timer);
+    }
+#endif
 #if CORE0_DIRECT_PERIODIC
-    if (!core0_periodic_direct)
+    if (!core0_periodic_direct && !audio_mixer_core1)
+#else
+    if (!audio_mixer_core1)
 #endif
     {
         static repeating_timer_t m_timer = { 0 };
@@ -3106,10 +3122,9 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
     while (!audio_timer_ready)
         tight_loop_contents();
 #if CORE0_DIRECT_PERIODIC
-    if (core0_periodic_direct) {
-        __dmb();
+    __dmb();  /* observe audio_mixer_core1, published before audio_timer_ready */
+    if (core0_periodic_direct && !audio_mixer_core1)
         core0_periodic_start_audio();
-    }
     DBG_PRINT("Core0 periodic sources: %s\n", core0_periodic_direct ? "direct alarm" : "SDK pool");
 #endif
     pc_play_pending_post_beep(pc);
