@@ -990,6 +990,16 @@ option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" ON)
 if(AUDIO_MIXER_CORE1)
     target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
 endif()
+# The OPL synth in core 1's main loop instead of a 200-us timer IRQ on
+# core 0 (frank-dos does this on NX: about 18% of Doom with music). Needs the
+# mixer on core 1 as well, so the PCM buffers have a single owner.
+option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" OFF)
+if(ADLIB_CORE1)
+    if(NOT AUDIO_MIXER_CORE1)
+        message(FATAL_ERROR "ADLIB_CORE1 requires AUDIO_MIXER_CORE1")
+    endif()
+    target_compile_definitions(${BUILD_NAME} PRIVATE ADLIB_CORE1=1)
+endif()
 
 # Basic-block discovery and reuse profiling. Stage 1 of the JIT.
 # SD block cache in the slave RP2350's PSRAM (C2 only). See src/diskcache.h.

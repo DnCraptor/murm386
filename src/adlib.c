@@ -222,6 +222,12 @@ AdlibState *adlib_new()
         return NULL;
     }
 
+#if ADLIB_CORE1
+    /* Core 1's main loop renders (adlib_core1_poll), as in frank-dos on NX:
+     * no timer IRQ on core 0. */
+    (void)adlib_timer_callback;
+    return s;
+#endif
     /*
      * Run end-to-start, not start-to-start. OPL rendering happens inside this
      * IRQ and may exceed 1 ms; a negative period would then keep scheduling
@@ -302,6 +308,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
 
     uint16_t tail = s->cmd_tail;
     uint16_t head = s->cmd_head;
+    __dmb();    /* the payloads published before head (core 0, ADLIB_CORE1) */
 
     while (tail != head) {
         AdlibCommand command = s->cmd[tail];
@@ -309,6 +316,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         OPL_writeReg(s->opl, command.reg, command.value);
         s->started = 1;
     }
+    __dmb();    /* the payloads read before the slots are given back */
     s->cmd_tail = tail;
 
     /*
@@ -363,6 +371,19 @@ static bool __not_in_flash_func(adlib_timer_callback)(repeating_timer_t *rt)
     adlib_service(s);
     return true;
 }
+
+#if ADLIB_CORE1
+/* Core 1's main loop, between its other work: one tile a call at most. The
+ * mixer (adlib_getsample) runs on core 1 too (AUDIO_MIXER_CORE1), so the
+ * PCM buffers have one owner; only the command queue crosses cores. Video
+ * line IRQs on core 1 preempt this loop. */
+void __not_in_flash_func(adlib_core1_poll)(AdlibState *s)
+{
+    if (!s || !pc || !pc->adlib_enabled)
+        return;
+    adlib_service(s);
+}
+#endif
 
 uint32_t adlib_underruns(AdlibState *s) {
     uint32_t u = s->underrun_count;

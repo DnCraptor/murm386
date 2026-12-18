@@ -2753,6 +2753,10 @@ static void __not_in_flash_func(core1_entry)(void) {
     audio_timer_ready = true;
     while(1) {
         repeat_me_often();
+#if ADLIB_CORE1
+        if (pc)
+            adlib_core1_poll(pc->adlib);
+#endif
 #ifdef MURM_EXT_HOST
         ext_host_service();
 #elif defined(PICO_RP2350) && PICO_RP2350
