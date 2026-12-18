@@ -2,6 +2,7 @@
 //#include <hardware/gpio.h>
 #include "286/cpu.h"
 #include "bios/bios.h"
+#include "sram9.h"
 #include "fdos/fdos.h"
 #include <stdio.h>
 
@@ -244,7 +245,7 @@ unsigned bios_xlat_leaf_scope(CPU *cpu, uint8_t id)
     return BIOS_XLAT_UNKNOWN;
 }
 
-bool bios_xlat_can_dispatch(CPU *cpu, uint8_t id)
+bool SRAM9_FN(bios_xlat_can_dispatch)(CPU *cpu, uint8_t id)
 {
 #if !BIOS_DEBUG && !PDB_DEBUG
     if (id == 0x10 && handlers[id] == bios_10h) {

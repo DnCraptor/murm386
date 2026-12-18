@@ -162,6 +162,7 @@ void xrip_reset_cpu(CPU *cpu)
 
 #if XLAT
 #include "../fdos/xlat/xlat.h"
+#include "../sram9.h"
 #include "hardware/structs/timer.h"   /* timer_hw->timerawl: time_us_32(), get_uticks() */
 
 static uint8_t xlat_no_irq;   /* stays 0; RAM, read by generated code */
@@ -342,7 +343,7 @@ typedef struct {
     bool jump;
 } xlat_leaf_t;
 
-static bool xlat_leaf_target(CPU *cpu, xlat_leaf_t *leaf)
+static bool SRAM9_FN(xlat_leaf_target)(CPU *cpu, xlat_leaf_t *leaf)
 {
     const uint32_t address = CS_BASE + XRIP_IP;
     if (cpu->bios || !xlat_state_ok(cpu) ||
@@ -385,7 +386,7 @@ static inline void xlat_begin_insn(void)
     ++retired;
 }
 
-static unsigned xlat_leaf_run(CPU *cpu, const xlat_leaf_t *leaf)
+static unsigned SRAM9_FN(xlat_leaf_run)(CPU *cpu, const xlat_leaf_t *leaf)
 {
     unsigned steps = 1;
     if (leaf->jump) {

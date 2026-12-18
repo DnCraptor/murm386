@@ -1,4 +1,5 @@
 #include "csm.h"
+#include "sram9.h"
 #include "csm_psg.h"
 #include <string.h>
 
@@ -396,7 +397,8 @@ void csm_service(void)
     }
 }
 
-int16_t csm_getsample(void)
+/* Called for every output sample from the audio timer callback (RAM). */
+int16_t SRAM9_FN(csm_getsample)(void)
 {
     uint32_t epoch = __atomic_load_n(&csm.audio_epoch, __ATOMIC_ACQUIRE);
     if (epoch != csm.audio_seen_epoch) {
