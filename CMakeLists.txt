@@ -986,7 +986,7 @@ endif()
 # The 44.1-kHz mixer (timer_callback0) on an alarm pool core 1 owns, as in
 # frank-dos, instead of core 0's interrupts. Core 1's HSTX line IRQ keeps
 # priority 0 and preempts it. TSR0 and the OPL synth stay on core 0.
-option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" OFF)
+option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" ON)
 if(AUDIO_MIXER_CORE1)
     target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
 endif()
