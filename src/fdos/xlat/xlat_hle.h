@@ -8,6 +8,17 @@
 #define XLAT_HLE 1
 #endif
 
+/* The per-call string bodies and the helpers on their path run from the
+ * spare SRAM bank (SCRATCH_Y) where the build leaves it free (pcsample.c):
+ * executed from flash, they are refetched through the XIP cache that guest
+ * PSRAM keeps evicting. Elsewhere they stay in flash. */
+#if !defined(XLAT_HOST_TEST) && defined(NO_PAGING) && defined(VGA256) && \
+    defined(M2P2_HSTX_AUDIO) && !AUDIO_TRACE  /* AUDIO_TRACE fills SRAM9 */
+#define XLAT_SRAM9_FN(name) __attribute__((section(".scratch_y.xlat_" #name), noinline)) name
+#else
+#define XLAT_SRAM9_FN(name) __attribute__((noinline)) name
+#endif
+
 #if XLAT_HLE
 #define XLAT_HLE_MAX_SIGNATURE_BYTES 162u
 enum { XLAT_HLE_STACK = 5, XLAT_HLE_STRCMP, XLAT_HLE_STRLEN,

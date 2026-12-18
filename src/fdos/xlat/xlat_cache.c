@@ -2530,7 +2530,7 @@ static xlat_link_t *install_hle_link(uint32_t key, unsigned kind)
     return install_link_raw(key, XLAT_LINK_HLE_REGION, XLAT_LINK_HLE_CHARGE, kind, 0);
 }
 
-static bool hle_invoke(xlat_rt_t *rt, unsigned kind, bool linked)
+static bool XLAT_SRAM9_FN(hle_invoke)(xlat_rt_t *rt, unsigned kind, bool linked)
 {
 #if XLAT_LOG
     const uint32_t t0 = *rt->clock;
@@ -2806,7 +2806,11 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         /* Cold entry discovery only. Known links use the trampoline's
          * tagged path and skip this outer dispatcher entirely. */
         if (!live && !cold && !thunk) {
-            const unsigned kind = xlat_hle_kind(rt->mem, rt->mem_size, key);
+            /* A known binding needs one signature, not the catalogue scan.
+             * Same bytes, same result as xlat_hle_kind. */
+            const hle_binding_t *const hb = hle_find(key);
+            const unsigned kind = hb && xlat_hle_matches(rt->mem, rt->mem_size, key, hb->kind) ?
+                hb->kind : xlat_hle_kind(rt->mem, rt->mem_size, key);
             if (kind) {
                 hle_remember(key, kind);
                 install_hle_link(key, kind);
@@ -3124,7 +3128,7 @@ void xlat_record_write(uint32_t linear, uint32_t len)
         xlat_write_hi = linear + len;
 }
 
-void xlat_note_host_write(uint32_t linear, uint32_t len)
+void XLAT_SRAM9_FN(xlat_note_host_write)(uint32_t linear, uint32_t len)
 {
     /* Physical range, not a permission to write arbitrary guest memory.
      * The direct code map covers conventional RAM, UMB and HMA alike.
@@ -4096,7 +4100,7 @@ uint64_t XLAT_HOT_FN(xlat_rt_muldiv)(xlat_rt_t *rt, uint32_t ctl, uint32_t opera
 
 
 #if XLAT_PM32
-static pm32_stats_t last_pm32 PM32_SRAM_DATA(last_stats) = {0};
+static pm32_stats_t last_pm32; /* read only when the log is written */
 #endif
 
 /* Buffer length where the page, profile and region details of the last

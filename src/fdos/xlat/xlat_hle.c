@@ -118,7 +118,7 @@ bool xlat_hle_matches(const uint8_t *mem, uint32_t size, uint32_t key, unsigned 
     return signature_matches(mem + at, available, kind);
 }
 
-static uint16_t hle_word(const uint8_t *p)
+static inline __attribute__((always_inline)) uint16_t hle_word(const uint8_t *p)
 {
     return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
 }
@@ -137,7 +137,7 @@ static uint32_t shift_before_last(uint32_t v, unsigned n, unsigned op)
 
 /* Direct conventional RAM only. Do not bypass VGA/EMS/UMB mappings or
  * segment wrapping. The caller has already synchronized guest registers. */
-static bool hle_direct(const xlat_rt_t *rt, uint32_t base, unsigned off, unsigned len)
+static inline __attribute__((always_inline)) bool hle_direct(const xlat_rt_t *rt, uint32_t base, unsigned off, unsigned len)
 {
     const uint32_t at = base + off;
     return len && off <= 0xffffu && len <= 0x10000u - off &&
@@ -145,19 +145,19 @@ static bool hle_direct(const xlat_rt_t *rt, uint32_t base, unsigned off, unsigne
            at < 0xa0000u && len <= 0xa0000u - at && xlat_code_direct(at, len);
 }
 
-static bool hle_ready(const xlat_rt_t *rt, unsigned cost)
+static inline __attribute__((always_inline)) bool hle_ready(const xlat_rt_t *rt, unsigned cost)
 {
     return rt->budget >= (int32_t)cost && !*rt->intr && !(rt->eflags & 0x100u) &&
            (!rt->wall_deadline || (int32_t)(*rt->clock - rt->wall_deadline) < 0);
 }
 
-static void hle_put16(xlat_rt_t *rt, unsigned reg, uint16_t v)
+static inline __attribute__((always_inline)) void hle_put16(xlat_rt_t *rt, unsigned reg, uint16_t v)
 {
     rt->gpr[reg] = (rt->gpr[reg] & 0xffff0000u) | v;
 }
 
 /* Subtract flags, same lazy representation as XRIP's sub_flags(). */
-static void hle_sub_flags(xlat_rt_t *rt, unsigned bits, uint32_t a, uint32_t b)
+static inline __attribute__((always_inline)) void hle_sub_flags(xlat_rt_t *rt, unsigned bits, uint32_t a, uint32_t b)
 {
     const unsigned sh = 32u - bits;
     rt->lazy_dst = a << sh;
@@ -270,7 +270,7 @@ static bool hle_string(xlat_rt_t *rt, bool compare)
  * both operands one bit at a time before a 16-bit DIV. Compute the exact
  * same normalized quotient estimate with CLZ and a 32-bit divide, then
  * reproduce its correction and all externally visible state. */
-static void hle_write16(xlat_rt_t *rt, uint32_t at, uint16_t v)
+static inline __attribute__((always_inline)) void hle_write16(xlat_rt_t *rt, uint32_t at, uint16_t v)
 {
     rt->mem[at] = (uint8_t)v;
     rt->mem[at+1u] = (uint8_t)(v >> 8);
@@ -425,14 +425,14 @@ typedef struct {
     uint8_t bits, cost;
 } hle_huff_prefix_t;
 
-static bool hle_overlap(uint32_t a, unsigned n, uint32_t b, unsigned m)
+static inline __attribute__((always_inline)) bool hle_overlap(uint32_t a, unsigned n, uint32_t b, unsigned m)
 {
     return a < b + m && b < a + n;
 }
 
 /* Bound reads before inspecting any string. Saved BP/DS must not alias
  * input: the original PUSH instructions precede the scan. */
-static unsigned hle_string_window(const xlat_rt_t *rt, uint32_t base,
+static inline __attribute__((always_inline)) unsigned hle_string_window(const xlat_rt_t *rt, uint32_t base,
                                   unsigned off, uint32_t saved_at, unsigned saved)
 {
     const uint32_t at = base + off;
@@ -450,7 +450,21 @@ static unsigned hle_string_window(const xlat_rt_t *rt, uint32_t base,
 /* Complete identified CRT bodies. The near and far ABIs share the scan,
  * copy/compare and commit paths, not the caller's address or application.
  * Reject overlap rather than changing the semantics of forward MOVS. */
-static bool hle_string_extended(xlat_rt_t *rt, unsigned kind)
+/* Guest-to-guest copy without the flash-resident libc memcpy. The loop is
+ * kept as written (no-tree-loop-distribute-patterns). */
+static inline __attribute__((always_inline)) void hle_copy(uint8_t *d, const uint8_t *s, unsigned n)
+{
+    for (; n >= 4u; n -= 4u, d += 4u, s += 4u) {
+        uint32_t w;
+        __builtin_memcpy(&w, s, 4u);
+        __builtin_memcpy(d, &w, 4u);
+    }
+    for (; n; --n)
+        *d++ = *s++;
+}
+
+static bool __attribute__((optimize("no-tree-loop-distribute-patterns")))
+XLAT_SRAM9_FN(hle_string_extended)(xlat_rt_t *rt, unsigned kind)
 {
     const bool far = kind != XLAT_HLE_STRCPY_NEAR;
     const bool copy = kind == XLAT_HLE_STRCPY_NEAR || kind == XLAT_HLE_STRCPY_FAR;
@@ -467,7 +481,7 @@ static bool hle_string_extended(xlat_rt_t *rt, unsigned kind)
         return false;
     const uint32_t saved_at = ss + sp - saved, arg = ss + sp + retbytes;
     const uint32_t code = rt->seg_base[1] + (uint16_t)rt->ip;
-    const unsigned code_len = xlat_hle_length(kind);
+    const unsigned code_len = catalogue[kind-1u].len;
     if (hle_overlap(saved_at, saved, code, code_len))
         return false;
     const unsigned first = hle_word(rt->mem + arg);
@@ -530,7 +544,7 @@ static bool hle_string_extended(xlat_rt_t *rt, unsigned kind)
     if (copy || compare)
         hle_put16(rt, 3, (uint16_t)rt->gpr[6]);
     if (copy) {
-        __builtin_memcpy(rt->mem + first_at, s, scan);
+        hle_copy(rt->mem + first_at, s, scan);
         xlat_note_host_write(first_at, scan);
         hle_put16(rt, 0, (uint16_t)first);
         hle_put16(rt, 1, 0u);
@@ -682,7 +696,18 @@ done:
     return true;
 }
 
-bool xlat_hle_execute(xlat_rt_t *rt, unsigned kind)
+static bool __attribute__((noinline)) hle_execute_other(xlat_rt_t *rt, unsigned kind);
+
+/* The frequent Microsoft C string calls go straight to their SRAM body;
+ * the rest keep the full dispatcher in flash. */
+bool XLAT_SRAM9_FN(xlat_hle_execute)(xlat_rt_t *rt, unsigned kind)
+{
+    if (kind >= XLAT_HLE_STRCPY_NEAR && kind <= XLAT_HLE_KINDS && catalogue[kind-1u].len)
+        return hle_string_extended(rt, kind);
+    return hle_execute_other(rt, kind);
+}
+
+static bool __attribute__((noinline)) hle_execute_other(xlat_rt_t *rt, unsigned kind)
 {
     if (!kind || kind > XLAT_HLE_KINDS || !catalogue[kind-1u].len)
         return false;

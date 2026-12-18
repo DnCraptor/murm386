@@ -16,8 +16,10 @@
 
 /* On direct-QSPI VGA256 HSTX builds, SRAM9 is not a core stack. Keep the
  * histogram there rather than consuming the main SRAM heap. ps_restart()
- * clears it before enabling SysTick, so no flash load image is needed. */
-#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO)
+ * clears it before enabling SysTick, so no flash load image is needed.
+ * XLAT_LOG builds keep OPL in flash and have the heap to spare, while SRAM9
+ * holds the hot HLE string path (XLAT_SRAM9_FN): main SRAM there. */
+#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO) && !XLAT_LOG
 ps_bucket_t ps_hist[PS_BUCKETS] __attribute__((section(".scratch_y_noinit.ps_hist")));
 #else
 ps_bucket_t ps_hist[PS_BUCKETS];
