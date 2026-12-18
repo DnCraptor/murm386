@@ -71,7 +71,7 @@ unsigned xlat_hle_length(unsigned kind)
     return kind && kind <= XLAT_HLE_KINDS ? catalogue[kind-1u].len : 0u;
 }
 
-static bool signature_matches(const uint8_t *p, unsigned available, unsigned kind)
+static inline __attribute__((always_inline)) bool signature_matches(const uint8_t *p, unsigned available, unsigned kind)
 {
     if (!kind || kind > XLAT_HLE_KINDS)
         return false;
@@ -106,7 +106,8 @@ unsigned xlat_hle_lookup(const uint8_t *p, unsigned available)
     return 0;
 }
 
-bool xlat_hle_matches(const uint8_t *mem, uint32_t size, uint32_t key, unsigned kind)
+/* Every cold HLE call of a known binding (xlat_run). */
+bool XLAT_SRAM9_FN(xlat_hle_matches)(const uint8_t *mem, uint32_t size, uint32_t key, unsigned kind)
 {
     const uint32_t ip = (uint16_t)key;
     const uint32_t at = ((key >> 16) << 4) + ip;

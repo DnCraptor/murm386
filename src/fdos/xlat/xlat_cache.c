@@ -402,7 +402,7 @@ static uint32_t stack_free(void)
 /* Translating needs about 0.5 KiB of stack beyond xlat_run(); keep the same
  * margin the DOS EXEC guard keeps for whatever runs after us
  * (XLAT_STACK_NEEDED, xlat.h). */
-uint32_t xlat_stack_free(void)
+uint32_t XLAT_SRAM9_FN(xlat_stack_free)(void)
 {
     return stack_free();
 }
@@ -1870,7 +1870,8 @@ static int take_slot(bool *evicted)
     return best;
 }
 
-void xlat_compile_credit(uint32_t guest_us)
+/* Every XRIP burst (xrip_step_cpu): kept out of flash. */
+void XLAT_SRAM9_FN(xlat_compile_credit)(uint32_t guest_us)
 {
     if (st) {
         const uint32_t need = (uint32_t)(XLAT_COMPILE_CREDIT_US - st->compile_credit);
@@ -2812,7 +2813,8 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             const unsigned kind = hb && xlat_hle_matches(rt->mem, rt->mem_size, key, hb->kind) ?
                 hb->kind : xlat_hle_kind(rt->mem, rt->mem_size, key);
             if (kind) {
-                hle_remember(key, kind);
+                if (!hb || hb->kind != kind)
+                    hle_remember(key, kind);
                 install_hle_link(key, kind);
                 if (!hle_invoke(rt, kind, false))
                     break; /* XRIP may execute the original function */
@@ -4097,6 +4099,7 @@ uint64_t XLAT_HOT_FN(xlat_rt_muldiv)(xlat_rt_t *rt, uint32_t ctl, uint32_t opera
 
 #if XLAT_LOG
 #include "ff.h"
+#include <malloc.h>
 
 
 #if XLAT_PM32
@@ -4110,6 +4113,18 @@ static uint32_t log_details_at;
 /* Print the counters of the interval and reset the per-interval ones. */
 static void log_collect(void)
 {
+#ifndef XLAT_HOST_TEST
+    {
+        /* Main SRAM heap: size and the most newlib has taken from it
+         * (arena never shrinks here: the high-water mark). Free bytes
+         * there bound what more code can move into main SRAM. */
+        extern char __end__[], __HeapLimit[];
+        const struct mallinfo mi = mallinfo();
+        log_printf("RAM heap=%lu heap_used_max=%lu in_use=%lu\r\n",
+                   (unsigned long)(__HeapLimit - __end__), (unsigned long)mi.arena,
+                   (unsigned long)mi.uordblks);
+    }
+#endif
 #if XLAT_PM32
     last_pm32 = pm32_stats;
     log_printf("PM32 trans=%lu reject=%lu evict=%lu invalid=%lu checks=%lu bytes=%lu alloc_fail=%lu init_fail=%lu arena_kb=%lu\r\n",
