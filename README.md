@@ -40,3 +40,5 @@ jitmem/JITMEM.COM: tools/jitmem (JIT arena size at run time).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-f5fd2b7-log.uf2: XLAT_LOG + PC_SAMPLE, XRIP opcodes, core0 stack high-water (STK); OPL in flash as in all log builds.
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-f1a4a56-x24.uf2: OPL envelope loop deduplicated, XRIP_MAIN_RAM=ON, XLAT_SRAM_ARENA_KB=24 (L1 24 KiB; OPL and XRIP in SRAM).
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-8a8994b-x24s.uf2: as x24 plus the JIT string helpers in RAM_4_EXT.
