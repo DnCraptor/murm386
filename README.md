@@ -34,3 +34,5 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-96eaa60-xripflash-l1-24k.uf2: XRIP_SRAM=O
 firmware/*-96eaa60-l1-12k.uf2, *-l1-16k.uf2: as l1-24k (OPL in flash) with a 12 or 16 KiB L1, to size the L1.
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-9b494d3-log.uf2: XLAT_LOG with the XRIP opcode histogram (O lines).
+
+jitmem/JITMEM.COM: tools/jitmem (JIT arena size at run time).
