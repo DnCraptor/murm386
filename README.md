@@ -15,3 +15,5 @@ duke3d-8c36a12/duke3d.exe: Duke Nukem 3D, IRQ mixer keeps the page the DMA just 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-136f8db-sbpump-ez.uf2: SB16 DMA pump also for EZ applications (Duke Nukem 3D).
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-fe25853-log.uf2: main fe25853 with XLAT_LOG and PC_SAMPLE (xlat.log, Win+F9 window).
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-046144a-frame.uf2: main + frame guard across a code-map byte boundary (CheckIt Dhrystone).
