@@ -85,6 +85,7 @@ if (NO_PAGING)
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
+    option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
@@ -847,6 +848,10 @@ endif()
 
 if(CONTROL_STACK)
     target_compile_definitions(${BUILD_NAME} PRIVATE CONTROL_STACK=1)
+endif()
+
+if(XLAT AND NOT XRIP_SRAM)
+    target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)
 endif()
 
 if(XRIP_IRQ_BRIDGE)

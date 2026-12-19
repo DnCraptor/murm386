@@ -1253,8 +1253,9 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
 
 // The instruction loop. It has no setjmp of its own: a function with setjmp is compiled with
 // fewer optimizations, so that is in exec86() around it.
-#if defined(NO_PAGING)
-/* Startup copies this section into RAM_4_EXT, below the core 0 stack. */
+#if defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)
+/* Startup copies this section into RAM_4_EXT, below the core 0 stack.
+ * XRIP_SRAM=0 leaves it in flash, for a larger JIT L1 there. */
 #define XRIP_INTERPRETER_CODE __attribute__((section(".ram_4_ext_code.xrip_interpreter")))
 #else
 /* Paging can use RAM_4_EXT for the guest page cache. Execute this large
