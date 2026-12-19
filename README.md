@@ -19,3 +19,5 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-fe25853-log.uf2: main fe25853 with XLAT_L
 firmware/m2p2p-386-VGA256-HSTX-504-P66-046144a-frame.uf2: main + frame guard across a code-map byte boundary (CheckIt Dhrystone).
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-dc63b01-log.uf2: XLAT_LOG + PC_SAMPLE with miss reasons (EM/EK lines).
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-8c62665-mapforget.uf2, m2p2p-386-VGA256-HSTX-504-P66-8c62665-log.uf2: forget the entry-map hint of a cut target with nothing to enter (normal and log).
