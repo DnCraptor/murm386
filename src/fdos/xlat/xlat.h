@@ -476,6 +476,8 @@ void xlat_log_write(uint16_t psp, const char *name);
  * context; the service runs between CPU slices. */
 void xlat_log_mark_request(void);
 void xlat_log_window(bool start);  /* INT 2Fh AX=E308h, XLAT_LOG builds */
+#define XRIP_OP_HIST 513u
+extern uint32_t xrip_op_hist[XRIP_OP_HIST];  /* XLAT_LOG: XRIP opcodes, see cpu.c */
 void xlat_log_mark_service(void);
 
 /* Provided by the CPU side: the guest bytes [linear, linear + len) are at

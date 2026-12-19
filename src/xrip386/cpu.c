@@ -1262,6 +1262,9 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
  * loop from flash so it does not compete with the startup heap in RAM. */
 #define XRIP_INTERPRETER_CODE
 #endif
+#if XLAT_LOG
+uint32_t xrip_op_hist[XRIP_OP_HIST];
+#endif
 static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uint32_t execloops) {
     /* step_cpu() fixes active_cpu for this entire interpreter burst.
      * Reuse that CPU pointer rather than reloading the global after
@@ -1369,6 +1372,13 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
             StepIP(1);
         }
 
+#if XLAT_LOG
+        /* xlat.log "O" lines: which opcodes XRIP itself runs (0F xx at
+         * 256 + xx, with 66h/67h at 512), to pick the interpreter's hot set. */
+        if (unlikely(opsize32 | addrsize32))
+            xrip_op_hist[512]++;
+        xrip_op_hist[opcode == 0x0F ? 256u + getmem8(CS_BASE, XRIP_IP) : opcode]++;
+#endif
         register uint8_t res8;
         register uint8_t oper1b;
         register uint8_t oper2b;

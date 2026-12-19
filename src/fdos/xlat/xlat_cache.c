@@ -769,6 +769,38 @@ static void window_reset(void)
     st->base_on = true;
     memset(st->page, 0, sizeof(st->page));
     prof_reset();
+#ifndef XLAT_HOST_TEST
+    memset(xrip_op_hist, 0, sizeof(xrip_op_hist));
+#endif
+}
+
+/* The opcodes XRIP ran (since the window start), most first: "O xx n= %"
+ * (0F xx as 0Fxx; 66/67 prefixed ones also counted apart). */
+static void log_xrip_ops(void)
+{
+#ifndef XLAT_HOST_TEST
+    static uint32_t h[XRIP_OP_HIST];
+    memcpy(h, xrip_op_hist, sizeof(h));
+    uint64_t total = 0;
+    for (unsigned k = 0; k < 512u; ++k)
+        total += h[k];
+    log_printf("O xrip opcodes total=%lu prefixed66_67=%lu\r\n", (unsigned long)total,
+               (unsigned long)h[512]);
+    uint64_t shown = 0;
+    for (int n = 0; n < 48 && total; ++n) {
+        unsigned best = 0;
+        for (unsigned k = 1; k < 512u; ++k)
+            if (h[k] > h[best])
+                best = k;
+        if (!h[best])
+            break;
+        shown += h[best];
+        log_printf("O %s%02X n=%lu %lu%% cum=%lu%%\r\n", best >= 256u ? "0F" : "", best & 0xffu,
+                   (unsigned long)h[best], (unsigned long)(h[best] * 100u / total),
+                   (unsigned long)(shown * 100u / total));
+        h[best] = 0;
+    }
+#endif
 }
 
 /* The XLAT_LOG_TOP regions with the most time in them, while the log has
@@ -4498,6 +4530,7 @@ static void log_collect(void)
     memset(st->compile_len, 0, sizeof(st->compile_len));
     log_details_at = st->log_len;
     log_pages();
+    log_xrip_ops();
     log_rejects();
     log_prof();
     log_region_counts();
