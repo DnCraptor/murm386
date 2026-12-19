@@ -366,7 +366,7 @@ typedef struct xlat_stats {
 } xlat_stats_t;
 
 extern xlat_stats_t xlat_stats;
-extern uint8_t xlat_run_miss;     /* XLAT_LOG: XLAT_MISS_* of the last xlat_run() */
+extern uint8_t xlat_run_miss;     /* XLAT_MISS_* of the last xlat_run() that ran nothing */
 #if XLAT_LOG
 /* xlat_enter(): xlat_run() ran nothing at key (linear); cut: at a marked
  * branch target, else at a burst start. */
@@ -625,6 +625,16 @@ extern uint8_t xlat_entry_map[XLAT_MAP_BITS / 8];
 static inline uint32_t xlat_map_index(uint32_t linear)
 {
     return (linear ^ (linear >> 13)) & (XLAT_MAP_BITS - 1u);
+}
+/* A cut at linear found nothing to enter there (no entry, a dead or a cold
+ * region). Drop the hint: XRIP no longer stops at it, and the misses do not
+ * add up to XLAT_CUT_MISSES, which disarms the cuts at live entries for the
+ * rest of the burst. Publishing an entry there sets the bit again, and so
+ * does rebuild_maps() for another live entry with the same hashed bit. */
+static inline void xlat_map_forget(uint32_t linear)
+{
+    const uint32_t i = xlat_map_index(linear);
+    xlat_entry_map[i >> 3] &= (uint8_t)~(1u << (i & 7u));
 }
 static inline bool xlat_map_test(uint32_t linear)
 {

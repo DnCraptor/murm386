@@ -41,11 +41,7 @@
 
 xlat_stats_t xlat_stats;
 uint8_t xlat_run_miss;
-#if XLAT_LOG
 #define RUN_MISS(w) (xlat_run_miss = (uint8_t)(w))
-#else
-#define RUN_MISS(w) ((void)0)
-#endif
 
 typedef struct {
     uint32_t cs_base;

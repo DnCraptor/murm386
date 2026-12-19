@@ -1391,14 +1391,20 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     xlat_busy = true;
 #if XLAT_LOG
     const uint32_t miss_key = (uint32_t)rt->cs << 16 | (rt->ip & 0xffffu);
-    const uint32_t miss_linear = segment_base[regcs] + (rt->ip & 0xffffu);
 #endif
+    const uint32_t miss_linear = segment_base[regcs] + (rt->ip & 0xffffu);
     const bool ran = xlat_run(rt);
     xlat_busy = false;
 #if XLAT_LOG
     if (!ran)
         xlat_note_miss(miss_key, miss_linear, !at_start);
 #endif
+    /* A marked branch target with nothing to enter (CheckIt's Dhrystone:
+     * 90% of the failed cuts, each a step to a disarmed burst). */
+    if (!ran && !at_start &&
+        (xlat_run_miss == XLAT_MISS_NOENTRY || xlat_run_miss == XLAT_MISS_DEAD ||
+         xlat_run_miss == XLAT_MISS_COLD))
+        xlat_map_forget(miss_linear);
     /* A successful entry ends the streak of misses. A hot CALL requesting
      * compilation is a sample, so leave room for subsequent marked targets. */
     if (ran)
