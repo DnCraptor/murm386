@@ -1338,8 +1338,8 @@ void __not_in_flash_func(pc_service)(PC *pc)
     pc_service_impl(pc, true);
 }
 
-/* Set while a native ELF/EZ application's main() runs (fdos/task.c). */
-extern volatile unsigned long *arm_elf_active_main_sp;
+/* Nonzero while native ELF or EZ application code runs (fdos/task.c). */
+extern volatile unsigned char arm_native_app_depth;
 
 /*
  * The SB16 producer (8237 reads into the output timeline) normally runs from
@@ -1363,7 +1363,7 @@ static uint32_t pc_audio_pump_us;
 void __not_in_flash_func(pc_audio_pump)(PC *pc)
 {
     if (!pc || !pc->sb16_enabled || pc_dev_busy ||
-        !__atomic_load_n(&arm_elf_active_main_sp, __ATOMIC_RELAXED))
+        !arm_native_app_depth)
         return;
     const uint32_t now = get_uticks();
     if ((uint32_t)(now - pc_last_device_service) < PC_AUDIO_PUMP_US ||

@@ -5644,8 +5644,12 @@ typedef void (*arm_elf_fini_fn)(void *);
  * nested native child is running, so every process retains its own recovery
  * SP in its own metadata.
  */
-/* Also read by pc_audio_pump() (pc.c) from the core0 periodic IRQ. */
-volatile ULONG *arm_elf_active_main_sp;
+static volatile ULONG *arm_elf_active_main_sp;
+
+/* Nonzero while native ELF or EZ application code runs (nested EXEC adds
+ * one per level). Read by pc_audio_pump() (pc.c) from the core0 periodic
+ * IRQ. */
+volatile unsigned char arm_native_app_depth;
 
 /*
  * Synthetic guest return point used while a native ELF application yields.
@@ -6425,6 +6429,8 @@ static COUNT exec_run_process(const struct exec_process_start *start)
       doom_diag_dos_stack_seg = dos_stack_seg;
       doom_diag_dos_stack_size = (UWORD)dos_stack_size;
 
+      const unsigned char saved_native_depth = arm_native_app_depth;
+      arm_native_app_depth = (unsigned char)(saved_native_depth + 1u);
       diag_native_code_enter();
       if (elf_meta)
         exit_code = arm_native_call_on_stack(elf_meta, stack_top, stack_bottom,
@@ -6435,6 +6441,7 @@ static COUNT exec_run_process(const struct exec_process_start *start)
         exit_code = arm_native_call_on_stack(ez_meta, stack_top, stack_bottom,
                                              arm_ez_run_body);
       diag_native_code_leave();
+      arm_native_app_depth = saved_native_depth;
 
       doom_diag_native_stack_bottom = saved_diag_native_bottom;
       doom_diag_native_stack_top = saved_diag_native_top;
