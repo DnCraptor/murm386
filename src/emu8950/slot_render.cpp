@@ -403,7 +403,14 @@ template <bool PM> void alg1_am0_fn(SLOT_RENDER *slot, uint32_t& pm_phase, uint3
 extern "C" uint32_t test_slot_asm(SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint fn);
 #endif
 
-template <int F_NUM, typename F> uint32_t slot_envelope_loop(F&& fn, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+/* One envelope loop for the 16 sample functions. It was a template per
+ * (sample function, F_NUM): 16 identical 1188-byte copies (19 KiB of SRAM)
+ * that differed only in the function they call per sample (never inlined:
+ * each is its own symbol) and in F_NUM < 8 (modulator). Now that function
+ * is a pointer; slot_envelope_loop<> below just forwards to this. */
+typedef void (*slot_sample_fn)(SLOT_RENDER *slot, uint32_t& pm_phase, uint32_t s);
+static __attribute__((noinline)) uint32_t slot_envelope_loop_any(slot_sample_fn fn, bool modulator, int F_NUM, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    (void)F_NUM;
     // factored out as it is constant per call
     slot->efix_pg_phase_multiplier = ml_table[slot->patch->ML] << slot->blk;
     uint32_t efix_pg_pm_x_fnum3ff = (slot->fnum & 0x3ff) * slot->efix_pg_phase_multiplier;
@@ -453,7 +460,7 @@ template <int F_NUM, typename F> uint32_t slot_envelope_loop(F&& fn, SLOT_RENDER
     interp1->accum[1] = pm_phase;
     // we lookup in the lfo_am_buffer_lsl3 at inter0->base[2] + sample_ptr_in_mod_buffer / 2 for mod
     //                                  or at inter0->base[2] + sample_ptr_in_buffer / 4
-    if (F_NUM <8) {
+    if (modulator) {
         interp0->base[2] = (uintptr_t)slot->lfo_am_buffer_lsl3 - ((uintptr_t)slot->mod_buffer) / 2;
     } else {
         interp0->base[2] = (uintptr_t)slot->lfo_am_buffer_lsl3 - ((uintptr_t)slot->buffer) / 4;
@@ -597,6 +604,10 @@ template <int F_NUM, typename F> uint32_t slot_envelope_loop(F&& fn, SLOT_RENDER
     //    slot->pg_phase &= (DP_WIDTH - 1) * 2;
     //#endif
     return s;
+}
+
+template <int F_NUM, typename F> static inline uint32_t slot_envelope_loop(F&& fn, SLOT_RENDER *slot, uint32_t nsamples, uint32_t eg_counter, uint32_t pm_phase) {
+    return slot_envelope_loop_any(fn, F_NUM < 8, F_NUM, slot, nsamples, eg_counter, pm_phase);
 }
 
 typedef void OPL;
