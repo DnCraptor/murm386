@@ -7,3 +7,5 @@ doomdiag/DOOMDIAG.EXE: apps/doom (murm386 main) built with DMX_DIAG=1, writes so
 duke3d-9b368dc/: Duke Nukem 3D, branch claude/adoring-gates-f89n4e (no DMA port I/O from the TSR0 IRQ).
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-d51559a-sbpump.uf2: SB16 DMA pump for native applications (Duke Nukem 3D sound effects).
+
+duke3d-40ba08a/duke3d.exe: Duke Nukem 3D, sound mixed from the TSR0 IRQ.
