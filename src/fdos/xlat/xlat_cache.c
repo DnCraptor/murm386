@@ -4224,6 +4224,15 @@ static void log_collect(void)
                    (unsigned long)(__HeapLimit - __end__), (unsigned long)mi.arena,
                    (unsigned long)mi.uordblks);
     }
+    {
+        /* Core0 SRAM stack (main.c paints it at boot): bytes never used. */
+        extern uint32_t core0_stack_unused(uint32_t *floor, uint32_t *top);
+        uint32_t lo, hi;
+        const uint32_t unused = core0_stack_unused(&lo, &hi);
+        log_printf("STK core0 floor=%08lX top=%08lX size=%lu never_used=%lu\r\n",
+                   (unsigned long)lo, (unsigned long)hi, (unsigned long)(hi - lo),
+                   (unsigned long)unused);
+    }
 #endif
 #if XLAT_PM32
     last_pm32 = pm32_stats;
