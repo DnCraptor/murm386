@@ -1253,7 +1253,10 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
 
 // The instruction loop. It has no setjmp of its own: a function with setjmp is compiled with
 // fewer optimizations, so that is in exec86() around it.
-#if defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)
+#if defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
+/* Main SRAM (as fast), leaving RAM_4_EXT to a larger JIT L1. */
+#define XRIP_INTERPRETER_CODE __attribute__((section(".time_critical.xrip_interpreter")))
+#elif defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)
 /* Startup copies this section into RAM_4_EXT, below the core 0 stack.
  * XRIP_SRAM=0 leaves it in flash, for a larger JIT L1 there. */
 #define XRIP_INTERPRETER_CODE __attribute__((section(".ram_4_ext_code.xrip_interpreter")))
