@@ -32,3 +32,5 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-9dcc49c-l1-24k-oplcore1.uf2: as l1-24k pl
 firmware/m2p2p-386-VGA256-HSTX-504-P66-96eaa60-xripflash-l1-24k.uf2: XRIP_SRAM=OFF XLAT_SRAM_ARENA_KB=24 (OPL in SRAM, L1 24 KiB in RAM_4_EXT).
 
 firmware/*-96eaa60-l1-12k.uf2, *-l1-16k.uf2: as l1-24k (OPL in flash) with a 12 or 16 KiB L1, to size the L1.
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-9b494d3-log.uf2: XLAT_LOG with the XRIP opcode histogram (O lines).
