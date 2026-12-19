@@ -11,3 +11,5 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-d51559a-sbpump.uf2: SB16 DMA pump for nat
 duke3d-40ba08a/duke3d.exe: Duke Nukem 3D, sound mixed from the TSR0 IRQ.
 
 duke3d-8c36a12/duke3d.exe: Duke Nukem 3D, IRQ mixer keeps the page the DMA just left.
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-136f8db-sbpump-ez.uf2: SB16 DMA pump also for EZ applications (Duke Nukem 3D).
