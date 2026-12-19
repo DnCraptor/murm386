@@ -432,6 +432,28 @@ out:
     }
 }
 
+/* Run one channel if its request is pending, leaving the controller's other
+ * channels alone. For the SB16 pump (pc_audio_pump), which runs from the
+ * core0 periodic IRQ and must not drive e.g. a floppy transfer from there.
+ * Not between the two byte accesses of a 16-bit register (flip-flop set):
+ * the guest would read the low and high count bytes of different moments. */
+void i8257_dma_run_channel(void *opaque, int nchan)
+{
+    I8257State *d = opaque;
+    const int ichan = nchan & 3;
+    const int mask = 1 << ichan;
+
+    if (d->running || d->flip_flop)
+        return;
+    const uint8_t pending = d->request |
+                            __atomic_load_n(&d->dreq, __ATOMIC_ACQUIRE);
+    if (!(d->mask & mask) && (pending & mask) && d->regs[ichan].transfer_handler) {
+        d->running = 1;
+        i8257_channel_run(d, ichan);
+        d->running = 0;
+    }
+}
+
 void i8257_dma_register_channel(IsaDma *obj, int nchan,
                                 IsaDmaTransferHandler transfer_handler,
                                 void *opaque)

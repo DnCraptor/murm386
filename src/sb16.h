@@ -25,6 +25,7 @@ SB16State *sb16_new(
 
 void sb16_service(SB16State *s, uint32_t now_us);
 void sb16_sync(SB16State *s);
+void sb16_pump(SB16State *s);
 #if AUDIO_TRACE
 void sb16_trace_io(SB16State *s, int port, uint8_t val, bool write);
 #endif
