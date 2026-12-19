@@ -1096,6 +1096,10 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             (0: PM32 off). CF=1 AX=0001h: out of range.
  *   AX=E303h  restore the build defaults; BX, CX = them (KiB).
  *   AX=E304h  PM32 counter BX in DX:AX, CF=1 if unsupported.
+ *   AX=E308h  XLAT_LOG measurement window: BX=1 opens it, BX=0 closes
+ *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
+ *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
+ *             their own loop (tools/dhry16).
  * The JIT block is returned to the pool at once (or when the native call
  * in progress returns); the next hot spot allocates the new sizes.
  */
@@ -1186,6 +1190,17 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+    case 0x08:
+#if XLAT_LOG
+        if (CPU_BX > 1) { cf = 1; return; }
+        xlat_log_window(CPU_BX != 0);
+        CPU_AX = 0;
+        CPU_BX = 0x4C47;     /* 'LG': taken by an XLAT_LOG firmware */
+        cf = 0;
+#else
+        cf = 1;
+#endif
+        break;
 #if XLAT_PM32
     case 0x04: {
         /* Read cumulative counters between runs, with no reset or new

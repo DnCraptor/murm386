@@ -238,6 +238,12 @@ typedef struct {
     rej_t rej[XLAT_REJ_SLOTS];
     uint32_t rej_why[XLAT_RJ_COUNT];
     uint32_t page[XLAT_PAGES + 1];  /* xlat_prof_page: 256-byte pages of 1 MiB, then above */
+    /* Region counters at the window start (xlat_log_mark_service): the C
+     * lines at its end are the window's own counts. */
+    struct {
+        uint32_t entries, insns, us, sides, exits[XLAT_EXIT_COUNT];
+    } base[XLAT_MAX_REGIONS];
+    bool base_on;
 #endif
 } state_t;
 
@@ -718,16 +724,49 @@ static void log_region_code(const region_t *r)
     }
 }
 
+/* The window's own time of region k (all of it outside a window). */
+static uint32_t region_us(int k)
+{
+    const region_t *r = &st->region[k];
+    return st->base_on ? r->us - st->base[k].us : r->us;
+}
+
 static void log_region_count(const region_t *r)
 {
+    const int k = (int)(r - st->region);
+    const bool b = st->base_on && k >= 0 && k < XLAT_MAX_REGIONS;
+    const uint32_t e0 = b ? st->base[k].entries : 0, i0 = b ? st->base[k].insns : 0,
+                   u0 = b ? st->base[k].us : 0, s0 = b ? st->base[k].sides : 0;
+    uint32_t x0[XLAT_EXIT_COUNT];
+    for (unsigned j = 0; j < XLAT_EXIT_COUNT; ++j)
+        x0[j] = b ? st->base[k].exits[j] : 0;
     {
         log_printf("C %04X:%04X entries=%lu exit branch/budget/side/stop=%lu/%lu/%lu/%lu ins=%lu us=%lu sides=%lu%s\r\n",
-                   r->cs, r->ip, (unsigned long)r->entries, (unsigned long)r->exits[0],
-                   (unsigned long)r->exits[1], (unsigned long)r->exits[2],
-                   (unsigned long)r->exits[3], (unsigned long)r->insns, (unsigned long)r->us,
-                   (unsigned long)r->sides,
+                   r->cs, r->ip, (unsigned long)(r->entries - e0), (unsigned long)(r->exits[0] - x0[0]),
+                   (unsigned long)(r->exits[1] - x0[1]), (unsigned long)(r->exits[2] - x0[2]),
+                   (unsigned long)(r->exits[3] - x0[3]), (unsigned long)(r->insns - i0),
+                   (unsigned long)(r->us - u0), (unsigned long)(r->sides - s0),
                    r->live ? (r->fn ? " fn" : "") : r->cold ? " (cold)" : " (invalidated)");
     }
+}
+
+/* Window start: XRIP pages and stop points from here on, region counts
+ * relative to now. */
+static void prof_reset(void);
+static void window_reset(void)
+{
+    for (int k = 0; k < XLAT_MAX_REGIONS; ++k) {
+        const region_t *r = &st->region[k];
+        st->base[k].entries = r->entries;
+        st->base[k].insns = r->insns;
+        st->base[k].us = r->us;
+        st->base[k].sides = r->sides;
+        for (unsigned j = 0; j < XLAT_EXIT_COUNT; ++j)
+            st->base[k].exits[j] = r->exits[j];
+    }
+    st->base_on = true;
+    memset(st->page, 0, sizeof(st->page));
+    prof_reset();
 }
 
 /* The XLAT_LOG_TOP regions with the most time in them, while the log has
@@ -744,7 +783,7 @@ static void log_region_counts(void)
         int best = -1;
         for (int k = 0; k < XLAT_MAX_REGIONS; ++k)
             if (st->region[k].held && !(done[k >> 5] >> (k & 31) & 1u) &&
-                (best < 0 || st->region[k].us > st->region[best].us))
+                (best < 0 || region_us(k) > region_us(best)))
                 best = k;
         if (best < 0)
             break;
@@ -837,6 +876,12 @@ typedef struct {
 } prof_t;
 static prof_t prof[XLAT_PROF_KINDS][XLAT_PROF_SLOTS];
 static uint32_t prof_total[XLAT_PROF_KINDS];
+
+static void prof_reset(void)
+{
+    memset(prof, 0, sizeof(prof));
+    memset(prof_total, 0, sizeof(prof_total));
+}
 
 void XLAT_HOT_FN(xlat_prof_note)(unsigned kind, uint32_t key, uint32_t linear, const uint8_t *mem,
                                  uint32_t mem_size, uint32_t weight)
@@ -1561,6 +1606,9 @@ static void evict_storage(int k)
     if (log_dump_room())
         log_region_count(r);
     index_region((unsigned)k, false);
+#if XLAT_LOG
+    memset(&st->base[k], 0, sizeof(st->base[k]));   /* the slot's counters restart at 0 */
+#endif
 #if XLAT_SRAM_ARENA_SIZE
     sram_forget((unsigned)k);
 #endif
@@ -4586,6 +4634,17 @@ void xlat_log_mark_request(void)
     log_mark_pending = true;
 }
 
+/* INT 2Fh AX=E308h: a program opens (start) or closes its own window. A
+ * request already pending is not undone. */
+void xlat_log_window(bool start)
+{
+    if (log_mark_pending)
+        return;
+    const bool open = (log_marks & 1u) != 0;
+    if (start != open)
+        log_mark_pending = true;
+}
+
 void xlat_log_mark_service(void)
 {
     if (!log_mark_pending || !st || gap_rt || flush_pending || st->job.pending)
@@ -4600,9 +4659,11 @@ void xlat_log_mark_service(void)
         log_printf("== mark %u: window start ==\r\n", log_marks);
         log_collect();
         st->log_len = log_details_at; /* the details describe the time before */
+        window_reset();
     } else {
         log_printf("== mark %u: window end ==\r\n", log_marks);
         log_collect();
+        st->base_on = false;
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
         ps_dump(log_profile_printf);
 #endif
