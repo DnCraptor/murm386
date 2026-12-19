@@ -3322,14 +3322,18 @@ static bool emit_frame_run(tctx_t *c, int i)
         }
         span_fail(c, i, &fail, C_CS);
         if (best_write) {
-            /* Larger spans: the old frame guard, but without a duplicated body. */
-            arm_dp_reg(e, DP_EOR, 0, A_R2, A_R0, A_R1, SH_LSL, 0);
-            arm_dp_reg(e, DP_ORR, 1, A_R2, A_PC, A_R2, SH_LSR, XLAT_CODE_BLOCK_SHIFT + 3);
-            span_fail(c, i, &fail, C_NE);
-            arm_lsr(e, A_R2, A_R0, XLAT_CODE_BLOCK_SHIFT + 3);
+            /* Larger spans: the old frame guard, but without a duplicated
+             * body. A map byte covers 512 bytes and the span is at most 64,
+             * so it meets at most two: both must hold no translated code.
+             * (Requiring one byte failed every call whose frame straddles
+             * a 512-byte boundary: Dhrystone's Proc_8 in CheckIt, its rest
+             * then ran in XRIP.) Same bytes twice when it does not cross. */
             arm_ls_imm(e, LS_LDR, A_R3, A_R11, XLAT_RT_CODE_MAP);
+            arm_lsr(e, A_R2, A_R0, XLAT_CODE_BLOCK_SHIFT + 3);
             arm_ls_reg(e, LS_LDRB, A_R2, A_R3, A_R2);
-            arm_dp_imm(e, DP_SUB, 1, A_PC, A_R2, 0);
+            arm_lsr(e, A_R12, A_R1, XLAT_CODE_BLOCK_SHIFT + 3);
+            arm_ls_reg(e, LS_LDRB, A_R12, A_R3, A_R12);
+            arm_dp_reg(e, DP_ORR, 1, A_R2, A_R2, A_R12, SH_LSL, 0);
             span_fail(c, i, &fail, C_NE);
         }
     }
