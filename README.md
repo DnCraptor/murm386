@@ -24,3 +24,5 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-8c62665-mapforget.uf2, m2p2p-386-VGA256-H
 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-4cb6560-log.uf2: XLAT_LOG with INT 2Fh E308h window (DHRY16).
 dhry16/DHRY16.EXE: Dhrystone 2.1, 16-bit large model (tools/dhry16).
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-9dcc49c-l1-24k.uf2: OPL_SRAM=OFF XLAT_L1_MAIN_RAM=ON XLAT_SRAM_ARENA_KB=24 (JIT L1 24 KiB).
