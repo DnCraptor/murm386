@@ -26,6 +26,14 @@
 #endif
 #endif
 
+/* String helpers called by translated code for REP MOVS/STOS and string
+ * reads (SCAS/CMPS/LODS): in RAM_4_EXT when L1 moved out of it. */
+#if defined(XLAT_L1_MAIN_RAM) && XLAT_L1_MAIN_RAM
+#define XLAT_STR_HOT_FN(name) XLAT_HOT_FN(name)
+#else
+#define XLAT_STR_HOT_FN(name) name
+#endif
+
 /* Reuse the firmware's SRAM memory primitives. The standalone translator
  * test has no Pico firmware or native DOS API linked into it. */
 #if defined(XLAT_HOST_TEST)

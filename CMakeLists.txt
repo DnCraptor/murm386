@@ -84,6 +84,7 @@ if (NO_PAGING)
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
     set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
@@ -691,7 +692,8 @@ else()
 endif()
 # OPL synthesis code runs from SRAM. XLAT_LOG builds keep it in flash: the
 # log and its statics would otherwise leave too little heap to start.
-if(XLAT AND XLAT_LOG)
+option(OPL_SRAM "Run the OPL synthesis code from SRAM (off: flash)" ON)
+if((XLAT AND XLAT_LOG) OR NOT OPL_SRAM)
     set(OPL_SRAM_OBJECTS "")
 else()
     set(OPL_SRAM_OBJECTS "*emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o")
@@ -859,7 +861,14 @@ if(XLAT)
             set(XLAT_SRAM_ARENA_BYTES ${EXT_HOST_JIT_LENGTH})
         else()
             math(EXPR XLAT_SRAM_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
-            if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
+            if(XLAT_L1_MAIN_RAM)
+                # L1 in main SRAM (with OPL_SRAM=OFF that has room); RAM_4_EXT
+                # then also takes the string helpers of translated code.
+                if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 65536)
+                    message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for main SRAM")
+                endif()
+                target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_L1_MAIN_RAM=1)
+            elseif(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
                 message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for RAM_4_EXT")
             endif()
         endif()

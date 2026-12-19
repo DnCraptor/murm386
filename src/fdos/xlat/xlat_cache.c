@@ -341,6 +341,8 @@ static uint8_t *sram_arena;  /* executable mapping supplied by host test */
 static uint8_t sram_arena[XLAT_SRAM_ARENA_SIZE]
 #ifdef MURM_EXT_HOST
     __attribute__((section(".bss.ext_host_jit"), aligned(8)));
+#elif XLAT_L1_MAIN_RAM
+    __attribute__((aligned(8)));     /* main SRAM (XLAT_L1_MAIN_RAM) */
 #else
     __attribute__((section(".bss.ram_4_ext.xlat_arena"), aligned(8)));
 #endif
@@ -3755,7 +3757,7 @@ uint32_t xlat_rt_scalar_pop(xlat_rt_t *rt, uint32_t *frame, const uint16_t *d)
     return scalar_finish(rt, ctl, 1u, next, SC_RESUME);
 }
 
-uint32_t xlat_rt_scalar_str_read(xlat_rt_t *rt, uint32_t *frame, const uint16_t *d)
+uint32_t XLAT_STR_HOT_FN(xlat_rt_scalar_str_read)(xlat_rt_t *rt, uint32_t *frame, const uint16_t *d)
 {
     const unsigned bytes = scalar_bytes(d);
     const uint32_t begin = scalar_begin(rt, d, bytes);
@@ -3957,7 +3959,7 @@ static uint32_t rep_chunk(xlat_rt_t *rt, uint32_t src, uint32_t dst, uint32_t ct
     return 1;
 }
 
-uint32_t xlat_rt_rep(xlat_rt_t *rt, uint32_t src, uint32_t dst, uint32_t ctl)
+uint32_t XLAT_STR_HOT_FN(xlat_rt_rep)(xlat_rt_t *rt, uint32_t src, uint32_t dst, uint32_t ctl)
 {
     const uint32_t count = ctl & 0xffffu, bytes = ctl >> 16 & 7u;
     const bool stos = (ctl & XLAT_REP_STOS) != 0;
