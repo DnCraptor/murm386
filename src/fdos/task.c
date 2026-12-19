@@ -5644,7 +5644,8 @@ typedef void (*arm_elf_fini_fn)(void *);
  * nested native child is running, so every process retains its own recovery
  * SP in its own metadata.
  */
-static volatile ULONG *arm_elf_active_main_sp;
+/* Also read by pc_audio_pump() (pc.c) from the core0 periodic IRQ. */
+volatile ULONG *arm_elf_active_main_sp;
 
 /*
  * Synthetic guest return point used while a native ELF application yields.

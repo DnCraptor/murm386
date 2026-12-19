@@ -435,8 +435,28 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	}
 }
 
+/* Core0 only. Nonzero while the foreground is inside 8237/SB16 code: an
+ * 8-bit port access (every DMA and DSP port is 8-bit) or the device part of
+ * pc_service. pc_audio_pump() runs from the core0 periodic IRQ and only
+ * when this is zero, so it never re-enters that state. */
+static volatile uint8_t pc_dev_busy;
+
+static inline __attribute__((always_inline)) void pc_dev_enter(void)
+{
+	pc_dev_busy++;
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+}
+
+static inline __attribute__((always_inline)) void pc_dev_leave(void)
+{
+	__atomic_signal_fence(__ATOMIC_SEQ_CST);
+	pc_dev_busy--;
+}
+
 static u8 pc_io_read(void *o, int addr) {
+	pc_dev_enter();
 	u8 r = _pc_io_read(o, addr);
+	pc_dev_leave();
 #if AUDIO_TRACE
 	if (((PC *)o)->sb16_enabled) sb16_trace_io(((PC *)o)->sb16, addr, r, false);
 #endif
@@ -516,7 +536,9 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 }
 
 static u16 pc_io_read16(void *o, int addr) {
+	pc_dev_enter();
 	u16 r = _pc_io_read16(o, addr);
+	pc_dev_leave();
 	debug_write("R16: %ph <- %04Xh\n", addr, r);
 	return r;
 }
@@ -790,7 +812,7 @@ bool pc_xlat_safe_out32(uint16_t port)
 }
 #endif
 
-static void pc_io_write(void *o, int addr, u8 val)
+static void pc_io_write_dev(void *o, int addr, u8 val)
 {
 	cp_io_write();
 	debug_write("W8: %ph -> %02Xh\n", addr, val);
@@ -1063,6 +1085,13 @@ static void pc_io_write(void *o, int addr, u8 val)
 	}
 }
 
+static void pc_io_write(void *o, int addr, u8 val)
+{
+	pc_dev_enter();
+	pc_io_write_dev(o, addr, val);
+	pc_dev_leave();
+}
+
 static void pc_io_write16(void *o, int addr, u16 val)
 {
 	debug_write("W16: %ph -> %04Xh\n", addr, val);
@@ -1256,11 +1285,13 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
             u8250_update(pc->serial);
         kbd_step(pc->i8042);
     }
+    pc_dev_enter();
     i8257_dma_run(pc->isa_dma);
     i8257_dma_run(pc->isa_hdma);
     sb16_service(pc->sb16, get_uticks());
     csm_service();
     if (full && pc->fdc) fdc_tick(pc->fdc);
+    pc_dev_leave();
     PROF_ADD(t_dev, devices);
 
     {
@@ -1305,6 +1336,41 @@ static void __not_in_flash_func(pc_service_due)(PC *pc)
 void __not_in_flash_func(pc_service)(PC *pc)
 {
     pc_service_impl(pc, true);
+}
+
+/* Set while a native ELF/EZ application's main() runs (fdos/task.c). */
+extern volatile unsigned long *arm_elf_active_main_sp;
+
+/*
+ * The SB16 producer (8237 reads into the output timeline) normally runs from
+ * pc_service and on DMA/DSP port writes. The timeline holds SB16_TL_DELAY
+ * (16 ms) of output. An x86 guest services far more often; a native
+ * application services only when it yields, e.g. Duke Nukem 3D once per frame
+ * (30..100 ms), and the rest of each frame's samples were lost (stutter).
+ * The DMA of a real card does not wait for the CPU either.
+ *
+ * Core0 periodic IRQ: while a native application runs and pc_service has
+ * been idle for PC_AUDIO_PUMP_US, advance the SB16 DMA channel, at most once
+ * per PC_AUDIO_PUMP_US. Never while the foreground is inside 8237/SB16 code
+ * (pc_dev_busy). The 8237 position the guest reads stays paced by time as
+ * before; only the output no longer depends on the yield rate. The SB16
+ * IRQ raised from here is the same kind of event as the PIT IRQ raised from
+ * the TSR0 tick.
+ */
+#define PC_AUDIO_PUMP_US 1000u
+static uint32_t pc_audio_pump_us;
+
+void __not_in_flash_func(pc_audio_pump)(PC *pc)
+{
+    if (!pc || !pc->sb16_enabled || pc_dev_busy ||
+        !__atomic_load_n(&arm_elf_active_main_sp, __ATOMIC_RELAXED))
+        return;
+    const uint32_t now = get_uticks();
+    if ((uint32_t)(now - pc_last_device_service) < PC_AUDIO_PUMP_US ||
+        (uint32_t)(now - pc_audio_pump_us) < PC_AUDIO_PUMP_US)
+        return;
+    pc_audio_pump_us = now;
+    sb16_pump(pc->sb16);
 }
 
 static void __not_in_flash_func(pc_step_impl)(PC *pc, size_t max_ops, bool continuation)

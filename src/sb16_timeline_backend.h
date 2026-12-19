@@ -520,6 +520,19 @@ void sb16_sync(SB16State *s)
     sb16_service(s, get_uticks());
 }
 
+/* Producer service without a guest access, from the core0 periodic IRQ
+ * (pc_audio_pump), at most once a millisecond: flash is fine. Only the
+ * SB16's own 8237 channel runs. */
+void sb16_pump(SB16State *s)
+{
+    if (!s)
+        return;
+    if (s->dma_running)
+        i8257_dma_run_channel(s->use_hdma ? s->isa_hdma : s->isa_dma,
+                              s->use_hdma ? s->hdma : s->dma);
+    sb16_service(s, get_uticks());
+}
+
 void __not_in_flash_func(sb16_getsample)(SB16State *s, int *r_v, int *l_v)
 {
     SB16Timeline *t = &s->timeline;

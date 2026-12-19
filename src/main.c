@@ -2560,6 +2560,7 @@ static bool __not_in_flash_func(timer_callback_core0)(repeating_timer_t *rt)
 #if defined(PICO_RP2350) && PICO_RP2350
     frank_pcm_app_tick();
 #endif
+    pc_audio_pump(pc);
     return true;
 }
 
