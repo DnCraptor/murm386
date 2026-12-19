@@ -36,3 +36,5 @@ firmware/*-96eaa60-l1-12k.uf2, *-l1-16k.uf2: as l1-24k (OPL in flash) with a 12 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-9b494d3-log.uf2: XLAT_LOG with the XRIP opcode histogram (O lines).
 
 jitmem/JITMEM.COM: tools/jitmem (JIT arena size at run time).
+
+firmware/m2p2p-386-VGA256-HSTX-504-P66-f5fd2b7-log.uf2: XLAT_LOG + PC_SAMPLE, XRIP opcodes, core0 stack high-water (STK); OPL in flash as in all log builds.
