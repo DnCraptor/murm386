@@ -27,8 +27,9 @@
 #endif
 
 /* String helpers called by translated code for REP MOVS/STOS and string
- * reads (SCAS/CMPS/LODS): in RAM_4_EXT when L1 moved out of it. */
-#if defined(XLAT_L1_MAIN_RAM) && XLAT_L1_MAIN_RAM
+ * reads (SCAS/CMPS/LODS): in RAM_4_EXT when L1 or XRIP moved out of it. */
+#if (defined(XLAT_L1_MAIN_RAM) && XLAT_L1_MAIN_RAM) || \
+    (defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM)
 #define XLAT_STR_HOT_FN(name) XLAT_HOT_FN(name)
 #else
 #define XLAT_STR_HOT_FN(name) name
