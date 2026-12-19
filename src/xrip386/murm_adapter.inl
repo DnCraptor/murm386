@@ -1389,14 +1389,27 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     xlat_armed = false;
     xlat_cut = false;
     xlat_busy = true;
+#if XLAT_LOG
+    const uint32_t miss_key = (uint32_t)rt->cs << 16 | (rt->ip & 0xffffu);
+    const uint32_t miss_linear = segment_base[regcs] + (rt->ip & 0xffffu);
+#endif
     const bool ran = xlat_run(rt);
     xlat_busy = false;
+#if XLAT_LOG
+    if (!ran)
+        xlat_note_miss(miss_key, miss_linear, !at_start);
+#endif
     /* A successful entry ends the streak of misses. A hot CALL requesting
      * compilation is a sample, so leave room for subsequent marked targets. */
     if (ran)
         xlat_cut_misses = 0;
-    else if (!at_start && rt->fn_key == UINT32_MAX)
+    else if (!at_start && rt->fn_key == UINT32_MAX) {
         xlat_cut_misses++;
+#if XLAT_LOG
+        if (xlat_cut_misses == XLAT_CUT_MISSES)
+            xlat_stats.cut_disarms++;
+#endif
+    }
     xlat_armed = xlat_cut_misses < XLAT_CUT_MISSES;
     XLAT_ENTER_NOTE(ran ? XLAT_ENTER_S_RAN : XLAT_ENTER_S_NONE, ran ? XLAT_ENTER_C_RAN : XLAT_ENTER_C_NONE);
 #undef XLAT_ENTER_NOTE

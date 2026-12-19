@@ -40,6 +40,12 @@
 #endif
 
 xlat_stats_t xlat_stats;
+uint8_t xlat_run_miss;
+#if XLAT_LOG
+#define RUN_MISS(w) (xlat_run_miss = (uint8_t)(w))
+#else
+#define RUN_MISS(w) ((void)0)
+#endif
 
 typedef struct {
     uint32_t cs_base;
@@ -2704,6 +2710,7 @@ const xlat_link_t *XLAT_HOT_FN(xlat_rt_link_refill)(xlat_rt_t *rt)
 
 bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
 {
+    RUN_MISS(XLAT_MISS_OTHER);
 #if XLAT_HLE
     /* The generated back edges and the outer loop replenish only after
      * exhausting budget, by at most XLAT_SLICE_CHECK. Thus the HLE charge
@@ -2776,8 +2783,10 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
     int32_t sram_credit = st->sram_credit;
 #endif
     for (;;) {
-        if (flush_pending)
+        if (flush_pending) {
+            RUN_MISS(XLAT_MISS_FLUSH);
             break;
+        }
         if (xlat_write_hi)
             validate_local_writes(rt);
         const uint32_t key = (uint32_t)rt->cs << 16 | (uint16_t)rt->ip;
@@ -2786,8 +2795,10 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
         const bool cold = e && st->region[e->region].cold;
         const int32_t remaining = rt->wall_deadline ? (int32_t)(rt->wall_deadline - *rt->clock)
                                                     : INT32_MAX;
-        if (rt->wall_deadline && (remaining <= 0 || *rt->intr))
+        if (rt->wall_deadline && (remaining <= 0 || *rt->intr)) {
+            RUN_MISS(remaining <= 0 ? XLAT_MISS_DEADLINE : XLAT_MISS_INTR);
             break;
+        }
         /* On a miss, a live INT/RETF thunk needs neither source copies
          * nor a region. Execute the actual bytes before sampling/queueing. */
         const unsigned thunk = !live && !cold ? xlat_thunk_kind(rt, key) : 0;
@@ -2816,8 +2827,10 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
                 if (!hb || hb->kind != kind)
                     hle_remember(key, kind);
                 install_hle_link(key, kind);
-                if (!hle_invoke(rt, kind, false))
+                if (!hle_invoke(rt, kind, false)) {
+                    RUN_MISS(XLAT_MISS_HLE);
                     break; /* XRIP may execute the original function */
+                }
                 ran = resample = true;
                 if (rt->budget <= 0 || *rt->intr)
                     break;
@@ -2860,8 +2873,10 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             resample = false;
             continue;
         }
-        if (!live)
+        if (!live) {
+            RUN_MISS(!e ? XLAT_MISS_NOENTRY : cold ? XLAT_MISS_COLD : XLAT_MISS_DEAD);
             break;
+        }
         region_t *r = &st->region[e->region];
         /* A region without a loop has no back edge charging the budget:
          * at least r->fn instructions run. */
@@ -2879,8 +2894,11 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             promoted = true; /* at most one attempt per outer burst */
             sram_credit = sram_promote(e->region, rt->clock, sram_credit);
             if (flush_pending || *rt->intr || (rt->wall_deadline &&
-                (int32_t)(*rt->clock - rt->wall_deadline) >= 0))
+                (int32_t)(*rt->clock - rt->wall_deadline) >= 0)) {
+                RUN_MISS(flush_pending ? XLAT_MISS_FLUSH : *rt->intr ? XLAT_MISS_INTR
+                                                                     : XLAT_MISS_DEADLINE);
                 break;
+            }
         }
 #endif
         const uint32_t code = entry_code(e, r);
@@ -4379,6 +4397,37 @@ static void log_collect(void)
         memset(xlat_stats.enter_why, 0, sizeof(xlat_stats.enter_why));
         xlat_stats.xrip_tail = 0;
     }
+    {
+        /* other/flush/deadline/intr/hle/noentry/dead/cold, see XLAT_MISS_* */
+        _Static_assert(XLAT_MISS_COUNT == 8, "EM prints eight reasons");
+        const uint32_t *m = xlat_stats.start_miss, *c = xlat_stats.cut_miss;
+        log_printf("EM start=%lu/%lu/%lu/%lu/%lu/%lu/%lu/%lu cut=%lu/%lu/%lu/%lu/%lu/%lu/%lu/%lu "
+                   "disarms=%lu\r\n",
+                   (unsigned long)m[0], (unsigned long)m[1], (unsigned long)m[2], (unsigned long)m[3],
+                   (unsigned long)m[4], (unsigned long)m[5], (unsigned long)m[6], (unsigned long)m[7],
+                   (unsigned long)c[0], (unsigned long)c[1], (unsigned long)c[2], (unsigned long)c[3],
+                   (unsigned long)c[4], (unsigned long)c[5], (unsigned long)c[6], (unsigned long)c[7],
+                   (unsigned long)xlat_stats.cut_disarms);
+        /* Cut misses by target, most first. */
+        xlat_miss_key_t *const k = xlat_stats.miss_key;
+        for (unsigned n = 0; n < XLAT_MISS_KEYS; ++n) {
+            unsigned best = XLAT_MISS_KEYS;
+            for (unsigned i = 0; i < XLAT_MISS_KEYS; ++i)
+                if (k[i].n && (best == XLAT_MISS_KEYS || k[i].n > k[best].n))
+                    best = i;
+            if (best == XLAT_MISS_KEYS)
+                break;
+            log_printf("EK %04lX:%04lX n=%lu err=%lu why=%u map=%u load=%u\r\n",
+                       (unsigned long)(k[best].key >> 16), (unsigned long)(k[best].key & 0xffffu),
+                       (unsigned long)k[best].n, (unsigned long)k[best].err,
+                       (unsigned)k[best].why, (unsigned)k[best].map, (unsigned)k[best].ldtarget);
+            k[best].n = 0;
+        }
+        memset(xlat_stats.start_miss, 0, sizeof(xlat_stats.start_miss));
+        memset(xlat_stats.cut_miss, 0, sizeof(xlat_stats.cut_miss));
+        memset(xlat_stats.miss_key, 0, sizeof(xlat_stats.miss_key));
+        xlat_stats.cut_disarms = 0;
+    }
     /* Interval totals, including regions whose byte dumps did not fit.
      * first = completed without suspension. Retired time-cut fields are 0. */
     log_printf("D limit=%u soft=%u quantum_us=%u n:built/first/fit/quanta/us/arm/cut/cont/final_us\r\n",
@@ -4495,6 +4544,42 @@ void xlat_log_write(uint16_t psp, const char *name)
  * inside translated code or while a translation job is pending. */
 static volatile bool log_mark_pending;
 static unsigned log_marks;
+
+#if XLAT_LOG
+void xlat_note_miss(uint32_t key, uint32_t linear, bool cut)
+{
+    const unsigned why = xlat_run_miss < XLAT_MISS_COUNT ? xlat_run_miss : XLAT_MISS_OTHER;
+    if (!cut) {
+        xlat_stats.start_miss[why]++;
+        return;
+    }
+    xlat_stats.cut_miss[why]++;
+    /* Space-saving top keys: a new key replaces the smallest count. */
+    xlat_miss_key_t *const k = xlat_stats.miss_key;
+    unsigned min = 0;
+    for (unsigned i = 0; i < XLAT_MISS_KEYS; ++i) {
+        if (k[i].n && k[i].key == key) {
+            k[i].n++;
+            k[i].why = (uint8_t)why;
+            return;
+        }
+        if (k[i].n < k[min].n)
+            min = i;
+    }
+    xlat_miss_key_t *const v = &k[min];
+    const uint32_t i = xlat_map_index(linear);
+    v->err = v->n;
+    v->n++;
+    v->key = key;
+    v->why = (uint8_t)why;
+    v->map = (uint8_t)((xlat_entry_map[i >> 3] >> (i & 7u)) & 1u);
+#if XLAT_PRECOMPILE
+    v->ldtarget = (uint8_t)(xlat_load_page_test(linear) && xlat_load_target(linear));
+#else
+    v->ldtarget = 0;
+#endif
+}
+#endif
 
 void xlat_log_mark_request(void)
 {
