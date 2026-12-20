@@ -83,10 +83,10 @@ if (NO_PAGING)
     set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool (default; JITMEM changes it at run time)")
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
-    set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
     option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
-    option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT" OFF)
+    option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
@@ -854,7 +854,7 @@ endif()
 if(XLAT AND NOT XRIP_SRAM)
     target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)
 endif()
-if(XLAT AND XRIP_MAIN_RAM)
+if(XLAT AND XRIP_MAIN_RAM AND NO_PAGING)
     target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_MAIN_RAM=1)
 endif()
 
