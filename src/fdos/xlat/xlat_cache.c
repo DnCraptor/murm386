@@ -769,7 +769,7 @@ static void window_reset(void)
     st->base_on = true;
     memset(st->page, 0, sizeof(st->page));
     prof_reset();
-#ifndef XLAT_HOST_TEST
+#if !defined(XLAT_HOST_TEST) && XRIP_OP_HIST_ON
     memset(xrip_op_hist, 0, sizeof(xrip_op_hist));
 #endif
 }
@@ -778,7 +778,7 @@ static void window_reset(void)
  * (0F xx as 0Fxx; 66/67 prefixed ones also counted apart). */
 static void log_xrip_ops(void)
 {
-#ifndef XLAT_HOST_TEST
+#if !defined(XLAT_HOST_TEST) && XRIP_OP_HIST_ON
     static uint32_t h[XRIP_OP_HIST];
     memcpy(h, xrip_op_hist, sizeof(h));
     uint64_t total = 0;
@@ -4704,12 +4704,19 @@ void xlat_log_mark_service(void)
         log_collect();
         st->log_len = log_details_at; /* the details describe the time before */
         window_reset();
+#if AUDIO_TRACE
+        audio_trace_clear();
+#endif
     } else {
         log_printf("== mark %u: window end ==\r\n", log_marks);
         log_collect();
         st->base_on = false;
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
         ps_dump(log_profile_printf);
+#endif
+#if AUDIO_TRACE
+        audio_trace_dump(log_audio_printf);
+        audio_trace_clear();
 #endif
     }
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)

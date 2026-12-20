@@ -284,6 +284,19 @@ void audio_trace_dump(void (*emit)(const char *, ...))
                 emit("AU sb trans %s->%s n=%lu big=%lu max=%lu\r\n", st_l[f], st_l[t],
                      (unsigned long)a->sb_tr[f][t], (unsigned long)a->sb_tr_big[f][t],
                      (unsigned long)a->sb_tr_max[f][t]);
+    hist(emit, "irq0 latency", a->irq0_lat_hist, us_l);
+    emit("AU irq0 raised=%lu lost=%lu acked=%lu lat_max_us=%lu pit_count=%lu "
+         "pit_catchup_max=%lu pit_catchup_extra=%lu\r\n",
+         (unsigned long)a->irq0_raised, (unsigned long)a->irq0_lost,
+         (unsigned long)a->irq0_acked, (unsigned long)a->irq0_lat_max_us,
+         (unsigned long)a->pit0_count, (unsigned long)a->pit_catchup_max,
+         (unsigned long)a->pit_catchup_extra);
+    hist(emit, "adlib tile", a->ad_tile_hist, us_l);
+    hist(emit, "adlib gap", a->ad_gap_hist, us_l);
+    emit("AU adlib svc=%lu tile_max_us=%lu gap_max_us=%lu cmds=%lu cmds_max=%lu\r\n",
+         (unsigned long)a->ad_svc, (unsigned long)a->ad_tile_max_us,
+         (unsigned long)a->ad_gap_max_us, (unsigned long)a->ad_cmds,
+         (unsigned long)a->ad_cmds_max);
     emit("AU adlib under_samples=%lu under_bursts=%lu steps=%lu other_steps=%lu\r\n",
          (unsigned long)a->adlib_under_samples, (unsigned long)a->adlib_under_bursts,
          (unsigned long)a->adlib_steps, (unsigned long)a->other_steps);

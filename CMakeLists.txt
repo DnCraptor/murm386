@@ -694,8 +694,11 @@ else()
 endif()
 # OPL synthesis code runs from SRAM. XLAT_LOG builds keep it in flash: the
 # log and its statics would otherwise leave too little heap to start.
+# OPL_SRAM_LOG keeps it in SRAM there too (about 8 KiB since the emu8950
+# envelope loop is one copy), to time the FM path as release builds run it.
 option(OPL_SRAM "Run the OPL synthesis code from SRAM (off: flash)" ON)
-if((XLAT AND XLAT_LOG) OR NOT OPL_SRAM)
+option(OPL_SRAM_LOG "XLAT_LOG builds: OPL code in SRAM as well" OFF)
+if((XLAT AND XLAT_LOG AND NOT OPL_SRAM_LOG) OR NOT OPL_SRAM)
     set(OPL_SRAM_OBJECTS "")
 else()
     set(OPL_SRAM_OBJECTS "*emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o")

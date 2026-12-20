@@ -1265,7 +1265,7 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
  * loop from flash so it does not compete with the startup heap in RAM. */
 #define XRIP_INTERPRETER_CODE
 #endif
-#if XLAT_LOG
+#if XRIP_OP_HIST_ON
 uint32_t xrip_op_hist[XRIP_OP_HIST];
 #endif
 static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uint32_t execloops) {
@@ -1375,7 +1375,7 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
             StepIP(1);
         }
 
-#if XLAT_LOG
+#if XRIP_OP_HIST_ON
         /* xlat.log "O" lines: which opcodes XRIP itself runs (0F xx at
          * 256 + xx, with 66h/67h at 512), to pick the interpreter's hot set. */
         if (unlikely(opsize32 | addrsize32))

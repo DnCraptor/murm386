@@ -477,7 +477,15 @@ void xlat_log_write(uint16_t psp, const char *name);
 void xlat_log_mark_request(void);
 void xlat_log_window(bool start);  /* INT 2Fh AX=E308h, XLAT_LOG builds */
 #define XRIP_OP_HIST 513u
-extern uint32_t xrip_op_hist[XRIP_OP_HIST];  /* XLAT_LOG: XRIP opcodes, see cpu.c */
+/* Not in AUDIO_TRACE builds: 4 KiB of main SRAM (with the log's copy),
+ * which the larger-L1 layouts need for the heap, and a count per XRIP
+ * instruction in a build that times audio. */
+#if defined(XLAT_LOG) && XLAT_LOG && !(defined(AUDIO_TRACE) && AUDIO_TRACE)
+#define XRIP_OP_HIST_ON 1
+#else
+#define XRIP_OP_HIST_ON 0
+#endif
+extern uint32_t xrip_op_hist[XRIP_OP_HIST];  /* XRIP_OP_HIST_ON: XRIP opcodes, see cpu.c */
 void xlat_log_mark_service(void);
 
 /* Provided by the CPU side: the guest bytes [linear, linear + len) are at

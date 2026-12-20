@@ -98,6 +98,17 @@ typedef struct {
     int32_t final_prev_sb, final_prev_ad, final_prev_other;
     uint8_t sb_prev_state, final_clipping;
     uint8_t adlib_under_now, adlib_under_prev;
+    /* Timer IRQ 0 (Prince-style FM music ticks): PIT pulses, pulses that
+     * found IRQ 0 still requested (lost ticks), guest acknowledgements and
+     * the pulse-to-INTA latency; PIT catch-up (several due periods at one
+     * update) and the channel-0 reload count. */
+    uint32_t irq0_raised, irq0_lost, irq0_acked, irq0_lat_hist[AT_HIST], irq0_lat_max_us;
+    uint32_t irq0_raise_us, pit_catchup_max, pit_catchup_extra, pit0_count;
+    /* AdLib service (timer IRQ): tile render time, the gap between two
+     * services (start to start), most commands drained at once */
+    uint32_t ad_svc, ad_tile_hist[AT_HIST], ad_tile_max_us, ad_gap_hist[AT_HIST];
+    uint32_t ad_gap_max_us, ad_last_us, ad_cmds_max, ad_cmds;
+    uint8_t irq0_pending;
 } audio_trace_t;
 
 extern audio_trace_t audio_trace;
@@ -120,6 +131,62 @@ static inline unsigned audio_trace_bucket_ms(uint32_t ms)
 }
 
 void audio_trace_event(uint8_t kind, uint32_t val);       /* flash, rare */
+
+/* IRQ 0 hooks (i8259, interrupts off). now = microseconds. */
+static inline void audio_trace_irq0_raise(bool requested, uint32_t now)
+{
+    audio_trace_t *a = &audio_trace;
+    a->irq0_raised++;
+    if (requested) {
+        a->irq0_lost++;
+    } else if (!a->irq0_pending) {
+        a->irq0_pending = 1;
+        a->irq0_raise_us = now;
+    }
+}
+static inline void audio_trace_irq0_ack(uint32_t now)
+{
+    audio_trace_t *a = &audio_trace;
+    a->irq0_acked++;
+    if (a->irq0_pending) {
+        const uint32_t us = now - a->irq0_raise_us;
+        a->irq0_pending = 0;
+        a->irq0_lat_hist[audio_trace_bucket_us(us)]++;
+        if (us > a->irq0_lat_max_us)
+            a->irq0_lat_max_us = us;
+    }
+}
+static inline void audio_trace_pit_catchup(uint32_t pulses, uint32_t count)
+{
+    audio_trace_t *a = &audio_trace;
+    a->pit0_count = count;
+    if (pulses > 1u)
+        a->pit_catchup_extra += pulses - 1u;
+    if (pulses > a->pit_catchup_max)
+        a->pit_catchup_max = pulses;
+}
+/* AdLib service: start time, commands drained, render time (0: none) */
+static inline void audio_trace_adlib_svc(uint32_t start, uint32_t cmds, uint32_t tile_us,
+                                         bool rendered)
+{
+    audio_trace_t *a = &audio_trace;
+    if (a->ad_svc) {
+        const uint32_t gap = start - a->ad_last_us;
+        a->ad_gap_hist[audio_trace_bucket_us(gap)]++;
+        if (gap > a->ad_gap_max_us)
+            a->ad_gap_max_us = gap;
+    }
+    a->ad_svc++;
+    a->ad_last_us = start;
+    a->ad_cmds += cmds;
+    if (cmds > a->ad_cmds_max)
+        a->ad_cmds_max = cmds;
+    if (rendered) {
+        a->ad_tile_hist[audio_trace_bucket_us(tile_us)]++;
+        if (tile_us > a->ad_tile_max_us)
+            a->ad_tile_max_us = tile_us;
+    }
+}
 /* per-sample hooks (SCRATCH_Y on VGA256 HSTX) */
 void audio_trace_mix(uint32_t late_us, bool first);       /* core0_periodic_isr */
 void audio_trace_catchup(uint32_t calls);                 /* core0_periodic_isr */
