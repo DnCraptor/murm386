@@ -260,6 +260,29 @@ enum {
     XLAT_EXIT_FAR_CALL = XLAT_EXIT_COUNT  /* far/indirect call miss, counted as a branch */
 };
 
+/* XLAT_LOG: why xlat_run() returned without running a region
+ * (xlat_run_miss), counted by xlat_enter() per burst start and cut. */
+enum {
+    XLAT_MISS_OTHER,     /* before the loop: no cache yet, HLE budget sentinel */
+    XLAT_MISS_FLUSH,     /* a flush was pending */
+    XLAT_MISS_DEADLINE,  /* the burst deadline had passed */
+    XLAT_MISS_INTR,      /* an IRQ was pending */
+    XLAT_MISS_HLE,       /* an HLE binding refused; XRIP runs the function */
+    XLAT_MISS_NOENTRY,   /* no entry at CS:IP */
+    XLAT_MISS_DEAD,      /* entry of a region that is not live (not cold) */
+    XLAT_MISS_COLD,      /* entry of a region given back to XRIP */
+    XLAT_MISS_COUNT
+};
+#define XLAT_MISS_KEYS 16u
+typedef struct {
+    uint32_t key;        /* CS << 16 | IP */
+    uint32_t n;          /* misses at a cut (upper bound, space-saving) */
+    uint32_t err;        /* n - err is a guaranteed minimum */
+    uint8_t why;         /* the last XLAT_MISS_* */
+    uint8_t map;         /* xlat_entry_map bit set (hashed) */
+    uint8_t ldtarget;    /* xlat_load_target() (precompiled image entry) */
+} xlat_miss_key_t;
+
 /* xlat_enter() outcomes, at a burst start (S_*) and at a cut (C_*) */
 enum {
     XLAT_ENTER_S_RAN, XLAT_ENTER_S_NONE, XLAT_ENTER_S_MOMENT, XLAT_ENTER_S_MODE, XLAT_ENTER_S_BUSY,
@@ -331,6 +354,10 @@ typedef struct xlat_stats {
     uint32_t xrip_bursts, xlat_bursts;   /* XRIP only / with translated code */
     uint64_t xrip_tail;         /* XRIP instructions in bursts with translated code */
     uint32_t enter_why[XLAT_ENTER_COUNT];  /* xlat_enter() outcomes (XLAT_LOG) */
+    uint32_t start_miss[XLAT_MISS_COUNT];  /* S_NONE by XLAT_MISS_* (XLAT_LOG) */
+    uint32_t cut_miss[XLAT_MISS_COUNT];    /* C_NONE by XLAT_MISS_* (XLAT_LOG) */
+    uint32_t cut_disarms;       /* XLAT_CUT_MISSES reached: no cuts until the burst ends */
+    xlat_miss_key_t miss_key[XLAT_MISS_KEYS];
     uint64_t xrip_us, xrip_insns, xlat_us, xlat_insns;
     uint64_t mix_xrip_us, mix_xrip_insns;  /* of xlat_us / xlat_insns: inside run_instructions() */
     uint32_t xrip_hist[8], xlat_hist[8];
@@ -339,6 +366,12 @@ typedef struct xlat_stats {
 } xlat_stats_t;
 
 extern xlat_stats_t xlat_stats;
+extern uint8_t xlat_run_miss;     /* XLAT_LOG: XLAT_MISS_* of the last xlat_run() */
+#if XLAT_LOG
+/* xlat_enter(): xlat_run() ran nothing at key (linear); cut: at a marked
+ * branch target, else at a burst start. */
+void xlat_note_miss(uint32_t key, uint32_t linear, bool cut);
+#endif
 
 /*
  * Length of a CPU burst that runs translated code, in microseconds of the
@@ -442,6 +475,17 @@ void xlat_log_write(uint16_t psp, const char *name);
  * buffered log (see xlat_cache.c). The request may come from any core0
  * context; the service runs between CPU slices. */
 void xlat_log_mark_request(void);
+void xlat_log_window(bool start);  /* INT 2Fh AX=E308h, XLAT_LOG builds */
+#define XRIP_OP_HIST 513u
+/* Not in AUDIO_TRACE builds: 4 KiB of main SRAM (with the log's copy),
+ * which the larger-L1 layouts need for the heap, and a count per XRIP
+ * instruction in a build that times audio. */
+#if defined(XLAT_LOG) && XLAT_LOG && !(defined(AUDIO_TRACE) && AUDIO_TRACE)
+#define XRIP_OP_HIST_ON 1
+#else
+#define XRIP_OP_HIST_ON 0
+#endif
+extern uint32_t xrip_op_hist[XRIP_OP_HIST];  /* XRIP_OP_HIST_ON: XRIP opcodes, see cpu.c */
 void xlat_log_mark_service(void);
 
 /* Provided by the CPU side: the guest bytes [linear, linear + len) are at

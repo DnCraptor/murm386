@@ -2754,6 +2754,10 @@ static void __not_in_flash_func(core1_entry)(void) {
     audio_timer_ready = true;
     while(1) {
         repeat_me_often();
+#if ADLIB_CORE1
+        if (pc)
+            adlib_core1_poll(pc->adlib);
+#endif
 #ifdef MURM_EXT_HOST
         ext_host_service();
 #elif defined(PICO_RP2350) && PICO_RP2350
@@ -3067,8 +3071,43 @@ void core0_expand_relocated_stack_services(void)
 #endif
 }
 
+#if XLAT_LOG
+/* xlat.log "STK" line: how much of the core0 SRAM stack was never used.
+ * Painted once, with IRQs off, from the runtime floor to below SP. */
+#define CORE0_STACK_PAINT 0x5AC0FFEEu
+static uintptr_t core0_stack_paint_lo;
+static void core0_stack_paint(void)
+{
+    const uint32_t irq = save_and_disable_interrupts();
+    uintptr_t sp;
+    __asm volatile ("mov %0, sp" : "=r"(sp));
+    uint32_t *p = (uint32_t *)((core0_stack_floor_runtime + 3u) & ~3u);
+    uint32_t *const end = (uint32_t *)((sp - 256u) & ~3u);
+    core0_stack_paint_lo = (uintptr_t)p;
+    while (p < end)
+        *p++ = CORE0_STACK_PAINT;
+    restore_interrupts(irq);
+}
+
+/* Bytes from the floor up that still hold the paint (never reached). */
+uint32_t core0_stack_unused(uint32_t *floor, uint32_t *top)
+{
+    *floor = (uint32_t)core0_stack_floor_runtime;
+    *top = (uint32_t)core0_stack_top_runtime;
+    if (!core0_stack_paint_lo)
+        return 0;
+    const uint32_t *p = (const uint32_t *)core0_stack_paint_lo;
+    while ((uintptr_t)p < core0_stack_top_runtime && *p == CORE0_STACK_PAINT)
+        ++p;
+    return (uint32_t)((uintptr_t)p - core0_stack_floor_runtime);
+}
+#endif
+
 static void __attribute__((noinline, noreturn)) main_after_hardware(void)
 {
+#if XLAT_LOG
+    core0_stack_paint();
+#endif
 #ifdef DIAG_ENABLED
     /* Arm MSPLIM, fault handlers and the stall alarm on core0. Must be after
        init_hardware() (it needs the clocks/timer up) and before the pc_step

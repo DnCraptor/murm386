@@ -1253,13 +1253,20 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
 
 // The instruction loop. It has no setjmp of its own: a function with setjmp is compiled with
 // fewer optimizations, so that is in exec86() around it.
-#if defined(NO_PAGING)
-/* Startup copies this section into RAM_4_EXT, below the core 0 stack. */
+#if defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
+/* Main SRAM (as fast), leaving RAM_4_EXT to a larger JIT L1. */
+#define XRIP_INTERPRETER_CODE __attribute__((section(".time_critical.xrip_interpreter")))
+#elif defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)
+/* Startup copies this section into RAM_4_EXT, below the core 0 stack.
+ * XRIP_SRAM=0 leaves it in flash, for a larger JIT L1 there. */
 #define XRIP_INTERPRETER_CODE __attribute__((section(".ram_4_ext_code.xrip_interpreter")))
 #else
 /* Paging can use RAM_4_EXT for the guest page cache. Execute this large
  * loop from flash so it does not compete with the startup heap in RAM. */
 #define XRIP_INTERPRETER_CODE
+#endif
+#if XRIP_OP_HIST_ON
+uint32_t xrip_op_hist[XRIP_OP_HIST];
 #endif
 static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uint32_t execloops) {
     /* step_cpu() fixes active_cpu for this entire interpreter burst.
@@ -1368,6 +1375,13 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
             StepIP(1);
         }
 
+#if XRIP_OP_HIST_ON
+        /* xlat.log "O" lines: which opcodes XRIP itself runs (0F xx at
+         * 256 + xx, with 66h/67h at 512), to pick the interpreter's hot set. */
+        if (unlikely(opsize32 | addrsize32))
+            xrip_op_hist[512]++;
+        xrip_op_hist[opcode == 0x0F ? 256u + getmem8(CS_BASE, XRIP_IP) : opcode]++;
+#endif
         register uint8_t res8;
         register uint8_t oper1b;
         register uint8_t oper2b;

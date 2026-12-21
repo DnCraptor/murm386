@@ -27,6 +27,10 @@
 #include <pico.h>
 #include <hardware/sync.h>
 #include "i8259.h"
+#include "audio_trace.h"
+#if AUDIO_TRACE
+#include <hardware/timer.h>
+#endif
 
 typedef struct PicState {
 	uint8_t last_irr; /* edge detection */
@@ -132,6 +136,10 @@ static void __not_in_flash_func(pic_update_irq)(PicState2 *s)
 void __not_in_flash_func(i8259_set_irq)(PicState2 *s, int irq, int level)
 {
 	uint32_t irq_state = save_and_disable_interrupts();
+#if AUDIO_TRACE
+	if (irq == 0 && level && !(s->pics[0].last_irr & 1))
+		audio_trace_irq0_raise((s->pics[0].irr & 1) != 0, time_us_32());
+#endif
 	pic_set_irq1(&s->pics[irq >> 3], irq & 7, level);
 	pic_update_irq(s);
 	restore_interrupts(irq_state);
@@ -176,6 +184,10 @@ int i8259_read_irq(PicState2 *s)
 	irq = pic_get_irq(&s->pics[0]);
 	if (irq >= 0) {
 		pic_intack(&s->pics[0], irq);
+#if AUDIO_TRACE
+		if (irq == 0)
+			audio_trace_irq0_ack(time_us_32());
+#endif
 		if (irq == 1 && ++s->irq1_epoch == 0)
 			++s->irq1_epoch; /* zero means no in-service IRQ1 */
 		if (irq == 2) {

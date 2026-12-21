@@ -83,7 +83,10 @@ if (NO_PAGING)
     set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool (default; JITMEM changes it at run time)")
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
-    set(XLAT_SRAM_ARENA_KB 8 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
+    option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
+    option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
 # Diagnostics: at each DOS program exit append the translated regions (their
 # x86 bytes), per-region entry/exit counts and totals to <SD_DATA_DIR>/xlat.log.
@@ -691,7 +694,11 @@ else()
 endif()
 # OPL synthesis code runs from SRAM. XLAT_LOG builds keep it in flash: the
 # log and its statics would otherwise leave too little heap to start.
-if(XLAT AND XLAT_LOG)
+# OPL_SRAM_LOG keeps it in SRAM there too (about 8 KiB since the emu8950
+# envelope loop is one copy), to time the FM path as release builds run it.
+option(OPL_SRAM "Run the OPL synthesis code from SRAM (off: flash)" ON)
+option(OPL_SRAM_LOG "XLAT_LOG builds: OPL code in SRAM as well" OFF)
+if((XLAT AND XLAT_LOG AND NOT OPL_SRAM_LOG) OR NOT OPL_SRAM)
     set(OPL_SRAM_OBJECTS "")
 else()
     set(OPL_SRAM_OBJECTS "*emu8950.c.obj *emu8950.c.o *slot_render.cpp.obj *slot_render.cpp.o")
@@ -847,6 +854,13 @@ if(CONTROL_STACK)
     target_compile_definitions(${BUILD_NAME} PRIVATE CONTROL_STACK=1)
 endif()
 
+if(XLAT AND NOT XRIP_SRAM)
+    target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)
+endif()
+if(XLAT AND XRIP_MAIN_RAM AND NO_PAGING)
+    target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_MAIN_RAM=1)
+endif()
+
 if(XRIP_IRQ_BRIDGE)
     target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_IRQ_BRIDGE=1)
 endif()
@@ -859,7 +873,14 @@ if(XLAT)
             set(XLAT_SRAM_ARENA_BYTES ${EXT_HOST_JIT_LENGTH})
         else()
             math(EXPR XLAT_SRAM_ARENA_BYTES "${XLAT_SRAM_ARENA_KB} * 1024")
-            if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
+            if(XLAT_L1_MAIN_RAM)
+                # L1 in main SRAM (with OPL_SRAM=OFF that has room); RAM_4_EXT
+                # then also takes the string helpers of translated code.
+                if(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 65536)
+                    message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for main SRAM")
+                endif()
+                target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_L1_MAIN_RAM=1)
+            elseif(XLAT_SRAM_ARENA_BYTES LESS 0 OR XLAT_SRAM_ARENA_BYTES GREATER 40960)
                 message(FATAL_ERROR "Invalid XLAT_SRAM_ARENA_KB for RAM_4_EXT")
             endif()
         endif()
@@ -989,6 +1010,16 @@ endif()
 option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" ON)
 if(AUDIO_MIXER_CORE1)
     target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
+endif()
+# The OPL synth in core 1's main loop instead of a 200-us timer IRQ on
+# core 0 (frank-dos does this on NX: about 18% of Doom with music). Needs the
+# mixer on core 1 as well, so the PCM buffers have a single owner.
+option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" OFF)
+if(ADLIB_CORE1)
+    if(NOT AUDIO_MIXER_CORE1)
+        message(FATAL_ERROR "ADLIB_CORE1 requires AUDIO_MIXER_CORE1")
+    endif()
+    target_compile_definitions(${BUILD_NAME} PRIVATE ADLIB_CORE1=1)
 endif()
 
 # Basic-block discovery and reuse profiling. Stage 1 of the JIT.

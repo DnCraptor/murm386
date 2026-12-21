@@ -222,6 +222,12 @@ AdlibState *adlib_new()
         return NULL;
     }
 
+#if ADLIB_CORE1
+    /* Core 1's main loop renders (adlib_core1_poll), as in frank-dos on NX:
+     * no timer IRQ on core 0. */
+    (void)adlib_timer_callback;
+    return s;
+#endif
     /*
      * Run end-to-start, not start-to-start. OPL rendering happens inside this
      * IRQ and may exceed 1 ms; a negative period would then keep scheduling
@@ -300,15 +306,24 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         s->reset_requested = 0;
     }
 
+#if AUDIO_TRACE
+    const uint32_t at_start = time_us_32();
+    uint32_t at_cmds = 0;
+#endif
     uint16_t tail = s->cmd_tail;
     uint16_t head = s->cmd_head;
+    __dmb();    /* the payloads published before head (core 0, ADLIB_CORE1) */
 
     while (tail != head) {
         AdlibCommand command = s->cmd[tail];
         tail = (uint16_t)((tail + 1u) & ADLIB_CMD_MASK);
         OPL_writeReg(s->opl, command.reg, command.value);
         s->started = 1;
+#if AUDIO_TRACE
+        at_cmds++;
+#endif
     }
+    __dmb();    /* the payloads read before the slots are given back */
     s->cmd_tail = tail;
 
     /*
@@ -318,6 +333,10 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
     if (!s->started)
         return;
 
+#if AUDIO_TRACE
+    uint32_t at_render = 0;
+    bool at_rendered = false;
+#endif
     for (int i = 0; i < 2; ++i) {
         uint8_t fill_buf = (uint8_t)((s->play_buf + i) & 1u);
         if (s->ready[fill_buf])
@@ -328,7 +347,14 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         if (count > ADLIB_RENDER_TILE)
             count = ADLIB_RENDER_TILE;
 
+#if AUDIO_TRACE
+        at_render = time_us_32();
+        at_rendered = true;
+#endif
         OPL_calc_buffer_linear(s->opl, adlib_render_scratch, count);
+#if AUDIO_TRACE
+        at_render = time_us_32() - at_render;
+#endif
 
         /* -O3 would unroll this for the constant tile bound: +380 bytes
          * of main-SRAM code (.time_critical). Keep it a loop. */
@@ -351,6 +377,9 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         }
         break;  /* At most one tile per timer tick. */
     }
+#if AUDIO_TRACE
+    audio_trace_adlib_svc(at_start, at_cmds, at_render, at_rendered);
+#endif
 }
 
 static bool __not_in_flash_func(adlib_timer_callback)(repeating_timer_t *rt)
@@ -363,6 +392,19 @@ static bool __not_in_flash_func(adlib_timer_callback)(repeating_timer_t *rt)
     adlib_service(s);
     return true;
 }
+
+#if ADLIB_CORE1
+/* Core 1's main loop, between its other work: one tile a call at most. The
+ * mixer (adlib_getsample) runs on core 1 too (AUDIO_MIXER_CORE1), so the
+ * PCM buffers have one owner; only the command queue crosses cores. Video
+ * line IRQs on core 1 preempt this loop. */
+void __not_in_flash_func(adlib_core1_poll)(AdlibState *s)
+{
+    if (!s || !pc || !pc->adlib_enabled)
+        return;
+    adlib_service(s);
+}
+#endif
 
 uint32_t adlib_underruns(AdlibState *s) {
     uint32_t u = s->underrun_count;
