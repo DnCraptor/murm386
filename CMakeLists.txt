@@ -979,6 +979,12 @@ if(XLAT)
     endif()
     if(XLAT_LOG)
         target_compile_definitions(${BUILD_NAME} PRIVATE XLAT_LOG=1)
+        # XRIP opcode histogram ("O" lines): 4 KiB of main SRAM, which the
+        # 24-KiB L1 layout needs for the heap of a log build.
+        option(XRIP_OP_HIST "xlat.log: XRIP opcode histogram" ON)
+        if(NOT XRIP_OP_HIST)
+            target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_OP_HIST_OFF=1)
+        endif()
         option(XRIP_CLICK_PROFILE "Log mouse and protected-mode timing after a click" OFF)
         if(XRIP_CLICK_PROFILE)
             target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_CLICK_PROFILE=1)
