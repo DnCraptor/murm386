@@ -83,7 +83,7 @@ if (NO_PAGING)
     set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool (default; JITMEM changes it at run time)")
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
-    set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    set(XLAT_SRAM_ARENA_KB 20 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
 # A threaded interpreter in SRAM for 16-bit real-mode code (fast16_m33.S).
 # XRIP's loop is then its fallback and stays in flash.
