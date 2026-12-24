@@ -30,6 +30,7 @@
 #include "csm.h"
 #include "csm_psg.h"
 #include "audio_trace.h"
+#include "audio_stats.h"
 #include "compat/frank/frank_pcm.h"
 #if defined(MIDI_GM_DLS)
 #include "midi/gm_bank.h"
@@ -450,6 +451,9 @@ static int16_t samples[2] = { 0 };
 // Core 1 Entry Point (Audio processing)
 //=============================================================================
 bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
+#if AUDIO_STATS
+    audio_stats_mix(time_us_32());
+#endif
     static uint32_t dss_phase = 0;
     static int dss_v = 0;
     PC* pc = (PC*)rt->user_data;

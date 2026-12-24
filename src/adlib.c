@@ -32,6 +32,7 @@
 #include "pc.h"
 #include "emu8950/emu8950.h"
 #include "audio_trace.h"
+#include "audio_stats.h"
 
 extern PC *pc;
 
@@ -249,6 +250,9 @@ int16_t __not_in_flash_func(adlib_getsample)(AdlibState *s) {
 
     if (!s->ready[s->play_buf]) {
         s->underrun_count++;
+#if AUDIO_STATS
+        audio_stats_adlib_sample(s->started);
+#endif
 #if AUDIO_TRACE
         audio_trace.adlib_under_now = 1;
 #endif
@@ -256,6 +260,9 @@ int16_t __not_in_flash_func(adlib_getsample)(AdlibState *s) {
     }
 
     int16_t sample = s->buf[s->play_buf][s->read_pos++];
+#if AUDIO_STATS
+    audio_stats_adlib_sample(false);
+#endif
 
     if (s->read_pos >= ADLIB_BATCH_SIZE) {
         /* Mark this buffer as consumed, switch to the other one. */
@@ -306,7 +313,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         s->reset_requested = 0;
     }
 
-#if AUDIO_TRACE
+#if AUDIO_TRACE || AUDIO_STATS
     const uint32_t at_start = time_us_32();
     uint32_t at_cmds = 0;
 #endif
@@ -319,7 +326,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         tail = (uint16_t)((tail + 1u) & ADLIB_CMD_MASK);
         OPL_writeReg(s->opl, command.reg, command.value);
         s->started = 1;
-#if AUDIO_TRACE
+#if AUDIO_TRACE || AUDIO_STATS
         at_cmds++;
 #endif
     }
@@ -333,7 +340,7 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
     if (!s->started)
         return;
 
-#if AUDIO_TRACE
+#if AUDIO_TRACE || AUDIO_STATS
     uint32_t at_render = 0;
     bool at_rendered = false;
 #endif
@@ -347,12 +354,12 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
         if (count > ADLIB_RENDER_TILE)
             count = ADLIB_RENDER_TILE;
 
-#if AUDIO_TRACE
+#if AUDIO_TRACE || AUDIO_STATS
         at_render = time_us_32();
         at_rendered = true;
 #endif
         OPL_calc_buffer_linear(s->opl, adlib_render_scratch, count);
-#if AUDIO_TRACE
+#if AUDIO_TRACE || AUDIO_STATS
         at_render = time_us_32() - at_render;
 #endif
 
@@ -379,6 +386,9 @@ static void __not_in_flash_func(adlib_service)(AdlibState *s)
     }
 #if AUDIO_TRACE
     audio_trace_adlib_svc(at_start, at_cmds, at_render, at_rendered);
+#endif
+#if AUDIO_STATS
+    audio_stats_adlib_svc(at_start, at_cmds, at_render, at_rendered);
 #endif
 }
 
