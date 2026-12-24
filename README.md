@@ -46,3 +46,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-8a8994b-x24s.uf2: as x24 plus the JIT str
 firmware/m2p2p-386-VGA256-HSTX-504-P66-ae461b9-at24.uf2: AUDIO_TRACE log build, x24s layout (XRIP in main SRAM, L1 24 KiB, string helpers in RAM_4_EXT; OPL in flash as in all log builds).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-ae461b9-at8.uf2: the same counters, main layout (XRIP in RAM_4_EXT, L1 8 KiB; OPL in flash).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-ae461b9-x24s-oplflash.uf2: release, x24s layout with the OPL code in flash (OPL_SRAM=OFF).
+firmware/m2p2p-386-VGA256-HSTX-504-P66-b733218-ps24.uf2: XLAT_LOG + PC_SAMPLE, the main layout (L1 24 KiB, XRIP in main SRAM), no XRIP opcode histogram.
