@@ -83,11 +83,12 @@ if (NO_PAGING)
     set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool (default; JITMEM changes it at run time)")
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
-    set(XLAT_SRAM_ARENA_KB 20 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
 # A threaded interpreter in SRAM for 16-bit real-mode code (fast16_m33.S).
 # XRIP's loop is then its fallback and stays in flash.
     option(FAST16 "Fast interpreter for real-mode code, in SRAM" ON)
+    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (INT 2Fh AX=E30Bh, tools/jitmode)" OFF)
     option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
     option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
@@ -861,6 +862,9 @@ endif()
 if(FAST16 AND NO_PAGING)
     target_compile_definitions(${BUILD_NAME} PRIVATE FAST16=1 XRIP_SRAM=0)
     target_sources(${BUILD_NAME} PRIVATE src/xrip386/fast16_m33.S)
+    if(FAST16_STATS)
+        target_compile_definitions(${BUILD_NAME} PRIVATE FAST16_STATS=1)
+    endif()
 else()
     if(XLAT AND NOT XRIP_SRAM)
         target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)

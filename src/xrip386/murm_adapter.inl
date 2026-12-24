@@ -1397,8 +1397,21 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     const uint32_t miss_key = (uint32_t)rt->cs << 16 | (rt->ip & 0xffffu);
     const uint32_t miss_linear = segment_base[regcs] + (rt->ip & 0xffffu);
 #endif
+#if FAST16_STATS
+    const uint32_t stat_t0 = timer_hw->timerawl;
+#endif
     const bool ran = xlat_run(rt);
     xlat_busy = false;
+#if FAST16_STATS
+    fast16_stats.jit_us += timer_hw->timerawl - stat_t0;
+    if (ran) {
+        const int32_t stat_n = (int32_t)(initial + rt->extra) - rt->budget;
+        fast16_stats.jit_insns += stat_n > 0 ? (uint32_t)stat_n : 0u;
+        fast16_stats.jit_enters++;
+    } else {
+        fast16_stats.jit_misses++;
+    }
+#endif
 #if XLAT_LOG
     if (!ran)
         xlat_note_miss(miss_key, miss_linear, !at_start);

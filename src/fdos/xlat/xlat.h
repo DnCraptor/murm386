@@ -436,6 +436,19 @@ bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 enum { XLAT_POLICY_ALWAYS, XLAT_POLICY_NEVER, XLAT_POLICY_FASTER, XLAT_POLICIES };
 extern uint8_t xlat_policy;
 
+#if FAST16_STATS
+typedef struct {
+    uint32_t start_us, compile0_us;
+    uint64_t fast_us, fast_insns;       /* fast16 */
+    uint64_t xrip_us, xrip_insns;       /* what it left: with the native DOS and BIOS calls */
+    uint64_t jit_us, jit_insns;         /* xlat_run(), with the compiler's slices */
+    uint32_t jit_enters, jit_misses, irqs, left_shift;
+} fast16_stats_t;
+extern fast16_stats_t fast16_stats;
+uint32_t fast16_stats_top(unsigned rank, unsigned *opcode);
+void fast16_stats_reset(void);
+#endif
+
 /* Drop every translation; defer recycling while a trampoline is active. */
 void xlat_flush(void);
 /* DOS process termination: also return the PM32 tail to the RM16 ring. */

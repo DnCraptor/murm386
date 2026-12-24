@@ -1106,6 +1106,11 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
  *             CX=4650h ('PF') if the build has fast16 (0 if not), CF=0;
  *             CF=1 for another BX.
+ *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
+ *             BX=0..12 a number of fast16_stats in DX:AX (jit_2fh), or
+ *             BX=16.. the opcode in BX and the count in DX:AX of what
+ *             fast16 left to XRIP most, in order; BX=FFFFh starts anew.
+ *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
  *             CX = number of counters, SI = records kept, BX=4153h
@@ -1202,6 +1207,47 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+    case 0x0B:
+#if FAST16_STATS
+        {
+            extern uint32_t get_uticks(void);
+            const fast16_stats_t *const s = &fast16_stats;
+            uint32_t v = 0;
+            switch (CPU_BX) {
+            case 0xFFFFu: fast16_stats_reset(); break;
+            case 0: v = (get_uticks() - s->start_us) / 1000u; break;
+            case 1: v = (uint32_t)(s->fast_us / 1000u); break;
+            case 2: v = (uint32_t)(s->fast_insns / 1000u); break;
+            case 3: v = (uint32_t)(s->jit_us / 1000u); break;
+            case 4: v = (uint32_t)(s->jit_insns / 1000u); break;
+            case 5: v = (uint32_t)(s->xrip_us / 1000u); break;
+            case 6: v = (uint32_t)(s->xrip_insns / 1000u); break;
+            case 7: v = (xlat_stats.translate_us - s->compile0_us) / 1000u; break;
+            case 8: v = s->jit_enters; break;
+            case 9: v = s->jit_misses; break;
+            case 10: v = s->irqs; break;
+            case 11: v = xlat_stats.translations; break;
+            case 12: v = xlat_stats.cold; break;
+            default: {
+                unsigned opcode = 0;
+                if (CPU_BX < 16u || CPU_BX >= 16u + 32u) {
+                    cf = 1;
+                    return;
+                }
+                v = fast16_stats_top(CPU_BX - 16u, &opcode);
+                CPU_BX = (UWORD)opcode;
+                break;
+            }
+            }
+            CPU_AX = (UWORD)v;
+            CPU_DX = (UWORD)(v >> 16);
+            CPU_CX = 0x5354;
+            cf = 0;
+        }
+#else
+        cf = 1;
+#endif
+        break;
     case 0x0A:
         if (CPU_BX < XLAT_POLICIES) {
             if (xlat_policy != CPU_BX) {

@@ -195,6 +195,58 @@ bool F16_CODE(f16_string)(uint8_t opcode, uint8_t rep, uint32_t src_base, uint32
 unsigned long fast16_retired;
 #endif
 
+#if FAST16_STATS
+/* Who ran the guest since the last reset, by timer_hw (1 us: single runs
+ * are shorter, the sums are right on average), and what fast16 left to
+ * XRIP, by opcode. Read by INT 2Fh AX=E30Bh (tools/jitmode). */
+fast16_stats_t fast16_stats;
+static uint16_t f16_left[256];      /* halved together when one is full */
+
+static __attribute__((noinline)) void f16_note_left(uint32_t linear)
+{
+    uint8_t opcode = mem_read8(linear);
+    for (unsigned k = 0; k < 3u && (opcode & 0xE7u) == 0x26u; ++k)
+        opcode = mem_read8(++linear);
+    if (++f16_left[opcode] == UINT16_MAX) {
+        for (unsigned k = 0; k < 256u; ++k)
+            f16_left[k] >>= 1;
+        fast16_stats.left_shift++;
+    }
+}
+
+uint32_t fast16_stats_top(unsigned rank, unsigned *opcode)
+{
+    unsigned best = 0;
+    uint32_t below = UINT32_MAX;        /* count << 8 | opcode, descending */
+    uint32_t found = 0;
+    for (unsigned r = 0; r <= rank; ++r) {
+        found = 0;
+        for (unsigned k = 0; k < 256u; ++k) {
+            const uint32_t v = (uint32_t)f16_left[k] << 8 | k;
+            if (f16_left[k] && v < below && v > found)
+                found = v;
+        }
+        if (!found)
+            return 0;
+        below = found;
+        best = found & 255u;
+    }
+    *opcode = best;
+    return (found >> 8) << fast16_stats.left_shift;
+}
+
+void fast16_stats_reset(void)
+{
+    memset(&fast16_stats, 0, sizeof(fast16_stats));
+    memset(f16_left, 0, sizeof(f16_left));
+    fast16_stats.start_us = timer_hw->timerawl;
+    fast16_stats.compile0_us = xlat_stats.translate_us;
+}
+#define F16_STAT(...) __VA_ARGS__
+#else
+#define F16_STAT(...)
+#endif
+
 /* Up to count instructions of the guest: fast16 where it can, XRIP for the
  * rest. While what fast16 cannot run comes dense, XRIP takes more at a
  * time. */
@@ -227,8 +279,12 @@ static __time_critical_func() void run_guest(uint32_t count)
         cpu_state.f16.code_map = no_code;
         cpu_state.f16.armed = 0;
 #endif
+        F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
         const uint32_t ran = fast16_run(count, c);
         retired += ran;
+        F16_STAT(const uint32_t t1 = timer_hw->timerawl;
+                 fast16_stats.fast_us += t1 - t0;
+                 fast16_stats.fast_insns += ran;)
 #ifdef FAST16_COUNT
         fast16_retired += ran;
 #endif
@@ -244,8 +300,12 @@ static __time_critical_func() void run_guest(uint32_t count)
         dense = ran > 4u ? 1u : dense < 32u ? dense * 2u : 32u;
         const uint32_t n = dense < count ? dense : count;
         const unsigned long before = retired;
+        F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
+                 else f16_note_left(CS_BASE + XRIP_IP);)
         run_instructions(n);
         const uint32_t done = (uint32_t)(retired - before);
+        F16_STAT(fast16_stats.xrip_us += timer_hw->timerawl - t1;
+                 fast16_stats.xrip_insns += done;)
         if (c->native_done || halted || XLAT_CUT_PENDING() || !done)
             return;
         count = done < count ? count - done : 0;

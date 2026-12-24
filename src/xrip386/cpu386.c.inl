@@ -341,7 +341,7 @@ static __time_critical_func() void flag_szp_sized(uint32_t value) {
 
 // BT, BTS, BTR, BTC (reg 4-7 of the 0F BA group): CF gets the bit, then the bit is changed.
 // A register bit offset can reach outside the operand in memory; an immediate one cannot.
-static __time_critical_func() void bit_test(uint8_t operation, uint32_t offset, bool immediate) {
+static XRIP_LOOP_FN void bit_test(uint8_t operation, uint32_t offset, bool immediate) {
     const uint8_t bits = opsize32 ? 32 : 16;
     uint32_t value, address = 0;
     if (mode == 3) {
@@ -375,7 +375,7 @@ static __time_critical_func() void bit_test(uint8_t operation, uint32_t offset, 
 // SHLD and SHRD: shift r/m, filling from a register. The count is masked to 5 bits.
 // A 16-bit operand shifts in a 48-bit window filled again with the source
 // (SHLD dest:src:src, SHRD src:src:dest), so counts 17-31 work as on the 386.
-static __time_critical_func() void double_shift(bool left, uint8_t count) {
+static XRIP_LOOP_FN void double_shift(bool left, uint8_t count) {
     count &= 31;
     const uint32_t destination = readrm_sized(rm);
     if (!count) return;
@@ -400,7 +400,7 @@ static __time_critical_func() void double_shift(bool left, uint8_t count) {
 }
 
 // 386 two-byte opcodes. Returns false for an opcode that is not one of them.
-static __time_critical_func() __attribute__((noinline)) bool op_0f_386(uint8_t opcode) {
+static XRIP_LOOP_FN __attribute__((noinline)) bool op_0f_386(uint8_t opcode) {
     if (opcode >= 0x80 && opcode <= 0x8F) { // Jcc rel16/rel32
         const int32_t displacement = opsize32 ? (int32_t) fetch32() : (int16_t) fetch16();
         if (condition(opcode)) jump_relative(displacement);

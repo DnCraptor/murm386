@@ -704,7 +704,7 @@ static __time_critical_func() inline uint16_t sbb16(uint16_t v1, uint16_t v2, ui
 #define op_sbb8() { res8 = sbb8(oper1b, oper2b, cf); }
 #define op_sbb16() { res16 = sbb16(oper1, oper2, cf); }
 
-/* 16-bit groups only the interpreter loop runs: beside it, so in flash
+/* What only the interpreter loop runs (16-bit groups, 0F xx): beside it, so in flash
  * when fast16 has its place in SRAM. */
 #if FAST16
 #define XRIP_LOOP_FN

@@ -1912,7 +1912,7 @@ fast16_run:
 
 /* ---- tables ---- */
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
-    .section .ram_4_ext_code.fast16_tables, "ax", %progbits
+    .section .time_critical.fast16_tables, "a", %progbits
 #else
     .section .rodata.fast16_tables, "a", %progbits
 #endif
