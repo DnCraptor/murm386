@@ -6,7 +6,7 @@ src="$here/../../src"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/pico" "$tmp/emu8950"
-cp "$src/adlib.c" "$src/adlib.h" "$src/audio_trace.h" "$tmp/"
+cp "$src/adlib.c" "$src/adlib.h" "$src/audio_trace.h" "$src/audio_stats.h" "$tmp/"
 cat > "$tmp/pico.h" <<'HEADER'
 #ifndef PICO_H
 #define PICO_H
