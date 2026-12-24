@@ -48,3 +48,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-ae461b9-at8.uf2: the same counters, main 
 firmware/m2p2p-386-VGA256-HSTX-504-P66-ae461b9-x24s-oplflash.uf2: release, x24s layout with the OPL code in flash (OPL_SRAM=OFF).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-b733218-ps24.uf2: XLAT_LOG + PC_SAMPLE, the main layout (L1 24 KiB, XRIP in main SRAM), no XRIP opcode histogram.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-06043f7-strchunk.uf2: release, main layout, REPE/REPNE CMPS/SCAS in 64-element chunks.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-6e5bf3b-austat.uf2: release, main layout, AUDIO_STATS (austat/AUSTAT.COM reads the counters).
