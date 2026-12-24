@@ -428,6 +428,14 @@ static inline bool xlat_load_page_test(uint32_t linear)
 bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 #endif
 
+/* When translated code runs (INT 2Fh AX=E30Ah, tools/jitmode).
+ * ALWAYS: as soon as a region exists. NEVER: the interpreter runs all.
+ * FASTER: a region that runs from PSRAM slower than fast16 would is
+ * dropped after XLAT_JUDGE_US of it (it is large, or its code and data do
+ * not fit the XIP cache); what runs from SRAM stays. */
+enum { XLAT_POLICY_ALWAYS, XLAT_POLICY_NEVER, XLAT_POLICY_FASTER, XLAT_POLICIES };
+extern uint8_t xlat_policy;
+
 /* Drop every translation; defer recycling while a trampoline is active. */
 void xlat_flush(void);
 /* DOS process termination: also return the PM32 tail to the RM16 ring. */

@@ -1329,6 +1329,10 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     xlat_armed = false;
     return 0;
 #endif
+    if (xlat_policy == XLAT_POLICY_NEVER) {
+        xlat_armed = false;
+        return 0;
+    }
     if (xlat_busy || !xlat_mode_ok(cpu)) {
         XLAT_ENTER_NOTE(xlat_busy ? XLAT_ENTER_S_BUSY : XLAT_ENTER_S_MODE, XLAT_ENTER_C_MODE);
         xlat_armed = false;
@@ -1472,6 +1476,12 @@ void xrip_precompile_exec(CPU *cpu, uint32_t linear, uint32_t size)
 }
 #endif
 
+#if FAST16
+#define RUN_GUEST(n) run_guest(n)
+#else
+#define RUN_GUEST(n) run_instructions(n)
+#endif
+
 void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 {
     active_cpu = cpu;
@@ -1578,7 +1588,7 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             const uint32_t st_lin = CS_BASE + XRIP_IP, st_mark = st_chunk_mark();
             const uint32_t st_excl = stream_trace_excl_us(), st_t = timer_hw->timerawl;
 #endif
-            run_instructions(chunk);
+            RUN_GUEST(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
 #if XLAT_STREAM_TRACE
             st_chunk(st_mark, st_lin, ran, st_t, st_excl,
@@ -1672,7 +1682,7 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
 #else
     else
-        run_instructions((uint32_t)count);
+        RUN_GUEST((uint32_t)count);
 #endif
     fault_point = outer_fault_point;
 #if XLAT

@@ -704,7 +704,15 @@ static __time_critical_func() inline uint16_t sbb16(uint16_t v1, uint16_t v2, ui
 #define op_sbb8() { res8 = sbb8(oper1b, oper2b, cf); }
 #define op_sbb16() { res16 = sbb16(oper1, oper2, cf); }
 
-static __time_critical_func() uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
+/* 16-bit groups only the interpreter loop runs: beside it, so in flash
+ * when fast16 has its place in SRAM. */
+#if FAST16
+#define XRIP_LOOP_FN
+#else
+#define XRIP_LOOP_FN __time_critical_func()
+#endif
+
+static XRIP_LOOP_FN uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
     uint16_t s = oper1b;
     cnt &= 0x1F; // the 386 uses five bits of the count
     if (!cnt) return s;
@@ -778,7 +786,7 @@ static __time_critical_func() uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
     return s & 0xFF;
 }
 
-static __time_critical_func() uint16_t op_grp2_16(uint8_t cnt) {
+static XRIP_LOOP_FN uint16_t op_grp2_16(uint8_t cnt) {
     register uint32_t s = oper1;
     cnt &= 0x1F; // the 386 uses five bits of the count
     if (!cnt) return s;
@@ -943,7 +951,7 @@ static __time_critical_func() inline void op_idiv16(uint32_t valdiv, uint16_t di
 }
 
 
-static __time_critical_func() void op_grp3_16() {
+static XRIP_LOOP_FN void op_grp3_16() {
     switch (reg) {
         case 0:
         case 1: /* TEST */
@@ -1007,7 +1015,7 @@ static __time_critical_func() void op_grp3_16() {
     }
 }
 
-static __time_critical_func() void op_grp5() {
+static XRIP_LOOP_FN void op_grp5() {
     switch (reg) {
         case 0: /* INC Ev */
             writerm16(rm, inc_dec(oper1, false, 16));
@@ -3292,6 +3300,10 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
     }
 #undef active_cpu
 }
+
+#if FAST16
+#include "fast16.inl"
+#endif
 
 #if XLAT_STREAM_TRACE
 static ST_FLASH void st_int(uint8_t vector)

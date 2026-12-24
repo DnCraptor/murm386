@@ -29,7 +29,7 @@
 /* String helpers called by translated code for REP MOVS/STOS and string
  * reads (SCAS/CMPS/LODS): in RAM_4_EXT when L1 or XRIP moved out of it. */
 #if (defined(XLAT_L1_MAIN_RAM) && XLAT_L1_MAIN_RAM) || \
-    (defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM)
+    (defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM) || (defined(FAST16) && FAST16)
 #define XLAT_STR_HOT_FN(name) XLAT_HOT_FN(name)
 #else
 #define XLAT_STR_HOT_FN(name) name
@@ -135,6 +135,16 @@ static inline uint32_t xlat_link_hash(uint32_t key)
 #define XLAT_SPAN_WINDOW     2048u           /* code within +-1 KiB of the entry or of a called function */
 #define XLAT_COLD_ENTRIES    512             /* entries before a region is judged */
 #define XLAT_COLD_SIDE_RATIO 4               /* cold too: more than 1 in this many instructions side */
+/* XLAT_POLICY_FASTER: microseconds of a region in PSRAM between two looks at
+ * its speed, and the speed of the interpreter (fast16 at 504 MHz: about 24
+ * ARM instructions for one, and the cache misses). */
+#define XLAT_JUDGE_US 1000u
+#ifndef XLAT_INTERPRETER_MIPS
+#define XLAT_INTERPRETER_MIPS 10u
+#endif
+#ifndef XLAT_POLICY_DEFAULT
+#define XLAT_POLICY_DEFAULT XLAT_POLICY_ALWAYS
+#endif
 #ifndef XLAT_SRAM_ARENA_SIZE
 #define XLAT_SRAM_ARENA_SIZE 0u
 #endif

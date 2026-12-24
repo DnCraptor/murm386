@@ -41,6 +41,7 @@
 
 xlat_stats_t xlat_stats;
 uint8_t xlat_run_miss;
+uint8_t xlat_policy = XLAT_POLICY_DEFAULT;
 #if XLAT_LOG
 #define RUN_MISS(w) (xlat_run_miss = (uint8_t)(w))
 #else
@@ -70,6 +71,7 @@ typedef struct {
     uint32_t entries;
     uint32_t insns;        /* instructions charged at its back edges */
     uint32_t us;           /* time inside it (rt->clock), entries included */
+    uint32_t judged_us, judged_insns;  /* XLAT_POLICY_FASTER: us, insns at the last look */
     uint32_t sides;        /* instructions sent to XRIP for memory outside fast memory */
     uint32_t exits[XLAT_EXIT_COUNT];
     uint32_t mem_size;     /* rt->mem_size it was built for (reads compare with it) */
@@ -3032,6 +3034,26 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             gap_reset();
             unlink_region(e->region);
             xlat_stats.cold++;
+        }
+#if XLAT_SRAM_ARENA_SIZE
+        const bool in_sram = r->sram_off != 0;
+#else
+        const bool in_sram = false;
+#endif
+        if (xlat_policy == XLAT_POLICY_FASTER && r->live && !in_sram &&
+            r->us - r->judged_us >= XLAT_JUDGE_US) {
+            const uint32_t us = r->us - r->judged_us, insns = r->insns - r->judged_insns;
+            r->judged_us = r->us;
+            r->judged_insns = r->insns;
+            if (us * XLAT_INTERPRETER_MIPS > insns) {
+                r->live = 0;
+                r->cold = 1;
+                gap_reset();
+                unlink_region(e->region);
+                xlat_stats.cold++;
+                /* its entry points must stop XRIP's cuts */
+                rebuild_maps();
+            }
         }
         const uint32_t exit_kind = rt->exit_kind == XLAT_EXIT_FAR_CALL ? XLAT_EXIT_BRANCH : rt->exit_kind;
         if (exit_kind < XLAT_EXIT_COUNT) {

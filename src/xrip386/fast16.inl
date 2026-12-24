@@ -1,0 +1,253 @@
+/*
+ * fast16: the C side of fast16_m33.S, a threaded interpreter in SRAM for
+ * 16-bit real-mode code. What it does not take (66h, 67h, INT, IRET, x87,
+ * SS loads, POPF, ...) run_guest() hands to run_instructions(), one
+ * instruction at a time. Its state between two calls is XRIP's own.
+ * tools/fast16_test compares the two on random programs.
+ */
+_Static_assert(__builtin_offsetof(CPU, flags) == 40 && __builtin_offsetof(CPU, intr) == 48,
+               "fast16_m33.S uses these offsets");
+
+#define F16_LIMIT 0xA0000u      /* conventional memory: read and written directly */
+
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+#define F16_CODE(name) __attribute__((noinline, used, section(".time_critical.fast16_" #name))) name
+#else
+#define F16_CODE(name) __attribute__((noinline, used)) name
+#endif
+
+/* Runs up to limit instructions; the count. Leaves with XRIP_IP at the next
+ * one: the limit, a cut (f16.cut), an IRQ to deliver, or an instruction for
+ * run_instructions(). */
+uint32_t fast16_run(uint32_t limit, CPU *cpu);
+
+/* May it run now? Real mode, 16-bit code and stack, no single step, no
+ * interrupt shadow, direct conventional memory. */
+static inline __attribute__((always_inline)) bool f16_ready(const CPU *c)
+{
+    return !(protected_mode | code32 | stack32 | c->i286_irq_shadow | halted) &&
+           fast_memory_size == F16_LIMIT && !tf;
+}
+
+/* Memory outside conventional RAM, the end of it, and blocks with
+ * translated code. */
+uint32_t F16_CODE(f16_read8)(uint32_t address) { return mem_read8(address); }
+uint32_t F16_CODE(f16_read16)(uint32_t address) { return mem_read16(address); }
+void F16_CODE(f16_write8)(uint32_t address, uint8_t value) { mem_write8(address, value); }
+void F16_CODE(f16_write16)(uint32_t address, uint16_t value) { mem_write16(address, value); }
+
+/* Ports, with the IP where a device may look for it. A handler may run
+ * guest code of its own, or reset the CPU: then it is not at ip any more
+ * and fast16_run() leaves (true). */
+uint32_t F16_CODE(f16_in)(uint16_t port, uint32_t word, uint32_t ip)
+{
+    const __typeof__(cpu_state.f16) kept = cpu_state.f16;
+    const uint32_t base = CS_BASE;
+    XRIP_IP = ip;
+    if (word) XRIP_AX = (uint16_t)port_read_sized(port, 2);
+    else XRIP_AL = (uint8_t)port_read_sized(port, 1);
+    cpu_state.f16 = kept;
+    return XRIP_IP != ip || CS_BASE != base;
+}
+uint32_t F16_CODE(f16_out)(uint16_t port, uint32_t word, uint32_t ip)
+{
+    const __typeof__(cpu_state.f16) kept = cpu_state.f16;
+    const uint32_t base = CS_BASE;
+    XRIP_IP = ip;
+    if (word) port_write_sized(port, XRIP_AX, 2);
+    else port_write_sized(port, XRIP_AL, 1);
+    cpu_state.f16 = kept;
+    return XRIP_IP != ip || CS_BASE != base || protected_mode;
+}
+
+/* RCL and RCR by more than one: XRIP's own, on EFLAGS. */
+uint32_t F16_CODE(f16_group2)(uint32_t field, uint32_t count, uint32_t value, uint32_t wide)
+{
+    reg = (uint8_t)field;
+    if (!wide)
+        return op_grp2_8((uint8_t)count, (uint8_t)value);
+    oper1 = (uint16_t)value;
+    return op_grp2_16((uint8_t)count);
+}
+
+/* A CALL to XRIP_IP: is there, or should there be, translated code? */
+uint32_t F16_CODE(f16_call_seen)(void)
+{
+#if XLAT
+    xlat_call_seen();
+    return xlat_cut;
+#else
+    return 0;
+#endif
+}
+
+/* MOVS, STOS, LODS, CMPS, SCAS, with or without REP: up to max elements.
+ * True when the instruction is complete (the IP can move on). */
+bool F16_CODE(f16_string)(uint8_t opcode, uint8_t rep, uint32_t src_base, uint32_t max)
+{
+    CPU *const c = active_cpu;
+#define active_cpu c
+    const uint32_t size = 1u + (opcode & 1u);
+    const uint32_t kind = opcode & 0xFEu;
+    uint32_t count = rep ? XRIP_CX : 1u;
+    if (!count)
+        return true;
+    const uint32_t es = ES_BASE;
+    const int32_t step = df ? -(int32_t)size : (int32_t)size;
+    uint32_t si = XRIP_SI, di = XRIP_DI;
+    uint32_t n = count < max ? count : max;
+    const uint32_t bytes = n * size;
+
+    /* A forward MOVS/STOS between conventional blocks, without code in the
+     * destination: whole words. */
+    if (!df && (kind == 0xA4 || kind == 0xAA) && n > 1u && di + bytes <= 0x10000u &&
+        es + di + bytes <= F16_LIMIT) {
+        uint8_t *d = fast_memory + es + di;
+        bool direct = true;
+#if XLAT
+        for (uint32_t b = (es + di) >> (XLAT_CODE_BLOCK_SHIFT + 3u);
+             b <= (es + di + bytes - 1u) >> (XLAT_CODE_BLOCK_SHIFT + 3u); ++b)
+            if (xlat_code_map[b]) {
+                direct = false;
+                break;
+            }
+#endif
+        if (direct && kind == 0xAA) {
+            uint32_t v = size == 1u ? XRIP_AL * 0x01010101u : XRIP_AX * 0x00010001u;
+            uint32_t k = 0;
+            for (; k + 4u <= bytes; k += 4u)
+                __builtin_memcpy(d + k, &v, 4);
+            for (; k < bytes; ++k, v >>= 8)
+                d[k] = (uint8_t)v;
+        } else if (direct) {
+            const uint32_t sa = src_base + si;
+            const uint32_t da = es + di;
+            if (si + bytes > 0x10000u || sa + bytes > F16_LIMIT ||
+                (da > sa && da < sa + bytes)) {
+                direct = false;
+            } else {
+                const uint8_t *s = fast_memory + sa;
+                uint32_t k = 0;
+                for (; k + 4u <= bytes; k += 4u) {
+                    uint32_t v;
+                    __builtin_memcpy(&v, s + k, 4);
+                    __builtin_memcpy(d + k, &v, 4);
+                }
+                for (; k < bytes; ++k)
+                    d[k] = s[k];
+                XRIP_SI = (uint16_t)(si + bytes);
+            }
+        }
+        if (direct) {
+            XRIP_DI = (uint16_t)(di + bytes);
+            if (rep)
+                XRIP_CX = (uint16_t)(count - n);
+            return count == n;
+        }
+    }
+
+    bool stop = false;
+    uint32_t a = 0, b = 0, done = 0;
+    while (done < n && !stop) {
+        ++done;
+        switch (kind) {
+            case 0xA4:
+                if (size == 1u) mem_write8(es + di, mem_read8(src_base + si));
+                else mem_write16(es + di, mem_read16(src_base + si));
+                si = (uint16_t)(si + step);
+                di = (uint16_t)(di + step);
+                break;
+            case 0xAA:
+                if (size == 1u) mem_write8(es + di, XRIP_AL);
+                else mem_write16(es + di, XRIP_AX);
+                di = (uint16_t)(di + step);
+                break;
+            case 0xAC:
+                if (size == 1u) XRIP_AL = mem_read8(src_base + si);
+                else XRIP_AX = mem_read16(src_base + si);
+                si = (uint16_t)(si + step);
+                break;
+            default:
+                if (kind == 0xA6) {
+                    a = size == 1u ? mem_read8(src_base + si) : mem_read16(src_base + si);
+                    si = (uint16_t)(si + step);
+                } else {
+                    a = size == 1u ? XRIP_AL : XRIP_AX;
+                }
+                b = size == 1u ? mem_read8(es + di) : mem_read16(es + di);
+                di = (uint16_t)(di + step);
+                stop = rep && (rep == 1u ? a != b : a == b);
+                break;
+        }
+    }
+    if (kind == 0xA6 || kind == 0xAE)
+        sub_flags((uint8_t)(size * 8u), a, b);
+    XRIP_SI = (uint16_t)si;
+    XRIP_DI = (uint16_t)di;
+    if (rep)
+        XRIP_CX = (uint16_t)(count - done);
+    return stop || count == done;
+#undef active_cpu
+}
+
+
+#ifdef FAST16_COUNT
+unsigned long fast16_retired;
+#endif
+
+/* Up to count instructions of the guest: fast16 where it can, XRIP for the
+ * rest. While what fast16 cannot run comes dense, XRIP takes more at a
+ * time. */
+static __time_critical_func() void run_guest(uint32_t count)
+{
+    CPU *const c = active_cpu;
+#if !XLAT
+    static const uint8_t no_code[F16_LIMIT >> 9];
+#endif
+    uint32_t dense = 1;
+    while (count) {
+        if (!f16_ready(c)) {
+            if (!c->i286_irq_shadow || protected_mode || count == 1u) {
+                run_instructions(count);
+                return;
+            }
+            const unsigned long r0 = retired;   /* the one after MOV SS or STI */
+            run_instructions(1);
+            if (c->native_done || halted || XLAT_CUT_PENDING() || retired == r0)
+                return;
+            --count;
+            continue;
+        }
+        cpu_state.f16.segregs = segregs;
+#if XLAT
+        cpu_state.f16.code_map = xlat_code_map;
+        cpu_state.f16.entry_map = xlat_entry_map;
+        cpu_state.f16.armed = xlat_armed;
+#else
+        cpu_state.f16.code_map = no_code;
+        cpu_state.f16.armed = 0;
+#endif
+        const uint32_t ran = fast16_run(count, c);
+        retired += ran;
+#ifdef FAST16_COUNT
+        fast16_retired += ran;
+#endif
+        count -= ran;
+#if XLAT
+        if (cpu_state.f16.cut) {
+            xlat_cut = true;
+            return;
+        }
+#endif
+        if (!count)
+            return;
+        dense = ran > 4u ? 1u : dense < 32u ? dense * 2u : 32u;
+        const uint32_t n = dense < count ? dense : count;
+        const unsigned long before = retired;
+        run_instructions(n);
+        const uint32_t done = (uint32_t)(retired - before);
+        if (c->native_done || halted || XLAT_CUT_PENDING() || !done)
+            return;
+        count = done < count ? count - done : 0;
+    }
+}

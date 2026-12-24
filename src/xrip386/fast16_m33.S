@@ -1,0 +1,2033 @@
+/*
+ * fast16: a threaded interpreter for 16-bit real-mode code, for the
+ * Cortex-M33 (docs/FDOS-JIT-architecture.md, section 76; the C side and the
+ * rare paths are in fast16.inl).
+ *
+ * run_instructions() decodes through cpu_state for every instruction, about
+ * 130 ARM instructions each. Translated code is 12 times as large as the
+ * x86 code: a program with a large working set runs it from PSRAM, as slow
+ * as an interpreter. This loop stays in SRAM and fetches only the dense
+ * x86 code. Direct threading and leaving the unusual to the full
+ * interpreter follow frank-dos' fastloop16.inc (MIT); the rest is new.
+ *
+ * Registers:
+ *   r4  the next x86 byte (host address)    r8  instructions left in the batch
+ *   r5  CPU (gprx at 0)                     r9  default segment base, linear
+ *   r6  cpu_state                           r10 the same for BP-based operands
+ *   r7  the tables                          r11 guest memory (host address of 0)
+ *   lr  ea_tab (a call reloads it)
+ *   r0  linear address of the operand, r1 ModR/M, r2 opcode, r3 r12 scratch
+ *
+ * Decoding: op_tab[opcode]; a ModR/M opcode goes on by ea_tab[modrm], one of
+ * 24 address forms, then mem_tab[opcode], or by reg_tab[opcode].
+ *
+ * Flags: NZCV of the host, C in the x86 sense, in f16_nz (bit 0: 8-bit
+ * operands, bit 1: AF is 0); the result and the operands, their sign at bit
+ * 31, for PF and AF. They become EFLAGS where C reads them. AF after shifts,
+ * rotates by RCL/RCR and MUL is 0 (undefined on the 386; XRIP keeps it).
+ *
+ * Segment overrides change r9 and r10 for one instruction: r8 is 0 then, and
+ * .Lbatch puts them back. The code window: IP is below f16_window when a
+ * batch of up to 64 instructions starts and after every jump, 976 bytes
+ * below the end of the segment and of conventional memory, so there is no
+ * check per instruction. IRQs are looked at between batches.
+ */
+    .syntax unified
+    .thumb
+#if defined(__ARM_ARCH_8M_MAIN__)
+    .cpu cortex-m33
+#endif
+
+/* CPU */
+#define C_FLAGS   40
+#define C_INTR    48
+#define C_AX 0
+#define C_CX 4
+#define C_DX 8
+#define C_BX 12
+#define C_SP 16
+#define C_BP 20
+#define C_SI 24
+#define C_DI 28
+/* cpu_state_t (cpu.h checks these) */
+#define S_IP      0
+#define S_FLAGSOP 55
+#define S_ES      72
+#define S_CS      76
+#define S_SS      80
+#define S_DS      84
+#define S_RES     96
+#define S_NZ      100
+#define S_DST     104
+#define S_SRC     108
+#define S_CBASE   112
+#define S_WINDOW  116
+#define S_LEFT    120
+#define S_KEPT    124
+#define S_OVR     128
+#define S_START   132
+#define S_MAP     136
+#define S_SEGREGS 140
+#define S_ARMED   144
+#define S_ENTRIES 148
+#define S_LIMIT   152
+#define S_CUT     156
+
+#define LIMIT8    0xA0000       /* conventional memory, read and written directly; */
+#define LIMIT16   0x9F000       /* words: an immediate below it, the rest by calls */
+#define MARGIN    976
+#define T_REG     1024
+#define T_MEM     2048
+#define T_EA      3072
+
+    .section .time_critical.fast16, "ax", %progbits
+    .balign 4
+    .global fast16_run
+    .thumb_func
+    .type fast16_run, %function
+
+.macro NEXT
+    subs    r8, r8, #1
+    bmi.w   .Lbatch
+    ldrb    r2, [r4], #1
+    ldr     pc, [r7, r2, lsl #2]
+.endm
+.macro NEXT_                    /* the same, smaller, for rare instructions */
+    b.w     .Lnext
+.endm
+
+/* ---- memory: the address in r0 ---- */
+.macro RD8 d
+    cmp     r0, #LIMIT8
+    bhs.w   91f
+    ldrb    \d, [r11, r0]
+92:
+    .subsection 1
+91: bl      .Lread8
+    mov     \d, r12
+    b.w     92b
+    .previous
+.endm
+.macro RD16 d
+    cmp     r0, #LIMIT16
+    bhs.w   91f
+    ldrh    \d, [r11, r0]
+92:
+    .subsection 1
+91: bl      .Lread16
+    mov     \d, r12
+    b.w     92b
+    .previous
+.endm
+/* the value in r2; r1 and r3 are lost. A write to a block with translated
+ * code is made again by the call, which notes it. */
+.macro WR8
+    cmp     r0, #LIMIT8
+    bhs.w   91f
+    strb    r2, [r11, r0]
+    ldr     r1, [r6, #S_MAP]
+    lsrs    r3, r0, #9
+    ldrb    r3, [r1, r3]
+    cmp     r3, #0
+    bne.w   91f
+92:
+    .subsection 1
+91: bl      .Lwrite8
+    b.w     92b
+    .previous
+.endm
+.macro WR16
+    cmp     r0, #LIMIT16
+    bhs.w   91f
+    strh    r2, [r11, r0]
+    ldr     r1, [r6, #S_MAP]
+    lsrs    r3, r0, #9
+    ldrb    r3, [r1, r3]
+    cmp     r3, #0
+    bne.w   91f
+92:
+    .subsection 1
+91: bl      .Lwrite16
+    b.w     92b
+    .previous
+.endm
+/* push r2 (r0, r1, r3 lost), pop into d (r0, r1, r3 lost) */
+.macro PUSH2
+    ldrh    r0, [r5, #C_SP]
+    ldr     r1, [r6, #S_SS]
+    subs    r0, r0, #2
+    uxth    r0, r0
+    strh    r0, [r5, #C_SP]
+    add     r0, r0, r1
+    WR16
+.endm
+.macro POPV d
+    ldrh    r1, [r5, #C_SP]
+    ldr     r3, [r6, #S_SS]
+    adds    r0, r1, r3
+    adds    r1, r1, #2
+    strh    r1, [r5, #C_SP]
+    RD16    \d
+.endm
+
+/* ---- registers named by the ModR/M byte in r1 ---- */
+.macro GREG d
+    ubfx    \d, r1, #3, #3
+.endm
+.macro EREG d
+    and     \d, r1, #7
+.endm
+.macro G8 d, t                  /* the byte's offset in gprx */
+    ubfx    \d, r1, #3, #2
+    ubfx    \t, r1, #5, #1
+    add     \d, \t, \d, lsl #2
+.endm
+.macro E8 d, t
+    and     \d, r1, #3
+    ubfx    \t, r1, #2, #1
+    add     \d, \t, \d, lsl #2
+.endm
+
+/* ---- ALU: r1 = r3 op r12, the sign at bit 31; r2 lost ---- */
+.macro FLAGS_SET bits
+    .if \bits == 8
+    adds    r2, r2, #1
+    .endif
+    strd    r1, r2, [r6, #S_RES]
+    strd    r3, r12, [r6, #S_DST]
+.endm
+.macro DO_ADD bits
+    adds    r1, r3, r12
+    mrs     r2, apsr
+    FLAGS_SET \bits
+.endm
+.macro DO_SUB bits
+    subs    r1, r3, r12
+    mrs     r2, apsr
+    eor     r2, r2, #0x20000000
+    FLAGS_SET \bits
+.endm
+.macro LOGIC_SET bits           /* the result in r1 */
+    adds    r1, r1, #0          /* C and V 0 */
+    mrs     r2, apsr
+    .if \bits == 8
+    adds    r2, r2, #3
+    .else
+    adds    r2, r2, #2
+    .endif
+    strd    r1, r2, [r6, #S_RES]
+.endm
+.macro DO_AND bits
+    and     r1, r3, r12
+    LOGIC_SET \bits
+.endm
+.macro DO_OR bits
+    orr     r1, r3, r12
+    LOGIC_SET \bits
+.endm
+.macro DO_XOR bits
+    eor     r1, r3, r12
+    LOGIC_SET \bits
+.endm
+.macro ZERO_FIX bits            /* the bits below the operand took the carry */
+    .if \bits == 8
+    cmp     r1, #0x1000000
+    .else
+    cmp     r1, #0x10000
+    .endif
+    ite     lo
+    orrlo   r2, r2, #0x40000000
+    bichs   r2, r2, #0x40000000
+.endm
+.macro DO_ADC bits
+    ldr     r1, [r6, #S_NZ]
+    .if \bits == 8
+    mvn     r2, #0xFF000000
+    .else
+    movw    r2, #0xFFFF
+    .endif
+    orrs    r3, r3, r2          /* the carry goes through */
+    msr     apsr_nzcvq, r1
+    adcs    r1, r3, r12
+    mrs     r2, apsr
+    ZERO_FIX \bits
+    FLAGS_SET \bits
+.endm
+.macro DO_SBB bits
+    ldr     r1, [r6, #S_NZ]
+    eor     r1, r1, #0x20000000
+    msr     apsr_nzcvq, r1
+    sbcs    r1, r3, r12
+    mrs     r2, apsr
+    eor     r2, r2, #0x20000000
+    ZERO_FIX \bits
+    FLAGS_SET \bits
+.endm
+.macro JUST bits                /* the operands to bit 31 */
+    lsls    r3, r3, #(32 - \bits)
+    lsl     r12, r12, #(32 - \bits)
+.endm
+
+/* Eb,Gb  Ev,Gv  Gb,Eb  Gv,Ev  AL,Ib  AX,Iv */
+.macro ALU n, do, w
+.Lm_alu\n\()_0:
+    RD8     r3
+    G8      r12, r2
+    ldrb    r12, [r5, r12]
+    JUST    8
+    \do     8
+    .if \w
+    lsrs    r2, r1, #24
+    WR8
+    .endif
+    NEXT_
+.Lr_alu\n\()_0:
+    E8      r0, r2
+    ldrb    r3, [r5, r0]
+    G8      r12, r2
+    ldrb    r12, [r5, r12]
+    JUST    8
+    \do     8
+    .if \w
+    lsrs    r2, r1, #24
+    strb    r2, [r5, r0]
+    .endif
+    NEXT_
+.Lm_alu\n\()_1:
+    RD16    r3
+    GREG    r12
+    ldrh    r12, [r5, r12, lsl #2]
+    JUST    16
+    \do     16
+    .if \w
+    lsrs    r2, r1, #16
+    WR16
+    .endif
+    NEXT
+.Lr_alu\n\()_1:
+    EREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    GREG    r12
+    ldrh    r12, [r5, r12, lsl #2]
+    JUST    16
+    \do     16
+    .if \w
+    lsrs    r2, r1, #16
+    strh    r2, [r5, r0, lsl #2]
+    .endif
+    NEXT
+.Lm_alu\n\()_2:
+    RD8     r12
+    G8      r0, r2
+    b       93f
+.Lr_alu\n\()_2:
+    E8      r12, r2
+    ldrb    r12, [r5, r12]
+    G8      r0, r2
+93: ldrb    r3, [r5, r0]
+    JUST    8
+    \do     8
+    .if \w
+    lsrs    r2, r1, #24
+    strb    r2, [r5, r0]
+    .endif
+    NEXT
+.Lm_alu\n\()_3:
+    RD16    r12
+    b       93f
+.Lr_alu\n\()_3:
+    EREG    r12
+    ldrh    r12, [r5, r12, lsl #2]
+93: GREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    JUST    16
+    \do     16
+    .if \w
+    lsrs    r2, r1, #16
+    strh    r2, [r5, r0, lsl #2]
+    .endif
+    NEXT
+.Lo_alu\n\()_4:
+    ldrb    r12, [r4], #1
+    ldrb    r3, [r5, #C_AX]
+    JUST    8
+    \do     8
+    .if \w
+    lsrs    r2, r1, #24
+    strb    r2, [r5, #C_AX]
+    .endif
+    NEXT
+.Lo_alu\n\()_5:
+    ldrh    r12, [r4], #2
+    ldrh    r3, [r5, #C_AX]
+    JUST    16
+    \do     16
+    .if \w
+    lsrs    r2, r1, #16
+    strh    r2, [r5, #C_AX]
+    .endif
+    NEXT
+.endm
+
+/* ---- entry: r0 = instructions, r1 = CPU ---- */
+fast16_run:
+    push    {r4-r11, lr}
+    sub     sp, sp, #4
+    mov     r5, r1
+    ldr     r6, =cpu_state
+    ldr     r7, =fast16_tables
+    mov     r11, #0x11000000
+    str     r0, [r6, #S_LIMIT]
+    str     r0, [r6, #S_LEFT]
+    movs    r1, #0
+    str     r1, [r6, #S_OVR]
+    str     r1, [r6, #S_CUT]
+    bl      .Lflags_in
+    add     lr, r7, #T_EA
+    mov     r8, #0
+    ldr     r0, [r6, #S_IP]
+
+.Lrebase:                       /* a new CS, or outside the window: IP in r0 */
+    ldr     r1, [r6, #S_OVR]
+    cbz     r1, 1f
+    movs    r1, #0
+    str     r1, [r6, #S_OVR]
+    ldr     r8, [r6, #S_KEPT]
+1:  ldr     r1, [r6, #S_CS]
+    rsbs    r2, r1, #0xA0000
+    bls     .Lleave             /* code above conventional memory */
+    cmp     r2, #0x10000
+    it      hi
+    movhi   r2, #0x10000
+    subs    r2, r2, #MARGIN
+    bls     .Lleave
+    add     r1, r1, r11
+    strd    r1, r2, [r6, #S_CBASE]
+    cmp     r0, r2
+    bhs     .Lleave
+    adds    r4, r1, r0
+    ldr     r9, [r6, #S_DS]
+    ldr     r10, [r6, #S_SS]
+    NEXT
+
+.Lbatch:
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 2f
+    ldrd    r1, r2, [r6, #S_CBASE]
+    subs    r0, r4, r1
+    mov     r8, #0
+    ldr     r1, [r6, #S_LEFT]
+    cmp     r1, #0
+    beq     .Lleave
+    cmp     r0, r2
+    bhs     .Lleave
+    ldrb    r3, [r5, #C_INTR]
+    cbz     r3, 1f
+    ldr     r3, [r5, #C_FLAGS]
+    lsls    r3, r3, #22         /* IF */
+    bmi     .Lleave
+1:  cmp     r1, #64
+    ite     hi
+    movhi   r8, #64
+    movls   r8, r1
+    sub     r1, r1, r8
+    str     r1, [r6, #S_LEFT]
+    NEXT
+2:  movs    r3, #0              /* the end of a prefixed instruction */
+    str     r3, [r6, #S_OVR]
+    ldr     r8, [r6, #S_KEPT]
+    ldr     r9, [r6, #S_DS]
+    ldr     r10, [r6, #S_SS]
+    NEXT
+
+.Lfallback_m:                   /* the opcode, ModR/M and displacement are read */
+    lsrs    r3, r1, #6
+    cmp     r3, #1
+    beq     1f
+    cmp     r3, #2
+    beq     2f
+    and     r3, r1, #0xC7
+    cmp     r3, #6
+    bne     3f
+2:  subs    r4, r4, #1
+1:  subs    r4, r4, #1
+3:  subs    r4, r4, #1
+.Lfallback:                     /* the opcode is read */
+    subs    r4, r4, #1
+    ldr     r3, [r6, #S_OVR]
+    cbz     r3, 1f
+    movs    r3, #0
+    str     r3, [r6, #S_OVR]
+    ldr     r4, [r6, #S_START]
+    ldr     r8, [r6, #S_KEPT]
+1:  ldr     r1, [r6, #S_CBASE]
+    subs    r0, r4, r1
+    add     r8, r8, #1          /* counted, not run */
+.Lleave:                        /* IP in r0 */
+    str     r0, [r6, #S_IP]
+    bl      .Lflags_out
+    ldr     r1, [r6, #S_OVR]
+    cbz     r1, 1f
+    ldr     r8, [r6, #S_KEPT]
+1:  cmp     r8, #0
+    it      lt
+    movlt   r8, #0
+    ldr     r0, [r6, #S_LIMIT]
+    ldr     r1, [r6, #S_LEFT]
+    subs    r0, r0, r1
+    sub     r0, r0, r8
+    add     sp, sp, #4
+    pop     {r4-r11, pc}
+    .ltorg
+
+/* ---- jumps ---- */
+.Ltaken:                        /* r4 += r0 */
+    adds    r4, r4, r0
+    ldrd    r1, r3, [r6, #S_CBASE]
+    subs    r0, r4, r1
+    cmp     r0, r3
+    bhs     .Lwrap
+    ldr     r3, [r6, #S_ARMED]
+    cbnz    r3, .Lseen
+    NEXT
+.Lnext:
+    NEXT
+.Lwrap:
+    uxth    r0, r0
+.Lgoto_seen:                    /* to IP r0; translated code may start there */
+    ldr     r3, [r6, #S_ARMED]
+    cbz     r3, .Lgoto
+.Lseen:                         /* xlat_entry_map */
+    ldr     r1, [r6, #S_CS]
+    ldr     r3, [r6, #S_ENTRIES]
+    add     r1, r1, r0
+    eor     r1, r1, r1, lsr #13
+    ubfx    r2, r1, #3, #10
+    ldrb    r2, [r3, r2]
+    and     r1, r1, #7
+    lsrs    r2, r2, r1
+    lsls    r2, r2, #31
+    beq     .Lgoto
+.Lcut:
+    movs    r2, #1
+    str     r2, [r6, #S_CUT]
+    b       .Lleave
+.Lgoto_call:                    /* a CALL to IP r0 */
+    ldr     r3, [r6, #S_ARMED]
+    cbz     r3, .Lgoto
+    str     r0, [r6, #S_IP]
+    bl      f16_call_seen       /* (keeps r4-r11) */
+    add     lr, r7, #T_EA
+    mov     r3, r0
+    ldr     r0, [r6, #S_IP]
+    cmp     r3, #0
+    bne     .Lcut
+.Lgoto:
+    ldrd    r1, r3, [r6, #S_CBASE]
+    cmp     r0, r3
+    bhs     .Lrebase
+    adds    r4, r1, r0
+    NEXT
+.Lnew_cs:                       /* CS = r2; the window is void */
+    ldr     r3, [r6, #S_SEGREGS]
+    strh    r2, [r3, #2]
+    lsls    r2, r2, #4
+    str     r2, [r6, #S_CS]
+    movs    r3, #0
+    str     r3, [r6, #S_WINDOW]
+    bx      lr
+
+/* ---- prefixes ---- */
+.Lp_es: ldr r9, [r6, #S_ES]
+    b       .Lprefix
+.Lp_cs: ldr r9, [r6, #S_CS]
+    b       .Lprefix
+.Lp_ss: ldr r9, [r6, #S_SS]
+    b       .Lprefix
+.Lp_ds: ldr r9, [r6, #S_DS]
+.Lprefix:
+    mov     r10, r9
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 1f
+    subs    r3, r4, #1
+    str     r3, [r6, #S_START]
+    str     r8, [r6, #S_KEPT]
+    mov     r8, #0
+    movs    r3, #1
+    str     r3, [r6, #S_OVR]
+1:  ldrb    r2, [r4], #1
+    ldr     pc, [r7, r2, lsl #2]
+
+.Lp_rep:                        /* F2, F3: strings here, anything else XRIP's */
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 1f
+    subs    r3, r4, #1
+    str     r3, [r6, #S_START]
+    str     r8, [r6, #S_KEPT]
+    mov     r8, #0
+    movs    r3, #1
+    str     r3, [r6, #S_OVR]
+1:  mov     r12, r2
+    ldrb    r2, [r4], #1
+    and     r3, r2, #0xE7
+    cmp     r3, #0x26
+    bne     2f
+    ubfx    r3, r2, #3, #2      /* 26 2E 36 3E: ES CS SS DS */
+    add     r3, r6, r3, lsl #2
+    ldr     r9, [r3, #S_ES]
+    ldrb    r2, [r4], #1
+2:  sub     r3, r2, #0xA4
+    cmp     r3, #0xAF - 0xA4
+    bhi     .Lfallback
+    bic     r3, r3, #1
+    cmp     r3, #0xA8 - 0xA4
+    beq     .Lfallback
+    movs    r3, #0
+    strb    r3, [r6, #S_FLAGSOP]
+    mov     r0, r2
+    cmp     r12, #0xF3
+    ite     eq
+    moveq   r1, #1
+    movne   r1, #2
+    mov     r2, r9
+    mov     r3, #256
+    bl      f16_string
+    cbnz    r0, 3f
+    ldr     r4, [r6, #S_START]  /* the rest after a look at the IRQs */
+    ldrd    r1, r2, [r6, #S_LEFT]
+    adds    r1, r1, r2
+    movs    r2, #0
+    strd    r1, r2, [r6, #S_LEFT]
+3:  b       .Lstring_flags
+.Lo_string:                     /* CMPS, SCAS */
+    movs    r3, #0
+    strb    r3, [r6, #S_FLAGSOP]
+    mov     r0, r2
+    movs    r1, #0
+    mov     r2, r9
+    movs    r3, #1
+    bl      f16_string
+.Lstring_flags:                 /* CMPS and SCAS left lazy flags */
+    ldrb    r0, [r6, #S_FLAGSOP]
+    cbz     r0, 1f
+    bl      .Lflags_in
+1:  add     lr, r7, #T_EA
+    NEXT
+
+/* ---- ModR/M ---- */
+.Lo_modrm:
+    ldrb    r1, [r4], #1
+    ldr     pc, [lr, r1, lsl #2]
+.Lea_reg:
+    add     r3, r7, #T_REG
+    ldr     pc, [r3, r2, lsl #2]
+.macro EA_END base
+    uxtah   r0, \base, r0
+    add     r3, r7, #T_MEM
+    ldr     pc, [r3, r2, lsl #2]
+.endm
+.macro EA2 name, base, x, y     /* [x+y], +disp8, +disp16 */
+.Lea_\name\()0:
+    ldrh    r0, [r5, #\x]
+    ldrh    r3, [r5, #\y]
+    add     r0, r0, r3
+    EA_END  \base
+.Lea_\name\()1:
+    ldrh    r0, [r5, #\x]
+    ldrh    r3, [r5, #\y]
+    ldrsb   r12, [r4], #1
+    add     r0, r0, r3
+    add     r0, r0, r12
+    EA_END  \base
+.Lea_\name\()2:
+    ldrh    r0, [r5, #\x]
+    ldrh    r3, [r5, #\y]
+    ldrh    r12, [r4], #2
+    add     r0, r0, r3
+    add     r0, r0, r12
+    EA_END  \base
+.endm
+.macro EA1 name, base, x
+.Lea_\name\()0:
+    ldrh    r0, [r5, #\x]
+    add     r3, r7, #T_MEM
+    add     r0, r0, \base
+    ldr     pc, [r3, r2, lsl #2]
+.Lea_\name\()1:
+    ldrh    r0, [r5, #\x]
+    ldrsb   r3, [r4], #1
+    add     r0, r0, r3
+    EA_END  \base
+.Lea_\name\()2:
+    ldrh    r0, [r5, #\x]
+    ldrh    r3, [r4], #2
+    add     r0, r0, r3
+    EA_END  \base
+.endm
+    EA2     bxsi, r9, C_BX, C_SI
+    EA2     bxdi, r9, C_BX, C_DI
+    EA2     bpsi, r10, C_BP, C_SI
+    EA2     bpdi, r10, C_BP, C_DI
+    EA1     si, r9, C_SI
+    EA1     di, r9, C_DI
+    EA1     bx, r9, C_BX
+    EA1     bp, r10, C_BP
+.Lea_d16:
+    ldrh    r0, [r4], #2
+    add     r3, r7, #T_MEM
+    add     r0, r0, r9
+    ldr     pc, [r3, r2, lsl #2]
+
+    ALU     0, DO_ADD, 1
+    ALU     1, DO_OR, 1
+    ALU     2, DO_ADC, 1
+    ALU     3, DO_SBB, 1
+    ALU     4, DO_AND, 1
+    ALU     5, DO_SUB, 1
+    ALU     6, DO_XOR, 1
+    ALU     7, DO_SUB, 0
+
+/* 80-83: r3 op r12, r0 the place */
+.macro GROUP1 bits, store
+    JUST    \bits
+    ubfx    r1, r1, #3, #3
+    tbb     [pc, r1]
+94: .byte   (80f - 94b) / 2, (81f - 94b) / 2, (82f - 94b) / 2, (83f - 94b) / 2
+    .byte   (84f - 94b) / 2, (85f - 94b) / 2, (86f - 94b) / 2, (87f - 94b) / 2
+80: DO_ADD  \bits
+    b       95f
+81: DO_OR   \bits
+    b       95f
+82: DO_ADC  \bits
+    b       95f
+83: DO_SBB  \bits
+    b       95f
+84: DO_AND  \bits
+    b       95f
+85: DO_SUB  \bits
+    b       95f
+86: DO_XOR  \bits
+95: lsrs    r2, r1, #(32 - \bits)
+    \store
+    NEXT
+87: DO_SUB  \bits
+    NEXT
+.endm
+.macro REG8
+    strb    r2, [r5, r0]
+.endm
+.macro REG16
+    strh    r2, [r5, r0, lsl #2]
+.endm
+.Lm_80:
+    RD8     r3
+    ldrb    r12, [r4], #1
+    GROUP1  8, WR8
+.Lr_80:
+    E8      r0, r3
+    ldrb    r3, [r5, r0]
+    ldrb    r12, [r4], #1
+    GROUP1  8, REG8
+.Lm_81:
+    RD16    r3
+    ldrh    r12, [r4], #2
+    b       1f
+.Lm_83:
+    RD16    r3
+    ldrsb   r12, [r4], #1
+1:  GROUP1  16, WR16
+.Lr_81:
+    ldrh    r12, [r4], #2
+    b       1f
+.Lr_83:
+    ldrsb   r12, [r4], #1
+1:  EREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    GROUP1  16, REG16
+
+/* TEST */
+.Lm_84:
+    RD8     r3
+    b       1f
+.Lr_84:
+    E8      r3, r2
+    ldrb    r3, [r5, r3]
+1:  G8      r12, r2
+    ldrb    r12, [r5, r12]
+2:  JUST    8
+    DO_AND  8
+    NEXT
+.Lo_a8:
+    ldrb    r12, [r4], #1
+    ldrb    r3, [r5, #C_AX]
+    b       2b
+.Lm_85:
+    RD16    r3
+    b       1f
+.Lr_85:
+    EREG    r3
+    ldrh    r3, [r5, r3, lsl #2]
+1:  GREG    r12
+    ldrh    r12, [r5, r12, lsl #2]
+2:  JUST    16
+    DO_AND  16
+    NEXT
+.Lo_a9:
+    ldrh    r12, [r4], #2
+    ldrh    r3, [r5, #C_AX]
+    b       2b
+
+/* XCHG */
+.Lm_86:
+    RD8     r12
+    G8      r3, r2
+    ldrb    r2, [r5, r3]
+    strb    r12, [r5, r3]
+    WR8
+    NEXT_
+.Lr_86:
+    E8      r0, r2
+    G8      r3, r2
+    ldrb    r2, [r5, r3]
+    ldrb    r12, [r5, r0]
+    strb    r2, [r5, r0]
+    strb    r12, [r5, r3]
+    NEXT_
+.Lm_87:
+    RD16    r12
+    GREG    r3
+    ldrh    r2, [r5, r3, lsl #2]
+    strh    r12, [r5, r3, lsl #2]
+    WR16
+    NEXT_
+.Lr_87:
+    EREG    r0
+    GREG    r3
+    ldrh    r2, [r5, r3, lsl #2]
+    ldrh    r12, [r5, r0, lsl #2]
+    strh    r2, [r5, r0, lsl #2]
+    strh    r12, [r5, r3, lsl #2]
+    NEXT_
+.Lo_xchg_ax:
+    and     r0, r2, #7
+    ldrh    r3, [r5, #C_AX]
+    ldrh    r1, [r5, r0, lsl #2]
+    strh    r3, [r5, r0, lsl #2]
+    strh    r1, [r5, #C_AX]
+.Lo_nop:
+    NEXT
+
+/* MOV */
+.Lm_88:
+    G8      r3, r2
+    ldrb    r2, [r5, r3]
+    WR8
+    NEXT
+.Lr_88:
+    G8      r3, r2
+    ldrb    r12, [r5, r3]
+    E8      r0, r2
+    strb    r12, [r5, r0]
+    NEXT
+.Lm_89:
+    GREG    r3
+    ldrh    r2, [r5, r3, lsl #2]
+    WR16
+    NEXT
+.Lr_89:
+    GREG    r3
+    ldrh    r3, [r5, r3, lsl #2]
+    EREG    r0
+    strh    r3, [r5, r0, lsl #2]
+    NEXT
+.Lm_8a:
+    RD8     r12
+    G8      r3, r2
+    strb    r12, [r5, r3]
+    NEXT
+.Lr_8a:
+    E8      r3, r2
+    ldrb    r12, [r5, r3]
+    G8      r0, r2
+    strb    r12, [r5, r0]
+    NEXT
+.Lm_8b:
+    RD16    r3
+    GREG    r1
+    strh    r3, [r5, r1, lsl #2]
+    NEXT
+.Lr_8b:
+    EREG    r3
+    ldrh    r3, [r5, r3, lsl #2]
+    GREG    r0
+    strh    r3, [r5, r0, lsl #2]
+    NEXT
+.Lm_8c:
+    GREG    r3
+    cmp     r3, #5
+    bhi.w   .Lfallback_m
+    ldr     r2, [r6, #S_SEGREGS]
+    ldrh    r2, [r2, r3, lsl #1]
+    WR16
+    NEXT_
+.Lr_8c:
+    GREG    r3
+    cmp     r3, #5
+    bhi.w   .Lfallback_m
+    ldr     r2, [r6, #S_SEGREGS]
+    ldrh    r2, [r2, r3, lsl #1]
+    EREG    r0
+    strh    r2, [r5, r0, lsl #2]
+    NEXT_
+.Lm_8d:                         /* LEA: the base of the form comes off again */
+    and     r3, r1, #0xC7
+    cmp     r3, #6
+    beq     1f
+    and     r3, r1, #7
+    movs    r2, #0x4C           /* BP: 2, 3, 6 */
+    lsrs    r2, r2, r3
+    lsls    r2, r2, #31
+    beq     1f
+    sub     r0, r0, r10
+    b       2f
+1:  sub     r0, r0, r9
+2:  GREG    r3
+    strh    r0, [r5, r3, lsl #2]
+    NEXT_
+/* segment registers; CS is undefined, SS has an interrupt shadow */
+.Lm_8e:
+    GREG    r3
+    movs    r2, #0x39           /* ES DS FS GS */
+    lsrs    r2, r2, r3
+    lsls    r2, r2, #31
+    beq.w   .Lfallback_m
+    RD16    r12
+    GREG    r1
+    b       .Lload_seg
+.Lr_8e:
+    GREG    r3
+    movs    r2, #0x39
+    lsrs    r2, r2, r3
+    lsls    r2, r2, #31
+    beq.w   .Lfallback_m
+    EREG    r2
+    ldrh    r12, [r5, r2, lsl #2]
+    mov     r1, r3
+.Lload_seg:                     /* selector r12 into register r1 */
+    ldr     r3, [r6, #S_SEGREGS]
+    strh    r12, [r3, r1, lsl #1]
+    add     r3, r6, r1, lsl #2
+    lsl     r12, r12, #4
+    str     r12, [r3, #S_ES]
+    cmp     r1, #3
+    bne     1f
+    mov     r9, r12             /* (an override is put back from memory) */
+1:  NEXT_
+.Lm_c4:
+.Lm_c5:                         /* LES, LDS */
+    RD16    r3
+    adds    r0, r0, #2
+    RD16    r12
+    GREG    r0
+    strh    r3, [r5, r0, lsl #2]
+    lsls    r2, r2, #31
+    ite     eq
+    moveq   r1, #0
+    movne   r1, #3
+    b       .Lload_seg
+.Lo_push_es:
+.Lo_push_cs:
+.Lo_push_ss:
+.Lo_push_ds:                    /* 06 0E 16 1E */
+    ldr     r3, [r6, #S_SEGREGS]
+    lsrs    r2, r2, #3
+    ldrh    r2, [r3, r2, lsl #1]
+    b       .Lpush2
+.Lo_pop_es:
+    POPV     r12
+    movs    r1, #0
+    b       .Lload_seg
+.Lo_pop_ds:
+    POPV     r12
+    movs    r1, #3
+    b       .Lload_seg
+
+.Lm_c6:
+    tst     r1, #0x38
+    bne.w   .Lfallback_m
+    ldrb    r2, [r4], #1
+    WR8
+    NEXT
+.Lr_c6:
+    tst     r1, #0x38
+    bne.w   .Lfallback_m
+    ldrb    r12, [r4], #1
+    E8      r0, r2
+    strb    r12, [r5, r0]
+    NEXT
+.Lm_c7:
+    tst     r1, #0x38
+    bne.w   .Lfallback_m
+    ldrh    r2, [r4], #2
+    WR16
+    NEXT
+.Lr_c7:
+    tst     r1, #0x38
+    bne.w   .Lfallback_m
+    ldrh    r2, [r4], #2
+    EREG    r0
+    strh    r2, [r5, r0, lsl #2]
+    NEXT
+.Lo_mov_r8:
+    and     r0, r2, #3
+    ubfx    r3, r2, #2, #1
+    ldrb    r1, [r4], #1
+    add     r0, r3, r0, lsl #2
+    strb    r1, [r5, r0]
+    NEXT
+.Lo_mov_r16:
+    and     r0, r2, #7
+    ldrh    r1, [r4], #2
+    strh    r1, [r5, r0, lsl #2]
+    NEXT
+.Lo_a0:
+    ldrh    r0, [r4], #2
+    add     r0, r0, r9
+    RD8     r3
+    strb    r3, [r5, #C_AX]
+    NEXT
+.Lo_a1:
+    ldrh    r0, [r4], #2
+    add     r0, r0, r9
+    RD16    r3
+    strh    r3, [r5, #C_AX]
+    NEXT
+.Lo_a2:
+    ldrh    r0, [r4], #2
+    ldrb    r2, [r5, #C_AX]
+    add     r0, r0, r9
+    WR8
+    NEXT
+.Lo_a3:
+    ldrh    r0, [r4], #2
+    ldrh    r2, [r5, #C_AX]
+    add     r0, r0, r9
+    WR16
+    NEXT
+.Lo_xlat:
+    ldrh    r0, [r5, #C_BX]
+    ldrb    r1, [r5, #C_AX]
+    add     r0, r0, r1
+    uxtah   r0, r9, r0
+    RD8     r3
+    strb    r3, [r5, #C_AX]
+    NEXT_
+
+/* ---- the stack ---- */
+.Lo_push:
+    and     r2, r2, #7
+    ldrh    r2, [r5, r2, lsl #2]
+.Lpush2:
+    PUSH2
+    NEXT
+.Lo_push_iv:
+    ldrh    r2, [r4], #2
+    b       .Lpush2
+.Lo_push_ib:
+    ldrsb   r2, [r4], #1
+    uxth    r2, r2
+    b       .Lpush2
+.Lo_pop:
+    POPV     r12
+    and     r2, r2, #7
+    strh    r12, [r5, r2, lsl #2]
+    NEXT
+.Lo_enter:                      /* without nested frames */
+    ldrb    r3, [r4, #2]
+    tst     r3, #0x1F
+    bne.w   .Lfallback
+    ldrh    r12, [r4], #3
+    ldrh    r2, [r5, #C_BP]
+    PUSH2
+    ldrh    r0, [r5, #C_SP]
+    strh    r0, [r5, #C_BP]
+    sub     r0, r0, r12
+    strh    r0, [r5, #C_SP]
+    NEXT
+.Lo_leave:
+    ldrh    r1, [r5, #C_BP]
+    strh    r1, [r5, #C_SP]
+    POPV     r12
+    strh    r12, [r5, #C_BP]
+    NEXT
+
+/* ---- INC, DEC: CF stays ---- */
+.macro INCDEC op, bits
+    \op     r1, r3, r12
+    mrs     r2, apsr
+    strd    r3, r12, [r6, #S_DST]
+    ldr     r12, [r6, #S_NZ]
+    bic     r2, r2, #0x20000000
+    and     r12, r12, #0x20000000
+    .if \bits == 8
+    adds    r2, r2, #1
+    .endif
+    orr     r2, r2, r12
+    strd    r1, r2, [r6, #S_RES]
+    lsrs    r2, r1, #(32 - \bits)
+.endm
+.Lo_inc:
+    and     r0, r2, #7
+    ldrh    r3, [r5, r0, lsl #2]
+    mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  adds, 16
+    strh    r2, [r5, r0, lsl #2]
+    NEXT
+.Lo_dec:
+    and     r0, r2, #7
+    ldrh    r3, [r5, r0, lsl #2]
+    mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  subs, 16
+    strh    r2, [r5, r0, lsl #2]
+    NEXT
+.Lm_fe:
+    RD8     r3
+    mov     r12, #0x1000000
+    lsls    r3, r3, #24
+    tst     r1, #0x38
+    bne     1f
+    INCDEC  adds, 8
+    b       2f
+1:  INCDEC  subs, 8
+2:  WR8
+    NEXT_
+.Lr_fe:
+    E8      r0, r2
+    ldrb    r3, [r5, r0]
+    mov     r12, #0x1000000
+    lsls    r3, r3, #24
+    tst     r1, #0x38
+    bne     1f
+    INCDEC  adds, 8
+    strb    r2, [r5, r0]
+    NEXT_
+1:  INCDEC  subs, 8
+    strb    r2, [r5, r0]
+    NEXT_
+
+/* FF: INC DEC CALL CALLF JMP JMPF PUSH */
+.Lm_ff:
+    ubfx    r3, r1, #3, #3
+    cmp     r3, #7
+    beq.w   .Lfallback_m
+    RD16    r3
+    ubfx    r1, r1, #3, #3
+    tbb     [pc, r1]
+9:  .byte   (10f - 9b) / 2, (11f - 9b) / 2, (12f - 9b) / 2, (13f - 9b) / 2
+    .byte   (14f - 9b) / 2, (15f - 9b) / 2, (16f - 9b) / 2, 0
+10: mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  adds, 16
+    b       2f
+11: mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  subs, 16
+2:  WR16
+    NEXT
+12: mov     r12, r3
+    b.w     .Lcall_near
+14: mov     r0, r3
+    b.w     .Lgoto_seen
+16: mov     r2, r3
+    b.w     .Lpush2
+13:
+15: mov     r2, r3
+    adds    r0, r0, #2
+    RD16    r12
+    orr     r12, r2, r12, lsl #16
+    cmp     r1, #3
+    beq.w   .Lcall_far
+    b.w     .Ljump_far
+.Lr_ff:
+    EREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    ubfx    r2, r1, #3, #3
+    tbb     [pc, r2]
+9:  .byte   (10f - 9b) / 2, (11f - 9b) / 2, (12f - 9b) / 2, (17f - 9b) / 2
+    .byte   (14f - 9b) / 2, (17f - 9b) / 2, (16f - 9b) / 2, (17f - 9b) / 2
+10: mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  adds, 16
+    strh    r2, [r5, r0, lsl #2]
+    NEXT
+11: mov     r12, #0x10000
+    lsls    r3, r3, #16
+    INCDEC  subs, 16
+    strh    r2, [r5, r0, lsl #2]
+    NEXT
+12: mov     r12, r3
+    b.w     .Lcall_near
+14: mov     r0, r3
+    b.w     .Lgoto_seen
+16: mov     r2, r3
+    b.w     .Lpush2
+17: b.w     .Lfallback_m
+
+/* ---- transfers ---- */
+.Lo_call:
+    ldrh    r12, [r4], #2
+    ldr     r1, [r6, #S_CBASE]
+    subs    r2, r4, r1
+    add     r12, r12, r2
+    uxth    r12, r12
+.Lcall_near:                    /* to r12 */
+    ldr     r1, [r6, #S_CBASE]
+    subs    r2, r4, r1
+    PUSH2
+    mov     r0, r12
+    b.w     .Lgoto_call
+.Lo_ret:
+    POPV     r0
+    b.w     .Lgoto_seen
+.Lo_ret_iw:
+    ldrh    r2, [r4]
+    POPV     r0
+    ldrh    r1, [r5, #C_SP]
+    add     r1, r1, r2
+    strh    r1, [r5, #C_SP]
+    b.w     .Lgoto_seen
+.Lo_jmp8:
+    ldrsb   r0, [r4], #1
+    b.w     .Ltaken
+.Lo_jmp16:
+    ldrsh   r0, [r4], #2
+    b.w     .Ltaken
+.Lo_callf:
+    ldr     r12, [r4], #4
+.Lcall_far:                     /* to r12, CS:IP */
+    ldr     r3, [r6, #S_SEGREGS]
+    ldrh    r2, [r3, #2]
+    PUSH2
+    ldr     r1, [r6, #S_CBASE]
+    subs    r2, r4, r1
+    PUSH2
+    lsr     r2, r12, #16
+    bl      .Lnew_cs
+    add     lr, r7, #T_EA
+    uxth    r0, r12
+    b.w     .Lgoto_call
+.Lo_jmpf:
+    ldr     r12, [r4], #4
+.Ljump_far:
+    lsr     r2, r12, #16
+    bl      .Lnew_cs
+    add     lr, r7, #T_EA
+    uxth    r0, r12
+    b.w     .Lgoto_seen
+.Lo_retf_iw:
+    ldrh    r2, [r4]
+    b       1f
+.Lo_retf:
+    movs    r2, #0
+1:  POPV     r12                 /* IP */
+    ldrh    r1, [r5, #C_SP]
+    ldr     r0, [r6, #S_SS]
+    add     r0, r0, r1
+    add     r1, r1, r2
+    adds    r1, r1, #2
+    strh    r1, [r5, #C_SP]
+    mov     r2, r12             /* (a slow read loses r12) */
+    RD16    r3                  /* CS */
+    mov     r12, r2
+    mov     r2, r3
+    bl      .Lnew_cs
+    add     lr, r7, #T_EA
+    mov     r0, r12
+    b.w     .Lgoto_seen
+
+.macro JCC name, cond, more=0
+.Lo_\name:
+    ldr     r3, [r6, #S_NZ]
+    ldrsb   r0, [r4], #1
+    msr     apsr_nzcvq, r3
+    b\cond\().w .Ltaken
+    .if \more
+    beq.w   .Ltaken
+    .endif
+    NEXT
+.endm
+    JCC     jo, vs
+    JCC     jno, vc
+    JCC     jb, cs
+    JCC     jnb, cc
+    JCC     jz, eq
+    JCC     jnz, ne
+    JCC     jbe, cs, 1
+    JCC     js, mi
+    JCC     jns, pl
+    JCC     jl, lt
+    JCC     jge, ge
+    JCC     jle, le
+    JCC     jg, gt
+.Lo_ja:
+    ldr     r3, [r6, #S_NZ]
+    ldrsb   r0, [r4], #1
+    tst     r3, #0x60000000     /* C, Z */
+    beq.w   .Ltaken
+    NEXT
+.Lo_jp:                         /* and JNP */
+    ldrsb   r0, [r4], #1
+.Lparity_jump:                  /* condition bit 0 of r2, displacement r0 */
+    ldrd    r3, r1, [r6, #S_RES]
+    tst     r1, #1
+    ite     ne
+    lsrne   r3, r3, #24
+    ubfxeq  r3, r3, #16, #8
+    eor     r3, r3, r3, lsr #4
+    and     r3, r3, #15
+    movw    r1, #0x9669         /* even parity */
+    lsrs    r1, r1, r3
+    eors    r1, r1, r2
+    lsls    r1, r1, #31
+    bne.w   .Ltaken
+    NEXT
+.Lo_loop:
+    ldrh    r1, [r5, #C_CX]
+    ldrsb   r0, [r4], #1
+    subs    r1, r1, #1
+    strh    r1, [r5, #C_CX]
+    lsls    r1, r1, #16
+    bne.w   .Ltaken
+    NEXT
+.Lo_loopz:                      /* E1, and E0 LOOPNZ */
+    ldrh    r1, [r5, #C_CX]
+    ldrsb   r0, [r4], #1
+    subs    r1, r1, #1
+    strh    r1, [r5, #C_CX]
+    lsls    r1, r1, #16
+    beq     1f
+    ldr     r3, [r6, #S_NZ]
+    eor     r3, r2, r3, lsr #30
+    lsls    r3, r3, #31
+    beq.w   .Ltaken
+1:  NEXT_
+.Lo_jcxz:
+    ldrh    r1, [r5, #C_CX]
+    ldrsb   r0, [r4], #1
+    cmp     r1, #0
+    beq.w   .Ltaken
+    NEXT
+.Lo_0f:                         /* Jcc Jv; the rest is XRIP's */
+    ldrb    r2, [r4]
+    and     r3, r2, #0xF0
+    cmp     r3, #0x80
+    bne.w   .Lfallback
+    ldrsh   r0, [r4, #1]!
+    adds    r4, r4, #2
+    and     r3, r2, #15
+    ldr     r1, [r6, #S_NZ]
+    msr     apsr_nzcvq, r1
+    tbb     [pc, r3]
+9:  .byte   (20f - 9b) / 2, (21f - 9b) / 2, (22f - 9b) / 2, (23f - 9b) / 2
+    .byte   (24f - 9b) / 2, (25f - 9b) / 2, (26f - 9b) / 2, (27f - 9b) / 2
+    .byte   (28f - 9b) / 2, (29f - 9b) / 2, (30f - 9b) / 2, (30f - 9b) / 2
+    .byte   (32f - 9b) / 2, (33f - 9b) / 2, (34f - 9b) / 2, (35f - 9b) / 2
+20: bvs     40f
+    NEXT_
+21: bvc     40f
+    NEXT_
+26: beq     40f
+22: bcs     40f
+    NEXT_
+27: beq     41f
+23: bcc     40f
+41: NEXT_
+24: beq     40f
+    NEXT_
+25: bne     40f
+    NEXT_
+28: bmi     40f
+    NEXT_
+29: bpl     40f
+    NEXT_
+40: b.w     .Ltaken
+30: b.w     .Lparity_jump
+32: blt     40b
+    NEXT_
+33: bge     40b
+    NEXT_
+34: ble     40b
+    NEXT_
+35: bgt     40b
+    NEXT_
+
+/* ---- shifts and rotates: value r3, count r12 (0-31), r0 the place ---- */
+.macro KEEP_CV                  /* C and V from bits 1 and 0 of r3, the rest stays */
+    ldr     r1, [r6, #S_NZ]
+    bfi     r1, r3, #28, #2
+    str     r1, [r6, #S_NZ]
+.endm
+.macro SHIFT bits, store
+    cmp     r12, #0
+    beq     96f
+    ubfx    r1, r1, #3, #3
+    tbb     [pc, r1]
+94: .byte   (80f - 94b) / 2, (81f - 94b) / 2, (82f - 94b) / 2, (83f - 94b) / 2
+    .byte   (84f - 94b) / 2, (85f - 94b) / 2, (84f - 94b) / 2, (87f - 94b) / 2
+80: rsb     r12, r12, #32       /* ROL */
+    .if \bits == 8
+    orr     r3, r3, r3, lsl #8
+    .endif
+    orr     r3, r3, r3, lsl #16
+    ror     r2, r3, r12
+    .if \bits == 8
+    uxtb    r2, r2
+    .else
+    uxth    r2, r2
+    .endif
+    and     r1, r2, #1
+    eor     r3, r1, r2, lsr #(\bits - 1)
+    orr     r3, r3, r1, lsl #1
+    b       88f
+81: .if \bits == 8              /* ROR */
+    orr     r3, r3, r3, lsl #8
+    .endif
+    orr     r3, r3, r3, lsl #16
+    ror     r2, r3, r12
+    .if \bits == 8
+    uxtb    r2, r2
+    .else
+    uxth    r2, r2
+    .endif
+    lsrs    r1, r2, #(\bits - 1)
+    b       89f
+82: cmp     r12, #1             /* RCL */
+    bne     97f
+    ldr     r1, [r6, #S_NZ]
+    ubfx    r1, r1, #29, #1
+    orr     r2, r1, r3, lsl #1
+    lsrs    r1, r3, #(\bits - 1)
+    ubfx    r3, r2, #(\bits - 1), #1
+    eors    r3, r3, r1
+    orr     r3, r3, r1, lsl #1
+    b       88f
+83: cmp     r12, #1             /* RCR */
+    bne     98f
+    ldr     r1, [r6, #S_NZ]
+    ubfx    r1, r1, #29, #1
+    lsls    r1, r1, #(\bits - 1)
+    orr     r2, r1, r3, lsr #1
+    and     r1, r3, #1
+89: ubfx    r3, r2, #(\bits - 1), #1    /* V: the two top bits differ; C in r1 */
+    eor     r3, r3, r2, lsr #(\bits - 2)
+    and     r3, r3, #1
+    orr     r3, r3, r1, lsl #1
+88: KEEP_CV
+    b       95f
+97: movs    r1, #2
+    b       99f
+98: movs    r1, #3
+99: str     r0, [sp]            /* by more than one: XRIP's */
+    push    {r1, r3, r12, lr}
+    bl      .Lflags_out
+    pop     {r0, r2, r12, lr}
+    mov     r1, r12
+    movs    r3, #(\bits >> 4)
+    bl      f16_group2
+    push    {r0, r1}
+    bl      .Lflags_in
+    pop     {r2, r3}
+    ldr     r0, [sp]
+    add     lr, r7, #T_EA
+    b       95f
+84: lsls    r3, r3, #(32 - \bits)       /* SHL: V = C ^ N */
+    lsls    r1, r3, r12
+    mrs     r2, apsr
+    eor     r3, r2, r2, lsl #2
+    lsrs    r3, r3, #31
+    bfi     r2, r3, #28, #1
+    .if \bits == 8
+    adds    r2, r2, #3
+    .else
+    adds    r2, r2, #2
+    .endif
+    strd    r1, r2, [r6, #S_RES]
+    lsrs    r2, r1, #(32 - \bits)
+    b       95f
+85: lsrs    r2, r3, r12         /* SHR: V = the sign, by one */
+    mrs     r1, apsr
+    cmp     r12, #1
+    ite     eq
+    lsreq   r3, r3, #(\bits - 1)
+    movne   r3, #0
+    b       86f
+87: .if \bits == 8              /* SAR: V = 0 */
+    sxtb    r3, r3
+    .else
+    sxth    r3, r3
+    .endif
+    asrs    r2, r3, r12
+    mrs     r1, apsr
+    movs    r3, #0
+86: bfi     r1, r3, #28, #1
+    .if \bits == 8
+    adds    r1, r1, #3
+    .else
+    adds    r1, r1, #2
+    .endif
+    lsls    r3, r2, #(32 - \bits)
+    strd    r3, r1, [r6, #S_RES]
+    b       95f
+96: mov     r2, r3
+95: \store
+    NEXT
+.endm
+.Lm_c0:
+    RD8     r3
+    ldrb    r12, [r4], #1
+    b       1f
+.Lm_d0:
+    RD8     r3
+    mov     r12, #1
+    b       2f
+.Lm_d2:
+    RD8     r3
+    ldrb    r12, [r5, #C_CX]
+1:  and     r12, r12, #31
+2:  SHIFT   8, WR8
+.Lr_c0:
+    ldrb    r12, [r4], #1
+    b       1f
+.Lr_d0:
+    mov     r12, #1
+    b       1f
+.Lr_d2:
+    ldrb    r12, [r5, #C_CX]
+1:  E8      r0, r3
+    ldrb    r3, [r5, r0]
+    and     r12, r12, #31
+    SHIFT   8, REG8
+.Lm_c1:
+    RD16    r3
+    ldrb    r12, [r4], #1
+    b       1f
+.Lm_d1:
+    RD16    r3
+    mov     r12, #1
+    b       2f
+.Lm_d3:
+    RD16    r3
+    ldrb    r12, [r5, #C_CX]
+1:  and     r12, r12, #31
+2:  SHIFT   16, WR16
+.Lr_c1:
+    ldrb    r12, [r4], #1
+    b       1f
+.Lr_d1:
+    mov     r12, #1
+    b       1f
+.Lr_d3:
+    ldrb    r12, [r5, #C_CX]
+1:  EREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    and     r12, r12, #31
+    SHIFT   16, REG16
+
+/* ---- F6, F7: TEST NOT NEG MUL IMUL DIV IDIV; IMUL with an immediate ---- */
+.macro MUL_CV                   /* C = V = not zero in r3 */
+    cmp     r3, #0
+    it      ne
+    movne   r3, #3
+    KEEP_CV
+.endm
+.macro GROUP3 bits, store
+    ubfx    r2, r1, #3, #3
+    tbb     [pc, r2]
+94: .byte   (80f - 94b) / 2, (80f - 94b) / 2, (82f - 94b) / 2, (83f - 94b) / 2
+    .byte   (84f - 94b) / 2, (85f - 94b) / 2, (86f - 94b) / 2, (87f - 94b) / 2
+80: .if \bits == 8
+    ldrb    r12, [r4], #1
+    .else
+    ldrh    r12, [r4], #2
+    .endif
+    JUST    \bits
+    DO_AND  \bits
+    NEXT_
+82: mvns    r2, r3
+    b       95f
+83: lsl     r12, r3, #(32 - \bits)
+    movs    r3, #0
+    DO_SUB  \bits
+    lsrs    r2, r1, #(32 - \bits)
+95: \store
+    NEXT_
+84: .if \bits == 8              /* MUL: SZP of the low half */
+    ldrb    r2, [r5, #C_AX]
+    muls    r3, r2, r3
+    strh    r3, [r5, #C_AX]
+    .else
+    ldrh    r2, [r5, #C_AX]
+    muls    r3, r2, r3
+    strh    r3, [r5, #C_AX]
+    lsrs    r2, r3, #16
+    strh    r2, [r5, #C_DX]
+    .endif
+    lsls    r1, r3, #(32 - \bits)
+    adds    r1, r1, #0
+    mrs     r2, apsr
+    lsrs    r3, r3, #\bits
+    it      ne
+    orrne   r2, r2, #0x30000000
+    .if \bits == 8
+    adds    r2, r2, #3
+    .else
+    adds    r2, r2, #2
+    .endif
+    strd    r1, r2, [r6, #S_RES]
+    NEXT_
+85: .if \bits == 8              /* IMUL: only C and V */
+    ldrsb   r2, [r5, #C_AX]
+    sxtb    r3, r3
+    muls    r3, r2, r3
+    strh    r3, [r5, #C_AX]
+    sxtb    r2, r3
+    .else
+    ldrsh   r2, [r5, #C_AX]
+    sxth    r3, r3
+    muls    r3, r2, r3
+    strh    r3, [r5, #C_AX]
+    lsrs    r2, r3, #16
+    strh    r2, [r5, #C_DX]
+    sxth    r2, r3
+    .endif
+    subs    r3, r3, r2
+    MUL_CV
+    NEXT_
+    /* #DE is raised by XRIP */
+86: .if \bits == 8
+    ldrh    r2, [r5, #C_AX]
+    cmp     r3, r2, lsr #8
+    bls     97f
+    udiv    r12, r2, r3
+    mls     r2, r12, r3, r2
+    orr     r2, r12, r2, lsl #8
+    strh    r2, [r5, #C_AX]
+    .else
+    ldrh    r2, [r5, #C_DX]
+    cmp     r3, r2
+    bls     97f
+    ldrh    r12, [r5, #C_AX]
+    orr     r2, r12, r2, lsl #16
+    udiv    r12, r2, r3
+    mls     r2, r12, r3, r2
+    strh    r12, [r5, #C_AX]
+    strh    r2, [r5, #C_DX]
+    .endif
+    NEXT_
+87: .if \bits == 8
+    ldrsh   r2, [r5, #C_AX]
+    sxtb    r3, r3
+    cbz     r3, 97f
+    sdiv    r12, r2, r3
+    mls     r2, r12, r3, r2
+    sxtb    r3, r12
+    cmp     r3, r12
+    bne     97f
+    uxtb    r3, r12
+    orr     r3, r3, r2, lsl #8
+    strh    r3, [r5, #C_AX]
+    .else
+    ldrh    r2, [r5, #C_DX]
+    ldrh    r12, [r5, #C_AX]
+    sxth    r3, r3
+    cbz     r3, 97f
+    orr     r2, r12, r2, lsl #16
+    sdiv    r12, r2, r3
+    mls     r2, r12, r3, r2
+    sxth    r3, r12
+    cmp     r3, r12
+    bne     97f
+    strh    r12, [r5, #C_AX]
+    strh    r2, [r5, #C_DX]
+    .endif
+    NEXT_
+97: b.w     .Lfallback_m
+.endm
+.Lm_f6:
+    RD8     r3
+    GROUP3  8, WR8
+.Lr_f6:
+    E8      r0, r3
+    ldrb    r3, [r5, r0]
+    GROUP3  8, REG8
+.Lm_f7:
+    RD16    r3
+    GROUP3  16, WR16
+.Lr_f7:
+    EREG    r0
+    ldrh    r3, [r5, r0, lsl #2]
+    GROUP3  16, REG16
+.Lm_69:
+    RD16    r3
+    ldrsh   r12, [r4], #2
+    b       1f
+.Lm_6b:
+    RD16    r3
+    ldrsb   r12, [r4], #1
+    b       1f
+.Lr_69:
+    ldrsh   r12, [r4], #2
+    b       2f
+.Lr_6b:
+    ldrsb   r12, [r4], #1
+2:  EREG    r3
+    ldrh    r3, [r5, r3, lsl #2]
+1:  sxth    r3, r3
+    mul     r3, r3, r12
+    GREG    r0
+    strh    r3, [r5, r0, lsl #2]
+    sxth    r2, r3
+    subs    r3, r3, r2
+    MUL_CV
+    NEXT
+
+/* ---- the rest ---- */
+.Lo_cbw:
+    ldrsb   r3, [r5, #C_AX]
+    strh    r3, [r5, #C_AX]
+    NEXT
+.Lo_cwd:
+    ldrsh   r3, [r5, #C_AX]
+    asrs    r3, r3, #16
+    strh    r3, [r5, #C_DX]
+    NEXT
+.Lo_clc:
+    ldr     r3, [r6, #S_NZ]
+    bic     r3, r3, #0x20000000
+    str     r3, [r6, #S_NZ]
+    NEXT
+.Lo_stc:
+    ldr     r3, [r6, #S_NZ]
+    orr     r3, r3, #0x20000000
+    str     r3, [r6, #S_NZ]
+    NEXT
+.Lo_cmc:
+    ldr     r3, [r6, #S_NZ]
+    eor     r3, r3, #0x20000000
+    str     r3, [r6, #S_NZ]
+    NEXT
+.Lo_cli:
+    ldr     r3, [r5, #C_FLAGS]
+    bic     r3, r3, #0x200
+    str     r3, [r5, #C_FLAGS]
+    NEXT_
+.Lo_sti:                        /* setting IF has an interrupt shadow: XRIP's */
+    ldr     r3, [r5, #C_FLAGS]
+    tst     r3, #0x200
+    beq.w   .Lfallback
+    NEXT_
+.Lo_cld:
+    ldr     r3, [r5, #C_FLAGS]
+    bic     r3, r3, #0x400
+    str     r3, [r5, #C_FLAGS]
+    NEXT_
+.Lo_std:
+    ldr     r3, [r5, #C_FLAGS]
+    orr     r3, r3, #0x400
+    str     r3, [r5, #C_FLAGS]
+    NEXT_
+
+.macro STEP d, size             /* +size, or -size with DF */
+    ldr     \d, [r5, #C_FLAGS]
+    tst     \d, #0x400
+    ite     eq
+    moveq   \d, #\size
+    movne   \d, #-\size
+.endm
+.macro ADVANCE field, by, t
+    ldrh    \t, [r5, #\field]
+    add     \t, \t, \by
+    strh    \t, [r5, #\field]
+.endm
+.macro MOVS_ rd, wr, size
+    ldrh    r0, [r5, #C_SI]
+    add     r0, r0, r9
+    \rd     r2
+    ldrh    r0, [r5, #C_DI]
+    ldr     r1, [r6, #S_ES]
+    add     r0, r0, r1
+    \wr
+    STEP    r3, \size
+    ADVANCE C_SI, r3, r1
+    ADVANCE C_DI, r3, r1
+    NEXT_
+.endm
+.Lo_movsb: MOVS_ RD8, WR8, 1
+.Lo_movsw: MOVS_ RD16, WR16, 2
+.macro STOS_ ld, wr, size
+    ldrh    r0, [r5, #C_DI]
+    ldr     r1, [r6, #S_ES]
+    \ld     r2, [r5, #C_AX]
+    add     r0, r0, r1
+    \wr
+    STEP    r3, \size
+    ADVANCE C_DI, r3, r1
+    NEXT_
+.endm
+.Lo_stosb: STOS_ ldrb, WR8, 1
+.Lo_stosw: STOS_ ldrh, WR16, 2
+.macro LODS_ rd, st, size
+    ldrh    r0, [r5, #C_SI]
+    add     r0, r0, r9
+    \rd     r2
+    \st     r2, [r5, #C_AX]
+    STEP    r3, \size
+    ADVANCE C_SI, r3, r1
+    NEXT_
+.endm
+.Lo_lodsb: LODS_ RD8, strb, 1
+.Lo_lodsw: LODS_ RD16, strh, 2
+
+/* ports: (port, value or size, IP) */
+.Lo_in_ib:
+    ldrb    r0, [r4], #1
+    b       1f
+.Lo_in_dx:
+    ldrh    r0, [r5, #C_DX]
+1:  and     r1, r2, #1
+    ldr     r3, [r6, #S_CBASE]
+    subs    r2, r4, r3
+    bl      f16_in
+    add     lr, r7, #T_EA
+    cbnz    r0, 2f
+    NEXT_
+2:  ldr     r0, [r6, #S_IP]     /* a reset: the CPU is elsewhere */
+    b.w     .Lleave
+.Lo_out_ib:
+    ldrb    r0, [r4], #1
+    b       1f
+.Lo_out_dx:
+    ldrh    r0, [r5, #C_DX]
+1:  and     r1, r2, #1
+    ldr     r3, [r6, #S_CBASE]
+    subs    r2, r4, r3
+    bl      f16_out
+    add     lr, r7, #T_EA
+    cmp     r0, #0
+    bne     2b
+    NEXT_
+
+/* ---- calls of the C side ---- */
+.Lread8:                        /* r12 = [r0], the others stay */
+    push    {r0-r3, r12, lr}
+    bl      f16_read8
+    str     r0, [sp, #16]
+    b       .Lpop_call
+.Lread16:
+    push    {r0-r3, r12, lr}
+    bl      f16_read16
+    str     r0, [sp, #16]
+    b       .Lpop_call
+.Lwrite8:
+    push    {r0-r3, r12, lr}
+    uxtb    r1, r2
+    bl      f16_write8
+.Lpop_call:                     /* (lr is ea_tab again) */
+    add     lr, r7, #T_EA
+    pop     {r0-r3, r12, pc}
+.Lwrite16:
+    push    {r0-r3, r12, lr}
+    uxth    r1, r2
+    bl      f16_write16
+    b       .Lpop_call
+
+.Lflags_out:                    /* into EFLAGS */
+    ldrd    r1, r3, [r6, #S_RES]
+    ldr     r0, [r5, #C_FLAGS]
+    movw    r2, #0x8D5
+    bics    r0, r0, r2
+    ubfx    r2, r3, #29, #1
+    orrs    r0, r0, r2          /* CF */
+    lsrs    r2, r3, #24
+    and     r2, r2, #0xC0
+    orrs    r0, r0, r2          /* SF, ZF */
+    ubfx    r2, r3, #28, #1
+    orr     r0, r0, r2, lsl #11 /* OF */
+    tst     r3, #1
+    ite     ne
+    lsrne   r2, r1, #24
+    ubfxeq  r2, r1, #16, #8
+    eor     r2, r2, r2, lsr #4
+    and     r2, r2, #15
+    movw    r12, #0x9669
+    lsr     r12, r12, r2
+    and     r12, r12, #1
+    orr     r0, r0, r12, lsl #2 /* PF */
+    tst     r3, #2
+    bne     1f
+    ldrd    r2, r12, [r6, #S_DST]
+    eors    r1, r1, r2
+    eor     r1, r1, r12
+    tst     r3, #1
+    ite     ne
+    lsrne   r1, r1, #24
+    lsreq   r1, r1, #16
+    and     r1, r1, #0x10
+    orrs    r0, r0, r1          /* AF */
+1:  str     r0, [r5, #C_FLAGS]
+    movs    r1, #0
+    strb    r1, [r6, #S_FLAGSOP]
+    bx      lr
+
+.Lflags_in:                     /* from EFLAGS, or XRIP's lazy flags */
+    ldrb    r0, [r6, #S_FLAGSOP]
+    cbz     r0, 1f
+    push    {r3, lr}
+    bl      resolve_flags
+    pop     {r3, lr}
+1:  ldr     r0, [r5, #C_FLAGS]
+    and     r1, r0, #0xC0
+    lsls    r1, r1, #24
+    tst     r0, #1
+    it      ne
+    orrne   r1, r1, #0x20000000
+    tst     r0, #0x800
+    it      ne
+    orrne   r1, r1, #0x10000000
+    tst     r0, #4
+    ite     ne
+    movne   r2, #0
+    moveq   r2, #0x10000
+    and     r3, r0, #0x10
+    lsls    r3, r3, #16
+    strd    r2, r1, [r6, #S_RES]
+    strd    r3, r2, [r6, #S_DST]
+    bx      lr
+
+    .ltorg
+    .subsection 2
+    .size fast16_run, . - fast16_run
+
+/* ---- tables ---- */
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+    .section .ram_4_ext_code.fast16_tables, "ax", %progbits
+#else
+    .section .rodata.fast16_tables, "a", %progbits
+#endif
+    .balign 4
+.macro T l:vararg
+    .irp x, \l
+    .word   .L\x + 1
+    .endr
+.endm
+.macro TN n, x
+    .rept \n
+    .word   .L\x + 1
+    .endr
+.endm
+#define F fallback
+#define M o_modrm
+fast16_tables:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    TN      4, M
+    T       o_alu\n\()_4, o_alu\n\()_5
+    .if \n == 0
+    T       o_push_es, o_pop_es
+    .elseif \n == 1
+    T       o_push_cs, o_0f
+    .elseif \n == 2
+    T       o_push_ss, F
+    .elseif \n == 3
+    T       o_push_ds, o_pop_ds
+    .elseif \n == 4
+    T       p_es, F
+    .elseif \n == 5
+    T       p_cs, F
+    .elseif \n == 6
+    T       p_ss, F
+    .else
+    T       p_ds, F
+    .endif
+.endr
+/* 40 */ TN 8, o_inc
+         TN 8, o_dec
+/* 50 */ TN 8, o_push
+         TN 8, o_pop
+/* 60 */ TN 8, F
+         T  o_push_iv, M, o_push_ib, M, F, F, F, F
+/* 70 */ T  o_jo, o_jno, o_jb, o_jnb, o_jz, o_jnz, o_jbe, o_ja
+         T  o_js, o_jns, o_jp, o_jp, o_jl, o_jge, o_jle, o_jg
+/* 80 */ TN 15, M
+         T  F
+/* 90 */ T  o_nop
+         TN 7, o_xchg_ax
+         T  o_cbw, o_cwd, o_callf, F, F, F, F, F
+/* A0 */ T  o_a0, o_a1, o_a2, o_a3, o_movsb, o_movsw, o_string, o_string
+         T  o_a8, o_a9, o_stosb, o_stosw, o_lodsb, o_lodsw, o_string, o_string
+/* B0 */ TN 8, o_mov_r8
+         TN 8, o_mov_r16
+/* C0 */ T  M, M, o_ret_iw, o_ret, M, M, M, M
+         T  o_enter, o_leave, o_retf_iw, o_retf, F, F, F, F
+/* D0 */ T  M, M, M, M, F, F, F, o_xlat
+         TN 8, F
+/* E0 */ T  o_loopz, o_loopz, o_loop, o_jcxz, o_in_ib, o_in_ib, o_out_ib, o_out_ib
+         T  o_call, o_jmp16, o_jmpf, o_jmp8, o_in_dx, o_in_dx, o_out_dx, o_out_dx
+/* F0 */ T  F, F, p_rep, p_rep, F, o_cmc, M, M
+         T  o_clc, o_stc, o_cli, o_sti, o_cld, o_std, M, M
+.macro SECOND_ALU p, n
+    T       \p\()_alu\n\()_0, \p\()_alu\n\()_1, \p\()_alu\n\()_2, \p\()_alu\n\()_3
+    TN      4, F
+.endm
+.macro SECOND p
+    SECOND_ALU \p, 0
+    SECOND_ALU \p, 1
+    SECOND_ALU \p, 2
+    SECOND_ALU \p, 3
+    SECOND_ALU \p, 4
+    SECOND_ALU \p, 5
+    SECOND_ALU \p, 6
+    SECOND_ALU \p, 7
+    TN      0x29, F             /* 40-68 */
+    T       \p\()_69, F, \p\()_6b
+    TN      0x14, F             /* 6C-7F */
+    T       \p\()_80, \p\()_81, \p\()_80, \p\()_83, \p\()_84, \p\()_85, \p\()_86, \p\()_87
+    T       \p\()_88, \p\()_89, \p\()_8a, \p\()_8b, \p\()_8c, \p\()_8d, \p\()_8e, F
+    TN      0x30, F             /* 90-BF */
+    T       \p\()_c0, \p\()_c1, F, F, \p\()_c4, \p\()_c5, \p\()_c6, \p\()_c7
+    TN      8, F
+    T       \p\()_d0, \p\()_d1, \p\()_d2, \p\()_d3
+    TN      0x22, F             /* D4-F5 */
+    T       \p\()_f6, \p\()_f7
+    TN      6, F
+    T       \p\()_fe, \p\()_ff
+.endm
+    .if . - fast16_tables - T_REG
+    .error "op_tab"
+    .endif
+    SECOND  r
+    .if . - fast16_tables - T_MEM
+    .error "reg_tab"
+    .endif
+    SECOND  m
+    .if . - fast16_tables - T_EA
+    .error "mem_tab"
+    .endif
+.rept 8
+    T       ea_bxsi0, ea_bxdi0, ea_bpsi0, ea_bpdi0, ea_si0, ea_di0, ea_d16, ea_bx0
+.endr
+.irp d, 1, 2
+    .rept 8
+    T       ea_bxsi\d, ea_bxdi\d, ea_bpsi\d, ea_bpdi\d, ea_si\d, ea_di\d, ea_bp\d, ea_bx\d
+    .endr
+.endr
+    TN      64, ea_reg
+    .if . - fast16_tables - 4096
+    .error "ea_tab"
+    .endif
+/* without a register form */
+    .section .time_critical.fast16, "ax", %progbits
+.set .Lr_8d, .Lfallback_m
+.set .Lr_c4, .Lfallback_m
+.set .Lr_c5, .Lfallback_m

@@ -1101,6 +1101,11 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
  *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
  *             their own loop (tools/dhry16).
+ *   AX=E30Ah  when translated real-mode code runs (tools/jitmode): BX=0
+ *             always, 1 never, 2 only where it is faster than the
+ *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
+ *             CX=4650h ('PF') if the build has fast16 (0 if not), CF=0;
+ *             CF=1 for another BX.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
  *             CX = number of counters, SI = records kept, BX=4153h
@@ -1197,6 +1202,25 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+    case 0x0A:
+        if (CPU_BX < XLAT_POLICIES) {
+            if (xlat_policy != CPU_BX) {
+                xlat_policy = (uint8_t)CPU_BX;
+                xlat_flush();       /* judge every region again */
+            }
+        } else if (CPU_BX != 0xFFFFu) {
+            cf = 1;
+            return;
+        }
+        CPU_BX = xlat_policy;
+#if FAST16
+        CPU_CX = 0x4650;
+#else
+        CPU_CX = 0;
+#endif
+        CPU_AX = 0;
+        cf = 0;
+        break;
     case 0x09:
 #if AUDIO_STATS
         {

@@ -120,6 +120,19 @@ typedef struct {
     unsigned long retired; // one increment per executed instruction
     uint32_t code32_word; // 0, 0, code32, code32; one aligned reset of four bytes
     uint32_t segment_base[6]; // keep segment bases in the hot CPU state
+#if FAST16
+    struct { // fast16_m33.S; valid only while it runs
+        uint32_t result, nz, dst, src; // its flags
+        uint32_t cbase, window; // the code segment's host address, IPs below window may run
+        uint32_t left, kept; // instructions: after this batch; kept during a prefixed one
+        uint32_t override, start; // a prefixed instruction and where it starts
+        const uint8_t *code_map; // blocks with translated code
+        uint16_t *segregs;
+        uint32_t armed; // look jump targets up in entry_map
+        const uint8_t *entry_map;
+        uint32_t limit, cut;
+    } f16;
+#endif
 } cpu_state_t;
 /* Declare these before the field-alias macros below. */
 #if defined(__arm__) || defined(__thumb__)
@@ -133,8 +146,21 @@ _Static_assert(__builtin_offsetof(cpu_state_t, code32) == 53 &&
                __builtin_offsetof(cpu_state_t, retired) == 64 &&
                __builtin_offsetof(cpu_state_t, code32_word) == 68 &&
                __builtin_offsetof(cpu_state_t, segment_base) == 72 &&
-               sizeof(cpu_state_t) == 96,
+               (__builtin_offsetof(cpu_state_t, segment_base) + 24u == 96),
                "XRIP decoder word alignment changed");
+#if FAST16
+_Static_assert(__builtin_offsetof(cpu_state_t, f16.result) == 96 &&
+               __builtin_offsetof(cpu_state_t, f16.cbase) == 112 &&
+               __builtin_offsetof(cpu_state_t, f16.left) == 120 &&
+               __builtin_offsetof(cpu_state_t, f16.override) == 128 &&
+               __builtin_offsetof(cpu_state_t, f16.code_map) == 136 &&
+               __builtin_offsetof(cpu_state_t, f16.segregs) == 140 &&
+               __builtin_offsetof(cpu_state_t, f16.armed) == 144 &&
+               __builtin_offsetof(cpu_state_t, f16.entry_map) == 148 &&
+               __builtin_offsetof(cpu_state_t, f16.limit) == 152 &&
+               __builtin_offsetof(cpu_state_t, f16.cut) == 156,
+               "fast16_m33.S uses these offsets");
+#endif
 #endif
 extern cpu_state_t cpu_state;
 #define ip32 cpu_state.ip32
