@@ -669,15 +669,48 @@ was reported in the captured benchmark round.
 
 ## TODO: CGA graphics modes in the native INT 10h
 
-- [ ] AH=0Eh (teletype) in modes 04h/05h/06h writes character/attribute
+- [x] AH=0Eh (teletype) in modes 04h/05h/06h writes character/attribute
   pairs into B800 as in text mode, producing pixel garbage; scrolling is
   the text-mode row copy. DOS output (INT 21h -> INT 10h/0Eh) in CGA games
   is affected. Reuse the AH=09h glyph path (8x8 font, foreground in BL)
   and scroll by 8 scanlines in both interleaved halves (0000h/2000h).
-- [ ] AH=0Ah returns CF=1 in graphics modes; it needs the same glyph path
+- [x] AH=0Ah returns CF=1 in graphics modes; it needs the same glyph path
   without attribute changes.
-- [ ] AH=0Bh BH=00h stores raw BL into 0040:0066 and drops the palette bit
+- [x] AH=0Bh BH=00h stores raw BL into 0040:0066 and drops the palette bit
   (bit 5) set by BH=01h. Keep the CGA color-select layout.
+- [x] AH=06h/07h return CF=1 in modes 04h/05h/06h. Scroll the cell window
+  by 8 scanlines per row; BH is the raw fill byte.
+- [ ] AH=00h writes 0000h to 0040:0066 for every mode. The IBM BIOS stores
+  the 3D9h value it programs: 30h for modes 00h-05h, 3Fh for mode 06h.
+- [ ] AH=08h returns CF=1 in graphics modes (the IBM BIOS matches the cell
+  against the 8x8 font). Rarely used.
+
+## TODO: text output in EGA/VGA graphics modes (native INT 10h)
+
+- [ ] AH=09h/0Ah return CF=1 and AH=0Eh writes character/attribute pairs
+  to B800 in modes 0Dh-13h, so BIOS and DOS text is invisible there
+  (DOS error messages and prompts of programs that stay in a graphics
+  mode). AH=06h/07h return CF=1 as well. Needs a planar glyph path
+  (8x8/8x14/8x16 by 0040:0085) and a 256-color path for mode 13h.
+
+## TODO: native shell (FCOM)
+
+- [ ] INT 23h is installed once, in fcom_process_main(). Process
+  termination restores it from the child's PSP (0Eh), so a child that
+  damages its own PSP leaves a broken vector behind: PARA.EXE
+  (Paratrooper) writes a word to PSP:0010h at startup, and after it
+  exits the next Ctrl-C at the prompt jumps to a garbage segment.
+  MS-DOS COMMAND.COM re-installs INT 22h/23h/24h after every program
+  (SETVECT); do the same after each external command returns.
+
+## TODO: equipment word and adapter detection
+
+- [ ] 0040:0010 bits 5-4 are 10b again (80x25 color), as every VGA BIOS
+  leaves them; Paratrooper refuses to start with anything else. The
+  earlier 00b was a workaround for Norton SI (NU 6.0), which then waited
+  for a 3DAh retrace per word written. Re-run SI. If it is slow again,
+  the cause is on the 3DAh side or in what SI reads before it (its
+  detection sequence has not been traced), not in the equipment word.
 
 ## TODO: PIT/PIC
 

@@ -2433,12 +2433,18 @@ void bios_post(PC *pc) {
 	equipment |= 0x0001;                                  /* diskette subsystem present */
 	if (pc->fpu_enabled)
 		equipment |= 0x0002;                          /* math coprocessor installed */
-	/* Биты 5-4 (initial video mode) = 00b: дисплейный адаптер с
-	   собственным BIOS (EGA/VGA). Значение 10b ("CGA 80x25") включает
-	   snow-checking у детект-библиотек эпохи: equipment word читается
-	   раньше INT 10h/AH=1Ah, и Norton SI пословно ждёт ретрейс 3DAh
-	   на всю отрисовку (кадр на слово). Реальный POST с VGA-картой
-	   ставит здесь 00b. */
+	/* Биты 5-4 (initial video mode) = 10b (80x25 color). 00b ("адаптер с
+	   собственным BIOS") ставит только системный POST - это же значение
+	   лежит в CMOS 14h. Дальше init видео-BIOS переписывает биты по типу
+	   монитора: SeaBIOS vgainit.c:141 set_equipment_flags(0x30, 0x20);
+	   DOSBox для EGA/VGA тоже даёт 0x20 (bios.cpp, "Startup 80x25
+	   color"). Программа видит уже 10b. Софт эпохи CGA проверяет
+	   именно эти биты: Paratrooper
+	   (int 11h / and al,30h / cmp al,20h / jz) при любом другом значении
+	   печатает "does not work on the Monochrome Display Adapter" и
+	   выходит. Раньше здесь стояло 00b как обход snow-checking в
+	   Norton SI - см. TODO в coprocessor/README.md. */
+	equipment |= 0x0020;
 	if (pc->enable_serial)
 		equipment |= 0x0200;                              /* one serial port */
     if (pc->mouse_enabled)
