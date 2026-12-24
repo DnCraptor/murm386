@@ -669,11 +669,13 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
     if ((!xlat_load_exec_pending && !xlat_load_page_test(linear)) ||
         xlat_busy || !xlat_real_mode_ok(cpu, ip) || (cr0 & CR0_PG))
         return;
+#if defined(__ARM_ARCH_8M_MAIN__)      /* not in tools/fast16_test */
     uint32_t ipsr, primask, basepri;
     __asm volatile("mrs %0, ipsr\n\tmrs %1, primask\n\tmrs %2, basepri"
                    : "=r"(ipsr), "=r"(primask), "=r"(basepri));
     if (ipsr || primask || basepri)
         return;
+#endif
     xlat_load_service(fast_memory, fast_memory_size,
                       (uint32_t)segregs[regcs] << 16 | ip, &timer_hw->timerawl);
 }

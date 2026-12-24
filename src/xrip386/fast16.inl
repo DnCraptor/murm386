@@ -254,9 +254,17 @@ static __time_critical_func() void run_guest(uint32_t count)
 {
     CPU *const c = active_cpu;
 #if !XLAT
+#ifdef F16_TEST_MARKS       /* tools/fast16_test: every write by a call, as in marked blocks */
+    static const uint8_t no_code[F16_LIMIT >> 9] = { [0 ... (F16_LIMIT >> 9) - 1] = 0xFF };
+#else
     static const uint8_t no_code[F16_LIMIT >> 9];
 #endif
+#endif
     uint32_t dense = 1;
+    /* Latched by a native caller that waits (request_terminate()): not one
+     * instruction, as in run_instructions(). */
+    if (c->native_done || XLAT_CUT_PENDING())
+        return;
     while (count) {
         if (!f16_ready(c)) {
             if (!c->i286_irq_shadow || protected_mode || count == 1u) {
