@@ -14,6 +14,9 @@
 #endif
 #endif
 #include "../fdos/xlat/stream_trace.h"
+#if FAST16_STATS
+#include "../hang_dump.h"
+#endif
 
 static CPU *active_cpu;
 cpu_state_t cpu_state; // cpu.h
@@ -706,7 +709,9 @@ static __time_critical_func() inline uint16_t sbb16(uint16_t v1, uint16_t v2, ui
 
 /* What only the interpreter loop runs (16-bit groups, 0F xx): beside it, so in flash
  * when fast16 has its place in SRAM. */
-#if FAST16
+#if FAST16 && defined(__ARM_ARCH_8M_MAIN__)
+#define XRIP_LOOP_FN __attribute__((section(".xrip_cold")))
+#elif FAST16
 #define XRIP_LOOP_FN
 #else
 #define XRIP_LOOP_FN __time_critical_func()
@@ -1261,7 +1266,10 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
 
 // The instruction loop. It has no setjmp of its own: a function with setjmp is compiled with
 // fewer optimizations, so that is in exec86() around it.
-#if defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
+#if FAST16 && defined(__ARM_ARCH_8M_MAIN__)
+/* fast16 has the SRAM: flash, above the first MiB. */
+#define XRIP_INTERPRETER_CODE __attribute__((section(".xrip_cold")))
+#elif defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
 /* Main SRAM (as fast), leaving RAM_4_EXT to a larger JIT L1. */
 #define XRIP_INTERPRETER_CODE __attribute__((section(".time_critical.xrip_interpreter")))
 #elif defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)

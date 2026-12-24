@@ -74,8 +74,9 @@ static void modrm(int field, bool memory_only)
 }
 
 struct jump { unsigned at, size, insn; };
-static struct jump jumps[64];
+static struct jump jumps[96];
 static unsigned n_jumps, starts[64], n_insns;
+static bool pointers;   /* no segment is in VGA memory: it does not keep a pointer */
 static bool shifts;     /* AF is not compared: nothing may store it */
 static void jump_field(unsigned size)
 {
@@ -83,8 +84,68 @@ static void jump_field(unsigned size)
     for (unsigned k = 0; k < size; ++k) put(0);
 }
 
+static void target(void)         /* the IP of a later instruction, 16 bits */
+{
+    jump_field(3);
+    code_len--;
+}
+static uint8_t override_prefix; /* of the instruction's own memory operand */
+static void store(uint16_t at)  /* MOV WORD [at], imm16: the caller adds the word */
+{
+    if (override_prefix) put(override_prefix);
+    put(0xC7); put(0x06); put16(at);
+}
+static uint16_t good_selector(void) { return (uint16_t)((below(3) << 12) | below(0x100)); }
+
+/* transfers through memory or registers, and far pointers */
+static void indirect(uint16_t cs)
+{
+    const uint16_t at = (uint16_t)rnd();
+    override_prefix = below(3) ? 0 : (uint8_t[]){ 0x26, 0x2E, 0x36, 0x3E }[below(4)];
+    const unsigned kind = below(10);
+    switch (kind) {
+        case 0: case 1:                         /* LES, LDS */
+            store(at); put16(rnd());
+            store((uint16_t)(at + 2)); put16(good_selector());
+            if (override_prefix) put(override_prefix);
+            put((uint8_t)(0xC4 + kind)); put((uint8_t)(0x06 | below(8) << 3)); put16(at);
+            return;
+        case 2: case 3:                         /* CALL, JMP [at] */
+            store(at); target();
+            if (override_prefix) put(override_prefix);
+            put(0xFF); put((uint8_t)(0x06 | (kind == 2 ? 2 : 4) << 3)); put16(at);
+            return;
+        case 4: case 5:                         /* CALL, JMP FAR [at] */
+            store(at); target();
+            store((uint16_t)(at + 2)); put16(cs);
+            if (override_prefix) put(override_prefix);
+            put(0xFF); put((uint8_t)(0x06 | (kind == 4 ? 3 : 5) << 3)); put16(at);
+            return;
+        case 6: {                               /* CALL, JMP register */
+            const unsigned r = (unsigned[]){ 0, 1, 2, 3, 5, 6, 7 }[below(7)];
+            put((uint8_t)(0xB8 | r)); target();
+            put(0xFF); put((uint8_t)(0xC0 | (rnd() & 1 ? 2 : 4) << 3 | r));
+            return;
+        }
+        case 7:                                 /* PUSH target; RET n */
+            put(0x68); target(); put(0xC2); put16(below(100) * 2);
+            return;
+        case 8:                                 /* PUSH CS; PUSH target; RETF [n] */
+            put(0x0E); put(0x68); target();
+            if (rnd() & 1) put(0xCB);
+            else { put(0xCA); put16(below(100) * 2); }
+            return;
+        default:                                /* PUSH flags, CS, target; IRET */
+            if (shifts) { put(0x90); return; }
+            put(0x68); put16((rnd() & 0x0CD5u) | 0x202u);
+            put(0x0E); put(0x68); target(); put(0xCF);
+            return;
+    }
+}
+
 static void instruction(uint16_t cs)
 {
+    if (pointers && !below(12)) { indirect(cs); return; }
     if (!below(7)) put((uint8_t[]){ 0x26, 0x2E, 0x36, 0x3E }[below(4)]);
     if (!below(60)) put((uint8_t[]){ 0x64, 0x65, 0xF0 }[below(3)]);
     if (!below(60)) {           /* 66h, 67h: XRIP's, without an operand they would lengthen */
@@ -228,6 +289,7 @@ static int program(uint32_t seed)
     if (!below(30)) t0.seg[regds] = 0xA000;
     if (!below(40)) t0.seg[regcs] = (uint16_t)(0x9000 | below(0x1000));     /* the end of the window */
     for (int k = 0; k < 6; ++k) t0.base[k] = (uint32_t)t0.seg[k] << 4;
+    pointers = t0.seg[reges] < 0x9000 && t0.seg[regds] < 0x9000 && t0.seg[regcs] < 0x9000;
     t0.ip = below(40) ? 0x100 + below(0xE000) : 0xFC00 + below(0x100);
     if (t0.base[regcs] + t0.ip > 0x9FC00u) t0.ip = (0x9FC00u - t0.base[regcs]) & 0xFFFF;
 

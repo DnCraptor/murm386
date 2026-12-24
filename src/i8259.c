@@ -421,3 +421,16 @@ PicState2 *i8259_init(void (*raise_fn)(void *, PicState2 *s), void *obj)
 	s->irq1_epoch = 0;
 	return s;
 }
+
+#if FAST16_STATS
+/* hang_dump.c: the request, in-service and mask registers, master first. */
+void i8259_debug_state(void *pic, uint8_t irr[2], uint8_t isr[2], uint8_t imr[2])
+{
+	const PicState2 *s = pic;
+	for (int i = 0; i < 2; i++) {
+		irr[i] = s->pics[i].irr;
+		isr[i] = s->pics[i].isr;
+		imr[i] = s->pics[i].imr;
+	}
+}
+#endif

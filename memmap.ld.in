@@ -85,6 +85,12 @@ SECTIONS
         *pm32_decode.c.o(.text* .rodata*)
         *pm32_native.c.o(.text* .rodata*)
 
+        /* Diagnostics and XRIP's loop beside fast16 (a fallback then). */
+        *hang_dump.c.obj(.text* .rodata*)
+        *hang_dump.c.o(.text* .rodata*)
+        *cpu.c.obj(.xrip_cold*)
+        *cpu.c.o(.xrip_cold*)
+
         /* Frank compatibility code is ordinary XIP. Keep it above the
          * fixed DOS API page, including future Frank modules. Match the
          * directory, not just stdio.c.obj (also used by the Pico SDK).

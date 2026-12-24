@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hang_dump.h"
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "hardware/clocks.h"
@@ -819,6 +820,13 @@ static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) 
     }
 #endif
 
+#if FAST16_STATS && !XLAT_LOG
+    // Win+F9: where the guest is, to hang.log.
+    if (hotkey_release && keycode == HOST_KEY_F9) {
+        hang_dump_request();
+        return false;
+    }
+#endif
 #if XLAT_LOG
     // Win+F9: open, then close a measurement window in xlat.log.
     if (hotkey_release && keycode == HOST_KEY_F9) {
@@ -1335,6 +1343,9 @@ static void platform_poll(void *opaque) {
     poll_keyboard();
 #if XLAT_LOG
     xlat_log_mark_service();
+#endif
+#if FAST16_STATS
+    hang_dump_poll();
 #endif
 #ifdef MURM_EXT_HOST
     /* Native ELF/EZ code can yield here without returning to main(). Do

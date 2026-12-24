@@ -1984,3 +1984,22 @@ void cpu_pending_trap_set(bool value) { pending_trap = value; }
 /* XRIP owns IRQ shadow after the legacy 286 object is removed. */
 bool __not_in_flash_func(cpu_irq_shadow)(const CPU *cpu) { return cpu->i286_irq_shadow; }
 void __not_in_flash_func(cpu_irq_shadow_set)(CPU *cpu, bool value) { cpu->i286_irq_shadow = value; }
+
+#if FAST16_STATS
+void xrip_debug_state(xrip_debug_t *d)
+{
+    memcpy(d->gpr, dwordregs, sizeof(d->gpr));
+    d->eflags = flags_now()->value;
+    d->ip = XRIP_IP;
+    memcpy(d->seg, segregs, sizeof(d->seg));
+    memcpy(d->base, segment_base, sizeof(d->base));
+    d->pe = protected_mode;
+    d->cs32 = code32;
+    d->is_halted = halted;
+    d->in_shadow = active_cpu->i286_irq_shadow;
+    d->irq = active_cpu->intr;
+    d->at_native_end = active_cpu->native_done;
+    d->jit_busy = xlat_busy;
+    d->in_fault_scope = fault_point != NULL;
+}
+#endif
