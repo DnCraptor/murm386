@@ -3498,6 +3498,64 @@ static inline __attribute__((always_inline)) void scalar_put(xlat_rt_t *rt, uint
 /* Read-only string operands use the same mapping as the scalar path.
  * Keep conventional memory inline; other windows use the XRIP bus read,
  * without loading or spilling the architectural XRIP register file. */
+static inline __attribute__((always_inline)) uint32_t scalar_mem_value(const uint8_t *p,
+                                                                     unsigned bytes)
+{
+    if (bytes == 1u)
+        return *p;
+    if (bytes == 2u) {
+        uint16_t v;
+        __builtin_memcpy(&v, p, 2);
+        return v;
+    }
+    uint32_t v;
+    __builtin_memcpy(&v, p, 4);
+    return v;
+}
+
+/* Elements of a REPE/REPNE CMPS/SCAS chunk between IRQ/deadline checks:
+ * at about 8 cycles an element, well under 1 us. */
+#define SC_STR_CHUNK 64u
+
+/* One chunk of REPE (until_ne) or REPNE CMPS/SCAS over direct RAM:
+ * elements done (0: the chunk does not fit RAM and both 64-KiB offsets,
+ * or is a single element), the last pair in ab, whether the condition
+ * ended the REP. One generic out-of-line copy keeps RAM_4_EXT small. */
+static __attribute__((noinline, optimize("no-unswitch-loops", "no-peel-loops"))) uint32_t
+XLAT_STR_HOT_FN(scalar_str_fast)(
+    const xlat_rt_t *rt, uint32_t sa, uint32_t da, uint16_t si, uint16_t di, int step,
+    unsigned bytes, bool scas, uint32_t acc, bool until_ne, uint32_t left,
+    uint32_t ab[2], bool *stop)
+{
+    uint32_t n = left < SC_STR_CHUNK ? left : SC_STR_CHUNK;
+    if (rt->budget_limit && (int32_t)n > rt->budget)
+        n = (uint32_t)rt->budget;
+    if (n < 2u)
+        return 0;
+    const uint32_t span = (n - 1u) * bytes;
+    if (!scas && !(step > 0 ? si + span + bytes <= 0x10000u && string_ram(rt, sa, span + bytes)
+                            : si >= span && string_ram(rt, sa - span, span + bytes)))
+        return 0;
+    if (!(step > 0 ? di + span + bytes <= 0x10000u && string_ram(rt, da, span + bytes)
+                   : di >= span && string_ram(rt, da - span, span + bytes)))
+        return 0;
+    const uint8_t *ps = rt->mem + sa, *pd = rt->mem + da;
+    uint32_t a, b, k = 0;
+    bool s;
+    do {
+        a = scas ? acc : scalar_mem_value(ps, bytes);
+        b = scalar_mem_value(pd, bytes);
+        ps += step;
+        pd += step;
+        ++k;
+        s = until_ne ? a != b : a == b;
+    } while (!s && k < n);
+    ab[0] = a;
+    ab[1] = b;
+    *stop = s;
+    return k;
+}
+
 static inline uint32_t scalar_string_value(xlat_rt_t *rt, uint32_t a, unsigned bytes)
 {
     if (!string_ram(rt, a, bytes))
@@ -3518,7 +3576,9 @@ static inline uint32_t scalar_string_value(xlat_rt_t *rt, uint32_t a, unsigned b
  * snapshot supplies EAX/ECX/ESI/EDI; no full XRIP state switch or opcode
  * fetch. Read both operands before committing a comparison. Materialize
  * the last comparison once, including a partial REP stopped by IRQ. */
-static uint32_t scalar_string_read(xlat_rt_t *rt, uint32_t *frame,
+/* Not unswitched per kind: one copy in RAM_4_EXT (the REP chunk is out of line). */
+static __attribute__((noinline, optimize("no-unswitch-loops", "no-peel-loops"))) uint32_t
+XLAT_STR_HOT_FN(scalar_string_read)(xlat_rt_t *rt, uint32_t *frame,
                                    const uint16_t *d, unsigned bytes)
 {
     const unsigned kind = d[1] & 7u;
@@ -3543,6 +3603,32 @@ static uint32_t scalar_string_read(xlat_rt_t *rt, uint32_t *frame,
             (rt->budget_limit && rt->budget <= 0))
             break;
         const uint32_t sa = sb + si, da = db + di;
+        /* REPE/REPNE CMPS/SCAS over conventional RAM: up to
+         * SC_STR_CHUNK elements with the IRQ, deadline and budget checks
+         * above done once (reading the timer per element cost about 80
+         * cycles of 86 per byte in Dhrystone's strcmp). The chunk stays
+         * inside both 64-KiB offsets and inside RAM; otherwise one
+         * element goes the reference way below. */
+        if (rep && kind != STR_LODS && left > 1u) {
+            uint32_t ab[2];
+            bool stop;
+            const uint32_t k = scalar_str_fast(rt, sa, da, si, di, step, bytes,
+                                               kind == STR_SCAS, acc, rep == 1u, left, ab, &stop);
+            if (k) {
+                a = ab[0];
+                b = ab[1];
+                done += k;
+                left -= k;
+                rt->budget -= (int32_t)k;
+                if (kind == STR_CMPS)
+                    si = (uint16_t)(si + (int32_t)k * step);
+                di = (uint16_t)(di + (int32_t)k * step);
+                complete = stop || !left;
+                if (complete)
+                    break;
+                continue;
+            }
+        }
         /* Two non-direct reads may have observable device ordering.
          * Retain the reference path before either read in this case. */
         if (kind == STR_CMPS && !string_ram(rt, sa, bytes) &&
