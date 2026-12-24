@@ -51,3 +51,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-06043f7-strchunk.uf2: release, main layou
 firmware/m2p2p-386-VGA256-HSTX-504-P66-6e5bf3b-austat.uf2: release, main layout, AUDIO_STATS (austat/AUSTAT.COM reads the counters).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-af1f015-austat.uf2: as 6e5bf3b-austat, AUSTAT layout 2 (two columns, IRQ 0 latency over 16/50 ms); austat/AUSTAT.COM updated.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-f631a1c-austat.uf2: AUDIO_STATS per program (last 4), Win+F10 boot without the USB keyboard wait; austat/AUSTAT.COM layout 3.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-b622d71-fast16.uf2: release, fast16 interpreter (SRAM) for real-mode code, XRIP loop in flash, L1 20 KiB; jitmode/JITMODE.COM sets when translated code runs (0 always, 1 never, 2 where faster).
