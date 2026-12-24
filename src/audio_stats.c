@@ -34,10 +34,18 @@ uint32_t audio_stats_get(unsigned idx, uint32_t now_us)
     case 21: return a->mix_gap_100us;
     case 22: return a->mix_gap_1ms;
     case 23: return (uint32_t)sizeof(audio_stats_t);
-    case 24: return 2u; /* layout version */
+    case 24: return 3u; /* layout version: 3 = per-program records */
     default: return 0;
     }
 }
+
+typedef struct {
+    char name[AUDIO_STATS_NAME];
+    uint32_t v[AUDIO_STATS_COUNT];
+} audio_stats_rec_t;
+
+static audio_stats_rec_t records[AUDIO_STATS_RECORDS];
+static unsigned rec_head, rec_count;
 
 void audio_stats_reset(uint32_t now_us)
 {
@@ -45,5 +53,68 @@ void audio_stats_reset(uint32_t now_us)
      * update from before it. The hook state restarts with it. */
     memset(&audio_stats, 0, sizeof(audio_stats));
     audio_stats.start_us = now_us;
+}
+
+void audio_stats_exec_start(uint32_t now_us)
+{
+    audio_stats_reset(now_us);
+}
+
+void audio_stats_exec_end(const char *path, uint32_t now_us)
+{
+    const char *base = path;
+    for (const char *p = path; *p; ++p)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            base = p + 1;
+    char name[AUDIO_STATS_NAME];
+    unsigned n = 0;
+    for (; base[n] && n < AUDIO_STATS_NAME; ++n)
+        name[n] = (base[n] >= 'a' && base[n] <= 'z') ? (char)(base[n] - 32) : base[n];
+    if (n < AUDIO_STATS_NAME)
+        memset(name + n, 0, AUDIO_STATS_NAME - n);
+    if (memcmp(name, "AUSTAT.", 7) != 0) {
+        audio_stats_rec_t *r = &records[rec_head];
+        memcpy(r->name, name, AUDIO_STATS_NAME);
+        for (unsigned i = 0; i < AUDIO_STATS_COUNT; ++i)
+            r->v[i] = audio_stats_get(i, now_us);
+        rec_head = (rec_head + 1u) % AUDIO_STATS_RECORDS;
+        if (rec_count < AUDIO_STATS_RECORDS)
+            ++rec_count;
+    }
+    /* The parent continues: count its remaining run from here. */
+    audio_stats_reset(now_us);
+}
+
+unsigned audio_stats_records(void)
+{
+    return rec_count;
+}
+
+void audio_stats_clear_records(uint32_t now_us)
+{
+    rec_head = rec_count = 0;
+    audio_stats_reset(now_us);
+}
+
+bool audio_stats_record(unsigned rec, unsigned idx, uint32_t now_us, uint32_t *value)
+{
+    if (idx >= AUDIO_STATS_COUNT + AUDIO_STATS_NAME / 4u || rec > rec_count)
+        return false;
+    if (rec == 0) {
+        if (idx >= AUDIO_STATS_COUNT)
+            return false;
+        *value = audio_stats_get(idx, now_us);
+        return true;
+    }
+    const audio_stats_rec_t *r =
+        &records[(rec_head + AUDIO_STATS_RECORDS - rec) % AUDIO_STATS_RECORDS];
+    if (idx < AUDIO_STATS_COUNT) {
+        *value = r->v[idx];
+    } else {
+        const unsigned k = (idx - AUDIO_STATS_COUNT) * 4u;
+        *value = (uint32_t)(uint8_t)r->name[k] | (uint32_t)(uint8_t)r->name[k + 1] << 8 |
+                 (uint32_t)(uint8_t)r->name[k + 2] << 16 | (uint32_t)(uint8_t)r->name[k + 3] << 24;
+    }
+    return true;
 }
 #endif

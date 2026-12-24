@@ -645,6 +645,11 @@ enum {
     HOST_KEY_F9        = 67
 };
 
+/* Watchdog scratch 3 (scratch 4-7 belong to the SDK's watchdog_reboot)
+ * survives the reboot: Win+F10 leaves this when it switches to USB
+ * DEVICE, so that boot skips the 2.5-s wait for a USB keyboard. */
+#define BOOT_USB_DEVICE_MAGIC 0x55534244u /* 'USBD' */
+
 static __attribute__((noreturn)) void hard_reboot(void)
 {
     /* Full RP2350 reboot, not a guest CPU/BIOS reset. */
@@ -677,6 +682,7 @@ static void usb_role_toggle_and_reboot(void)
     if (old_mode == USB_MODE_HOST)
         usbkbd_early_host_deinit();
 
+    watchdog_hw->scratch[3] = new_mode == USB_MODE_DEVICE ? BOOT_USB_DEVICE_MAGIC : 0u;
     hard_reboot();
 }
 #endif
@@ -1780,7 +1786,12 @@ static void detect_boot_video_override(void)
 #ifdef USB_HID_ENABLED
     const uint32_t started_ms = time_us_32() / 1000u;
     bool usb_report_seen = false;
-    absolute_time_t deadline = make_timeout_time_ms(2500);
+    /* After Win+F10 to USB DEVICE no keyboard can enumerate on that port
+     * (config.ini is not read yet): only the PS/2 window. */
+    const bool usb_device_boot = watchdog_caused_reboot() &&
+                                 watchdog_hw->scratch[3] == BOOT_USB_DEVICE_MAGIC;
+    watchdog_hw->scratch[3] = 0u;
+    absolute_time_t deadline = make_timeout_time_ms(usb_device_boot ? 500 : 2500);
 #else
     absolute_time_t deadline = make_timeout_time_ms(500);
 #endif

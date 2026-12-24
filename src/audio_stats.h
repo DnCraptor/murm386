@@ -2,7 +2,10 @@
  * default): timer IRQ 0 delivery, the AdLib service and the 44.1-kHz
  * mixer. Read and cleared by INT 2Fh AX=E309h (tools/austat/AUSTAT.COM),
  * so an intermittent fault can be checked right after it is heard,
- * without an XLAT_LOG build. Each field has one writer: IRQ 0 and AdLib
+ * without an XLAT_LOG build. Every DOS EXEC clears the live counters at
+ * the child's start and keeps them at its end, with the program's name,
+ * in a ring of the last AUDIO_STATS_RECORDS programs (AUSTAT.COM itself
+ * is not kept). Each field has one writer: IRQ 0 and AdLib
  * fields core 0 (interrupts off or the timer IRQ), mixer fields core 1. */
 #ifndef AUDIO_STATS_H
 #define AUDIO_STATS_H
@@ -35,9 +38,20 @@ typedef struct {
 extern audio_stats_t audio_stats;
 
 #define AUDIO_STATS_COUNT 25u
+#define AUDIO_STATS_RECORDS 4u
+#define AUDIO_STATS_NAME 12u
 /* Counter idx (INT 2Fh AX=E309h BX=idx); idx 0 is the ms since the reset. */
 uint32_t audio_stats_get(unsigned idx, uint32_t now_us);
 void audio_stats_reset(uint32_t now_us);
+/* DOS EXEC: the child starts (clear) and ends (keep, name = its path). */
+void audio_stats_exec_start(uint32_t now_us);
+void audio_stats_exec_end(const char *path, uint32_t now_us);
+/* Record rec (0: live counters, 1: the last program to end, ...): counter
+ * idx below AUDIO_STATS_COUNT, then the name packed 4 bytes per index.
+ * False if there is no such record or index. */
+bool audio_stats_record(unsigned rec, unsigned idx, uint32_t now_us, uint32_t *value);
+unsigned audio_stats_records(void);
+void audio_stats_clear_records(uint32_t now_us);
 
 static inline void audio_stats_irq0_raise(bool requested, uint32_t now)
 {
