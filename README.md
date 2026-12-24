@@ -50,3 +50,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-b733218-ps24.uf2: XLAT_LOG + PC_SAMPLE, t
 firmware/m2p2p-386-VGA256-HSTX-504-P66-06043f7-strchunk.uf2: release, main layout, REPE/REPNE CMPS/SCAS in 64-element chunks.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-6e5bf3b-austat.uf2: release, main layout, AUDIO_STATS (austat/AUSTAT.COM reads the counters).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-af1f015-austat.uf2: as 6e5bf3b-austat, AUSTAT layout 2 (two columns, IRQ 0 latency over 16/50 ms); austat/AUSTAT.COM updated.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-f631a1c-austat.uf2: AUDIO_STATS per program (last 4), Win+F10 boot without the USB keyboard wait; austat/AUSTAT.COM layout 3.
