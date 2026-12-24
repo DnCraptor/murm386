@@ -54,3 +54,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-f631a1c-austat.uf2: AUDIO_STATS per progr
 firmware/m2p2p-386-VGA256-HSTX-504-P66-b622d71-fast16.uf2: release, fast16 interpreter (SRAM) for real-mode code, XRIP loop in flash, L1 20 KiB; jitmode/JITMODE.COM sets when translated code runs (0 always, 1 never, 2 where faster).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-72ae201-fast16-stats.uf2: fast16, L1 24 KiB, FAST16_STATS (jitmode/JITMODE.COM n starts the counters, JITMODE.COM shows them).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-24f14b4-fast16-hang.uf2: as 72ae201-fast16-stats; Win+F9 appends the state of the guest to hang.log.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-1abc44b-fast16-stats.uf2: as 24f14b4-fast16-hang, with the native_done check of fast16.
