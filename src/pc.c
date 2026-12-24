@@ -2443,7 +2443,7 @@ void bios_post(PC *pc) {
 	   (int 11h / and al,30h / cmp al,20h / jz) при любом другом значении
 	   печатает "does not work on the Monochrome Display Adapter" и
 	   выходит. Раньше здесь стояло 00b как обход snow-checking в
-	   Norton SI - см. TODO в coprocessor/README.md. */
+	   Norton SI; с 10b SI (NU 6.0) перепроверен - работает нормально. */
 	equipment |= 0x0020;
 	if (pc->enable_serial)
 		equipment |= 0x0200;                              /* one serial port */

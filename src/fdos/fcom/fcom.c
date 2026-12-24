@@ -7296,12 +7296,26 @@ static int exec_once(CPU *cpu, UWORD command_psp, const fcom_guest_ref &g,
   g.exec_block()->exec.fcb_2 = MK_FP(command_psp, FCOM_WORK_OFFSET +
       (UWORD)offsetof(struct fcom_guest_layout, exec_fcb2));
 
+  const dos_far_ptr isv24 = getvec(0x24);
+
   SET_DS(command_psp);
   CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, filename);
   SET_ES(command_psp);
   CPU_BX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, exec_block);
   CPU_AX = 0x4b00 | exec_mode;
   fcom_intcall(cpu, command_psp, 0x21, "FCOM EXEC");
+  /*
+   * Process termination restores INT 23h/24h from the child's PSP
+   * (0Eh/12h).  A child that damaged its own PSP leaves a broken vector
+   * behind and the next ^C at the prompt jumps through it: PARA.EXE
+   * (Paratrooper) writes a word to PSP:0010h, the segment half of the
+   * INT 23h image, at startup.  MS-DOS COMMAND.COM re-installs its
+   * handlers after every program.  The shell owns INT 23h
+   * (fcom_process_main) and runs on the INT 24h it had before EXEC, so
+   * put both back the same way.
+   */
+  setvec(0x23, MK_FP(command_psp, FCOM_CBREAK_STUB_OFFSET));
+  setvec(0x24, isv24);
   {
     int rc = int21_failed(cpu) ? -(int)CPU_AX : 0;
     capture_exec_status(cpu, command_psp, g, rc);

@@ -680,37 +680,78 @@ was reported in the captured benchmark round.
   (bit 5) set by BH=01h. Keep the CGA color-select layout.
 - [x] AH=06h/07h return CF=1 in modes 04h/05h/06h. Scroll the cell window
   by 8 scanlines per row; BH is the raw fill byte.
-- [ ] AH=00h writes 0000h to 0040:0066 for every mode. The IBM BIOS stores
+- [x] AH=00h writes 0000h to 0040:0066 for every mode. The IBM BIOS stores
   the 3D9h value it programs: 30h for modes 00h-05h, 3Fh for mode 06h.
-- [ ] AH=08h returns CF=1 in graphics modes (the IBM BIOS matches the cell
+- [x] AH=08h returns CF=1 in graphics modes (the IBM BIOS matches the cell
   against the 8x8 font). Rarely used.
+- [x] AH=0Ch/0Dh in modes 04h/05h pass the renderer's internal odd/even
+  offset to write86() as a guest address, and mode 06h passes offset*4:
+  the pixel lands elsewhere or is dropped. Paratrooper draws its bullets
+  with AH=0Ch.
+- [x] AH=09h/0Ah/0Eh read characters 80h..FFh through INT 1Fh, but the
+  vector points at the generic native entry stub: stub code is drawn as
+  glyphs. POST sets INT 1Fh to the upper half of the ROM 8x8 font.
 
-## TODO: text output in EGA/VGA graphics modes (native INT 10h)
+## TODO: text and pixels in EGA/VGA graphics modes (native INT 10h)
 
-- [ ] AH=09h/0Ah return CF=1 and AH=0Eh writes character/attribute pairs
+- [x] AH=09h/0Ah return CF=1 and AH=0Eh writes character/attribute pairs
   to B800 in modes 0Dh-13h, so BIOS and DOS text is invisible there
   (DOS error messages and prompts of programs that stay in a graphics
   mode). AH=06h/07h return CF=1 as well. Needs a planar glyph path
   (8x8/8x14/8x16 by 0040:0085) and a 256-color path for mode 13h.
+- [x] AH=0Ch/0Dh reject y >= 25 (30 in modes 11h/12h): the limit is taken
+  from the text row count, not from the scanline count.
+- [x] AH=0Ch/0Dh in the planar modes address A000 as offset*4 + plane and
+  write each plane byte through write86(): with all planes enabled every
+  write lands in four planes at the wrong offset. Use write mode 2 with
+  the bit mask; save and restore the caller's Sequencer/GC registers.
+- [x] AX=1121h..1124h load the table into font RAM (plane 2, pixel data
+  in a graphics mode) and rewrite CRTC register 09h. They only set INT
+  43h, 0040:0084 and 0040:0085 (SeaBIOS load_gfx_font).
+- [x] INT 43h points at the generic native entry stub. Mode set points it
+  at the ROM font of the mode; AX=1130h BH=00h/01h return the INT 1Fh and
+  INT 43h vectors instead of the ROM 8x16 table.
+- [x] AH=05h rejects every page but 0 in graphics modes and programs the
+  CRTC start address as offset/2, which is right for text only. 0040:004E
+  (page offset) is never updated.
+- [ ] EXT HOST: the graphics scroll (AH=06h/07h, teletype) and AH=08h read
+  video memory byte by byte, one synchronous RPC per byte. Move rows with
+  ext_host_vga_read_bytes()/ext_host_vga_write_bytes(); the planar latch
+  copy needs a plane-by-plane variant there.
+- [ ] AH=13h does not interpret CR/LF/BS/BEL and does not scroll, in text
+  and graphics modes alike. SeaBIOS handle_1013 sends every character
+  through the teletype path.
+- [ ] AH=0Fh returns 0040:0049 in AL without bit 7 of 0040:0087 (the
+  no-clear flag of the last mode set).
+- [ ] AX=1130h BH=05h/07h return the plain 8x14/8x16 tables. The alternate
+  9-dot tables have another layout: character code, glyph, ..., 00h.
+- [ ] VBE modes keep 13h in 0040:0049 with another geometry, so the text
+  and pixel services are disabled there. They need the DISPI stride and
+  bank to draw.
+- [ ] The ROM 8x16 font is CP866, the ROM 8x8 and 8x14 fonts are CP437:
+  text in 8- and 14-line cells (CGA modes, 0Dh/0Eh/10h/13h, 80x50 text)
+  shows CP437 symbols for 80h..FFh instead of Cyrillic.
 
 ## TODO: native shell (FCOM)
 
-- [ ] INT 23h is installed once, in fcom_process_main(). Process
+- [x] INT 23h is installed once, in fcom_process_main(). Process
   termination restores it from the child's PSP (0Eh), so a child that
   damages its own PSP leaves a broken vector behind: PARA.EXE
   (Paratrooper) writes a word to PSP:0010h at startup, and after it
   exits the next Ctrl-C at the prompt jumps to a garbage segment.
   MS-DOS COMMAND.COM re-installs INT 22h/23h/24h after every program
   (SETVECT); do the same after each external command returns.
+- [x] INT 24h is restored from the child's PSP (12h) in the same way and
+  the shell has no handler of its own to put back. Keep the vector that
+  was in force before EXEC and restore it after the child returns.
 
 ## TODO: equipment word and adapter detection
 
-- [ ] 0040:0010 bits 5-4 are 10b again (80x25 color), as every VGA BIOS
+- [x] 0040:0010 bits 5-4 are 10b again (80x25 color), as every VGA BIOS
   leaves them; Paratrooper refuses to start with anything else. The
   earlier 00b was a workaround for Norton SI (NU 6.0), which then waited
-  for a 3DAh retrace per word written. Re-run SI. If it is slow again,
-  the cause is on the 3DAh side or in what SI reads before it (its
-  detection sequence has not been traced), not in the equipment word.
+  for a 3DAh retrace per word written. Re-run on 1.40 with 10b: SI is
+  normal, no artifacts.
 
 ## TODO: PIT/PIC
 

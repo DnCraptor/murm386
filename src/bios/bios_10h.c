@@ -671,8 +671,8 @@ static void vga_program_regs(CPU* cpu, const VgaRegs *r, uint16_t crtc_base)
  *   02h/03h  80x25 color text
  *   07h      80x25 monochrome text
  *
- * Graphics modes need font rendering and pixel addressing, so read/write/
- * scroll helpers below deliberately reject them.
+ * Graphics modes need font rendering and pixel addressing: the handlers
+ * route them to the bios10_gfx_* layer below.
  */
 static bool bios_10h_is_text_mode(uint8_t mode)
 {
@@ -690,11 +690,577 @@ static uint32_t bios_10h_text_base(uint8_t mode)
     return (mode == 0x07) ? 0xB0000u : 0xB8000u;
 }
 
-/*
- * Program VGA CRTC display start address for selected text page.
+/* -------------------------------------------------------------------------
+ * Graphics-mode text and pixel layer.
  *
- * BDA 40:4C stores page size in bytes, while CRTC start address is measured
- * in character cells / words.  Therefore page byte offset is divided by two.
+ * One description of the active graphics surface serves AH=05h..0Eh and
+ * AH=13h.  All addresses are guest addresses: write86()/read86() go through
+ * the VGA memory emulation, which applies the odd/even, planar or chain-4
+ * mapping of the current mode.  Nothing here may use the renderer's
+ * internal plane offsets.
+ *
+ * Reference for the character operations: SeaBIOS vgasrc/vgafb.c
+ * (gfx_write_char, gfx_read_char, gfx_move_chars, gfx_clear_chars).
+ * ---------------------------------------------------------------------- */
+
+#define BIOS10_GFX_CGA4        0   /* 04h/05h: 2 bpp, even/odd banks at B800 */
+#define BIOS10_GFX_CGA2        1   /* 06h: 1 bpp, even/odd banks at B800 */
+#define BIOS10_GFX_MONO        2   /* 11h: one bit plane at A000 */
+#define BIOS10_GFX_PLANAR      3   /* 0Dh/0Eh/0Fh/10h/12h: four planes at A000 */
+#define BIOS10_GFX_LINEAR      4   /* 13h: one byte per pixel at A000 */
+#define BIOS10_GFX_MAX_CHEIGHT 32u
+
+typedef struct {
+    uint8_t  kind;
+    uint8_t  cell_bytes;    /* bytes of one character cell on a scanline */
+    uint8_t  cheight;       /* scanlines per character row */
+    uint8_t  cols;          /* character grid */
+    uint8_t  rows;
+    uint8_t  page;
+    uint16_t width;         /* pixels */
+    uint16_t height;        /* scanlines */
+    uint16_t stride;        /* bytes per scanline */
+    uint32_t base;          /* guest address of the page */
+} Bios10Gfx;
+
+/* compat/frank/gfx.c: a native application owns the display surface. */
+bool frank_gfx_active(void);
+
+/*
+ * Describe the current graphics mode for page PAGE.
+ *
+ * Returns false in text modes, for a page the mode does not have, and when
+ * BDA 40:49 does not describe the real surface: VBE modes and the native
+ * framebuffer lease keep 12h/13h there with a different geometry, so the
+ * text layer must stay away from them.
+ *
+ * Modes with a single page ignore PAGE, as the IBM BIOS does: CGA-era
+ * programs call these services with arbitrary BH.
+ */
+static bool bios10_gfx_get(CPU* cpu, Bios10Gfx *g, uint8_t page)
+{
+    const uint8_t mode = read86(0x449);
+    const VgaMode *m = vga_find_mode(mode);
+    const PC *pc = cpu->cb.io;
+
+    if (!m || m->text)
+        return false;
+    if (frank_gfx_active() ||
+        (pc->vga->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED))
+        return false;
+
+    g->width = (uint16_t)(m->cols * 8u);
+    g->height = (uint16_t)((m->rows_minus_1 + 1u) * m->char_height);
+    g->page = 0;
+    g->base = VGA_MEM_BASE_GFX;
+    g->cell_bytes = 1;
+    g->stride = 80;
+
+    switch (mode) {
+    case 0x04:
+    case 0x05:
+        g->kind = BIOS10_GFX_CGA4;
+        g->cell_bytes = 2;
+        g->base = VGA_MEM_BASE_CGA;
+        break;
+    case 0x06:
+        g->kind = BIOS10_GFX_CGA2;
+        g->base = VGA_MEM_BASE_CGA;
+        break;
+    case 0x11:
+        g->kind = BIOS10_GFX_MONO;
+        break;
+    case 0x13:
+        g->kind = BIOS10_GFX_LINEAR;
+        g->cell_bytes = 8;
+        g->stride = 320;
+        break;
+    default:
+        g->kind = BIOS10_GFX_PLANAR;
+        g->stride = m->cols;
+        if (page) {
+            if (!m->page_size || page >= 0x10000u / m->page_size)
+                return false;
+            g->page = page;
+            g->base += (uint32_t)page * m->page_size;
+        }
+        break;
+    }
+
+    /* The character grid comes from the BDA (AX=1121h..1124h change it),
+     * clamped to what the mode can show. */
+    unsigned cheight = readw86(0x485);
+    if (cheight == 0 || cheight > BIOS10_GFX_MAX_CHEIGHT)
+        cheight = m->char_height;
+    unsigned cols = readw86(0x44A);
+    if (cols == 0 || cols > m->cols)
+        cols = m->cols;
+    unsigned rows = read86(0x484) + 1u;
+    if (rows > g->height / cheight)
+        rows = g->height / cheight;
+
+    g->cheight = (uint8_t)cheight;
+    g->cols = (uint8_t)cols;
+    g->rows = (uint8_t)rows;
+    return true;
+}
+
+static inline uint32_t bios10_gfx_scan_addr(const Bios10Gfx *g, unsigned scan)
+{
+    if (g->kind <= BIOS10_GFX_CGA2)
+        return g->base + ((scan & 1u) ? 0x2000u : 0u) + (scan >> 1) * 80u;
+    return g->base + (uint32_t)scan * g->stride;
+}
+
+/*
+ * Glyph source, as SeaBIOS get_font_data(): INT 43h points at the table for
+ * the current character height; with 8-line cells the characters 80h..FFh
+ * come from INT 1Fh.  POST and mode set point both at the ROM fonts.
+ */
+static uint32_t bios10_gfx_font_addr(uint8_t ch, unsigned cheight)
+{
+    unsigned vec = 0x43u, index = ch;
+
+    if (cheight == 8u && ch >= 128u) {
+        vec = 0x1Fu;
+        index = ch - 128u;
+    }
+    const uint16_t off = readw86(vec * 4u);
+    const uint16_t seg = readw86(vec * 4u + 2u);
+    if (!off && !seg)
+        return bios_10h_rom_font_src((uint8_t)cheight) + (uint32_t)ch * cheight;
+    return ((uint32_t)seg << 4) + off + index * cheight;
+}
+
+/*
+ * Planar modes: Sequencer/Graphics Controller state used by the BIOS.
+ *
+ * The caller's registers are saved and put back, index registers included,
+ * so a program (or an interrupt handler printing through DOS) does not lose
+ * its own write mode, bit mask or plane selection.
+ */
+typedef struct {
+    uint8_t seq_index, gc_index;
+    uint8_t sr2;                    /* plane write mask */
+    uint8_t gr0, gr1, gr3, gr4, gr5, gr8;
+} Bios10PlanarState;
+
+static inline uint8_t bios10_gc_read(CPU* cpu, uint8_t index)
+{
+    cpu_portout8(0x3CE, index);
+    return cpu_portin8(0x3CF);
+}
+
+static inline void bios10_gc_write(CPU* cpu, uint8_t index, uint8_t value)
+{
+    cpu_portout8(0x3CE, index);
+    cpu_portout8(0x3CF, value);
+}
+
+static inline void bios10_seq_plane_mask(CPU* cpu, uint8_t mask)
+{
+    cpu_portout8(0x3C4, 0x02);
+    cpu_portout8(0x3C5, mask);
+}
+
+/* Save the state and establish the baseline: write mode 0, read mode 0,
+ * no set/reset, no rotate or logical function, full bit mask. */
+static void bios10_planar_enter(CPU* cpu, Bios10PlanarState *st)
+{
+    st->seq_index = cpu_portin8(0x3C4);
+    st->gc_index = cpu_portin8(0x3CE);
+    cpu_portout8(0x3C4, 0x02);
+    st->sr2 = cpu_portin8(0x3C5);
+    st->gr0 = bios10_gc_read(cpu, 0);
+    st->gr1 = bios10_gc_read(cpu, 1);
+    st->gr3 = bios10_gc_read(cpu, 3);
+    st->gr4 = bios10_gc_read(cpu, 4);
+    st->gr5 = bios10_gc_read(cpu, 5);
+    st->gr8 = bios10_gc_read(cpu, 8);
+
+    bios10_gc_write(cpu, 1, 0x00);
+    bios10_gc_write(cpu, 3, 0x00);
+    bios10_gc_write(cpu, 5, st->gr5 & (uint8_t)~0x0Bu);
+    bios10_gc_write(cpu, 8, 0xFF);
+}
+
+static void bios10_planar_leave(CPU* cpu, const Bios10PlanarState *st)
+{
+    bios10_seq_plane_mask(cpu, st->sr2);
+    bios10_gc_write(cpu, 0, st->gr0);
+    bios10_gc_write(cpu, 1, st->gr1);
+    bios10_gc_write(cpu, 3, st->gr3);
+    bios10_gc_write(cpu, 4, st->gr4);
+    bios10_gc_write(cpu, 5, st->gr5);
+    bios10_gc_write(cpu, 8, st->gr8);
+    cpu_portout8(0x3C4, st->seq_index);
+    cpu_portout8(0x3CE, st->gc_index);
+}
+
+/* Route reads and writes to one plane (SeaBIOS stdvga_planar4_plane). */
+static inline void bios10_planar_plane(CPU* cpu, unsigned plane)
+{
+    bios10_seq_plane_mask(cpu, (uint8_t)(1u << plane));
+    bios10_gc_write(cpu, 4, (uint8_t)plane);
+}
+
+/*
+ * Draw CNT copies of character CH starting at cell (ROW, COL); the run
+ * continues into the following rows.  ATTR is the BL of AH=09h/0Ah/0Eh:
+ * the color, with bit 7 = XOR into the screen.  In the 256-color mode BL
+ * is the whole color and there is no XOR.  Without XOR the cell is
+ * overwritten and its background is color 0.  The cursor is not touched.
+ */
+static void bios10_gfx_write_chars(CPU* cpu, const Bios10Gfx *g,
+                                   unsigned row, unsigned col,
+                                   uint8_t ch, uint8_t attr, uint16_t cnt)
+{
+    if (row >= g->rows || col >= g->cols || cnt == 0)
+        return;
+
+    uint8_t glyph[BIOS10_GFX_MAX_CHEIGHT];
+    const uint32_t font = bios10_gfx_font_addr(ch, g->cheight);
+    for (unsigned y = 0; y < g->cheight; ++y)
+        glyph[y] = read86(font + y);
+
+    const bool planar = g->kind == BIOS10_GFX_PLANAR;
+    const bool xor_mode = g->kind != BIOS10_GFX_LINEAR &&
+                          (attr & BIOS10_PIXEL_XOR) != 0;
+    const unsigned first = row * g->cols + col;
+    unsigned last = first + cnt;
+    if (last > (unsigned)g->rows * g->cols)
+        last = (unsigned)g->rows * g->cols;
+
+    Bios10PlanarState st;
+    if (planar)
+        bios10_planar_enter(cpu, &st);
+
+    /* A planar surface is written plane by plane; the others have one layer. */
+    for (unsigned layer = 0; layer < (planar ? 4u : 1u); ++layer) {
+        if (planar)
+            bios10_planar_plane(cpu, layer);
+        for (unsigned pos = first; pos < last; ++pos) {
+            const unsigned x = (pos % g->cols) * g->cell_bytes;
+            const unsigned y0 = (pos / g->cols) * g->cheight;
+            for (unsigned y = 0; y < g->cheight; ++y) {
+                const uint32_t addr = bios10_gfx_scan_addr(g, y0 + y) + x;
+                const uint8_t bits = glyph[y];
+
+                if (g->kind == BIOS10_GFX_LINEAR) {
+                    for (unsigned b = 0; b < 8u; ++b)
+                        write86(addr + b, (bits & (0x80u >> b)) ? attr : 0);
+                } else if (g->kind == BIOS10_GFX_CGA4) {
+                    const unsigned color = attr & 3u;
+                    for (unsigned b = 0; b < 2u; ++b) {
+                        uint8_t pixels = 0;
+                        for (unsigned px = 0; px < 4u; ++px) {
+                            if (bits & (0x80u >> (b * 4u + px)))
+                                pixels |= (uint8_t)(color << (6u - 2u * px));
+                        }
+                        if (xor_mode)
+                            pixels ^= read86(addr + b);
+                        write86(addr + b, pixels);
+                    }
+                } else {
+                    /* One bit per pixel in this layer. */
+                    uint8_t pixels = ((attr >> layer) & 1u) ? bits : 0;
+                    if (xor_mode)
+                        pixels ^= read86(addr);
+                    write86(addr, pixels);
+                }
+            }
+        }
+    }
+
+    if (planar)
+        bios10_planar_leave(cpu, &st);
+}
+
+/*
+ * Scroll the cell window (TOP,LEFT)-(BOTTOM,RIGHT) by LINES character rows.
+ * The caller has clamped the window to the grid and LINES to 1..height;
+ * LINES == height clears the window.
+ *
+ * Destination scanlines are walked away from the source, so each source
+ * scanline is read before it is overwritten.  Planar modes move all four
+ * planes at once through the latches (write mode 1) and blank with
+ * set/reset, as the IBM BIOS does.
+ *
+ * ATTR is the BH of AH=06h/07h.  CGA modes store it as a raw byte (IBM BIOS
+ * GRAPHICS_UP/GRAPHICS_DOWN: MOV AL,BH / REP STOSB); in the other modes it
+ * is the color of the blanked rows.
+ */
+static void bios10_gfx_scroll(CPU* cpu, const Bios10Gfx *g,
+                              unsigned top, unsigned left,
+                              unsigned bottom, unsigned right,
+                              unsigned lines, bool down, uint8_t attr)
+{
+    const unsigned x0 = left * g->cell_bytes;
+    const unsigned bytes = (right - left + 1u) * g->cell_bytes;
+    const unsigned scan_top = top * g->cheight;
+    const unsigned scans = (bottom - top + 1u) * g->cheight;
+    const unsigned shift = lines * g->cheight;
+    const unsigned moved = shift < scans ? scans - shift : 0u;
+    const bool planar = g->kind == BIOS10_GFX_PLANAR;
+    uint8_t fill = attr;
+    Bios10PlanarState st;
+
+    if (planar) {
+        bios10_planar_enter(cpu, &st);
+        bios10_seq_plane_mask(cpu, 0x0F);
+        bios10_gc_write(cpu, 5, (st.gr5 & (uint8_t)~0x0Bu) | 0x01u);
+    }
+    for (unsigned i = 0; i < moved; ++i) {
+        const unsigned scan = down ? scan_top + scans - 1u - i : scan_top + i;
+        const uint32_t dst = bios10_gfx_scan_addr(g, scan) + x0;
+        const uint32_t src =
+            bios10_gfx_scan_addr(g, down ? scan - shift : scan + shift) + x0;
+        for (unsigned b = 0; b < bytes; ++b)
+            write86(dst + b, read86(src + b));
+    }
+
+    if (planar) {
+        /* Write mode 0 with set/reset on every plane: the CPU byte is
+         * ignored and each written pixel takes the color. */
+        bios10_gc_write(cpu, 5, st.gr5 & (uint8_t)~0x0Bu);
+        bios10_gc_write(cpu, 0, attr & 0x0Fu);
+        bios10_gc_write(cpu, 1, 0x0F);
+        fill = 0;
+    } else if (g->kind == BIOS10_GFX_MONO) {
+        fill = (attr & 1u) ? 0xFFu : 0x00u;
+    }
+    for (unsigned i = moved; i < scans; ++i) {
+        const unsigned scan = down ? scan_top + scans - 1u - i : scan_top + i;
+        const uint32_t dst = bios10_gfx_scan_addr(g, scan) + x0;
+        for (unsigned b = 0; b < bytes; ++b)
+            write86(dst + b, fill);
+    }
+
+    if (planar)
+        bios10_planar_leave(cpu, &st);
+}
+
+/*
+ * AH=08h in graphics modes (SeaBIOS gfx_read_char): rebuild the bit pattern
+ * of the cell - any non-zero pixel is foreground - and look it up in the
+ * current font.  *CH is the first matching character, 0 when nothing
+ * matches; *ATTR is the foreground color found.
+ */
+static void bios10_gfx_read_char(CPU* cpu, const Bios10Gfx *g,
+                                 unsigned row, unsigned col,
+                                 uint8_t *ch, uint8_t *attr)
+{
+    uint8_t lines[BIOS10_GFX_MAX_CHEIGHT];
+    uint8_t fg = 0;
+    const bool planar = g->kind == BIOS10_GFX_PLANAR;
+    Bios10PlanarState st;
+
+    *ch = 0;
+    *attr = 0;
+    if (row >= g->rows || col >= g->cols)
+        return;
+
+    for (unsigned y = 0; y < g->cheight; ++y)
+        lines[y] = 0;
+
+    if (planar)
+        bios10_planar_enter(cpu, &st);
+    for (unsigned layer = 0; layer < (planar ? 4u : 1u); ++layer) {
+        if (planar)
+            bios10_gc_write(cpu, 4, (uint8_t)layer);
+        for (unsigned y = 0; y < g->cheight; ++y) {
+            const uint32_t addr =
+                bios10_gfx_scan_addr(g, row * g->cheight + y) + col * g->cell_bytes;
+
+            if (g->kind == BIOS10_GFX_LINEAR) {
+                for (unsigned b = 0; b < 8u; ++b) {
+                    const uint8_t v = read86(addr + b);
+                    if (v) {
+                        lines[y] |= (uint8_t)(0x80u >> b);
+                        fg = v;
+                    }
+                }
+            } else if (g->kind == BIOS10_GFX_CGA4) {
+                for (unsigned b = 0; b < 2u; ++b) {
+                    const uint8_t v = read86(addr + b);
+                    for (unsigned px = 0; px < 4u; ++px) {
+                        const uint8_t c = (v >> (6u - 2u * px)) & 3u;
+                        if (c) {
+                            lines[y] |= (uint8_t)(0x80u >> (b * 4u + px));
+                            fg = c;
+                        }
+                    }
+                }
+            } else {
+                const uint8_t v = read86(addr);
+                lines[y] |= v;
+                if (v)
+                    fg |= (uint8_t)(1u << layer);
+            }
+        }
+    }
+    if (planar)
+        bios10_planar_leave(cpu, &st);
+
+    for (unsigned car = 0; car < 256u; ++car) {
+        const uint32_t font = bios10_gfx_font_addr((uint8_t)car, g->cheight);
+        unsigned y = 0;
+        while (y < g->cheight && read86(font + y) == lines[y])
+            ++y;
+        if (y == g->cheight) {
+            *ch = (uint8_t)car;
+            *attr = fg;
+            return;
+        }
+    }
+}
+
+/*
+ * AH=0Eh in graphics modes.
+ *
+ * The glyph goes through the AH=09h path in color COLOR (bit 7 = XOR), then
+ * the cursor of the surface's page advances.  At the bottom the whole grid
+ * scrolls up by one character row and the new row gets background 0.
+ */
+static void bios10_gfx_teletype(CPU* cpu, const Bios10Gfx *g,
+                                uint8_t ch, uint8_t color)
+{
+    const uint32_t cur_addr = 0x450u + g->page * 2u;
+    const uint16_t cur = readw86(cur_addr);
+    unsigned row = cur >> 8;
+    unsigned col = cur & 0xffu;
+
+    switch (ch) {
+        case 0x07: /* BEL */
+            return;
+
+        case 0x08: /* BS */
+            if (col > 0)
+                --col;
+            break;
+
+        case 0x0D: /* CR */
+            col = 0;
+            break;
+
+        case 0x0A: /* LF */
+            ++row;
+            break;
+
+        default:
+            bios10_gfx_write_chars(cpu, g, row, col, ch, color, 1);
+            if (++col >= g->cols) {
+                col = 0;
+                ++row;
+            }
+            break;
+    }
+
+    if (row >= g->rows) {
+        bios10_gfx_scroll(cpu, g, 0, 0, g->rows - 1u, g->cols - 1u, 1, false, 0);
+        row = g->rows - 1u;
+    }
+
+    writew86(cur_addr, (uint16_t)((row << 8) | col));
+    bios_10h_set_crtc_cursor(cpu, g->page, (uint8_t)row, (uint8_t)col);
+}
+
+/*
+ * AH=0Ch.  VALUE is AL: the color, with bit 7 = XOR except in the 256-color
+ * mode.  Planar modes use write mode 2 through the bit mask, so one latch
+ * read and one write update all four planes.
+ */
+static void bios10_gfx_put_pixel(CPU* cpu, const Bios10Gfx *g,
+                                 unsigned x, unsigned y, uint8_t value)
+{
+    if (x >= g->width || y >= g->height)
+        return;
+
+    const uint32_t line = bios10_gfx_scan_addr(g, y);
+    const bool xor_mode = (value & BIOS10_PIXEL_XOR) != 0;
+
+    if (g->kind == BIOS10_GFX_LINEAR) {
+        write86(line + x, value);
+    } else if (g->kind == BIOS10_GFX_CGA4) {
+        const uint32_t addr = line + (x >> 2);
+        const unsigned shift = (3u - (x & 3u)) * 2u;
+        const uint8_t pix = (uint8_t)((value & 3u) << shift);
+        uint8_t old = read86(addr);
+
+        if (xor_mode)
+            old ^= pix;
+        else
+            old = (uint8_t)((old & ~(3u << shift)) | pix);
+        write86(addr, old);
+    } else if (g->kind == BIOS10_GFX_PLANAR) {
+        const uint32_t addr = line + (x >> 3);
+        Bios10PlanarState st;
+
+        bios10_planar_enter(cpu, &st);
+        bios10_seq_plane_mask(cpu, 0x0F);
+        bios10_gc_write(cpu, 3, xor_mode ? 0x18 : 0x00);
+        bios10_gc_write(cpu, 5, (st.gr5 & (uint8_t)~0x0Bu) | 0x02u);
+        bios10_gc_write(cpu, 8, (uint8_t)(0x80u >> (x & 7u)));
+        (void)read86(addr);                 /* load the latches */
+        write86(addr, value & 0x0Fu);
+        bios10_planar_leave(cpu, &st);
+    } else {
+        const uint32_t addr = line + (x >> 3);
+        const uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
+        uint8_t old = read86(addr);
+
+        if (xor_mode) {
+            if (value & 1u)
+                old ^= mask;
+        } else if (value & 1u) {
+            old |= mask;
+        } else {
+            old &= (uint8_t)~mask;
+        }
+        write86(addr, old);
+    }
+}
+
+/* AH=0Dh: the color of one pixel, 0 outside the surface. */
+static uint8_t bios10_gfx_get_pixel(CPU* cpu, const Bios10Gfx *g,
+                                    unsigned x, unsigned y)
+{
+    if (x >= g->width || y >= g->height)
+        return 0;
+
+    const uint32_t line = bios10_gfx_scan_addr(g, y);
+
+    if (g->kind == BIOS10_GFX_LINEAR)
+        return read86(line + x);
+    if (g->kind == BIOS10_GFX_CGA4)
+        return (read86(line + (x >> 2)) >> ((3u - (x & 3u)) * 2u)) & 3u;
+
+    const uint32_t addr = line + (x >> 3);
+    const uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
+
+    if (g->kind == BIOS10_GFX_PLANAR) {
+        Bios10PlanarState st;
+        uint8_t color = 0;
+
+        bios10_planar_enter(cpu, &st);
+        for (unsigned plane = 0; plane < 4u; ++plane) {
+            bios10_gc_write(cpu, 4, (uint8_t)plane);
+            if (read86(addr) & mask)
+                color |= (uint8_t)(1u << plane);
+        }
+        bios10_planar_leave(cpu, &st);
+        return color;
+    }
+    return (read86(addr) & mask) ? 1u : 0u;
+}
+
+/*
+ * Select the displayed page: BDA 40:62/40:4E and the CRTC start address.
+ *
+ * BDA 40:4C is the page size in bytes and 40:4E the byte offset of the
+ * active page in the regen buffer.  The CRTC start address counts character
+ * cells in text modes (two bytes each) and bytes in graphics modes - SeaBIOS
+ * set_active_page() / stdvga_set_displaystart().
  *
  * CRTC registers:
  *   0Ch = start address high
@@ -710,8 +1276,10 @@ static void bios_10h_set_display_page(CPU* cpu, uint8_t page)
     if (crtc == 0)
         crtc = 0x3D4;
 
-    uint16_t start = ((uint16_t)page * page_size) / 2;
+    uint16_t offset = (uint16_t)page * page_size;
+    uint16_t start = bios_10h_is_text_mode(read86(0x449)) ? offset / 2 : offset;
 
+    writew86(0x44E, offset);
     write86(0x462, page);
 
     cpu_portout8(crtc, 0x0C);
@@ -807,6 +1375,21 @@ static void bios_10h_apply_selected_text_scanlines(CPU* cpu)
     cpu_portout8(crtc + 1, reg09);
 }
 
+/* Point INT 43h (graphics character table) at the ROM font of HEIGHT. */
+static void bios10_set_int43_rom_font(uint8_t height)
+{
+    uint16_t off;
+
+    switch (height) {
+    case 8:  off = BIOS_FONT8X8_OFF;  break;
+    case 14: off = BIOS_FONT8X14_OFF; break;
+    case 16: off = BIOS_FONT8X16_OFF; break;
+    default: return;
+    }
+    writew86(0x43 * 4 + 0, off);
+    writew86(0x43 * 4 + 2, BIOS_FONT_SEG);
+}
+
 /*
 VIDEO - SET VIDEO MODE
 AH = 00h
@@ -869,7 +1452,13 @@ static bool bios_10h_00h(CPU* cpu)
     writew86(0x44E, 0x0000);
     write86 (0x462, 0x00);
     writew86(0x463, m->crtc_base);
-    writew86(0x466, 0x0000);
+    /* 40:66 shadows the CGA color-select register 3D9h.  Mode set leaves
+     * palette 1 with intensity for the text and 320x200 CGA modes (30h)
+     * and white on black for 640x200 (3Fh): IBM BIOS SET_MODE, DOSBox
+     * INT10_SetVideoMode.  The EGA/VGA graphics modes do not use the byte.
+     * 40:67 is not video data and is left alone. */
+    if (mode <= 0x07)
+        write86(0x466, mode == 0x06 ? 0x3F : 0x30);
     write86 (0x484, m->rows_minus_1);
     writew86(0x485, m->char_height);
 
@@ -926,6 +1515,11 @@ static bool bios_10h_00h(CPU* cpu)
        AH=12h/BL=30h AL=00h стирался раньше, чем применялся. */
     write86(BIOS10_BDA_MODESET_CTL,
             read86(BIOS10_BDA_MODESET_CTL) & 0x7F);
+
+    /* INT 43h -> ROM font of the character height now in effect (SeaBIOS
+       vga_set_mode, DOSBox FinishSetMode).  Text output in graphics modes
+       takes its glyphs through this vector. */
+    bios10_set_int43_rom_font((uint8_t)readw86(0x485));
 
     if (!no_clear) {
 #ifdef MURM_EXT_HOST
@@ -1410,8 +2004,10 @@ Return:
 Nothing
 
 Desc:
-Selects which text page is displayed.  Cursor coordinates for every page
-are still stored independently in BDA 40:50..5F.
+Selects which page is displayed.  Cursor coordinates for every page are
+still stored independently in BDA 40:50..5F.  Text modes have eight pages;
+of the graphics modes only the planar ones with a page size (0Dh, 0Eh, 0Fh,
+10h) have more than one.
 */
 static bool bios_10h_05h(CPU* cpu)
 {
@@ -1423,14 +2019,14 @@ static bool bios_10h_05h(CPU* cpu)
         return true;
     }
 
-    /*
-     * For graphics modes keep the BIOS call harmless.  Classic BIOSes have
-     * mode-specific rules here; for this native BIOS only text pages are
-     * useful now.
-     */
+    /* A graphics mode accepts only the pages it has. */
     if (!bios_10h_is_text_mode(mode) && page != 0) {
-        cf = 1;
-        return true;
+        Bios10Gfx g;
+
+        if (!bios10_gfx_get(cpu, &g, page) || g.page != page) {
+            cf = 1;
+            return true;
+        }
     }
 
     bios_10h_set_display_page(cpu, page);
@@ -1459,121 +2055,6 @@ static void bios_text_copy_row(CPU *cpu, uint32_t dst, uint32_t src, unsigned by
 }
 
 /*
- * CGA graphics modes 04h/05h/06h: character-cell helpers shared by
- * AH=06h/07h (scroll), AH=09h/0Ah (write character) and AH=0Eh (teletype).
- *
- * Guest-visible layout: even scanlines at B800:0000, odd scanlines at
- * B800:2000, 80 bytes per scanline. A character cell is 8 scanlines high
- * and 2 bytes wide in modes 04h/05h (40 columns), 1 byte wide in mode 06h
- * (80 columns). Addresses are guest B800 addresses: write86() performs the
- * mapping to the internal VGA plane layout.
- */
-static inline bool bios10_is_cga_gfx_mode(uint8_t mode)
-{
-    return mode >= 0x04 && mode <= 0x06;
-}
-
-static inline uint32_t bios10_cga_gfx_scan_addr(unsigned scan)
-{
-    return VGA_MEM_BASE_CGA + ((scan & 1u) ? 0x2000u : 0u) + (scan >> 1) * 80u;
-}
-
-/*
- * Draw CNT copies of character CH starting at cell (ROW, COL). ATTR is the
- * BL of AH=09h/0Ah/0Eh: color in bits 1-0 (bit 0 in mode 06h), bit 7 = XOR
- * with the screen contents. Without XOR the whole cell is overwritten, the
- * background is color 0. The BIOS cursor is not touched.
- */
-static void bios10_cga_gfx_write_chars(uint8_t mode, unsigned row, unsigned col,
-                                       uint8_t ch, uint8_t attr, uint16_t cnt)
-{
-    const unsigned cell_cols = mode == 0x06 ? 80u : 40u;
-    const unsigned cell_bytes = mode == 0x06 ? 1u : 2u;
-    const unsigned color = attr & (mode == 0x06 ? 1u : 3u);
-    const bool xor_mode = (attr & BIOS10_PIXEL_XOR) != 0;
-
-    if (row >= 25u || col >= cell_cols)
-        return;
-
-    uint32_t font = bios_10h_rom_font_src(8) + (uint32_t)ch * 8u;
-    /* INT 1Fh supplies the upper 128 CGA graphics characters. */
-    if (ch >= 128u) {
-        const uint16_t off = readw86(0x1fu * 4u);
-        const uint16_t seg = readw86(0x1fu * 4u + 2u);
-        if (off || seg)
-            font = ((uint32_t)seg << 4) + off + (uint32_t)(ch - 128u) * 8u;
-    }
-    uint8_t glyph[8][2];
-    for (unsigned y = 0; y < 8u; ++y) {
-        const uint8_t bits = read86(font + y);
-        if (cell_bytes == 1u) {
-            glyph[y][0] = color ? bits : 0;
-        } else {
-            for (unsigned b = 0; b < 2u; ++b) {
-                uint8_t pixels = 0;
-                for (unsigned x = 0; x < 4u; ++x) {
-                    if (bits & (0x80u >> (b * 4u + x)))
-                        pixels |= color << (6u - 2u * x);
-                }
-                glyph[y][b] = pixels;
-            }
-        }
-    }
-    /* CNT counts characters and runs on into the following rows. */
-    unsigned pos = row * cell_cols + col;
-    while (cnt-- && pos < 25u * cell_cols) {
-        const unsigned x = (pos % cell_cols) * cell_bytes;
-        const unsigned y0 = (pos / cell_cols) * 8u;
-        for (unsigned y = 0; y < 8u; ++y) {
-            const uint32_t addr = bios10_cga_gfx_scan_addr(y0 + y) + x;
-            for (unsigned b = 0; b < cell_bytes; ++b) {
-                uint8_t pixels = glyph[y][b];
-                if (xor_mode)
-                    pixels ^= read86(addr + b);
-                write86(addr + b, pixels);
-            }
-        }
-        ++pos;
-    }
-}
-
-/*
- * Scroll the cell window (TOP,LEFT)-(BOTTOM,RIGHT) by LINES character rows.
- * The caller has clamped the window to the screen and LINES to 1..height
- * (LINES == height clears the window). A character row is 8 scanlines, so
- * source and destination scanlines always lie in the same interleaved half.
- * Blanked rows are filled with the raw byte FILL: the IBM BIOS stores BH
- * unchanged (GRAPHICS_UP/GRAPHICS_DOWN: MOV AL,BH / REP STOSB).
- */
-static void bios10_cga_gfx_scroll(uint8_t mode, unsigned top, unsigned left,
-                                  unsigned bottom, unsigned right,
-                                  unsigned lines, bool down, uint8_t fill)
-{
-    const unsigned cell_bytes = mode == 0x06 ? 1u : 2u;
-    const unsigned x0 = left * cell_bytes;
-    const unsigned bytes = (right - left + 1u) * cell_bytes;
-    const unsigned scan_top = top * 8u;
-    const unsigned scans = (bottom - top + 1u) * 8u;
-    const unsigned shift = lines * 8u;
-
-    /* Walk destination scanlines away from the source, so every source
-     * scanline is read before it is overwritten. */
-    for (unsigned i = 0; i < scans; ++i) {
-        const unsigned scan = down ? scan_top + scans - 1u - i : scan_top + i;
-        const uint32_t dst = bios10_cga_gfx_scan_addr(scan) + x0;
-        if (i + shift < scans) {
-            const uint32_t src =
-                bios10_cga_gfx_scan_addr(down ? scan - shift : scan + shift) + x0;
-            for (unsigned b = 0; b < bytes; ++b)
-                write86(dst + b, read86(src + b));
-        } else {
-            for (unsigned b = 0; b < bytes; ++b)
-                write86(dst + b, fill);
-        }
-    }
-}
-
-/*
  * Common implementation for INT 10h/AH=06h and AH=07h.
  *
  * AH=06h scrolls a rectangular text window up.
@@ -1585,23 +2066,30 @@ static void bios10_cga_gfx_scroll(uint8_t mode, unsigned top, unsigned left,
  * CH,CL = upper-left row/column.
  * DH,DL = lower-right row/column.
  *
- * Text modes and CGA graphics modes 04h/05h/06h are handled.  In the CGA
- * graphics modes the window is in character cells and BH is the raw fill
- * byte.  EGA/VGA graphics modes are not emulated here.
+ * In graphics modes the window is in character cells of the active page.
+ * BH is then the raw fill byte in the CGA modes 04h/05h/06h and the color
+ * of the blanked rows in the EGA/VGA modes.
  */
 static bool bios_10h_scroll_window(CPU* cpu, bool down)
 {
     uint8_t mode = read86(0x449);
-    const bool cga_gfx = bios10_is_cga_gfx_mode(mode);
+    const bool text = bios_10h_is_text_mode(mode);
+    uint8_t page = read86(0x462);
+    Bios10Gfx g = { 0 };
 
-    if (!cga_gfx && !bios_10h_is_text_mode(mode)) {
+    if (!text && !bios10_gfx_get(cpu, &g, page)) {
         cf = 1;
         return true;
     }
 
     uint16_t cols = readw86(0x44A);
     uint8_t rows_minus_1 = read86(0x484);
-    uint8_t page = read86(0x462);
+
+    if (!text) {
+        /* The grid the surface can really show. */
+        cols = g.cols;
+        rows_minus_1 = g.rows - 1;
+    }
     uint8_t lines = CPU_AL;
     uint8_t attr = CPU_BH;
 
@@ -1641,8 +2129,8 @@ static bool bios_10h_scroll_window(CPU* cpu, bool down)
     if (lines == 0 || lines >= height)
         lines = height;
 
-    if (cga_gfx) {
-        bios10_cga_gfx_scroll(mode, top, left, bottom, right, lines, down, attr);
+    if (!text) {
+        bios10_gfx_scroll(cpu, &g, top, left, bottom, right, lines, down, attr);
         cf = 0;
         return true;
     }
@@ -1679,15 +2167,31 @@ Return:
 AH = attribute
 AL = character
 
-Only text modes are implemented.  Graphics modes would need font/pixel
-reverse mapping and are not useful for normal DOS boot text output.
+In graphics modes the cell is matched against the current font: AL is the
+character found (00h when nothing matches), AH its foreground color.
 */
 static bool bios_10h_08h(CPU* cpu)
 {
     uint8_t mode = read86(0x449);
     uint8_t page = CPU_BH;
 
-    if (page > 7 || !bios_10h_is_text_mode(mode)) {
+    if (!bios_10h_is_text_mode(mode)) {
+        Bios10Gfx g;
+        uint8_t ch, attr;
+
+        if (!bios10_gfx_get(cpu, &g, page)) {
+            cf = 1;
+            return true;
+        }
+        const uint16_t cur = readw86(0x450u + g.page * 2u);
+        bios10_gfx_read_char(cpu, &g, cur >> 8, cur & 0xffu, &ch, &attr);
+        CPU_AL = ch;
+        CPU_AH = attr;
+        cf = 0;
+        return true;
+    }
+
+    if (page > 7) {
         cf = 1;
         return true;
     }
@@ -1716,9 +2220,8 @@ Desc:
 Writes only character bytes, preserving existing attributes.
 Cursor position is not advanced.
 
-Text modes and CGA graphics modes 04h/05h/06h are handled.  In graphics
-modes there are no attributes to preserve: the call draws the glyph in
-color BL exactly as AH=09h does.
+In graphics modes there are no attributes to preserve: the call draws the
+glyph in color BL exactly as AH=09h does.
 */
 static bool bios_10h_0Ah(CPU* cpu)
 {
@@ -1731,20 +2234,21 @@ static bool bios_10h_0Ah(CPU* cpu)
         return true;
     }
 
-    if (bios10_is_cga_gfx_mode(mode)) {
-        /* One page only, same rule as AH=09h. */
-        if (page != 0) {
+    if (!bios_10h_is_text_mode(mode)) {
+        Bios10Gfx g;
+
+        if (!bios10_gfx_get(cpu, &g, page)) {
             cf = 1;
             return true;
         }
-        const uint16_t cur = readw86(0x450);
-        bios10_cga_gfx_write_chars(mode, cur >> 8, cur & 0xffu,
-                                   CPU_AL, CPU_BL, cnt);
+        const uint16_t cur = readw86(0x450u + g.page * 2u);
+        bios10_gfx_write_chars(cpu, &g, cur >> 8, cur & 0xffu,
+                               CPU_AL, CPU_BL, cnt);
         cf = 0;
         return true;
     }
 
-    if (page > 7 || !bios_10h_is_text_mode(mode)) {
+    if (page > 7) {
         cf = 1;
         return true;
     }
@@ -1778,158 +2282,6 @@ static bool bios_10h_0Ah(CPU* cpu)
 }
 
 /*
- * Write one pixel in CGA 320x200 4-color modes 04h/05h.
- *
- * Guest-visible CGA layout:
- *   even scanlines: B800:0000
- *   odd  scanlines: B800:2000
- *   80 bytes per scanline
- *   4 pixels per byte, 2 bits per pixel, MSB first
- *
- * Low-level VGA renderer stores CGA bytes through VGA odd/even layout:
- *   vga_addr = ((cga_addr & ~1) << 1) | (cga_addr & 1)
- *
- * That formula is already used by render_gfx_line_cga() in the low-level
- * driver, so BIOS writes the same layout.
- */
-static void bios_10h_putpixel_cga4(uint16_t x, uint16_t y,
-                                   uint8_t color, bool xor_mode)
-{
-    uint32_t cga_bank = (y & 1) ? 0x2000u : 0x0000u;
-    uint32_t cga_row = y >> 1;
-    uint32_t cga_addr = cga_bank + cga_row * 80u + (x >> 2);
-    uint32_t vga_addr = ((cga_addr & ~1u) << 1) | (cga_addr & 1u);
-    uint32_t addr = VGA_MEM_BASE_CGA + vga_addr;
-
-    uint8_t shift = (uint8_t)((3u - (x & 3u)) * 2u);
-    uint8_t mask = (uint8_t)(0x03u << shift);
-    uint8_t pix = (uint8_t)((color & 0x03u) << shift);
-    uint8_t old = read86(addr);
-
-    if (xor_mode)
-        old ^= pix;
-    else
-        old = (old & ~mask) | pix;
-
-    write86(addr, old);
-}
-
-/*
- * Write one pixel in CGA 640x200 2-color mode 06h.
- *
- * Guest-visible CGA layout is the same even/odd 0/2000h split as mode 04h,
- * but each byte contains 8 one-bit pixels.
- *
- * The low-level renderer reads only VGA plane 0 for this mode and places
- * every guest byte at offset*4.  Therefore BIOS writes:
- *
- *   physical = B8000h + cga_addr * 4
- */
-static void bios_10h_putpixel_cga2(uint16_t x, uint16_t y,
-                                   uint8_t color, bool xor_mode)
-{
-    uint32_t bank = (y & 1) ? 0x2000u : 0x0000u;
-    uint32_t row = y >> 1;
-    uint32_t cga_addr = bank + row * 80u + (x >> 3);
-    uint32_t addr = VGA_MEM_BASE_CGA + cga_addr * 4u;
-
-    uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
-    uint8_t old = read86(addr);
-
-    if (xor_mode) {
-        if (color & 0x01)
-            old ^= mask;
-    } else {
-        if (color & 0x01)
-            old |= mask;
-        else
-            old &= ~mask;
-    }
-
-    write86(addr, old);
-}
-
-/*
- * Write one pixel in EGA/VGA planar 16-color modes.
- *
- * Low-level renderer reads one uint32_t per 8 pixels:
- *
- *   byte 0 = plane 0
- *   byte 1 = plane 1
- *   byte 2 = plane 2
- *   byte 3 = plane 3
- *
- * Each plane byte stores the same pixel bit position.  The final 4-bit color
- * is assembled by render_gfx_line_ega().
- *
- * page_base allows old BIOS page numbers in modes where page_size is nonzero.
- */
-static void bios_10h_putpixel_planar16(const VgaMode *m,
-                                       uint8_t page,
-                                       uint16_t x,
-                                       uint16_t y,
-                                       uint8_t color,
-                                       bool xor_mode)
-{
-    uint32_t page_base = m->page_size ? (uint32_t)page * m->page_size : 0;
-    uint32_t bytes_per_line = m->cols;
-    uint32_t byte_index = page_base + (uint32_t)y * bytes_per_line + (x >> 3);
-    uint32_t addr = VGA_MEM_BASE_GFX + byte_index * 4u;
-
-    uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
-
-    for (uint8_t plane = 0; plane < 4; plane++) {
-        uint8_t old = read86(addr + plane);
-        bool bit = ((color >> plane) & 1u) != 0;
-
-        if (xor_mode) {
-            if (bit)
-                old ^= mask;
-        } else {
-            if (bit)
-                old |= mask;
-            else
-                old &= ~mask;
-        }
-
-        write86(addr + plane, old);
-    }
-}
-
-/* Write one pixel in VGA/MCGA mode 11h (640x480x2).
- * Guest-visible storage is one linear bit plane at A000:0000. */
-static void bios_10h_putpixel_mono640(uint16_t x, uint16_t y,
-                                      uint8_t color, bool xor_mode)
-{
-    uint32_t addr = VGA_MEM_BASE_GFX + (uint32_t)y * 80u + (x >> 3);
-    uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
-    uint8_t old = read86(addr);
-
-    if (xor_mode) {
-        if (color & 1u) old ^= mask;
-    } else if (color & 1u) {
-        old |= mask;
-    } else {
-        old &= (uint8_t)~mask;
-    }
-    write86(addr, old);
-}
-
-/*
- * Write one pixel in VGA 320x200 256-color mode 13h.
- *
- * Mode 13h is linear:
- *
- *   A000:0000 + y * 320 + x
- *
- * AL bit 7 is NOT XOR in 256-color mode; it is part of the 8-bit color.
- */
-static void bios_10h_putpixel_linear256(uint16_t x, uint16_t y, uint8_t color)
-{
-    write86(VGA_MEM_BASE_GFX + (uint32_t)y * 320u + x, color);
-}
-
-/*
 VIDEO - WRITE GRAPHICS PIXEL
 AH = 0Ch
 AL = pixel color
@@ -1943,143 +2295,21 @@ Nothing
 
 Desc:
 Writes one pixel using the current BIOS video mode.  Text modes are rejected:
-this is a graphics-only BIOS function.
+this is a graphics-only BIOS function.  BH selects the page in the planar
+modes that have several and is ignored elsewhere.
 */
 static bool bios_10h_0Ch(CPU* cpu)
 {
-    uint8_t mode = read86(0x449);
-    const VgaMode *m = vga_find_mode(mode);
+    Bios10Gfx g;
 
-    if (!m || m->text) {
+    if (!bios10_gfx_get(cpu, &g, CPU_BH)) {
         cf = 1;
         return true;
     }
 
-    uint16_t x = CPU_CX;
-    uint16_t y = CPU_DX;
-
-    if (x >= m->cols * 8u || y >= m->rows_minus_1 + 1u) {
-        cf = 0;
-        return true;
-    }
-
-    if (mode == 0x13) {
-        bios_10h_putpixel_linear256(x, y, CPU_AL);
-        cf = 0;
-        return true;
-    }
-
-    bool xor_mode = (CPU_AL & BIOS10_PIXEL_XOR) != 0;
-    uint8_t color = CPU_AL & 0x7F;
-
-    switch (mode) {
-    case 0x04:
-    case 0x05:
-        bios_10h_putpixel_cga4(x, y, color, xor_mode);
-        break;
-
-    case 0x06:
-        bios_10h_putpixel_cga2(x, y, color, xor_mode);
-        break;
-
-    case 0x11:
-        bios_10h_putpixel_mono640(x, y, color, xor_mode);
-        break;
-
-    default:
-        bios_10h_putpixel_planar16(m, CPU_BH, x, y, color, xor_mode);
-        break;
-    }
-
+    bios10_gfx_put_pixel(cpu, &g, CPU_CX, CPU_DX, CPU_AL);
     cf = 0;
     return true;
-}
-
-/*
- * Read one pixel in CGA 320x200 4-color modes 04h/05h.
- *
- * This is the inverse of bios_10h_putpixel_cga4(): the guest CGA byte
- * address is converted to the odd/even VGA byte address used by the renderer,
- * then the selected 2-bit pixel field is extracted.
- */
-static uint8_t bios_10h_getpixel_cga4(uint16_t x, uint16_t y)
-{
-    uint32_t cga_bank = (y & 1) ? 0x2000u : 0x0000u;
-    uint32_t cga_row = y >> 1;
-    uint32_t cga_addr = cga_bank + cga_row * 80u + (x >> 2);
-    uint32_t vga_addr = ((cga_addr & ~1u) << 1) | (cga_addr & 1u);
-    uint32_t addr = VGA_MEM_BASE_CGA + vga_addr;
-
-    uint8_t shift = (uint8_t)((3u - (x & 3u)) * 2u);
-    return (read86(addr) >> shift) & 0x03u;
-}
-
-/*
- * Read one pixel in CGA 640x200 2-color mode 06h.
- *
- * The renderer reads plane 0 at cga_addr*4, so the BIOS read uses the same
- * physical byte and extracts one MSB-first pixel bit.
- */
-static uint8_t bios_10h_getpixel_cga2(uint16_t x, uint16_t y)
-{
-    uint32_t bank = (y & 1) ? 0x2000u : 0x0000u;
-    uint32_t row = y >> 1;
-    uint32_t cga_addr = bank + row * 80u + (x >> 3);
-    uint32_t addr = VGA_MEM_BASE_CGA + cga_addr * 4u;
-
-    uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
-    return (read86(addr) & mask) ? 0x01 : 0x00;
-}
-
-/*
- * Read one pixel in EGA/VGA planar 16-color modes.
- *
- * The low-level renderer stores the four VGA planes as four consecutive bytes
- * for each 8-pixel group:
- *
- *   A000:byte_index*4 + 0 = plane 0
- *   A000:byte_index*4 + 1 = plane 1
- *   A000:byte_index*4 + 2 = plane 2
- *   A000:byte_index*4 + 3 = plane 3
- *
- * The result color is reconstructed as a 4-bit value from the same bit
- * position in all four planes.
- */
-static uint8_t bios_10h_getpixel_planar16(const VgaMode *m,
-                                          uint8_t page,
-                                          uint16_t x,
-                                          uint16_t y)
-{
-    uint32_t page_base = m->page_size ? (uint32_t)page * m->page_size : 0;
-    uint32_t bytes_per_line = m->cols;
-    uint32_t byte_index = page_base + (uint32_t)y * bytes_per_line + (x >> 3);
-    uint32_t addr = VGA_MEM_BASE_GFX + byte_index * 4u;
-
-    uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
-    uint8_t color = 0;
-
-    for (uint8_t plane = 0; plane < 4; plane++) {
-        if (read86(addr + plane) & mask)
-            color |= (uint8_t)(1u << plane);
-    }
-
-    return color;
-}
-
-static uint8_t bios_10h_getpixel_mono640(uint16_t x, uint16_t y)
-{
-    uint32_t addr = VGA_MEM_BASE_GFX + (uint32_t)y * 80u + (x >> 3);
-    return (read86(addr) & (uint8_t)(0x80u >> (x & 7u))) ? 1u : 0u;
-}
-
-/*
- * Read one pixel in VGA 320x200 256-color mode 13h.
- *
- * Mode 13h uses a linear byte-per-pixel framebuffer at A000:0000.
- */
-static uint8_t bios_10h_getpixel_linear256(uint16_t x, uint16_t y)
-{
-    return read86(VGA_MEM_BASE_GFX + (uint32_t)y * 320u + x);
 }
 
 /*
@@ -2093,55 +2323,21 @@ Return:
 AL = pixel color
 
 Desc:
-Reads one pixel from the current graphics mode using the same video-memory
-layout as INT 10h/AH=0Ch and the low-level VGA renderer.  Text modes are not
-graphics modes; for them this native BIOS reports failure instead of returning
-a meaningless character-cell byte.
+Reads one pixel from the current graphics mode through the same surface
+description as INT 10h/AH=0Ch.  Text modes are not graphics modes; for them
+this native BIOS reports failure instead of returning a meaningless
+character-cell byte.
 */
 static bool bios_10h_0Dh(CPU* cpu)
 {
-    uint8_t mode = read86(0x449);
-    const VgaMode *m = vga_find_mode(mode);
+    Bios10Gfx g;
 
-    if (!m || m->text) {
+    if (!bios10_gfx_get(cpu, &g, CPU_BH)) {
         cf = 1;
         return true;
     }
 
-    uint16_t x = CPU_CX;
-    uint16_t y = CPU_DX;
-    uint16_t width = m->cols * 8u;
-    uint16_t height = m->rows_minus_1 + 1u;
-
-    if (x >= width || y >= height) {
-        CPU_AL = 0;
-        cf = 0;
-        return true;
-    }
-
-    switch (mode) {
-    case 0x04:
-    case 0x05:
-        CPU_AL = bios_10h_getpixel_cga4(x, y);
-        break;
-
-    case 0x06:
-        CPU_AL = bios_10h_getpixel_cga2(x, y);
-        break;
-
-    case 0x11:
-        CPU_AL = bios_10h_getpixel_mono640(x, y);
-        break;
-
-    case 0x13:
-        CPU_AL = bios_10h_getpixel_linear256(x, y);
-        break;
-
-    default:
-        CPU_AL = bios_10h_getpixel_planar16(m, CPU_BH, x, y);
-        break;
-    }
-
+    CPU_AL = bios10_gfx_get_pixel(cpu, &g, CPU_CX, CPU_DX);
     cf = 0;
     return true;
 }
@@ -2201,13 +2397,18 @@ of bytes.  The source then consumes two bytes per character:
 This implementation does not scroll.  Real BIOS behavior for wrapping and
 scrolling varies between adapters/BIOSes; clipping at the visible text page
 is safer for this native BIOS layer.
+
+In graphics modes the characters are drawn as glyphs; the attribute byte is
+the color (bit 7 = XOR, except in 256-color mode 13h).
 */
 static bool bios_10h_13h(CPU* cpu)
 {
     uint8_t mode = read86(0x449);
     uint8_t page = CPU_BH;
+    const bool text = bios_10h_is_text_mode(mode);
+    Bios10Gfx g = { 0 };
 
-    if (page > 7 || !bios_10h_is_text_mode(mode)) {
+    if (text ? page > 7 : !bios10_gfx_get(cpu, &g, page)) {
         cf = 1;
         return true;
     }
@@ -2219,6 +2420,14 @@ static bool bios_10h_13h(CPU* cpu)
         cols = 80;
     if (rows_minus_1 == 0)
         rows_minus_1 = 24;
+
+    if (!text) {
+        /* Graphics: the grid and page of the surface; the attribute byte
+         * is the glyph color (bit 7 = XOR), as for AH=09h. */
+        cols = g.cols;
+        rows_minus_1 = g.rows - 1;
+        page = g.page;
+    }
 
     uint8_t row = CPU_DH;
     uint8_t col = CPU_DL;
@@ -2242,7 +2451,10 @@ static bool bios_10h_13h(CPU* cpu)
         if (has_attrs)
             attr = read86(src++);
 
-        bios_10h_store_string_cell(mode, page, row, col, ch, attr, true);
+        if (text)
+            bios_10h_store_string_cell(mode, page, row, col, ch, attr, true);
+        else
+            bios10_gfx_write_chars(cpu, &g, row, col, ch, attr, 1);
 
         col++;
         if (col >= cols) {
@@ -2300,8 +2512,8 @@ Text modes:
   Cursor is NOT advanced.
 
 Graphics modes:
-  writes character using font bitmap, BL = color.
-  CGA modes 04h/05h/06h use 8x8 glyphs and packed interleaved VRAM.
+  writes character using font bitmap, BL = color (bit 7 = XOR, except in
+  256-color mode 13h).  Cursor is NOT advanced.
 */
 static bool bios_10h_09h(CPU* cpu)
 {
@@ -2322,27 +2534,21 @@ static bool bios_10h_09h(CPU* cpu)
     if (page_size == 0) page_size = 0x1000;
     if (rows_minus_1 == 0) rows_minus_1 = 24;
 
-    if (bios10_is_cga_gfx_mode(mode)) {
-        /* CGA graphics have one page, 25 character rows and an 8x8 font.
-         * CX counts characters; the BIOS cursor itself is unchanged. */
-        if (page != 0) {
+    if (!bios_10h_is_text_mode(mode)) {
+        /* CX counts characters; the BIOS cursor itself is unchanged. */
+        Bios10Gfx g;
+
+        if (!bios10_gfx_get(cpu, &g, page)) {
             cf = 1;
             return true;
         }
-        const uint16_t cur = readw86(0x450);
-        bios10_cga_gfx_write_chars(mode, cur >> 8, cur & 0xffu, ch, attr, cnt);
+        const uint16_t cur = readw86(0x450u + g.page * 2u);
+        bios10_gfx_write_chars(cpu, &g, cur >> 8, cur & 0xffu, ch, attr, cnt);
         cf = 0;
         return true;
     }
 
-    /*
-     * AH=09h in text modes writes at cursor but does not move cursor.
-     * For now support text modes 00h,01h,02h,03h,07h.
-     */
-    if (!((mode <= 0x03) || mode == 0x07)) {
-        cf = 1;
-        return true;
-    }
+    /* AH=09h in text modes writes at cursor but does not move cursor. */
 
     uint32_t vram_base = (mode == 0x07) ? 0xB0000u : 0xB8000u;
     uint16_t page_off = (uint16_t)page * page_size;
@@ -2366,62 +2572,19 @@ static bool bios_10h_09h(CPU* cpu)
     return true;
 }
 
-/*
- * AH=0Eh in CGA graphics modes 04h/05h/06h.
- *
- * The glyph is drawn through the AH=09h/0Ah path in color BL (bit 7 = XOR),
- * then the cursor advances.  There is a single page, so BH is ignored as
- * in the IBM BIOS.  At the bottom the whole screen scrolls up by one
- * character row (8 scanlines) and the new row is filled with background 0.
- */
-static bool bios10_cga_gfx_teletype(CPU* cpu, uint8_t mode, uint8_t ch, uint8_t color)
-{
-    const unsigned cols = mode == 0x06 ? 80u : 40u;
-    const uint16_t cur = readw86(0x450);
-    unsigned row = cur >> 8;
-    unsigned col = cur & 0xffu;
-
-    switch (ch) {
-        case 0x07: /* BEL */
-            return true;
-
-        case 0x08: /* BS */
-            if (col > 0)
-                --col;
-            break;
-
-        case 0x0D: /* CR */
-            col = 0;
-            break;
-
-        case 0x0A: /* LF */
-            ++row;
-            break;
-
-        default:
-            bios10_cga_gfx_write_chars(mode, row, col, ch, color, 1);
-            if (++col >= cols) {
-                col = 0;
-                ++row;
-            }
-            break;
-    }
-
-    if (row >= 25u) {
-        bios10_cga_gfx_scroll(mode, 0, 0, 24, cols - 1u, 1, false, 0);
-        row = 24;
-    }
-
-    writew86(0x450, (uint16_t)((row << 8) | col));
-    bios_10h_set_crtc_cursor(cpu, 0, (uint8_t)row, (uint8_t)col);
-    return true;
-}
-
 /* Teletype output; COLOR is the BL of AH=0Eh, used in graphics modes only. */
 static bool bios10_teletype(CPU* cpu, uint8_t ch, uint8_t page, uint8_t color) {
     uint8_t mode = read86(0x449);
-    if (bios10_is_cga_gfx_mode(mode))
-        return bios10_cga_gfx_teletype(cpu, mode, ch, color);
+    if (!bios_10h_is_text_mode(mode)) {
+        /* Graphics output goes to the active page whatever BH says (SeaBIOS
+         * handle_100e).  A surface the BDA does not describe - a VBE mode,
+         * the native framebuffer lease - gets no output at all. */
+        Bios10Gfx g;
+
+        if (bios10_gfx_get(cpu, &g, read86(0x462)))
+            bios10_gfx_teletype(cpu, &g, ch, color);
+        return true;
+    }
 
     uint16_t cols = readw86(0x44A);
     uint16_t page_size = readw86(0x44C);
@@ -2442,7 +2605,7 @@ static bool bios10_teletype(CPU* cpu, uint8_t ch, uint8_t page, uint8_t color) {
     if (page != active_page)
         return true;
     /*
-     * Текстовые режимы (CGA-графика 04h/05h/06h обработана выше).
+     * Текстовые режимы (графические обработаны выше).
      * mode 7 = MDA, остальное типично B800.
      */
     uint32_t vram_base = (mode == 7) ? 0xB0000u : 0xB8000u;
@@ -2525,7 +2688,7 @@ static bool bios10_teletype(CPU* cpu, uint8_t ch, uint8_t page, uint8_t color) {
 
 /* Native console entry (DOS CON, BIOS messages): no BL to pass, so use the
  * color the DOS console driver puts there - 07h (color 3 in modes 04h/05h,
- * color 1 in mode 06h). */
+ * color 1 in modes 06h/11h, light gray in the EGA/VGA modes). */
 bool bios_teletype(CPU* cpu, uint8_t ch, uint8_t page) {
     return bios10_teletype(cpu, ch, page, 0x07);
 }
@@ -3163,7 +3326,6 @@ static bool bios_10h_1Ch(CPU* cpu)
         if (states & 0x04) pos += bios_10h_restore_dac(cpu, pos);
         break;
     default:
-unsupported:
         cf = 1;
         return true;
     }
@@ -3926,17 +4088,16 @@ static bool bios_10h_1114h(CPU* cpu)
 }
 
 /*
-VIDEO - SET ALTERNATE PRINT SCREEN CHARACTERS
+VIDEO - SET USER 8x8 GRAPHICS CHARACTERS (INT 1Fh)
 AX = 1120h
+ES:BP -> user table for characters 80h..FFh
 
 Desc:
-IBM/EGA/VGA BIOS function for print-screen character translation.
+Stores ES:BP in interrupt vector 1Fh.  Graphics-mode text with 8-line cells
+takes the upper 128 characters from this table.
 */
 static bool bios_10h_1120h(CPU* cpu)
 {
-    /* INT 10h AX=1120h: Set user 8x8 graphics characters.
-     * Store ES:BP into interrupt vector 1Fh.
-     */
     writew86(0x0001F * 4 + 0, CPU_BP);
     writew86(0x0001F * 4 + 2, CPU_ES);
     cf = 0;
@@ -3944,76 +4105,87 @@ static bool bios_10h_1120h(CPU* cpu)
 }
 
 /*
+ * AX=1121h..1124h: select the character table for text output in graphics
+ * modes (SeaBIOS load_gfx_font).
+ *
+ * These calls set INT 43h, the BDA row count and the BDA character height.
+ * They do not load font RAM and do not touch the CRTC: plane 2 holds pixel
+ * data in a graphics mode, and CRTC register 09h is the scanline doubling
+ * of the mode, not a text cell height.
+ *
+ * BL = row specifier: 00h rows in DL, 01h 14 rows, 02h 25 rows, 03h 43 rows.
+ */
+static void bios10_load_gfx_font(uint16_t seg, uint16_t off, uint8_t height,
+                                 uint8_t row_spec, uint8_t user_rows)
+{
+    uint8_t rows;
+
+    switch (row_spec) {
+    case 0x00: rows = user_rows; break;
+    case 0x01: rows = 14; break;
+    case 0x03: rows = 43; break;
+    default:   rows = 25; break;
+    }
+
+    writew86(0x43 * 4 + 0, off);
+    writew86(0x43 * 4 + 2, seg);
+    if (rows)
+        write86(0x484, rows - 1);
+    writew86(0x485, height);
+}
+
+/*
 VIDEO - SET USER GRAPHICS CHARACTERS
 AX = 1121h
 ES:BP -> user font table
-CX = number of characters
-DX = first character code
-BL = font block
-BH = bytes per character
-
-Desc:
-Loads user-supplied graphics character glyphs into VGA plane-2 font RAM.
+CX = bytes per character
+BL = row specifier
+DL = number of rows if BL = 00h
 */
 static bool bios_10h_1121h(CPU* cpu)
 {
-    uint32_t src = ((uint32_t)CPU_ES << 4) + CPU_BP;
-    bios_10h_load_font_block(cpu, CPU_BL, src, CPU_DX, CPU_CX, CPU_BH);
-    bios_10h_set_text_char_height(cpu, CPU_BH);
+    bios10_load_gfx_font(CPU_ES, CPU_BP, CPU_CL, CPU_BL, CPU_DL);
     cf = 0;
     return true;
 }
 
 /*
-VIDEO - SET GRAPHICS 8x14 CHARACTERS
+VIDEO - SET ROM 8x14 GRAPHICS CHARACTERS
 AX = 1122h
-BL = font block
-
-Desc:
-Loads BIOS ROM 8x14 glyphs into VGA plane-2 font RAM.
+BL = row specifier
+DL = number of rows if BL = 00h
 */
 static bool bios_10h_1122h(CPU* cpu)
 {
-    uint32_t src = ((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X14_OFF;
-    bios_10h_load_font_block(cpu, CPU_BL, src, 0, 256, 14);
-    bios_10h_set_text_char_height(cpu, 14);
+    bios10_load_gfx_font(BIOS_FONT_SEG, BIOS_FONT8X14_OFF, 14, CPU_BL, CPU_DL);
     cf = 0;
     return true;
 }
 
 /*
-VIDEO - SET GRAPHICS 8x8 DOUBLE-DOT CHARACTERS
+VIDEO - SET ROM 8x8 DOUBLE-DOT GRAPHICS CHARACTERS
 AX = 1123h
-BL = font block
+BL = row specifier
+DL = number of rows if BL = 00h
 
-Desc:
-Loads BIOS ROM 8x8 glyphs into VGA plane-2 font RAM.
-
-"Double-dot" is adapter terminology for 8x8 graphics character cells.  The
-glyph data itself is still a normal 8-byte-per-character font table.
+"Double-dot" is adapter terminology for 8x8 graphics character cells.
 */
 static bool bios_10h_1123h(CPU* cpu)
 {
-    uint32_t src = ((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X8_OFF;
-    bios_10h_load_font_block(cpu, CPU_BL, src, 0, 256, 8);
-    bios_10h_set_text_char_height(cpu, 8);
+    bios10_load_gfx_font(BIOS_FONT_SEG, BIOS_FONT8X8_OFF, 8, CPU_BL, CPU_DL);
     cf = 0;
     return true;
 }
 
 /*
-VIDEO - SET GRAPHICS 8x16 CHARACTERS
+VIDEO - SET ROM 8x16 GRAPHICS CHARACTERS
 AX = 1124h
-BL = font block
-
-Desc:
-Loads BIOS ROM 8x16 glyphs into VGA plane-2 font RAM.
+BL = row specifier
+DL = number of rows if BL = 00h
 */
 static bool bios_10h_1124h(CPU* cpu)
 {
-    uint32_t src = ((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X16_OFF;
-    bios_10h_load_font_block(cpu, CPU_BL, src, 0, 256, 16);
-    bios_10h_set_text_char_height(cpu, 16);
+    bios10_load_gfx_font(BIOS_FONT_SEG, BIOS_FONT8X16_OFF, 16, CPU_BL, CPU_DL);
     cf = 0;
     return true;
 }
@@ -4087,6 +4259,19 @@ static bool bios_10h_1130h(CPU* cpu) {
         CPU_DL = 24;
 
     switch (spec) {
+        case 0x00: /* INT 1Fh pointer */
+        case 0x01: /* INT 43h pointer */
+        {
+            /* The vectors themselves: programs draw from the table the
+             * BIOS is currently using, user tables included. */
+            const unsigned vec = spec ? 0x43u : 0x1Fu;
+
+            CPU_BP = readw86(vec * 4u);
+            SET_ES(readw86(vec * 4u + 2u));
+            cf = 0;
+            return true;
+        }
+
         case 0x02: /* ROM 8x14 */
         case 0x05: /* alternate 9x14: return same 8x14 raster */
             off = BIOS_FONT8X14_OFF;
@@ -4100,8 +4285,6 @@ static bool bios_10h_1130h(CPU* cpu) {
             off = BIOS_FONT8X8_OFF + 128u * 8u;
             break;
 
-        case 0x00: /* INT 1Fh pointer */
-        case 0x01: /* INT 43h/current font pointer */
         case 0x06: /* ROM 8x16 */
         case 0x07: /* alternate 9x16: return same 8x16 raster */
         default:
@@ -4384,6 +4567,18 @@ void bios_10h_install_rom_fonts(CPU* cpu) // calling from load_bios_and_reset
             pstore8(((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X8_OFF + ch * 8 + y,
                     font_8x8[ch * 8 + y]);
     }
+
+    /*
+     * INT 1Fh and INT 43h are data pointers, not handlers: graphics-mode
+     * text reads its glyphs through them.  The generic native entry stubs
+     * installed for every vector would be read as font bytes.  INT 1Fh ->
+     * upper half of the ROM 8x8 font, set once here so that a resident
+     * table (GRAFTABL) survives mode sets; INT 43h -> font of the POST
+     * text mode, then every mode set re-points it.
+     */
+    writew86(0x1F * 4 + 0, BIOS_FONT8X8_OFF + 128u * 8u);
+    writew86(0x1F * 4 + 2, BIOS_FONT_SEG);
+    bios10_set_int43_rom_font(16);
 }
 
 void vga_bios_baner(CPU* cpu)
