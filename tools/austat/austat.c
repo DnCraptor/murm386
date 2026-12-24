@@ -10,6 +10,7 @@ static const char *const names[] = {
     "elapsed_ms",
     "irq0_raised", "irq0_lost", "irq0_acked",
     "irq0_lat_max_us", "irq0_lat_over_1ms", "irq0_lat_over_4ms",
+    "irq0_lat_over_16ms", "irq0_lat_over_50ms",
     "pit_catchup_extra", "pit0_count",
     "adlib_svc", "adlib_tile_max_us", "adlib_gap_max_us", "adlib_gap_over_1ms",
     "adlib_cmds", "adlib_cmds_max",
@@ -46,10 +47,17 @@ int main(int argc, char **argv)
         return 1;
     }
     if (print) {
-        for (i = 0; i < count; ++i) {
-            if (!query(i, &v, &count))
-                break;
-            printf("%-20s %lu\n", i < sizeof(names) / sizeof(names[0]) ? names[i] : "?", v);
+        /* two columns: 25 counters in 13 rows, for a 25-line screen with
+         * a shell's key bar */
+        const unsigned rows = (count + 1u) / 2u;
+        for (i = 0; i < rows; ++i) {
+            unsigned j;
+            for (j = i; j < count; j += rows) {
+                if (!query(j, &v, &count))
+                    return 1;
+                printf("%-19s%10lu%s", j < sizeof(names) / sizeof(names[0]) ? names[j] : "?",
+                       v, j + rows < count ? "  " : "\n");
+            }
         }
     }
     if (clear) {

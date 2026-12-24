@@ -17,22 +17,24 @@ uint32_t audio_stats_get(unsigned idx, uint32_t now_us)
     case 4: return a->irq0_lat_max_us;
     case 5: return a->irq0_lat_1ms;
     case 6: return a->irq0_lat_4ms;
-    case 7: return a->pit_catchup_extra;
-    case 8: return a->pit0_count;
-    case 9: return a->ad_svc;
-    case 10: return a->ad_tile_max_us;
-    case 11: return a->ad_gap_max_us;
-    case 12: return a->ad_gap_1ms;
-    case 13: return a->ad_cmds;
-    case 14: return a->ad_cmds_max;
-    case 15: return a->ad_under_samples;
-    case 16: return a->ad_under_bursts;
-    case 17: return a->mix_calls;
-    case 18: return a->mix_gap_max_us;
-    case 19: return a->mix_gap_100us;
-    case 20: return a->mix_gap_1ms;
-    case 21: return (uint32_t)sizeof(audio_stats_t);
-    case 22: return 1u; /* layout version */
+    case 7: return a->irq0_lat_16ms;
+    case 8: return a->irq0_lat_50ms;
+    case 9: return a->pit_catchup_extra;
+    case 10: return a->pit0_count;
+    case 11: return a->ad_svc;
+    case 12: return a->ad_tile_max_us;
+    case 13: return a->ad_gap_max_us;
+    case 14: return a->ad_gap_1ms;
+    case 15: return a->ad_cmds;
+    case 16: return a->ad_cmds_max;
+    case 17: return a->ad_under_samples;
+    case 18: return a->ad_under_bursts;
+    case 19: return a->mix_calls;
+    case 20: return a->mix_gap_max_us;
+    case 21: return a->mix_gap_100us;
+    case 22: return a->mix_gap_1ms;
+    case 23: return (uint32_t)sizeof(audio_stats_t);
+    case 24: return 2u; /* layout version */
     default: return 0;
     }
 }

@@ -17,7 +17,7 @@ typedef struct {
     /* IRQ 0: PIT pulses, pulses that found it still requested (lost),
      * acknowledgements, pulse-to-INTA latency */
     uint32_t irq0_raised, irq0_lost, irq0_acked;
-    uint32_t irq0_lat_max_us, irq0_lat_1ms, irq0_lat_4ms;
+    uint32_t irq0_lat_max_us, irq0_lat_1ms, irq0_lat_4ms, irq0_lat_16ms, irq0_lat_50ms;
     uint32_t pit_catchup_extra, pit0_count;
     /* AdLib service (core 0 timer IRQ): calls, tile render time, the gap
      * between two calls (start to start), register writes */
@@ -34,7 +34,7 @@ typedef struct {
 
 extern audio_stats_t audio_stats;
 
-#define AUDIO_STATS_COUNT 23u
+#define AUDIO_STATS_COUNT 25u
 /* Counter idx (INT 2Fh AX=E309h BX=idx); idx 0 is the ms since the reset. */
 uint32_t audio_stats_get(unsigned idx, uint32_t now_us);
 void audio_stats_reset(uint32_t now_us);
@@ -62,6 +62,8 @@ static inline void audio_stats_irq0_ack(uint32_t now)
             a->irq0_lat_max_us = us;
         a->irq0_lat_1ms += us >= 1000u;
         a->irq0_lat_4ms += us >= 4000u;
+        a->irq0_lat_16ms += us >= 16000u;
+        a->irq0_lat_50ms += us >= 50000u;
     }
 }
 

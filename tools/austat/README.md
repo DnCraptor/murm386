@@ -14,7 +14,7 @@ the fault is heard (or after a clean run, for comparison).
 |---|---|
 | elapsed_ms | time since the counters were cleared |
 | irq0_raised / irq0_lost / irq0_acked | PIT pulses to IRQ 0, pulses that found IRQ 0 still requested, guest acknowledgements |
-| irq0_lat_max_us, irq0_lat_over_1ms, _4ms | pulse to INTA |
+| irq0_lat_max_us, irq0_lat_over_1ms, _4ms, _16ms, _50ms | pulse to INTA |
 | pit_catchup_extra, pit0_count | periods delivered late in one PIT update; channel 0 reload count |
 | adlib_svc, adlib_tile_max_us | AdLib service calls (core 0 timer), longest 16-sample render |
 | adlib_gap_max_us, adlib_gap_over_1ms | longest gap between two services |
