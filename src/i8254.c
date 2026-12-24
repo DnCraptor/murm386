@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include "i8254.h"
 #include "audio_trace.h"
+#include "audio_stats.h"
 #include <pico.h>
 #include <hardware/sync.h>
 //#define DEBUG_PIT
@@ -362,6 +363,9 @@ void __not_in_flash_func(i8254_update_irq)(PITState *pit)
 			}
 #if AUDIO_TRACE
 			audio_trace_pit_catchup((uint32_t)i, s->count);
+#endif
+#if AUDIO_STATS
+			audio_stats_pit_catchup((uint32_t)i, s->count);
 #endif
 		}
 		break;

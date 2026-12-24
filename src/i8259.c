@@ -28,7 +28,8 @@
 #include <hardware/sync.h>
 #include "i8259.h"
 #include "audio_trace.h"
-#if AUDIO_TRACE
+#include "audio_stats.h"
+#if AUDIO_TRACE || AUDIO_STATS
 #include <hardware/timer.h>
 #endif
 
@@ -136,9 +137,18 @@ static void __not_in_flash_func(pic_update_irq)(PicState2 *s)
 void __not_in_flash_func(i8259_set_irq)(PicState2 *s, int irq, int level)
 {
 	uint32_t irq_state = save_and_disable_interrupts();
+#if AUDIO_TRACE || AUDIO_STATS
+	if (irq == 0 && level && !(s->pics[0].last_irr & 1)) {
+		const bool requested = (s->pics[0].irr & 1) != 0;
+		const uint32_t now = time_us_32();
+		(void)requested; (void)now;
 #if AUDIO_TRACE
-	if (irq == 0 && level && !(s->pics[0].last_irr & 1))
-		audio_trace_irq0_raise((s->pics[0].irr & 1) != 0, time_us_32());
+		audio_trace_irq0_raise(requested, now);
+#endif
+#if AUDIO_STATS
+		audio_stats_irq0_raise(requested, now);
+#endif
+	}
 #endif
 	pic_set_irq1(&s->pics[irq >> 3], irq & 7, level);
 	pic_update_irq(s);
@@ -184,9 +194,17 @@ int i8259_read_irq(PicState2 *s)
 	irq = pic_get_irq(&s->pics[0]);
 	if (irq >= 0) {
 		pic_intack(&s->pics[0], irq);
+#if AUDIO_TRACE || AUDIO_STATS
+		if (irq == 0) {
+			const uint32_t now = time_us_32();
+			(void)now;
 #if AUDIO_TRACE
-		if (irq == 0)
-			audio_trace_irq0_ack(time_us_32());
+			audio_trace_irq0_ack(now);
+#endif
+#if AUDIO_STATS
+			audio_stats_irq0_ack(now);
+#endif
+		}
 #endif
 		if (irq == 1 && ++s->irq1_epoch == 0)
 			++s->irq1_epoch; /* zero means no in-service IRQ1 */

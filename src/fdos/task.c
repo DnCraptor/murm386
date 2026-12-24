@@ -63,6 +63,7 @@ extern volatile uint32_t dos_diag_kernel_code;
 #if XLAT
 #include "xlat/xlat.h"
 #include "xlat/stream_trace.h"
+#include "../audio_stats.h"
 #endif
 
 /*
@@ -6232,7 +6233,7 @@ static int arm_ez_run_body(void *opaque)
   return arm_ez_entry_body(opaque);
 }
 
-#if XLAT && XLAT_LOG
+#if (XLAT && XLAT_LOG) || AUDIO_STATS
 /* ChildEnvGuest appends the canonical executable path after the environment
  * strings and a word containing 1. Do not trust a guest-modified PSP/MCB or
  * scan past the owned environment block. The one-NUL empty environment is
@@ -6300,6 +6301,16 @@ static void xlat_child_name(UWORD child, char *name, size_t capacity)
   }
 }
 
+#if AUDIO_STATS
+static void __attribute__((noinline)) audio_stats_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+  audio_stats_exec_end(name, get_uticks());
+}
+#endif
+#endif
+#if XLAT && XLAT_LOG
 /* Keep the transient path buffer off the long-lived EXEC frame. */
 static void __attribute__((noinline)) xlat_log_child(UWORD child)
 {
@@ -6529,6 +6540,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #if XLAT && XLAT_STREAM_TRACE
     stream_trace_child(start->child_psp);
 #endif
+#if AUDIO_STATS
+    audio_stats_exec_start(get_uticks());
+#endif
     for (;;)
     {
       bool continuation = false;
@@ -6549,6 +6563,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
     }
   }
 
+#if AUDIO_STATS
+  audio_stats_child(start->child_psp);
+#endif
 #if XLAT && XLAT_LOG
   xlat_log_child(start->child_psp);
 #endif

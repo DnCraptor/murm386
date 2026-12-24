@@ -9,6 +9,7 @@
 #include "psram_init.h"
 #include "../mem.h"
 #include "../audio_trace.h"
+#include "../audio_stats.h"
 #include "xlat/stream_trace.h"
 #include "xlat/workload.h"
 #if XLAT
@@ -1100,6 +1101,12 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
  *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
  *             their own loop (tools/dhry16).
+ *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
+ *             (0 live, 1 the last program to end, ...) -> DX:AX,
+ *             CX = number of counters, SI = records kept, BX=4153h
+ *             ('AS'), CF=0. Indices from CX on hold the record's name,
+ *             4 bytes each. BX=FFFFh clears the records and the counters.
+ *             CF=1 without AUDIO_STATS or for an index out of range.
  * The JIT block is returned to the pool at once (or when the native call
  * in progress returns); the next hot spot allocates the new sizes.
  */
@@ -1190,6 +1197,29 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+    case 0x09:
+#if AUDIO_STATS
+        {
+            extern uint32_t get_uticks(void);
+            const uint32_t now = get_uticks();
+            uint32_t v = 0;
+            if (CPU_BX == 0xFFFFu) {
+                audio_stats_clear_records(now);
+            } else if (!audio_stats_record(CPU_CX, CPU_BX, now, &v)) {
+                cf = 1;
+                return;
+            }
+            CPU_AX = (UWORD)v;
+            CPU_DX = (UWORD)(v >> 16);
+            CPU_CX = AUDIO_STATS_COUNT;
+            CPU_SI = (UWORD)audio_stats_records();
+            CPU_BX = 0x4153;     /* 'AS' */
+            cf = 0;
+        }
+#else
+        cf = 1;
+#endif
+        break;
     case 0x08:
 #if XLAT_LOG
         if (CPU_BX > 1) { cf = 1; return; }

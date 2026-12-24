@@ -477,10 +477,12 @@ void xlat_log_write(uint16_t psp, const char *name);
 void xlat_log_mark_request(void);
 void xlat_log_window(bool start);  /* INT 2Fh AX=E308h, XLAT_LOG builds */
 #define XRIP_OP_HIST 513u
-/* Not in AUDIO_TRACE builds: 4 KiB of main SRAM (with the log's copy),
+/* Not in AUDIO_TRACE builds nor with CMake XRIP_OP_HIST=OFF: 4 KiB of
+ * main SRAM (with the log's copy),
  * which the larger-L1 layouts need for the heap, and a count per XRIP
  * instruction in a build that times audio. */
-#if defined(XLAT_LOG) && XLAT_LOG && !(defined(AUDIO_TRACE) && AUDIO_TRACE)
+#if defined(XLAT_LOG) && XLAT_LOG && !(defined(AUDIO_TRACE) && AUDIO_TRACE) && \
+    !(defined(XRIP_OP_HIST_OFF) && XRIP_OP_HIST_OFF)
 #define XRIP_OP_HIST_ON 1
 #else
 #define XRIP_OP_HIST_ON 0
