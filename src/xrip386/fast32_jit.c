@@ -311,6 +311,7 @@ struct translation {
     bool keep[JIT16_MAX];       /* the word looked up here is used again */
     uint8_t favourite;          /* the register for r6 */
     bool lr_stays;              /* it has what is to be stored */
+    uint32_t lo_at;             /* there r12 is a register and the lowest displacement of its room */
     want_t want[8];
 };
 static struct jit32_memory {
@@ -1146,6 +1147,16 @@ static void look_room(unsigned g, int32_t d)
     T.p = (uint8_t)(WORD_OF + g);
     if (T.q == g) T.q = NOWHERE;        /* (that was for other pages) */
     keep_word(g, false);
+    T.lo_at = lo ? E->pos : UINT32_MAX;
+}
+/* Is this the last access by register g before it has another value? */
+static bool once(unsigned g)
+{
+    int32_t d;
+    for (unsigned k = T.i;;) {
+        if (effect(&rec.in[k], g, &d) == 2u || ++k == T.n) return true;
+        if (access_by(k, g, &d)) return false;
+    }
 }
 static bool page_known(unsigned g, int32_t d) { return T.room[g].where == PAGE && d >= T.room[g].lo && d < T.room[g].hi; }
 /* A host address near register g + d, which is in reg then; where that is from it */
@@ -1176,6 +1187,15 @@ static int32_t point_page(unsigned g, int32_t d, bool exactly, int *reg)
             }
         }
         const bool near = d >= -255 && d < 4096 && !(exactly && d);
+        const int32_t lo = T.room[g].lo;
+        if (!near && T.lo_at == E->pos && (d == lo || !exactly)) {      /* r12 is register g + lo */
+            const int to = g == T.favourite ? A_R6 : A_R0;
+            arm_dp_reg(E, DP_ADD, 0, to, A_R0, A_R12, SH_LSL, 0);
+            if (to == A_R6) { T.q = (uint8_t)g; T.q_d = lo; }
+            else { T.p = (uint8_t)g; T.p_d = lo; }
+            *reg = to;
+            return d - lo;
+        }
         if (g == T.favourite) {
             arm_dp_reg(E, DP_ADD, 0, A_R6, A_R0, R(g), SH_LSL, 0);
             T.q = (uint8_t)g;
@@ -1279,6 +1299,12 @@ static place_t locate_page(const pm32_insn_t *in, unsigned size, bool store, boo
         if (index != PM32_NO_REG) arm_dp_reg(E, DP_ADD, 0, to, to, R(index), SH_LSL, (int)scale);
         reg = to;
     } else if (index == PM32_NO_REG && base != PM32_NO_REG) {
+        if (!slow && !certain && base != T.favourite && !page_known(base, d) && once(base)) {
+            wanted(base, d, 0, PAGE);
+            if (d) add_imm(A_R12, R(base), d);
+            look(reg = d ? A_R12 : R(base));
+            return (place_t){ AT_TABLE, A_R0, (uint8_t)reg, 0, 0, 0 };
+        }
         if (!slow) {
             const int32_t off = point_page(base, d, false, &reg);
             return (place_t){ AT_HOST, (uint8_t)reg, 0, 0, off, 0 };
@@ -2893,6 +2919,7 @@ static void translate(unsigned before, const int32_t *down, const int32_t *up)
     T.failed = T.left = T.again = false;
     memset(&T.x87, 0, sizeof(T.x87));
     T.n_outs = 0;
+    T.lo_at = UINT32_MAX;
     T.e = (arm_emit_t){ .buf = T.code, .cap = sizeof(T.code) };
     T.i = 0;
     forget_registers();

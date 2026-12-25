@@ -138,41 +138,47 @@ static __attribute__((noinline)) struct f32p_piece *f32p_new_piece(uint32_t offs
 }
 
 /* ---- the TLBs lost their entries: what is as it was? ---- */
-struct f32p_tables { const uint32_t *directory, *table; uint32_t at, rights; };
-/* Does a page (its number) still lead to that host address, with all these
+#ifndef F32P_KEEPS              /* so often in a row: the table would have all pages that ever were used */
+#define F32P_KEEPS 64u
+#endif
+static uint8_t f32p_kept;
+/* Does a page (its number) still lead to that place in memory, with all these
  * bits in its entry and its table's? */
-static inline __attribute__((always_inline)) bool f32p_leads(struct f32p_tables *t, uint32_t page, uint32_t host, uint32_t bits)
+struct f32p_tables { const uint32_t *directory, *table; uint32_t at, bits; };
+static inline __attribute__((always_inline)) bool f32p_leads(struct f32p_tables *t, uint32_t page, uint32_t physical)
 {
     if (page >> 10 != t->at) {
-        const uint32_t entry = t->directory[t->at = page >> 10];
-        t->table = entry & 1u ? (const uint32_t *)(const void *)direct_frame(entry & PAGE_MASK) : NULL;
-        t->rights = entry | ~0x27u;
+        const uint32_t entry = t->directory[t->at = page >> 10], bits = t->bits & 0x27u;
+        t->table = (entry & bits) == bits ? (const uint32_t *)(const void *)direct_frame(entry & PAGE_MASK) : NULL;
     }
-    if (!t->table) return false;
-    const uint32_t entry = t->table[page & 0x3FFu] & t->rights;
-    return (entry & bits) == bits && (uint32_t)(uintptr_t)direct_frame(entry & PAGE_MASK) == host;
+    return t->table && (t->table[page & 0x3FFu] & (PAGE_MASK | t->bits)) == (physical | t->bits);
 }
-static __attribute__((noinline)) void f32p_compare(void)
+static __attribute__((noinline)) bool f32p_compare(void)
 {
-    struct f32p_tables t = { .directory = (const uint32_t *)(const void *)direct_frame(cr3 & PAGE_MASK), .at = UINT32_MAX };
-    const uint32_t first = f32p_base >> 12, user = f32p_user ? 4u : 0u;
-    for (unsigned k = 0; k < 4u; ++k) {
-        struct f32p_piece *const p = &f32p_pieces[k];
-        for (uint32_t at = 0; at < p->size; at += 0x1000u)
-            if (!t.directory || !f32p_leads(&t, first + ((p->offset + at) >> 12), p->host + at, 0x21u | user)) p->size = 0;
+    struct f32p_tables t = { .directory = (const uint32_t *)(const void *)direct_frame(cr3 & PAGE_MASK) };
+    const uint32_t first = f32p_base >> 12, user = f32p_user ? 4u : 0u, memory = (uint32_t)(uintptr_t)fast_memory;
+    if (!t.directory || ++f32p_kept >= F32P_KEEPS) return false;
+    t.at = UINT32_MAX;
+    t.bits = 0x21u | user;
+    for (struct f32p_piece *p = f32p_pieces; p != f32p_pieces + 4; ++p) {
+        const uint32_t page = first + (p->offset >> 12), n = p->size >> 12, at = p->host - memory;
+        for (uint32_t k = 0; k < n; ++k) if (!f32p_leads(&t, page + k, at + (k << 12))) { p->size = 0; break; }
     }
-    const uint32_t bits = 0x61u | user | user >> 1;     /* (accessed, dirty) */
-    uint32_t good = 0;                                  /* the page after the last word's, with that word */
+    t.at = UINT32_MAX;
+    t.bits = 0x61u | user | user >> 1;                  /* accessed, dirty; for writes */
+    uint32_t next = 0, last = 0;                        /* the page after the last word's leads where that word says */
     for (uint32_t parts = f32p_dirty; parts; parts &= parts - 1u) {
         const uint32_t from = (uint32_t)__builtin_ctz(parts) * 64u;
         for (uint32_t k = from; k < from + 64u; ++k) {
-            const uint32_t word = f32p_pages[k], host = word + (k << 12);
+            const uint32_t word = f32p_pages[k], at = word + (k << 12) - memory;
             if (word <= 1u) continue;
-            if (t.directory && ((good == k && f32p_pages[k - 1u] == word) || f32p_leads(&t, first + k, host, bits)) &&
-                f32p_leads(&t, first + k + 1u, host + 0x1000u, bits)) good = k + 1u;
-            else f32p_pages[k] = 0;
+            if (!(k == next && word == last) && !f32p_leads(&t, first + k, at)) { f32p_pages[k] = 0; continue; }
+            if (!f32p_leads(&t, first + k + 1u, at + 0x1000u)) { f32p_pages[k] = 0; continue; }
+            next = k + 1u;
+            last = word;
         }
     }
+    return true;
 }
 
 /* The code goes on at an offset that is not in the piece it was in. Its
@@ -367,14 +373,7 @@ bool F32_CODE(f32p_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_
                 for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
                 JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
             } else if (d && s && !(d > s && d < s + bytes)) {
-                uint32_t k = 0;
-                if (!(d < s && d + 4 > s))
-                    for (; k + 4u <= bytes; k += 4u) {
-                        uint32_t v;
-                        __builtin_memcpy(&v, s + k, 4);
-                        __builtin_memcpy(d + k, &v, 4);
-                    }
-                for (; k < bytes; ++k) d[k] = s[k];
+                f32_copy(d, s, bytes);
                 JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
             } else {
                 n = 0;
@@ -425,8 +424,8 @@ static uint32_t F32_PAGED(f32p_run)(uint32_t count, CPU *c, bool traces)
     if (f32p_seen != paging_changes || f32p_base != base || f32p_user != user) {
         const uint32_t from = cr0 & CR0_PG && !(base & 0xFFFu) ? (cr3 & PAGE_MASK) | 1u : 0u;
         f32p_seen = paging_changes;
-        if (from && from == f32p_from && f32p_base == base && f32p_user == user) f32p_compare();
-        else {
+        if (!from || from != f32p_from || f32p_base != base || f32p_user != user || !f32p_compare()) {
+            f32p_kept = 0;
             f32p_from = from;
             f32p_base = base;
             f32p_user = user;
