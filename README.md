@@ -60,3 +60,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-2756b03-fast32-stats.uf2: DOES NOT BOOT (
 firmware/m2p2p-386-VGA256-HSTX-504-P66-a6eacaf-fast32-stats.uf2: 2756b03-fast32-stats with the hang at boot fixed.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-95c21bb-fast32-stats.uf2: a6eacaf-fast32-stats plus INT 25h of an empty floppy drive through INT 13h (Norton SI, Floppy disks) and the opcode list of JITMODE after long runs.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-77f60fa-jit32-stats.uf2: 95c21bb-fast32-stats plus traces of 32-bit protected-mode code (JITMODE 2, the default) and direct VGA writes from them.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-79c809c-loops-stats.uf2: 77f60fa-jit32-stats plus address checks before loops, VGA stores inside traces, PUSHAD and POPAD, conventional memory from traces.
