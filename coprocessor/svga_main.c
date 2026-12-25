@@ -28,8 +28,6 @@ int psram_cs_override = -1;
 volatile uint8_t video_phys_target, video_phys_cur;
 volatile uint8_t svga_live_status;
 static VGAState *vga_state;
-/* Fixed legacy VGA256 profile; VBE exposes 512 KiB through VGAState. */
-VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_VGA256;
 uint32_t get_uticks(void) { return time_us_32(); }
 
 #define WIDTH 640u

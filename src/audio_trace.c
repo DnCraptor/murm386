@@ -13,7 +13,7 @@ extern uint32_t get_uticks(void);
 
 /* Placement: see audio_trace.h. The scratch_y section is copied (zeroed
  * here) by crt0, like the PM32 statistics; no main-SRAM BSS. */
-#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO)
+#if defined(NO_PAGING) && defined(M2P2_HSTX_AUDIO)
 #define AT_DATA(name) __attribute__((section(".scratch_y.at_" #name)))
 #define AT_CODE(name) __attribute__((section(".scratch_y.at_" #name), noinline)) name
 #else

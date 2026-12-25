@@ -779,16 +779,10 @@ static void __time_critical_func(render_gfx_line_mono640)(uint32_t line, uint8_t
         offset = frame_vram_offset + line * stride;
     offset &= 0xFFFFu;
 
+    /* 128 KiB VGA and MCGA store this mode linearly, the others in plane 0. */
+    const uint32_t step = video_profile_is_vga128() || video_profile_is_mcga() ? 1u : 4u;
     for (int i = 0; i < 80; ++i) {
-#if defined(VIDEO_RUNTIME)
-        uint8_t byte = (video_profile_is_vga128() || video_profile_is_mcga())
-                     ? gfx_buffer[offset + (uint32_t)i]
-                     : gfx_buffer[(offset + (uint32_t)i) * 4u];
-#elif defined(VGA128) || defined(MCGA)
-        uint8_t byte = gfx_buffer[offset + (uint32_t)i];
-#else
-        uint8_t byte = gfx_buffer[(offset + (uint32_t)i) * 4u];
-#endif
+        uint8_t byte = gfx_buffer[(offset + (uint32_t)i) * step];
         *output_buffer++ = ((byte >> 7) << 1) | ((byte >> 6) & 1);
         *output_buffer++ = (((byte >> 5) & 1) << 1) | ((byte >> 4) & 1);
         *output_buffer++ = (((byte >> 3) & 1) << 1) | ((byte >> 2) & 1);
@@ -1045,21 +1039,17 @@ static void __time_critical_func(render_line)(uint32_t line, uint8_t *output_buf
             nf_memset(output_buffer, 0, SCREEN_WIDTH);
             return;
         }
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(MCGA))
         if (!video_profile_is_ega() && !video_profile_is_mcga() && submode == 5) {
             // VGA 256-color planar (Mode X)
             render_gfx_line_vga_planar256(line, output_buffer);
             return;
         }
-#endif
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
-        if (video_profile_is_vga256() && submode == 7) {
+        if (video_profile_has_vbe() && submode == 7) {
             // VBE 100h: 640x400x256 packed pixels
             render_gfx_line_vbe8(line, output_buffer);
             return;
         }
-#endif
-#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
+#if !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
         if (submode == 10) {
             unsigned bpp;
             const uint8_t *src = vbe_truecolor_row(vga_state, line, &bpp);
@@ -1815,7 +1805,7 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
         }
     }
 #endif
-#if defined(VGA256) && !defined(MURM_EXT_HOST)
+#if !defined(MURM_EXT_HOST)
     // VBE direct colour: 320x200, doubled in both axes; no new scanout storage.
     if (vga_state && current_mode == 2 && gfx_submode == 10 && !osd_is_visible()) {
         if (line < (uint32_t)active_start || line >= (uint32_t)active_end)
@@ -1841,10 +1831,9 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
         return packet;
     }
 #endif
-#if defined(VGA256)
     // VBE 100h: full-width indexed scanout on both HSTX outputs.
     if (vga_state && current_mode == 2 && gfx_submode == 7 &&
-            video_profile_is_vga256() && !osd_is_visible() &&
+            video_profile_has_vbe() && !osd_is_visible() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         pre_render_line();
         const uint32_t row = line - (uint32_t)active_start;
@@ -1854,7 +1843,6 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
         hstx_render_indexed_line(packet, src, vga_output);
         return packet;
     }
-#endif
     if (vga_state && current_mode == 1 && !osd_is_visible() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         if (vga_output && !hstx_video_vga_is_wide())

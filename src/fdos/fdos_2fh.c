@@ -8,6 +8,7 @@
 #include "psram_alloc.h"
 #include "psram_init.h"
 #include "../mem.h"
+#include "../bios/bios.h"
 #include "../audio_trace.h"
 #include "../audio_stats.h"
 #include "xlat/stream_trace.h"
@@ -459,6 +460,7 @@ void reset_umb() {
 #endif
     xms_update_ff_qspi_floor(0);
     native_update_ff_qspi_floor();
+    bios_10h_reserve_vram();    /* VGA512: before XMS and native programs */
 #if AUDIO_TRACE
     audio_trace_io_reset();     /* its span went with the table, too */
 #endif

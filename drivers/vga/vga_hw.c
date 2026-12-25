@@ -375,7 +375,6 @@ static void init_palettes(void) {
 // DMA Interrupt Handler - Renders each scanline
 // ============================================================================
 
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(MCGA))
 unsigned __time_critical_func(vga_hw_mode_x_line)(unsigned line, unsigned *width) {
     const unsigned doubled = gfx_height * 2 <= active_end - active_start;
     unsigned row = line >> doubled;
@@ -418,7 +417,6 @@ static void __time_critical_func(render_gfx_line_vga_planar256)(uint32_t line, u
     }
 }
 
-#endif /* !EGA128 && !MCGA */
 
 // Render graphics line directly from SRAM framebuffer (for IRQ use)
 // Uses dithered 16-bit palette for ~2197 perceived colors
@@ -470,7 +468,6 @@ static void __time_critical_func(render_gfx_line_from_sram)(uint32_t line, uint3
     }
 }
 
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
 // Render VBE 100h: 640x400x8 packed pixels, one VRAM byte per pixel.
 static void __time_critical_func(render_gfx_line_vbe8)(uint32_t line,
                                                         uint32_t *output_buffer) {
@@ -504,7 +501,6 @@ static void __time_critical_func(render_gfx_line_vbe8)(uint32_t line,
     }
 }
 
-#endif /* !EGA128 && !VGA128 && !MCGA */
 
 // Render CGA 4-color graphics line (320x200, 2 bits per pixel, interleaved)
 // VGA stores CGA data in odd/even mode with interleaved planes
@@ -636,16 +632,10 @@ static void __time_critical_func(render_gfx_line_mono640)(uint32_t line, uint32_
 
     const uint8_t bg = TMPL_LINE;
     const uint8_t fg = TMPL_LINE | 0x3f;
+    /* 128 KiB VGA and MCGA store this mode linearly, the others in plane 0. */
+    const uint32_t step = video_profile_is_vga128() || video_profile_is_mcga() ? 1u : 4u;
     for (int i = 0; i < 80; ++i) {
-#if defined(VIDEO_RUNTIME)
-        uint8_t byte = (video_profile_is_vga128() || video_profile_is_mcga())
-                     ? gfx_buffer[offset + (uint32_t)i]
-                     : gfx_buffer[(offset + (uint32_t)i) * 4u];
-#elif defined(VGA128) || defined(MCGA)
-        uint8_t byte = gfx_buffer[offset + (uint32_t)i];
-#else
-        uint8_t byte = gfx_buffer[(offset + (uint32_t)i) * 4u];
-#endif
+        uint8_t byte = gfx_buffer[(offset + (uint32_t)i) * step];
         uint8_t p0 = (byte & 0x80) ? fg : bg;
         uint8_t p1 = (byte & 0x40) ? fg : bg;
         uint8_t p2 = (byte & 0x20) ? fg : bg;
@@ -998,17 +988,13 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
             // VBE 102h is shown in physical 800x600 (vga_isr_800); this
             // only covers the frame before the switch: black
             nf_memset((uint8_t *)output_buffer + SHIFT_PICTURE, TMPL_LINE, 640);
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(MCGA))
         } else if (gfx_submode == 5) {
             // VGA 256-color planar (Mode X)
             render_gfx_line_vga_planar256(line, output_buffer);
-#endif
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
         } else if (gfx_submode == 7) {
             // VBE 100h: 640x400x256 packed pixels
             render_gfx_line_vbe8(line, output_buffer);
-#endif
-#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
+#if !defined(MURM_EXT_HOST) && !defined(M2P2_HSTX_AUDIO)
         } else if (gfx_submode == 10) {
             unsigned bpp;
             const uint8_t *src = vbe_truecolor_row(vga_state, line, &bpp);
@@ -1019,15 +1005,9 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
                 dst[x] = (uint16_t)(c | (c << 8));
             }
 #endif
-#if defined(VIDEO_RUNTIME) || !defined(EGA128)
         } else if (!video_profile_is_ega()) {
             // VGA/MCGA 256-color mode 13h
             render_gfx_line_from_sram(line, output_buffer);
-#else
-        } else {
-            // Keep the existing EGA128-only renderer restriction.
-            render_gfx_line_ega(line, output_buffer);
-#endif
         }
         return;
     }
@@ -1101,7 +1081,7 @@ static void vga_hw_new_frame_deferred(void) {
                                      previous_submode != gfx_submode;
         vga_hw_set_gfx_mode(gfx_submode, gfx_w, gfx_h, line_offset);
 
-#if defined(VGA256) && !defined(MURM_EXT_HOST)
+#if !defined(MURM_EXT_HOST)
         if (gfx_submode == 10) {
 #if !defined(M2P2_HSTX_AUDIO)
             // PIO DVI uses its existing palette LUT as a fixed RGB332 cube.

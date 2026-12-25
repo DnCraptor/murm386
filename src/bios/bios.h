@@ -12,6 +12,11 @@ bool bios_05h(CPU*); // PRINT SCREEN / BOUND RANGE EXCEEDED
 bool bios_08h(CPU*); // IRQ0 timer tick
 bool bios_09h(CPU*); // IRQ1 keyboard
 bool bios_10h(CPU*); // VIDEO
+void bios_10h_reserve_vram(void); /* PSRAM of the VGA512 profile */
+/* The video mode a program wanted and did not get, reported once, or 0. Bit
+ * 14 of a VBE mode number: with a linear frame buffer. */
+#define BIOS_10H_NO_VBE_MODE 0xFFFFu    /* it did not even ask for the mode */
+uint16_t bios_10h_take_refused_mode(void);
 bool bios_11h(CPU*); // EQUIPMENT LIST
 bool bios_12h(CPU*); // LOW MEM SIZE
 bool bios_13h(CPU*); // DISK 

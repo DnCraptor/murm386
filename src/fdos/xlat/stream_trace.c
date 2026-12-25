@@ -13,7 +13,7 @@
 
 extern uint32_t get_uticks(void);
 
-#if defined(VGA256) && defined(M2P2_HSTX_AUDIO)
+#if defined(M2P2_HSTX_AUDIO)
 #define ST_DATA __attribute__((section(".scratch_y.st_ctl")))
 #else
 #define ST_DATA

@@ -7,7 +7,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 BOARD="M1"
-VIDEO_MODE="RUNTIME"
 CPU_SPEED="504"
 PSRAM_SPEED="66"
 BUILD_TYPE="Release"
@@ -30,8 +29,6 @@ CPU target: 386 (XRIP only)
 
 Main options:
   -b, --board M1|M2|PC|Z2|C2       Board variant (default: M1)
-  -v, --video RUNTIME|MCGA|EGA128|VGA128|VGA256
-                                      Video profile (default: RUNTIME)
   -c, --clock MHz                   RP2350 clock (default: 504)
   -p, --psram MHz                   QSPI PSRAM max clock (default: 66)
       --hdmi                        Force HDMI output
@@ -39,7 +36,7 @@ Main options:
       --debug                       Enable DEBUG_ENABLED
       --diag                        Enable DIAG_ENABLED
       --emm                         Enable EMM
-      --no-paging                   Disable guest-RAM paging (VGA256 only)
+      --no-paging                   Disable guest-RAM paging
       --xlat                        Enable the x86 -> ARM loop translator
       --build-type TYPE             CMake build type (default: Release)
       --build-dir DIR               Build directory (default: ./build)
@@ -49,13 +46,12 @@ Main options:
 
 Short forms:
   -M1 -M2 -PC -Z2 -C2
-  -RUNTIME -MCGA -EGA128 -VGA128 -VGA256
   -252 -378 -504
 
 Examples:
-  ./build.sh -M1 -VGA256 -504 -p 66 --clean
-  ./build.sh -M2 -VGA128 --hdmi
-  ./build.sh -M2 -RUNTIME --hdmi
+  ./build.sh -M1 -504 -p 66 --clean
+  ./build.sh -M2 --hdmi
+  ./build.sh -M2 --no-paging --xlat
 USAGE
 }
 
@@ -69,7 +65,6 @@ need_arg() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -b|--board) need_arg "$@"; BOARD="${2^^}"; shift 2 ;;
-        -v|--video) need_arg "$@"; VIDEO_MODE="${2^^}"; shift 2 ;;
         -c|--clock) need_arg "$@"; CPU_SPEED="$2"; shift 2 ;;
         -p|--psram) need_arg "$@"; PSRAM_SPEED="$2"; shift 2 ;;
         --build-type) need_arg "$@"; BUILD_TYPE="$2"; shift 2 ;;
@@ -77,7 +72,6 @@ while [[ $# -gt 0 ]]; do
         -j|--jobs) need_arg "$@"; JOBS="$2"; shift 2 ;;
 
         -M1|-M2|-PC|-Z2|-C2) BOARD="${1#-}"; shift ;;
-        -RUNTIME|-MCGA|-EGA128|-VGA128|-VGA256) VIDEO_MODE="${1#-}"; shift ;;
         -252|-378|-504) CPU_SPEED="${1#-}"; shift ;;
 
         --hdmi) FORCE_HDMI="ON"; FORCE_VGA="OFF"; shift ;;
@@ -94,11 +88,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$BOARD" in M1|M2|PC|Z2|C2) ;; *) echo "Invalid board: $BOARD" >&2; exit 2 ;; esac
-case "$VIDEO_MODE" in RUNTIME|MCGA|EGA128|VGA128|VGA256) ;; *) echo "Invalid video mode: $VIDEO_MODE" >&2; exit 2 ;; esac
-if [[ "$VIDEO_MODE" == "RUNTIME" && "$NO_PAGING" == "ON" ]]; then
-    echo "RUNTIME requires paging; use VGA256 with --no-paging." >&2
-    exit 2
-fi
 
 if [[ $CLEAN -eq 1 ]]; then
     rm -rf "$BUILD_DIR"
@@ -120,7 +109,6 @@ CMAKE_ARGS=(
     -B "$BUILD_DIR"
     "-DCMAKE_BUILD_TYPE=$BUILD_TYPE"
     "-DBOARD=$BOARD"
-    "-DVIDEO_MODE=$VIDEO_MODE"
     "-DCPU_SPEED=$CPU_SPEED"
     "-DPSRAM_SPEED=$PSRAM_SPEED"
     "-DFORCE_HDMI=$FORCE_HDMI"
@@ -135,7 +123,6 @@ CMAKE_ARGS=(
 printf 'murm386 build\n'
 printf '  CPU target : 386 (XRIP)\n'
 printf '  Board      : %s\n' "$BOARD"
-printf '  Video mode : %s\n' "$VIDEO_MODE"
 printf '  RP2350     : %s MHz\n' "$CPU_SPEED"
 printf '  PSRAM max  : %s MHz\n' "$PSRAM_SPEED"
 printf '  EMM        : %s\n' "$EMM"

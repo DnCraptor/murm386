@@ -17,8 +17,8 @@ COUNT=0
 TOTAL=$(( ${#BOARDS[@]} * 4 ))
 
 build_one() {
-    local board="$1" video="$2" emm="$3" paging="${4:-PAGING}"
-    local tag="${board}-386-${video}"
+    local board="$1" emm="$2" paging="${3:-PAGING}"
+    local tag="${board}-386"
     local emm_args=() paging_args=()
     if [[ "$emm" == "ON" ]]; then
         tag+="-emm"
@@ -31,15 +31,15 @@ build_one() {
     COUNT=$((COUNT + 1))
     printf '\n[%d/%d] %s\n' "$COUNT" "$TOTAL" "$tag"
     "$SCRIPT_DIR/build.sh" \
-        --board "$board" --video "$video" \
+        --board "$board" \
         --build-dir "$SCRIPT_DIR/build/all/$tag" \
         "${emm_args[@]}" "${paging_args[@]}" "${EXTRA_ARGS[@]}"
 }
 
 for board in "${BOARDS[@]}"; do
     for emm in OFF ON; do
-        build_one "$board" RUNTIME "$emm"
-        build_one "$board" VGA256 "$emm" NP
+        build_one "$board" "$emm"
+        build_one "$board" "$emm" NP
     done
 done
 

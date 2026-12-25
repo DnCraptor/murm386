@@ -365,7 +365,7 @@ The v1.29 and v1.30 diagnostic linker maps show 20,720 and 20,148 bytes
 between `__end__` and `__HeapLimit`, respectively, before runtime allocations.
 The 572-byte loss is not proof of runtime heap exhaustion. The v1.30 map
 uses 528 of 4096 bytes in SCRATCH_Y, with neither core stack in this bank.
-For direct-QSPI VGA256 HSTX builds only, place the 1536-byte PC sampling
+For direct-QSPI HSTX builds only, place the 1536-byte PC sampling
 histogram in a NOLOAD section in SCRATCH_Y. `ps_restart()` clears the
 histogram before starting SysTick. Other configurations retain the original
 placement. This does not change the number of buckets or the JIT arenas.
@@ -748,7 +748,7 @@ are cumulative like PM32R/C. No logging in every native instruction.
 The v1.30 IO/profile map has 19,860 bytes between __end__ and
 __HeapLimit before runtime allocations, versus 20,720 in the working
 v1.29 map. These are different revisions, not a measurement of free
-runtime heap. On direct-QSPI VGA256/HSTX builds, SCRATCH_Y has 2,032
+runtime heap. On direct-QSPI HSTX builds, SCRATCH_Y has 2,032
 bytes unused after VGA data and the PC sampler's NOLOAD histogram.
 Place the PM32 runtime, counters, previous counter snapshot and profile
 in the initialized scratch_y section. The supplied v1.30 map gives a

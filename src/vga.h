@@ -36,6 +36,16 @@ uint32_t vga_ioport_read(VGAState *s, uint32_t addr);
 void vbe_write(VGAState *s, uint32_t offset, uint32_t val);
 uint32_t vbe_read(VGAState *s, uint32_t offset);
 
+/* Single board, VGA512: VBE 101h with the VRAM that does not fit 256 KiB
+ * of SRAM in PSRAM (layout in vbe_indexed.h). */
+#if defined(RP2350_BUILD) && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+#define VGA_VBE101_BANDED 1
+/* Call with 640x480x8 already enabled in DISPI. psram: VBE_BANDED101_PSRAM
+ * bytes, cleared here. Leaving the mode through DISPI detaches it. */
+void vga_vbe101_attach(uint8_t *psram);
+bool vga_vbe101_attached(void);
+#endif
+
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);
 uint8_t vga_mem_read(VGAState *s, uint32_t addr);
 void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val);

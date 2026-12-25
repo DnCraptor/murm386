@@ -14,6 +14,11 @@
 #include "svga_rpc.h"
 #endif
 #include "board_config.h"
+#ifdef VGA_VBE101_BANDED
+#include "vbe_indexed.h"
+#include "fdos/psram_alloc.h"
+#include "fdos/psram_layout.h"
+#endif
 #include "hardware/clocks.h"
 
 #define BIOS_FONT_SEG       0xF000
@@ -75,23 +80,13 @@
  */
 static uint32_t bios10_func_modes_bitmap(void)
 {
-#if defined(VIDEO_RUNTIME)
-    switch (video_profile_get()) {
+    switch (video_adapter_profile) {
     case VIDEO_ADAPTER_EGA128:
     case VIDEO_ADAPTER_EGA256: return 0x0001E0FFu;
     case VIDEO_ADAPTER_VGA128: return 0x000BE0FFu;
     case VIDEO_ADAPTER_MCGA:   return 0x000A00FFu;
     default:                   return 0x000FE0FFu;
     }
-#elif defined(EGA128)
-    return 0x0001E0FFu;
-#elif defined(VGA128)
-    return 0x000BE0FFu;
-#elif defined(MCGA)
-    return 0x000A00FFu;
-#else
-    return 0x000FE0FFu;
-#endif
 }
 
 /*
@@ -598,27 +593,48 @@ static const VgaMode vga_modes[] = {
     {0x06,0,80,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_640x200x2},
     {0x07,1,80,24,16,0x1000,0x3B4,0xB0000,0x8000,&vga_80x25_text},
 
-#ifndef MCGA
     {0x0D,0,40,24,8, 0x2000,0x3D4,0xA0000,0x20000,&vga_320x200x16},
     {0x0E,0,80,24,8, 0x4000,0x3D4,0xA0000,0x20000,&vga_640x200x16},
     {0x0F,0,80,24,14,0x8000,0x3B4,0xA0000,0x20000,&vga_640x350x16},
     {0x10,0,80,24,14,0x8000,0x3D4,0xA0000,0x20000,&vga_640x350x16},
-#endif
-#ifndef EGA128
     {0x11,0,80,29,16,0x0000,0x3D4,0xA0000,0x09600,&vga_640x480x2},
-#if !defined(VGA128) && !defined(MCGA)
     {0x12,0,80,29,16,0x0000,0x3D4,0xA0000,0x20000,&vga_640x480x16},
-#endif
     {0x13,0,40,24,8, 0x1000,0x3D4,0xA0000,0x10000,&vga_320x200x256},
-#endif
 };
+
+/* The last refused mode, for the notice on the screen. Programs try several
+ * modes in a row, so a graphics mode that works within a second cancels it.
+ * A text mode does not: that is how a program gives up. */
+static uint16_t bios10_refused_mode;
+static bool bios10_refused_taken;
+static bool bios10_vbe_probed;          /* 4F00h, and no VBE mode set since */
+static uint32_t bios10_refused_first_us, bios10_refused_last_us;
+
+static void bios10_mode_refused(uint16_t mode)
+{
+    const uint32_t now = get_uticks();
+    /* One notice for a program that keeps trying. */
+    if (mode != bios10_refused_mode || now - bios10_refused_last_us > 10000000u) {
+        bios10_refused_mode = mode;
+        bios10_refused_first_us = now;
+        bios10_refused_taken = false;
+    }
+    bios10_refused_last_us = now;
+}
+
+uint16_t bios_10h_take_refused_mode(void)
+{
+    if (!bios10_refused_mode || bios10_refused_taken ||
+        get_uticks() - bios10_refused_first_us < 1000000u)
+        return 0;
+    bios10_refused_taken = true;
+    return bios10_refused_mode;
+}
 
 static const VgaMode *vga_find_mode(uint8_t mode)
 {
-#if defined(VIDEO_RUNTIME)
     if (!video_profile_supports_mode(mode))
         return NULL;
-#endif
     for (uint8_t i = 0; i < sizeof(vga_modes) / sizeof(vga_modes[0]); i++) {
         if (vga_modes[i].mode == mode)
             return &vga_modes[i];
@@ -1412,21 +1428,18 @@ static bool bios_10h_00h(CPU* cpu)
 
     const VgaMode *m = vga_find_mode(mode);
     if (!m) {
+        bios10_mode_refused(mode);
         cf = 1;
         return true;
     }
+    if (!m->text)
+        bios10_refused_mode = 0;
 
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
     /* Legacy VGA mode set must leave DISPI/VBE mode first. */
-#if defined(VIDEO_RUNTIME)
-    if (video_profile_is_vga256()) {
-#endif
-    cpu_portout16(0x1CE, VBE_DISPI_INDEX_ENABLE);
-    cpu_portout16(0x1CF, VBE_DISPI_DISABLED);
-#if defined(VIDEO_RUNTIME)
+    if (video_profile_has_vbe()) {
+        cpu_portout16(0x1CE, VBE_DISPI_INDEX_ENABLE);
+        cpu_portout16(0x1CF, VBE_DISPI_DISABLED);
     }
-#endif
-#endif
 
     frank_overlay_reset();
     vga_program_regs(cpu, m->regs, m->crtc_base);
@@ -1472,14 +1485,8 @@ static bool bios_10h_00h(CPU* cpu)
        video_ctl - это BDA 0x487 (vgabios.c:303: 0x60 = 256K, адаптер
        активен; бит 7 = no_clear). Пишем канонические IBM-значения
        3x8 по номеру режима. */
-#if defined(VIDEO_RUNTIME)
     if (!video_profile_is_mcga())
         video_ctl |= video_profile_has_256k_vram() ? 0x60 : 0x20;
-#elif defined(EGA128) || defined(VGA128)
-    video_ctl |= 0x20;
-#elif !defined(MCGA)
-    video_ctl |= 0x60;
-#endif
     write86(BIOS10_BDA_VIDEO_CTL, video_ctl | (no_clear ? 0x80 : 0x00));
     {
         static const uint8_t crt_msr[8] =
@@ -1487,16 +1494,8 @@ static bool bios_10h_00h(CPU* cpu)
         write86(BIOS10_BDA_VIDEO_MSR, (mode < 8) ? crt_msr[mode] : 0x29);
     }
     write86(0x488, 0xF9);                               /* video_switches */
-#if defined(VIDEO_RUNTIME)
     write86(0x48A, video_profile_is_mcga() ? BIOS10_DCC_MCGA_COLOR_ANALOG :
                    (video_profile_is_ega() ? BIOS10_DCC_EGA_COLOR : BIOS10_DCC_VGA_COLOR_ANALOG));
-#elif defined(MCGA)
-    write86(0x48A, BIOS10_DCC_MCGA_COLOR_ANALOG);
-#elif defined(EGA128)
-    write86(0x48A, BIOS10_DCC_EGA_COLOR);
-#else
-    write86(0x48A, BIOS10_DCC_VGA_COLOR_ANALOG);
-#endif
     if (m->text) {
         /* Плоскость 2 - общая планарная память: легальные записи
            графических режимов (Mode X/Y и т.п.) стирают знакогенератор.
@@ -1554,7 +1553,8 @@ static bool bios_10h_00h(CPU* cpu)
  * Minimal VBE 1.2 services.
  *
  * Standard banked modes supported by the selected scanout backend.
- * Legacy standalone modes retain their 256 KiB VRAM capacity; the
+ * Standalone modes stay within 256 KiB of SRAM, except 101h: it needs the
+ * VGA512 profile, which has the other 256 KiB in PSRAM (vbe_indexed.h). The
  * EXT HOST uses the remote 512 KiB DISPI address space.
  * ---------------------------------------------------------------------- */
 
@@ -1576,8 +1576,11 @@ typedef struct {
 static const Bios10VbeMode bios10_vbe_modes[] = {
     { BIOS10_VBE_MODE_640x400x8,  640, 400, 640, 8,  1, 4, 4,
       0, 0, 0, 0, 0, 0, 0, 0 },
-#ifdef MURM_EXT_HOST
+#if defined(MURM_EXT_HOST)
     { BIOS10_VBE_MODE_640x480x8,  640, 480, 640, 8,  1, 5, 4,
+      0, 0, 0, 0, 0, 0, 0, 0 },
+#elif defined(VGA_VBE101_BANDED)
+    { BIOS10_VBE_MODE_640x480x8,  640, 480, 640, 8,  1, VBE_BANDED101_BANKS, 4,
       0, 0, 0, 0, 0, 0, 0, 0 },
 #endif
     { BIOS10_VBE_MODE_800x600x4,  800, 600, 100, 4,  4, 1, 3,
@@ -1599,12 +1602,41 @@ _Static_assert((sizeof(bios10_vbe_modes) / sizeof(bios10_vbe_modes[0]) + 1u) * 2
                <= BIOS10_VBE_OEM_OFF - BIOS10_VBE_MODELIST_OFF,
                "VBE mode list overlaps OEM string");
 
+#ifdef VGA_VBE101_BANDED
+/* Not a DOS segment. 0xffff..0xfffc: JIT, audio, stream trace, workload. */
+#define BIOS10_VBE101_OWNER 0xfffbu
+
+/* The PSRAM part of the VGA512 VRAM, or NULL without that profile. */
+static uint8_t *bios10_vbe101_psram(void)
+{
+    if (!video_profile_is_vga512())
+        return NULL;
+    const fdos_psram_span *span = fdos_native_span_next(BIOS10_VBE101_OWNER, NULL);
+    return span ? (uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + span->base)
+                : NULL;
+}
+#endif
+
+/* Called once the PSRAM pool is empty. Held for good: DOS extenders lock all
+ * free XMS before they set a video mode. */
+void bios_10h_reserve_vram(void)
+{
+#ifdef VGA_VBE101_BANDED
+    if (video_profile_is_vga512())
+        (void)fdos_native_span_reserve(BIOS10_VBE101_OWNER, VBE_BANDED101_PSRAM);
+#endif
+}
+
 static bool bios10_vbe_mode_available(uint16_t mode)
 {
 #if defined(MURM_EXT_HOST)
     if (mode == BIOS10_VBE_MODE_800x600x4 || mode == BIOS10_VBE_MODE_800x600x8)
         return (ext_host_video_capabilities() & EXT_CAP_800X600) != 0;
     return true;
+#elif defined(VGA_VBE101_BANDED)
+    /* A native indexed surface owns the same scanout. */
+    return mode != BIOS10_VBE_MODE_640x480x8 ||
+           (bios10_vbe101_psram() && !frank_gfx_active());
 #else
     (void)mode;
     return true;
@@ -1667,6 +1699,9 @@ static void bios10_write_far_ptr(uint32_t dst, uint16_t seg, uint16_t off)
 
 static bool bios_10h_4F00h(CPU *cpu)
 {
+    bios10_vbe_probed = true;
+    bios10_refused_mode = 0;
+
     uint32_t dst = ((uint32_t)CPU_ES << 4) + CPU_DI;
     uint32_t modelist = ((uint32_t)BIOS10_VBE_ROM_SEG << 4) +
                          BIOS10_VBE_MODELIST_OFF;
@@ -1698,7 +1733,12 @@ static bool bios_10h_4F00h(CPU *cpu)
     bios10_write_far_ptr(dst + 6, BIOS10_VBE_ROM_SEG, BIOS10_VBE_OEM_OFF);
     writedw86(dst + 10, 0x00000000u); /* capabilities */
     bios10_write_far_ptr(dst + 14, BIOS10_VBE_ROM_SEG, BIOS10_VBE_MODELIST_OFF);
+#ifdef VGA_VBE101_BANDED
+    writew86(dst + 18, bios10_vbe101_psram() ? VBE_BANDED101_BANKS
+                                             : BIOS10_VBE_TOTAL_64K_BLOCKS);
+#else
     writew86(dst + 18, BIOS10_VBE_TOTAL_64K_BLOCKS);
+#endif
 
     bios10_vbe_ok(cpu);
     return true;
@@ -1777,6 +1817,8 @@ static bool bios_10h_4F02h(CPU *cpu)
 
     /* Linear-framebuffer requests are not supported by this VBE 1.2 facade. */
     if ((req & 0x4000u) || !m) {
+        if (mode >= 0x100u)
+            bios10_mode_refused(req & 0x7FFFu);
         bios10_vbe_fail(cpu);
         return true;
     }
@@ -1790,8 +1832,13 @@ static bool bios_10h_4F02h(CPU *cpu)
         CPU_AX = saved_ax;
     }
 
+    bios10_vbe_probed = false;
     bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
     bios10_vbe_program_mode(cpu, m->xres, m->yres, m->bpp, no_clear);
+#ifdef VGA_VBE101_BANDED
+    if (mode == BIOS10_VBE_MODE_640x480x8)
+        vga_vbe101_attach(bios10_vbe101_psram());
+#endif
 
     bios10_vbe_ok(cpu);
     return true;
@@ -1838,6 +1885,11 @@ static bool bios_10h_4F05h(CPU *cpu)
 
     if (!(bios10_vbe_reg_read(cpu, VBE_DISPI_INDEX_ENABLE) &
           VBE_DISPI_ENABLED)) {
+        /* Heroes of Might and Magic: its mode is not in the list, so it does
+         * not set any and goes on drawing blindly. */
+        if (bios10_vbe_probed && CPU_BH == 0)
+            bios10_mode_refused(bios10_refused_mode ? bios10_refused_mode
+                                                    : BIOS_10H_NO_VBE_MODE);
         bios10_vbe_fail(cpu);
         return true;
     }
@@ -3062,13 +3114,7 @@ no second physical display.
 static bool bios_10h_1A00h(CPU* cpu)
 {
     CPU_AL = 0x1A;
-#if defined(VIDEO_RUNTIME)
     CPU_BL = video_profile_is_mcga() ? BIOS10_DCC_MCGA_COLOR_ANALOG : BIOS10_DCC_VGA_COLOR_ANALOG;
-#elif defined(MCGA)
-    CPU_BL = BIOS10_DCC_MCGA_COLOR_ANALOG;
-#else
-    CPU_BL = BIOS10_DCC_VGA_COLOR_ANALOG;
-#endif
     CPU_BH = 0;
     cf = 0;
     return true;
@@ -3122,14 +3168,8 @@ static bool bios_10h_1B00h(CPU* cpu)
         write86(info + 0x04 + i, read86(0x449 + i));
     for (uint8_t i = 0; i < 3; i++)
         write86(info + 0x22 + i, read86(0x484 + i));
-#if defined(VIDEO_RUNTIME)
     write86 (info + 0x25, video_profile_is_mcga() ? BIOS10_DCC_MCGA_COLOR_ANALOG :
                             (video_profile_is_ega() ? BIOS10_DCC_EGA_COLOR : BIOS10_DCC_VGA_COLOR_ANALOG));
-#elif defined(MCGA)
-    write86 (info + 0x25, BIOS10_DCC_MCGA_COLOR_ANALOG);
-#else
-    write86 (info + 0x25, BIOS10_DCC_VGA_COLOR_ANALOG);
-#endif
     write86 (info + 0x26, 0x00);
     writew86(info + 0x27, 16);
     write86 (info + 0x29, 8);
@@ -3141,16 +3181,8 @@ static bool bios_10h_1B00h(CPU* cpu)
     const PC *pc = cpu->cb.io;
     write86 (info + 0x2D, (pc->vga->ar[0x10] & 8u) << 2);
     write86 (info + 0x2E, 0);
-#if defined(VIDEO_RUNTIME)
     write86 (info + 0x31, video_profile_is_mcga() ? BIOS10_EGA_INFO_MEM_64K :
                             (video_profile_has_256k_vram() ? BIOS10_EGA_INFO_MEM_256K : BIOS10_EGA_INFO_MEM_128K));
-#elif defined(MCGA)
-    write86 (info + 0x31, BIOS10_EGA_INFO_MEM_64K);
-#elif defined(EGA128) || defined(VGA128)
-    write86 (info + 0x31, BIOS10_EGA_INFO_MEM_128K);
-#else
-    write86 (info + 0x31, BIOS10_EGA_INFO_MEM_256K);
-#endif
     write86 (info + 0x32, 0x00);
     write86 (info + 0x33, read86(BIOS10_BDA_MODESET_CTL));
     CPU_AL = 0x1B;
@@ -3379,16 +3411,8 @@ static bool bios_10h_1210h(CPU* cpu)
         BIOS10_EGA_INFO_MONO_IO :
         BIOS10_EGA_INFO_COLOR_IO;
 
-#if defined(VIDEO_RUNTIME)
     CPU_BL = video_profile_is_mcga() ? BIOS10_EGA_INFO_MEM_64K :
              (video_profile_has_256k_vram() ? BIOS10_EGA_INFO_MEM_256K : BIOS10_EGA_INFO_MEM_128K);
-#elif defined(MCGA)
-    CPU_BL = BIOS10_EGA_INFO_MEM_64K;
-#elif defined(EGA128) || defined(VGA128)
-    CPU_BL = BIOS10_EGA_INFO_MEM_128K;
-#else
-    CPU_BL = BIOS10_EGA_INFO_MEM_256K;
-#endif
     CPU_CH = switches >> 4;
     CPU_CL = switches & 0x0F;
 
@@ -4365,15 +4389,12 @@ bool bios_10h(CPU* cpu) {
                 break;
             case 9: bios_10h_1009h(cpu); // READ ALL PALETTE REGISTERS
                 break;
-#ifndef EGA128
             case 0x10: if (video_profile_is_ega()) goto err; bios_10h_1010h(cpu); // SET INDIVIDUAL DAC REGISTER
                 break;
             case 0x12: if (video_profile_is_ega()) goto err; bios_10h_1012h(cpu); // SET BLOCK OF DAC REGISTERS
                 break;
-#ifndef MCGA
             case 0x13: if (video_profile_is_mcga() || video_profile_is_ega()) goto err; bios_10h_1013h(cpu); // SELECT VIDEO DAC COLOR PAGE (VGA)
                 break;
-#endif
             case 0x15: if (video_profile_is_ega()) goto err; bios_10h_1015h(cpu); // READ INDIVIDUAL DAC REGISTER
                 break;
             case 0x17: if (video_profile_is_ega()) goto err; bios_10h_1017h(cpu); // READ BLOCK OF DAC REGISTERS
@@ -4382,13 +4403,10 @@ bool bios_10h(CPU* cpu) {
                 break;
             case 0x19: if (video_profile_is_ega()) goto err; bios_10h_1019h(cpu); // READ PEL MASK
                 break;
-#ifndef MCGA
             case 0x1A: if (video_profile_is_mcga() || video_profile_is_ega()) goto err; bios_10h_101Ah(cpu); // GET VIDEO DAC COLOR PAGE STATE (VGA)
                 break;
-#endif
             case 0x1B: if (video_profile_is_ega()) goto err; bios_10h_101Bh(cpu); // PERFORM GRAY-SCALE SUMMING
                 break;
-#endif
             default:
                 goto err;
             }
@@ -4429,17 +4447,12 @@ bool bios_10h(CPU* cpu) {
             break;
         case 0x12:
             switch(CPU_BL) {
-#ifndef MCGA
             case 0x10: if (video_profile_is_mcga()) goto err; bios_10h_1210h(cpu); // GET EGA/VGA INFORMATION
                 break;
-#endif
             case 0x20: bios_10h_1220h(cpu); // ALTERNATE PRINT SCREEN
                 break;
-#ifndef EGA128
-#ifndef MCGA
             case 0x30: if (video_profile_is_mcga() || video_profile_is_ega()) goto err; bios_10h_1230h(cpu); // SELECT TEXT SCAN LINES
                 break;
-#endif
             case 0x31: if (video_profile_is_ega()) goto err; bios_10h_1231h(cpu); // DEFAULT PALETTE LOADING
                 break;
             case 0x32: if (video_profile_is_ega()) goto err; bios_10h_1232h(cpu); // VIDEO ADDRESSING
@@ -4448,13 +4461,10 @@ bool bios_10h(CPU* cpu) {
                 break;
             case 0x35: if (video_profile_is_ega()) goto err; bios_10h_1235h(cpu); // DISPLAY SWITCH INTERFACE
                 break;
-#ifndef MCGA
             case 0x34: if (video_profile_is_mcga() || video_profile_is_ega()) goto err; bios_10h_1234h(cpu); // CURSOR EMULATION
                 break;
             case 0x36: if (video_profile_is_mcga() || video_profile_is_ega()) goto err; bios_10h_1236h(cpu); // VIDEO REFRESH CONTROL
                 break;
-#endif
-#endif
             default:
                 goto err;
             }
@@ -4462,43 +4472,29 @@ bool bios_10h(CPU* cpu) {
         case 0x13:
             bios_10h_13h(cpu); // WRITE STRING
             break;
-#ifndef EGA128
         case 0x1A:
-#if defined(VIDEO_RUNTIME)
             if (video_profile_is_ega()) goto err;
-#endif
             if (CPU_AL == 0x00)
                 bios_10h_1A00h(cpu); // GET DISPLAY COMBINATION CODE
             else
                 goto err;
             break;
         case 0x1B:
-#if defined(VIDEO_RUNTIME)
             if (video_profile_is_ega()) goto err;
-#endif
             if (CPU_AL == 0x00)
                 bios_10h_1B00h(cpu); // GET FUNCTIONALITY/STATE INFORMATION
             else
                 goto err;
             break;
-#ifndef MCGA
         case 0x1C:
-#if defined(VIDEO_RUNTIME)
             if (video_profile_is_mcga() || video_profile_is_ega()) goto err;
-#endif
             bios_10h_1Ch(cpu); // SAVE/RESTORE VIDEO STATE
             break;
-#endif
-#endif
-#if !defined(EGA128) && !defined(VGA128) && !defined(MCGA)
         case 0x4F:
-#if defined(VIDEO_RUNTIME)
-            if (!video_profile_is_vga256()) goto err;
-#endif
+            if (!video_profile_has_vbe()) goto err;
             if (!bios_10h_4Fh(cpu))
                 goto err;
             break;
-#endif
         default:
             // unsupported
             goto err;
@@ -4531,16 +4527,8 @@ void bios_10h_install_rom_fonts(CPU* cpu) // calling from load_bios_and_reset
        базовые опции 0x51, dcc_index - VGA color 0x08. Читаются
        библиотеками определения адаптера напрямую из BDA. */
     write86(BIOS10_BDA_MODESET_CTL, 0x51);
-#if defined(VIDEO_RUNTIME)
     write86(0x48A, video_profile_is_ega() ? BIOS10_DCC_EGA_COLOR :
                    (video_profile_is_mcga() ? BIOS10_DCC_MCGA_COLOR_ANALOG : BIOS10_DCC_VGA_COLOR_ANALOG));
-#elif defined(EGA128)
-    write86(0x48A, BIOS10_DCC_EGA_COLOR);
-#elif defined(MCGA)
-    write86(0x48A, BIOS10_DCC_MCGA_COLOR_ANALOG);
-#else
-    write86(0x48A, BIOS10_DCC_VGA_COLOR_ANALOG);
-#endif
 
     /*
      * INT 10h/AX=1130h must return a guest-visible ES:BP pointer.
