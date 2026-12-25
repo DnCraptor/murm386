@@ -2,13 +2,28 @@
 # fast16 (src/xrip386/fast16_m33.S) against XRIP's run_instructions() on
 # random real-mode programs, on ARM code under qemu-user.
 #   tools/fast16_test/run.sh [programs per CPU] [seed]
+#   tools/fast16_test/run.sh --jit [programs per CPU] [seed]     with its traces (fast16_jit.c)
 #   tools/fast16_test/run.sh --bench     ARM instructions per x86 instruction
 set -euo pipefail
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/fast16_test"
-arm-linux-gnueabihf-gcc -g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie \
-    -fno-stack-protector -w -DNO_PAGING -DFAST16=1 -DFAST16_COUNT -Istub -I../../src \
-    fast16_test.c ../../src/xrip386/fast16_m33.S -Wl,-z,noexecstack -o "$out"
+flags=(-g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie -fno-stack-protector -w
+    -DNO_PAGING -DFAST16=1 -DFAST16_COUNT -Istub -I../../src)
+sources=(fast16_test.c ../../src/xrip386/fast16_m33.S)
+if [[ "${1:-}" == --jit ]]; then
+    shift
+    flags+=(-DFAST16_JIT=1 -DJIT16_EXACT=1 -DJIT16_HOT=1u -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u
+        -DXLAT_SLICE_US=400u -DXLAT_TRACES=1 -DXLAT_HLE=1 -I../../src/fdos/xlat)
+    sources+=(../../src/fdos/xlat/*.c ../../src/xrip386/fast16_jit.c)
+    # a small arena: every trace makes room for itself; a large one: they stay
+    arm-linux-gnueabihf-gcc "${flags[@]}" -DXLAT_SRAM_ARENA_SIZE=1536u -DJIT16_PAYS=0u -DJIT16_MARGIN=0u \
+        -DJIT16_BATCH=64u "${sources[@]}" -lm -Wl,-z,noexecstack -o "$out-small"
+    arm-linux-gnueabihf-gcc "${flags[@]}" -DXLAT_SRAM_ARENA_SIZE=36864u "${sources[@]}" -lm \
+        -Wl,-z,noexecstack -o "$out"
+    qemu-arm "$out-small" "${1:-25000}" "${2:-1}" | grep -v '^\[op_'
+else
+    arm-linux-gnueabihf-gcc "${flags[@]}" "${sources[@]}" -Wl,-z,noexecstack -o "$out"
+fi
 if [[ "${1:-}" == --bench ]]; then
     python3 -I count.py "$out" x
     python3 -I count.py "$out" f

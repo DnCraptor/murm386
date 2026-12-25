@@ -10,12 +10,17 @@
  *     -s FILE   the 320x200 screen before the program leaves mode 13h, as PPM
  *     -e N      with -s: also every N million instructions, FILE.NNNNN
  *     -t        trace DOS calls
+ *     -G A,M,N  the guest time in which the 16-bit word at A (hexadecimal)
+ *               goes from M to N, then stop
+ *     -H FILE   with -x: executions of every linear address (uint32_t each),
+ *               then the first megabyte of memory at the end
  *     -E -M     no EMS, no XMS (default: a 64 KB EMS frame at E000, XMS)
  *     -K N      the end of conventional memory, KB (640)
  *     -b N      instructions between device services (4096, as pc_step());
  *               0: random, 1 to 4096
  *     -a        time is the host's clock, IRQ 0 comes at any instruction
- *   With the translator (run_dos.sh --jit), always -a, and
+ *     -c        time is the clock model's (tools/cycle_model)
+ *   With the translator (run_dos.sh --jit), always -a or -c, and
  *     -p N      xlat_policy: 0 always, 1 never, 2 where it is faster
  *     -P N      policy 0 before the program's first N million instructions
  */
@@ -36,7 +41,7 @@ static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s\n", format); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
-uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n);
 bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
 #if XLAT
 timer_hw_t stub_timer;
@@ -45,7 +50,15 @@ bool bios_xlat_can_dispatch(CPU *c, uint8_t id) { (void)c; (void)id; return fals
 bool pc_xlat_safe_out(void *o, uint16_t port, bool word) { (void)o; (void)port; (void)word; return false; }
 void *xlat_test_calloc(size_t size)
 {
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    /* first the arena (PSRAM), then L1 (SRAM): known addresses for the clock model */
+    static uintptr_t at = 0x12000000u;
+    void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    at += 0x1000000u;
+    return p == MAP_FAILED ? NULL : p;
+}
+void *xlat_test_near(size_t size)
+{
+    void *p = mmap((void *)0x00900000, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
 #define HOST_WRITE(at, n) xlat_note_host_write(at, n)
@@ -65,15 +78,28 @@ static double mips = 10;
 
 uint8_t iomem_read8(void *o, uint32_t a) { (void)o; return a - 0xA0000u < sizeof(vga) ? vga[a - 0xA0000u] : 0xFF; }
 void iomem_write8(void *o, uint32_t a, uint8_t v) { (void)o; if (a - 0xA0000u < sizeof(vga)) vga[a - 0xA0000u] = v; }
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
+{
+    if (s + n > 0xA0000u || d < 0xA0000u || d + n > 0xB0000u) return 0;
+    memcpy(vga + d - 0xA0000u, ram + s, n);
+    return n;
+}
 uint16_t iomem_read16(void *o, uint32_t a) { return iomem_read8(o, a) | iomem_read8(o, a + 1) << 8; }
 void iomem_write16(void *o, uint32_t a, uint16_t v) { iomem_write8(o, a, (uint8_t)v); iomem_write8(o, a + 1, v >> 8); }
 uint32_t iomem_read32(void *o, uint32_t a) { return iomem_read16(o, a) | (uint32_t)iomem_read16(o, a + 2) << 16; }
 void iomem_write32(void *o, uint32_t a, uint32_t v) { iomem_write16(o, a, (uint16_t)v); iomem_write16(o, a + 2, v >> 16); }
 
 /* ---- PIT channel 0, PIC with IRQ 0, DAC ---- */
-static bool async_clock;
+static bool async_clock, model_clock;
 static volatile uint64_t clock_us;
-static double guest_us(void) { return async_clock ? (double)clock_us : retired / mips; }
+static double model_skipped;
+static double guest_us(void)
+{
+#if XLAT
+    if (model_clock) return stub_timer.timerawl + model_skipped;
+#endif
+    return async_clock ? (double)clock_us : retired / mips;
+}
 static sigset_t alarm_set;
 static void quiet(bool on) { if (async_clock) sigprocmask(on ? SIG_BLOCK : SIG_UNBLOCK, &alarm_set, NULL); }
 static uint32_t pit_count = 65536, pit_latch;
@@ -389,10 +415,46 @@ static void state(void)
             ram[0x46C] | ram[0x46D] << 8, irq_raised, irq_lost, irq_taken);
 }
 
+#if XLAT
+static void report(void)
+{
+    const xlat_stats_t *x = &xlat_stats;
+    fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
+                    "  %u translations, %.1f ms; %u evictions, %u cold, %u rejects\n",
+            x->guest_insns / 1e6, (x->entries - x->links) / 1e6, x->links / 1e6, x->cuts / 1e6, x->cut_entries / 1e6,
+            x->interp / 1e6, x->side_interp / 1e6, x->translations, x->translate_us / 1e3, x->evictions, x->cold, x->rejects);
+#if FAST16_JIT
+    const jit16_stats_t *j = &jit16_stats;
+    fprintf(stderr, "traces: %u tried, %u translated, %u insns, %u bytes; %u live; %u too cold, %u evicted, %u flushes, %u killed, %u links\n",
+            j->attempts, j->traces, j->insns, j->bytes, j->live, j->cold, j->evicted, j->flushes, j->killed, j->links);
+    if (getenv("TRACES")) jit16_dump(getenv("TRACES"));
+#endif
+}
+#endif
+
+/* tools/cycle_model counts from here on */
+#if FAST16_JIT
+static jit16_stats_t jit_start;
+#endif
+__attribute__((noinline)) void profile_starts(void)
+{
+#if FAST16_JIT
+    jit_start = jit16_stats;
+#endif
+#ifdef F16_PROFILE
+    memset((void *)0x44000000, 0, 0x440000);
+#endif
+    __asm volatile ("");
+}
+
 int main(int argc, char **argv)
 {
     unsigned long limit = ~0ul, every = 0, next_shot = 0;
     int burst = 4096;
+    const char *histogram = NULL;
+    unsigned counter = 0, count_from = 0, count_to = 0;
+    double count_start = 0;
+    static uint32_t executed[0x110000];
 #if XLAT
     int policy = 0;
     unsigned long policy_at = 0;
@@ -404,11 +466,14 @@ int main(int argc, char **argv)
         if (!strcmp(argv[a], "-x")) only_xrip = true;
         else if (!strcmp(argv[a], "-t")) tracing = true;
         else if (!strcmp(argv[a], "-a")) async_clock = true;
+        else if (!strcmp(argv[a], "-c")) { model_clock = true; async_clock = false; }
 #if XLAT
         else if (!strcmp(argv[a], "-p")) policy = atoi(argv[++a]);
         else if (!strcmp(argv[a], "-P")) policy_at = strtoul(argv[++a], NULL, 0) * 1000000ul;
 #endif
         else if (!strcmp(argv[a], "-K")) top_paragraph = strtoul(argv[++a], NULL, 0) * 64u - 1u;
+        else if (!strcmp(argv[a], "-G")) sscanf(argv[++a], "%x,%u,%u", &counter, &count_from, &count_to);
+        else if (!strcmp(argv[a], "-H")) histogram = argv[++a];
         else if (!strcmp(argv[a], "-E")) no_ems = true;
         else if (!strcmp(argv[a], "-M")) no_xms = true;
         else if (!strcmp(argv[a], "-b")) burst = atoi(argv[++a]);
@@ -421,6 +486,9 @@ int main(int argc, char **argv)
     }
     if (a >= argc) { fprintf(stderr, "usage: dos_run [-x] [-m MIPS] [-n MINSNS] [-d DIR] [-s PPM [-e MINSNS]] [-t] PROGRAM [arguments]\n"); return 2; }
     ram = mmap((void *)0x11000000, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+#ifdef F16_PROFILE
+    if (mmap((void *)0x44000000, 0x800000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return 2;
+#endif
     CPU_CB *cb;
     cpu = cpu_new(3, &cb);
     cpu->cb.io_read8 = in8; cpu->cb.io_read16 = in16; cpu->cb.io_read32 = in32;
@@ -495,7 +563,7 @@ int main(int argc, char **argv)
 
     while (!finished && retired < limit) {
         cpu->native_done = false;
-        if (halted) { if (!cpu->intr) { retired += 64; if (!async_clock) tick(); if (!cpu->intr) continue; } halted = false; }
+        if (halted) { if (!cpu->intr) { retired += 64; model_skipped += 10; if (!async_clock) tick(); if (!cpu->intr) continue; } halted = false; }
         const unsigned long before = retired;
 #if XLAT
         if (retired >= policy_at) xlat_policy = (uint8_t)policy;
@@ -507,10 +575,29 @@ int main(int argc, char **argv)
         if (!only_xrip) xrip_step_cpu(cpu, n);      /* RUN_GUEST */
         else
 #endif
-        run_instructions(n);
+        if (histogram)
+            for (int k = 0; k < n && !cpu->native_done && !halted; ++k) {
+                executed[CS_BASE + XRIP_IP]++;
+                run_instructions(1);
+            }
+        else run_instructions(n);
+        if (counter) {
+            const unsigned v = ram[counter] | ram[counter + 1] << 8;
+            if (!count_start && v - count_from < 3u) { count_start = guest_us(); profile_starts(); }
+            if (count_start && v - count_to < 9u) {
+                fprintf(stderr, "count %u to %u: %.1f ms, %.3f a second\n", count_from, count_to, (guest_us() - count_start) / 1e3,
+                        (count_to - count_from) * 1e6 / (guest_us() - count_start));
+#if FAST16_JIT
+                fprintf(stderr, "window: %u traces tried, %u too cold, %u translated, %u evicted\n",
+                        jit16_stats.attempts - jit_start.attempts, jit16_stats.cold - jit_start.cold,
+                        jit16_stats.traces - jit_start.traces, jit16_stats.evicted - jit_start.evicted);
+#endif
+                break;
+            }
+        }
         /* (a slice of the translator may be spent on compiling) */
         still = retired == before && !finished ? still + 1 : 0;
-        if (still > (async_clock ? 1000000u : 0u)) { fprintf(stderr, "no progress\n"); state(); return 3; }
+        if (still > (async_clock || model_clock ? 1000000u : 0u)) { fprintf(stderr, "no progress\n"); state(); return 3; }
         if (!async_clock) tick();
         if (shot && every && retired >= next_shot) {
             char name[512];
@@ -523,6 +610,18 @@ int main(int argc, char **argv)
     fprintf(stderr, "\n%s: %s, exit code %d, %.1f M instructions, %.1f s of guest time at %.1f MIPS\n",
             only_xrip ? "xrip" : "fast16", finished ? "finished" : "stopped", exit_code, retired / 1e6, guest_us() / 1e6, mips);
     if (!finished) state();
+#if XLAT
+    if (!only_xrip) report();
+#endif
     if (shot && !shot_taken) screen(shot);
+    if (histogram) {
+#ifdef F16_PROFILE
+        memcpy(executed, (void *)0x44000000, sizeof(executed));     /* by fast16, without the traces */
+#endif
+        FILE *f = fopen(histogram, "wb");
+        fwrite(executed, 4, 0x110000, f);
+        fwrite(ram, 1, 0x100000, f);
+        fclose(f);
+    }
     return finished ? exit_code : 4;
 }

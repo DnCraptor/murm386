@@ -1331,7 +1331,7 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     xlat_armed = false;
     return 0;
 #endif
-    if (xlat_policy == XLAT_POLICY_NEVER) {
+    if (xlat_policy == XLAT_POLICY_NEVER || (FAST16_JIT && xlat_policy == XLAT_POLICY_FASTER)) {
         xlat_armed = false;
         return 0;
     }
@@ -1578,7 +1578,13 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             const bool pm32 = protected_mode && code32;
             const uint32_t pc_before = pm32 ? CS_BASE + XRIP_IP : 0;
 #endif
-            uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+#if FAST16_JIT
+            /* (fast16 looks at the IRQs itself) */
+            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && !protected_mode ? 1024u : XLAT_XRIP_CHECK;
+#else
+            const uint32_t check = XLAT_XRIP_CHECK;
+#endif
+            uint32_t chunk = left < check ? left : check;
 #if XLAT_PM32
             /* PM32 follows a known branch target instead of bouncing on
              * every uncompiled instruction. Keep periodic chunk probes for

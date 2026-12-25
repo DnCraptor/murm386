@@ -23,6 +23,9 @@
 #include <string.h>
 
 #include "xlat_internal.h"
+#if FAST16_JIT
+#include "../../xrip386/fast16_jit.h"
+#endif
 #include <limits.h>
 #if XLAT_PM32
 #include "pm32_cache.h"
@@ -156,6 +159,9 @@ typedef struct {
 #if XLAT_PM32
     uint32_t rm16_full_size; /* zero while no tail is loaned */
     bool pm32_return;
+#endif
+#if FAST16_JIT
+    void *jit16;            /* fast16_jit.c's, in the same span */
 #endif
     region_t region[XLAT_MAX_REGIONS];
     uint32_t page_regions[REGION_PAGE_COUNT][REGION_WORDS];
@@ -363,7 +369,9 @@ static void gap_reset(void);
 static struct { uint32_t lo, hi; } gap_recent[GAP_RECENT];
 static unsigned gap_next;
 
+#if !FAST16_JIT || defined(XLAT_HOST_TEST)      /* (else fast16_jit.c has it) */
 uint8_t xlat_entry_map[XLAT_MAP_BITS / 8];
+#endif
 uint8_t xlat_code_map[XLAT_CODE_MAP_BYTES];
 uint32_t xlat_write_lo, xlat_write_hi;
 uint32_t xlat_call_key[XLAT_CALL_SLOTS];
@@ -372,6 +380,7 @@ bool xlat_call_queue_blocked;
 
 #if defined(XLAT_HOST_TEST)
 void *xlat_test_calloc(size_t size);   /* executable, zeroed */
+void *xlat_test_near(size_t size);     /* the same, in the reach of a BL from the program */
 #define XLAT_ALLOC(size) xlat_test_calloc(size)
 #define XLAT_FREE() ((void)0)   /* test blocks are never reused */
 static uint32_t stack_free(void)
@@ -444,6 +453,9 @@ void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
     const uint32_t new_size=(st->arena.size-(uint32_t)bytes)&~7u;
     st->rm16_full_size=st->arena.size;
     st->arena.size=new_size;
+#if FAST16_JIT
+    jit16_lent=true;
+#endif
     /* Cancel suspended compiler work and discard all RM16 code pointers
      * before exposing the tail. PM32 is not published yet. */
     xlat_flush();
@@ -461,6 +473,35 @@ uint8_t *xlat_pm32_sram(uint32_t *size)
 #endif
     return NULL;
 }
+#endif
+
+#if FAST16_JIT
+/* The L1 for the traces of fast16 (fast16_jit.c): while no PM32 code is in it
+ * (jit16_lent) and this translator is off (JITMODE 2). They mark their x86
+ * code in xlat_code_map: whoever clears that calls jit16_flush(). */
+bool jit16_lent;
+uint8_t *jit16_arena(uint32_t *size)
+{
+#if defined(XLAT_HOST_TEST)
+    static uint8_t *code;               /* in the reach of a BL */
+    if (!code) code = xlat_test_near(XLAT_SRAM_ARENA_SIZE);
+    *size = XLAT_SRAM_ARENA_SIZE;
+    return code;
+#elif XLAT_SRAM_ARENA_SIZE
+    *size = XLAT_SRAM_ARENA_SIZE;
+    return sram_arena;
+#else
+    return NULL;
+#endif
+}
+/* and what it need not have in SRAM */
+#if defined(XLAT_HOST_TEST)
+uint8_t jit16_psram[1u << 20] __attribute__((aligned(8)));
+void *jit16_memory(uint32_t size) { return size <= sizeof(jit16_psram) ? jit16_psram : NULL; }
+#else
+static __attribute__((noinline)) bool ready(bool optional);
+void *jit16_memory(uint32_t size) { (void)size; return ready(false) ? st->jit16 : NULL; }
+#endif
 #endif
 
 /* rt->cur when no region runs */
@@ -1059,6 +1100,9 @@ static void reset_tables(void)
 #endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST16_JIT
+    jit16_flush();
+#endif
 #if XLAT_PM32
     pm32_cache_rm16_changed();
 #endif
@@ -1117,8 +1161,13 @@ static __attribute__((noinline)) bool ready(bool optional)
     uint32_t arena_size = cfg_arena;
     uint8_t *block;
     size_t log_off;
+#if FAST16_JIT
+    const uint32_t jit16_size = ALIGN8(jit16_memory_size);
+#else
+    const uint32_t jit16_size = 0;
+#endif
     for (;;) {
-        log_off = arena_off + arena_size;
+        log_off = arena_off + arena_size + jit16_size;
         block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA +
                                       XLAT_CLICK_LOG_EXTRA + XLAT_AUDIO_LOG_EXTRA);
         if (block || arena_size <= 32768u)
@@ -1142,6 +1191,9 @@ static __attribute__((noinline)) bool ready(bool optional)
         sram_arena = xlat_test_calloc(XLAT_SRAM_ARENA_SIZE);
 #endif
     st->arena.size = arena_size;
+#if FAST16_JIT
+    st->jit16 = block + arena_off + arena_size;
+#endif
 #if XLAT_LOG
     st->log = (char *)block + log_off;
 #endif
@@ -1166,6 +1218,10 @@ void xlat_release(void)
     xlat_memset(xlat_call_count, 0, sizeof(xlat_call_count));
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST16_JIT
+    jit16_release();
+    jit16_lent = false;
+#endif
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
     ps_set_arenas(0, 0, 0, 0, 0, 0);
 #endif
@@ -1201,6 +1257,9 @@ void xlat_flush(void)
         st->arena.size=st->rm16_full_size;
         st->rm16_full_size=0;
         st->pm32_return=false;
+#if FAST16_JIT
+        jit16_lent=false;
+#endif
     }
 #endif
     reset_tables();

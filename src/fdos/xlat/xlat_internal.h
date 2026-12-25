@@ -17,7 +17,11 @@
 #define XLAT_HOT_FN(name) name
 #else
 #include "pico.h"
-#if defined(NO_PAGING) && defined(I386_MODE)
+#if defined(FAST16_JIT) && FAST16_JIT
+/* The traces of fast16 replace this translator (JITMODE 2): it stays as
+ * JITMODE 0, from flash, and its SRAM is theirs. */
+#define XLAT_HOT_FN(name) name
+#elif defined(NO_PAGING) && defined(I386_MODE)
 /* main() copies RAM_4_EXT code before init_hardware(); the runtime stack
  * floor is raised to __ram_4_ext_end__ after hardware initialization. */
 #define XLAT_HOT_FN(name) __attribute__((section(".ram_4_ext_code.xlat." #name))) name

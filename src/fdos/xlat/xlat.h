@@ -430,9 +430,13 @@ bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 
 /* When translated code runs (INT 2Fh AX=E30Ah, tools/jitmode).
  * ALWAYS: as soon as a region exists. NEVER: the interpreter runs all.
- * FASTER: a region that runs from PSRAM slower than fast16 would is
- * dropped after XLAT_JUDGE_US of it (it is large, or its code and data do
- * not fit the XIP cache); what runs from SRAM stays. */
+ * FASTER: with FAST16_JIT, fast16 and its traces (fast16_jit.c). Without: a
+ * region that runs from PSRAM slower than fast16 would is dropped after
+ * XLAT_JUDGE_US of it (it is large, or its code and data do not fit the XIP
+ * cache); what runs from SRAM stays. */
+#ifndef FAST16_JIT
+#define FAST16_JIT 0
+#endif
 enum { XLAT_POLICY_ALWAYS, XLAT_POLICY_NEVER, XLAT_POLICY_FASTER, XLAT_POLICIES };
 extern uint8_t xlat_policy;
 
@@ -442,6 +446,7 @@ typedef struct {
     uint64_t fast_us, fast_insns;       /* fast16 */
     uint64_t xrip_us, xrip_insns;       /* what it left: with the native DOS and BIOS calls */
     uint64_t jit_us, jit_insns;         /* xlat_run(), with the compiler's slices */
+    uint32_t record_us;                 /* FAST16_JIT: recording and translating traces */
     uint32_t jit_enters, jit_misses, irqs, left_shift;
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;

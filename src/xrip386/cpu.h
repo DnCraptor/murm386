@@ -127,12 +127,17 @@ typedef struct {
         uint32_t left, kept; // instructions: after this batch; kept during a prefixed one
         uint32_t override, start; // a prefixed instruction and where it starts
         const uint8_t *code_map; // blocks with translated code
-        uint16_t *segregs;
+        uint16_t *sreg;
         uint32_t armed; // look jump targets up in entry_map
         const uint8_t *entry_map;
         uint32_t limit, cut;
+        uint32_t ret; // fast16_jit.c: an instruction run for a trace: where the trace goes on
+        void *table; // fast16_jit.h: traces by CS:IP; NULL: only cut at entry_map's targets
+        uint32_t killed; // the code of a trace was written
+        uint32_t code_map_host; // code_map for host addresses
     } f16;
 #endif
+    uint16_t selector[6];
 } cpu_state_t;
 /* Declare these before the field-alias macros below. */
 #if defined(__arm__) || defined(__thumb__)
@@ -154,11 +159,16 @@ _Static_assert(__builtin_offsetof(cpu_state_t, f16.result) == 96 &&
                __builtin_offsetof(cpu_state_t, f16.left) == 120 &&
                __builtin_offsetof(cpu_state_t, f16.override) == 128 &&
                __builtin_offsetof(cpu_state_t, f16.code_map) == 136 &&
-               __builtin_offsetof(cpu_state_t, f16.segregs) == 140 &&
+               __builtin_offsetof(cpu_state_t, f16.sreg) == 140 &&
                __builtin_offsetof(cpu_state_t, f16.armed) == 144 &&
                __builtin_offsetof(cpu_state_t, f16.entry_map) == 148 &&
                __builtin_offsetof(cpu_state_t, f16.limit) == 152 &&
-               __builtin_offsetof(cpu_state_t, f16.cut) == 156,
+               __builtin_offsetof(cpu_state_t, f16.cut) == 156 &&
+               __builtin_offsetof(cpu_state_t, f16.ret) == 160 &&
+               __builtin_offsetof(cpu_state_t, f16.table) == 164 &&
+               __builtin_offsetof(cpu_state_t, f16.killed) == 168 &&
+               __builtin_offsetof(cpu_state_t, f16.code_map_host) == 172 &&
+               __builtin_offsetof(cpu_state_t, selector) == 176,
                "fast16_m33.S uses these offsets");
 #endif
 #endif

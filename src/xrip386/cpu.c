@@ -46,7 +46,7 @@ static uint8_t cpl; // current privilege level: 0 in real mode, 3 in V86 mode
 static bool halted;
 static bool pending_trap;
 static uint8_t protected_mode;
-static uint16_t segregs[6];
+#define segregs cpu_state.selector
 #define segment_base cpu_state.segment_base
 
 #if XLAT

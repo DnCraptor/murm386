@@ -14,6 +14,9 @@
 #include "xlat/workload.h"
 #if XLAT
 #include "xlat/xlat.h"
+#if FAST16_JIT
+#include "../xrip386/fast16_jit.h"
+#endif
 #if XLAT_PM32
 #include "xlat/pm32_cache.h"
 #endif
@@ -1104,10 +1107,11 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *   AX=E30Ah  when translated real-mode code runs (tools/jitmode): BX=0
  *             always, 1 never, 2 only where it is faster than the
  *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
- *             CX=4650h ('PF') if the build has fast16 (0 if not), CF=0;
+ *             CX=4650h ('PF') if the build has fast16 (0 if not),
+ *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
  *             CF=1 for another BX.
  *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
- *             BX=0..12 a number of fast16_stats in DX:AX (jit_2fh), or
+ *             BX=0..15 or 48..50 a number in DX:AX (jit_2fh), or
  *             BX=16.. the opcode in BX and the count in DX:AX of what
  *             fast16 left to XRIP most, in order; BX=FFFFh starts anew.
  *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
@@ -1228,6 +1232,14 @@ static void jit_2fh(CPU *cpu)
             case 10: v = s->irqs; break;
             case 11: v = xlat_stats.translations; break;
             case 12: v = xlat_stats.cold; break;
+#if FAST16_JIT
+            case 13: v = s->record_us / 1000u; break;
+            case 14: v = jit16_stats.traces; break;
+            case 15: v = jit16_stats.live; break;
+            case 48: v = jit16_stats.evicted; break;
+            case 49: v = jit16_stats.killed; break;
+            case 50: v = jit16_stats.flushes; break;
+#endif
             default: {
                 unsigned opcode = 0;
                 if (CPU_BX < 16u || CPU_BX >= 16u + 32u) {
@@ -1264,6 +1276,7 @@ static void jit_2fh(CPU *cpu)
 #else
         CPU_CX = 0;
 #endif
+        CPU_DX = FAST16_JIT ? 0x5452 : 0;       /* 2 is fast16 with traces */
         CPU_AX = 0;
         cf = 0;
         break;

@@ -3,6 +3,9 @@
  * full interpreter alone and by run_guest() (fast16 with the interpreter as
  * its fallback), then registers, flags, segments, memory and the VGA write
  * log are compared. See run.sh.
+ * With FAST16_JIT (run.sh --jit) every jump makes a trace: each program runs
+ * four times, twice from other registers, through the traces of the runs
+ * before.
  *
  *   fast16_test [programs] [seed]
  *   fast16_test --irq            interrupts between batches
@@ -19,10 +22,24 @@
 unsigned long phys_mem_size = RAM_SIZE;
 static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
-void panic(const char *format, ...) { fprintf(stderr, "panic: %s\n", format); exit(2); }
+static unsigned now;            /* the program */
+void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
 bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
+#if FAST16_JIT
+timer_hw_t stub_timer;
+int config_mips_limit_milli;
+bool bios_xlat_can_dispatch(CPU *c, uint8_t id) { (void)c; (void)id; return false; }
+bool pc_xlat_safe_out(void *o, uint16_t port, bool word) { (void)o; (void)port; (void)word; return false; }
+static void *pages(void *at, size_t size)
+{
+    void *p = mmap(at, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | (at ? MAP_FIXED : 0), -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+void *xlat_test_calloc(size_t size) { return pages(NULL, size); }
+void *xlat_test_near(size_t size) { return pages((void *)0x00900000, size); }
+#endif
 FPU *fpu_new(void) { return NULL; }
 void fpu_delete(FPU *f) { (void)f; }
 bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (void)o; (void)g; (void)i; return true; }
@@ -41,11 +58,19 @@ static void bus_read_note(uint32_t v) { last_read = v; }
     type iomem_read##bits(void *o, uint32_t a) { (void)o; bus_read_note(a ^ (bits) << 24); return (type)(a * 0x9e3779b1u >> 7); } \
     void iomem_write##bits(void *o, uint32_t a, type v) { (void)o; bus_note(last_read); bus_note(a ^ (bits) << 26); bus_note(v); }
 IOMEM(8, uint8_t) IOMEM(16, uint16_t) IOMEM(32, uint32_t)
-static u8 io_r8(void *o, int p) { (void)o; bus_note(p); return (u8)(p * 37 + 5); }
-static u16 io_r16(void *o, int p) { (void)o; bus_note(p + 1); return (u16)(p * 1237 + 5); }
+#if FAST16_JIT
+/* What a port handler may do in the firmware: all code goes (A20, paging,
+ * a mode of the machine) while a trace or the interpreter waits for it. */
+static unsigned n_flushes;
+static void port_flush(int p) { if (jit16_busy && (p & 3) == 3) { jit16_flush(); n_flushes++; } }
+#else
+static void port_flush(int p) { (void)p; }
+#endif
+static u8 io_r8(void *o, int p) { (void)o; port_flush(p); bus_note(p); return (u8)(p * 37 + 5); }
+static u16 io_r16(void *o, int p) { (void)o; port_flush(p); bus_note(p + 1); return (u16)(p * 1237 + 5); }
 static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
-static void io_w8(void *o, int p, u8 v) { (void)o; bus_note(p); bus_note(v); }
-static void io_w16(void *o, int p, u16 v) { (void)o; bus_note(p); bus_note(v); }
+static void io_w8(void *o, int p, u8 v) { (void)o; port_flush(p); bus_note(p); bus_note(v); }
+static void io_w16(void *o, int p, u16 v) { (void)o; port_flush(p); bus_note(p); bus_note(v); }
 static void io_w32(void *o, int p, u32 v) { (void)o; bus_note(p); bus_note(v); }
 static int read_irq(void *o) { (void)o; return 0x60; }
 
@@ -143,8 +168,35 @@ static void indirect(uint16_t cs)
     }
 }
 
+#if FAST16_JIT
+/* Immediates of MOV that the program changes while it runs, itself */
+static uint8_t soft[sizeof(code)];
+static unsigned soft_at[64], n_soft, soft_writes[64], n_soft_writes;
+static bool own_code(void)
+{
+    if (below(4) || n_soft >= 60 || n_soft_writes >= 60) return false;
+    if (rnd() & 1) {                            /* MOV r16, imm16 */
+        put((uint8_t)(0xB8 | (uint8_t[]){ 0, 1, 2, 3, 5, 6, 7 }[below(7)]));
+        soft_at[n_soft++] = code_len;
+        soft[code_len] = soft[code_len + 1] = 1;
+        put16(rnd());
+    } else {                                    /* INC or ADD WORD CS:[one of them], a constant into it */
+        const unsigned kind = below(3);
+        put(0x2E); put((uint8_t[]){ 0xFF, 0x83, 0xC7 }[kind]); put(0x06);
+        soft_writes[n_soft_writes++] = code_len;
+        put16(0);
+        if (kind == 1) put((uint8_t)rnd());
+        if (kind == 2) put16(rnd());
+    }
+    return true;
+}
+#endif
+
 static void instruction(uint16_t cs)
 {
+#if FAST16_JIT
+    if (own_code()) return;
+#endif
     if (pointers && !below(12)) { indirect(cs); return; }
     if (!below(7)) put((uint8_t[]){ 0x26, 0x2E, 0x36, 0x3E }[below(4)]);
     if (!below(60)) put((uint8_t[]){ 0x64, 0x65, 0xF0 }[below(3)]);
@@ -276,8 +328,20 @@ static void show(const char *name, const struct state *t)
     printf(" bus %08x\n", t->hash);
 }
 
+static bool same_code(const uint8_t *now)
+{
+#if FAST16_JIT
+    for (unsigned k = 0; k < code_len; ++k)
+        if (now[k] != code[k] && !soft[k]) return false;
+    return true;
+#else
+    return !memcmp(now, code, code_len);
+#endif
+}
+
 static int program(uint32_t seed)
 {
+    now = seed;
     rng = seed * 2654435761u + 1u;
     for (int k = 0; k < 4; ++k) rnd();
     shifts = rnd() & 1;
@@ -296,13 +360,32 @@ static int program(uint32_t seed)
     used = t0.seg[regcs] >= 0x7000 ? ALL_USED : LOW_USED;
     code_len = n_jumps = n_insns = 0;
     const unsigned count = 1 + below(24);
+#if FAST16_JIT
+    memset(soft, 0, sizeof(soft));
+    n_soft = n_soft_writes = 0;
+    starts[n_insns++] = 0;      /* a jump: the head of a trace */
+    put(0xEB); put(0);
+#endif
     while (n_insns < count) {
         starts[n_insns] = code_len;
         instruction(t0.seg[regcs]);
         n_insns++;
     }
     starts[n_insns] = code_len;
+#if FAST16_JIT
+    /* DEC BYTE CS:[counter]; JNZ the first instruction: the paths change */
+    const unsigned times = below(4) ? 2 + below(8) : 1;
+    put(0x2E); put(0xFE); put(0x0E); put16(t0.ip + code_len + 7);
+    put(0x0F); put(0x85); put16(-(int)code_len);        /* back to 2 */
+#endif
     put(0xF4);
+#if FAST16_JIT
+    for (unsigned k = 0; k < n_soft_writes; ++k) {
+        const uint32_t to = (t0.ip + (n_soft ? soft_at[below(n_soft)] : code_len + 1u + 2u * k)) & 0xFFFF;
+        code[soft_writes[k]] = (uint8_t)to;
+        code[soft_writes[k] + 1] = (uint8_t)(to >> 8);
+    }
+#endif
     for (unsigned k = 0; k < n_jumps; ++k) {        /* forward, to an instruction */
         const struct jump *j = &jumps[k];
         const unsigned to = starts[j->insn + 1 + below(n_insns - j->insn)];
@@ -321,46 +404,77 @@ static int program(uint32_t seed)
     uint8_t keep[sizeof(code)];
     memcpy(keep, ram + at, code_len);
     memcpy(ram + at, code, code_len);
+#if FAST16_JIT
+    const uint8_t beyond = ram[at + code_len];
+    ram[at + code_len] = (uint8_t)times;
+#endif
     memcpy(before, ram, used);
 
-    set(&t0);
-    unsigned steps = 0;
-    while (!halted && steps++ < 20000) run_instructions(1);
-    /* A program that changed its own code is not compared: XRIP fetches a
-     * REP instruction again for every element, the 386 and fast16 do not. */
-    const bool ended = halted && !memcmp(ram + at, code, code_len);
-    get(&x);
-    memcpy(after, ram, used);
-    memcpy(ram, before, used);
+    bool ended = true;
     int bad = 0;
-    if (ended) {
-        memcpy(ram + at, code, code_len);
-        set(&t0);
-        steps = 0;
-        const unsigned long r0 = retired, f0 = fast16_retired;
-        while (!halted && steps++ < 5000) run_guest(1 + below(200));
-        fast_ran += fast16_retired - f0;
-        slow_ran += retired - r0 - (fast16_retired - f0);
-        get(&f);
-        const uint32_t mask = shifts ? ~0x10u : ~0u;
-        x.flags &= mask; f.flags &= mask;
-        const bool memory = memcmp(after, ram, used) != 0;
-        if (memcmp(&x, &f, sizeof(x)) || memory || !halted) {
-            bad = 1;
-            printf("program %u differs%s%s\n", seed, memory ? " (memory)" : "", halted ? "" : " (no end)");
-            show("start ", &t0); show("xrip  ", &x); show("fast16", &f);
-            for (unsigned k = 0; k <= n_insns; ++k) {
-                printf("  %04x:", (t0.ip + starts[k]) & 0xFFFF);
-                for (unsigned i = starts[k]; i < (k < n_insns ? starts[k + 1] : code_len); ++i) printf(" %02x", code[i]);
-                printf("\n");
-            }
-            if (memory)
-                for (uint32_t i = 0, n = 0; i < used && n < 8; ++i)
-                    if (after[i] != ram[i]) { printf("  [%05x] xrip %02x fast16 %02x\n", i, after[i], ram[i]); ++n; }
+#if FAST16_JIT
+    if (!below(64)) jit16_reset();      /* (else the traces of other programs stay in the arena) */
+    bool written = true;
+    const unsigned runs = 4;
+#else
+    const unsigned runs = 1;
+#endif
+    for (unsigned run = 0; run < runs && ended && !bad; ++run) {
+        struct state t = t0;
+        if (run & 1) {
+            for (int k = 0; k < 8; ++k) t.gpr[k] = rnd() << 16 | value16();
+            t.flags = (rnd() & 0x0CD5u) | 0x0202u;
         }
+        set(&t);
+        unsigned steps = 0;
+        while (!halted && steps++ < 20000) run_instructions(1);
+        /* A program that changed its own code is not compared: XRIP fetches a
+         * REP instruction again for every element, the 386 and fast16 do not. */
+        ended = halted && same_code(ram + at);
+        get(&x);
+        memcpy(after, ram, used);
         memcpy(ram, before, used);
+        if (ended) {
+            memcpy(ram + at, code, code_len);
+#if FAST16_JIT
+            if (written) xlat_note_host_write(at, code_len);
+#endif
+            set(&t);
+            steps = 0;
+            const unsigned long r0 = retired, f0 = fast16_retired;
+            while (!halted && steps++ < 5000) run_guest(1 + below(200));
+            fast_ran += fast16_retired - f0;
+            slow_ran += retired - r0 - (fast16_retired - f0);
+            get(&f);
+#if FAST16_JIT
+            written = memcmp(ram + at, code, code_len) != 0;
+#endif
+            const uint32_t mask = shifts ? ~0x10u : ~0u;
+            x.flags &= mask; f.flags &= mask;
+            const bool memory = memcmp(after, ram, used) != 0;
+            if (memcmp(&x, &f, sizeof(x)) || memory || !halted) {
+                bad = 1;
+                printf("program %u, run %u, differs%s%s\n", seed, run, memory ? " (memory)" : "", halted ? "" : " (no end)");
+    #if FAST16_JIT
+            if (getenv("TRACES")) jit16_dump(getenv("TRACES"));
+#endif
+            show("start ", &t); show("xrip  ", &x); show("fast16", &f);
+                for (unsigned k = 0; k <= n_insns; ++k) {
+                    printf("  %04x:", (t0.ip + starts[k]) & 0xFFFF);
+                    for (unsigned i = starts[k]; i < (k < n_insns ? starts[k + 1] : code_len); ++i) printf(" %02x", code[i]);
+                    printf("\n");
+                }
+                if (memory)
+                    for (uint32_t i = 0, n = 0; i < used && n < 8; ++i)
+                        if (after[i] != ram[i]) { printf("  [%05x] xrip %02x fast16 %02x\n", i, after[i], ram[i]); ++n; }
+            }
+            memcpy(ram, before, used);
+        }
     }
     memcpy(ram + at, keep, code_len);
+#if FAST16_JIT
+    ram[at + code_len] = beyond;
+#endif
     return bad ? -1 : ended;
 }
 
@@ -412,6 +526,10 @@ int main(int argc, char **argv)
     cpu->cb.pic_read_irq = read_irq;
     active_cpu = cpu;
     xrip_bind_memory();
+#if FAST16_JIT
+    xlat_policy = XLAT_POLICY_FASTER;
+    if (!jit16_ready()) return 2;
+#endif
     if (argc > 1 && !strcmp(argv[1], "--irq"))
         return bench(true, true);
     if (argc > 1 && !strncmp(argv[1], "--bench", 7)) {
@@ -432,5 +550,11 @@ int main(int argc, char **argv)
     }
     printf("fast16: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
+#if FAST16_JIT
+    printf("%u flushes by a port\n", n_flushes);
+    printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions\n", jit16_stats.traces,
+           jit16_stats.attempts, jit16_stats.insns, jit16_stats.links, jit16_stats.killed, jit16_stats.evicted,
+           jit16_stats.compactions);
+#endif
     return failed != 0;
 }

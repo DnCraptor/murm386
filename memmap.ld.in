@@ -85,6 +85,12 @@ SECTIONS
         *pm32_decode.c.o(.text* .rodata*)
         *pm32_native.c.o(.text* .rodata*)
 
+        /* The translators of real-mode code: they run now and then. */
+        *fast16_jit.c.obj(.text* .rodata*)
+        *fast16_jit.c.o(.text* .rodata*)
+        *x86_translate.c.obj(.text* .rodata*)
+        *x86_translate.c.o(.text* .rodata*)
+
         /* Diagnostics and XRIP's loop beside fast16 (a fallback then). */
         *hang_dump.c.obj(.text* .rodata*)
         *hang_dump.c.o(.text* .rodata*)
