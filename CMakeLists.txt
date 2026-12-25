@@ -58,8 +58,6 @@ if(BOARD STREQUAL "C0" AND NOT SLAVE)
 endif()
 
 if (NO_PAGING)
-# Video adapter profile: one mutually exclusive build mode.
-    set(VIDEO_MODE "VGA256" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
 # MIDI GM DLS
     option(MIDI_GM_DLS "Load a General MIDI wavetable bank from SD into PSRAM" OFF)
 # x86 -> Thumb-2 translation of hot real-mode loops (src/fdos/xlat,
@@ -102,8 +100,6 @@ if (NO_PAGING)
     option(XLAT_TRACES "Translate hot code without loops (traces)" ON)
 # Real-time length of a CPU burst with translated code (XRIP: 4096 instructions).
     set(XLAT_SLICE_US 400 CACHE STRING "Translator burst length, microseconds")
-else()
-    set(VIDEO_MODE "RUNTIME" CACHE STRING "Video adapter: RUNTIME, MCGA, EGA128, VGA128 or VGA256")
 endif()
 # CPU overclock configuration (252, 378, 504 MHz)
 # 252 - very basic overclock, 378 = stable overclock, 504 = high overclock
@@ -143,37 +139,6 @@ endif()
 
 if(NO_PAGING)
     add_compile_definitions(NO_PAGING=1)
-endif()
-
-set_property(CACHE VIDEO_MODE PROPERTY STRINGS RUNTIME MCGA EGA128 VGA128 VGA256)
-if(HOST)
-    # Logical VGA profile, not the size of the compact local text buffer.
-    set(VIDEO_MODE "VGA256")
-endif()
-string(TOUPPER "${VIDEO_MODE}" VIDEO_MODE)
-
-if(VIDEO_MODE STREQUAL "RUNTIME")
-    if(NO_PAGING)
-        message(FATAL_ERROR "VIDEO_MODE=RUNTIME requires paging; use VGA256 with NO_PAGING")
-    endif()
-    # Compile the full VGA256 implementation; guest-visible capabilities are
-    # filtered at runtime by video_profile.
-    add_compile_definitions(VIDEO_RUNTIME=1 VGA256=1)
-    set(EMU_VGA_MEM_SIZE_KB 256)
-elseif(VIDEO_MODE STREQUAL "MCGA")
-    add_compile_definitions(MCGA=1)
-    set(EMU_VGA_MEM_SIZE_KB 64)
-elseif(VIDEO_MODE STREQUAL "EGA128")
-    add_compile_definitions(EGA128=1)
-    set(EMU_VGA_MEM_SIZE_KB 128)
-elseif(VIDEO_MODE STREQUAL "VGA128")
-    add_compile_definitions(VGA128=1)
-    set(EMU_VGA_MEM_SIZE_KB 128)
-elseif(VIDEO_MODE STREQUAL "VGA256")
-    add_compile_definitions(VGA256=1)
-    set(EMU_VGA_MEM_SIZE_KB 256)
-else()
-    message(FATAL_ERROR "Invalid VIDEO_MODE='${VIDEO_MODE}'; expected RUNTIME, MCGA, EGA128, VGA128 or VGA256")
 endif()
 
 if(BOARD STREQUAL "Z2")
@@ -227,7 +192,7 @@ set(CPU_TARGET "386")
 if(HOST AND NOT EXT_LINK_TEST)
     set(BUILD_NAME "${BUILD_NAME}386-SVGA512")
 else()
-    set(BUILD_NAME "${BUILD_NAME}386-${VIDEO_MODE}")
+    set(BUILD_NAME "${BUILD_NAME}386")
 endif()
 if(MIDI_GM_DLS)
     string(APPEND BUILD_NAME "-GMDLS")
@@ -790,9 +755,6 @@ target_compile_definitions(${BUILD_NAME} PRIVATE
     PICO_ON_DEVICE=1
     RP2350_BUILD=1
 
-    # Emulator configuration (8MB PSRAM)
-    EMU_VGA_MEM_SIZE_KB=${EMU_VGA_MEM_SIZE_KB}
-
     # Disable features for initial port
 #    NO_FPU=1
     # NO_SOUND=1  # Sound enabled with I2S output
@@ -971,7 +933,7 @@ if(XLAT)
         if(NOT XLAT_LOG)
             message(FATAL_ERROR "AUDIO_TRACE requires XLAT_LOG")
         endif()
-        # Both keep their state in SCRATCH_Y on VGA256 HSTX builds (no main
+        # Both keep their state in SCRATCH_Y on HSTX builds (no main
         # SRAM); together they exceed its free space. One diagnostic at a time.
         if(PC_SAMPLE)
             message(FATAL_ERROR "AUDIO_TRACE and PC_SAMPLE cannot be combined")
@@ -1196,12 +1158,11 @@ else()
 endif()
 message(STATUS "  USB:            runtime HOST/DEVICE")
 message(STATUS "  Debug Output:   ${DEBUG_ENABLED}")
-message(STATUS "  Video Mode:     ${VIDEO_MODE}")
 if(HOST)
     message(STATUS "  Remote VBE:     512 KiB address space")
     message(STATUS "  Local display:  96 KiB text/fonts")
 else()
-    message(STATUS "  Video VRAM:     ${EMU_VGA_MEM_SIZE_KB} KiB")
+    message(STATUS "  Video adapter:  runtime, MCGA 64K to VGA 512K")
 endif()
 message(STATUS "  Build Name:     ${BUILD_NAME}")
 message(STATUS "")

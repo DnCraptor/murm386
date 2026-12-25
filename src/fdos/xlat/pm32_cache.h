@@ -115,10 +115,10 @@ typedef struct {
     uint32_t evict_cold, evict_hot, recompile_cold, recompile_hot;
 #endif
 } pm32_stats_t;
-/* Same direct-QSPI VGA256/HSTX placement as the PC sampler. These
+/* Same direct-QSPI HSTX placement as the PC sampler. These
  * objects have static zero initialization: use the crt0-copied scratch_y
  * section, not scratch_y_noinit. Other builds retain ordinary BSS. */
-#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO) && !defined(XLAT_HOST_TEST)
+#if defined(NO_PAGING) && defined(M2P2_HSTX_AUDIO) && !defined(XLAT_HOST_TEST)
 #define PM32_SRAM_DATA(name) __attribute__((section(".scratch_y.pm32_" #name)))
 #else
 #define PM32_SRAM_DATA(name)

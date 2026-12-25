@@ -27,7 +27,7 @@ it is a stall of the emulator, not of the guest.
 
 Memory: the ring (256 KiB), the state and the FatFs file object are one
 native PSRAM span reserved at the pool reset (`reset_umb`, owner 0xfffd).
-Main SRAM: one pointer, in SCRATCH_Y on VGA256 HSTX builds. The hooks
+Main SRAM: one pointer, in SCRATCH_Y on HSTX builds. The hooks
 from the SRAM interpreter call out-of-line functions in flash; the build
 still has somewhat larger SRAM code (compiler inlining decisions).
 

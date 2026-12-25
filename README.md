@@ -26,7 +26,7 @@ The authoritative GPIO map is `src/board_config.h`. Board-specific Pico SDK head
 
 ## Video profiles
 
-The normal firmware is built as `VIDEO_MODE=RUNTIME`. Win+F11 selects the guest-visible adapter profile and stores it in `.config/386/config.ini`; the change takes effect after restart.
+Every firmware contains all the video profiles; there is no build option for them. Win+F11 selects the guest-visible adapter profile and stores it in `.config/386/config.ini`; the change takes effect after restart.
 
 | Runtime profile | Guest video RAM | Notes |
 |---|---:|---|
@@ -34,9 +34,12 @@ The normal firmware is built as `VIDEO_MODE=RUNTIME`. Win+F11 selects the guest-
 | `EGA128` | 128 KiB | EGA, 128 KiB |
 | `EGA256` | 256 KiB | EGA capabilities with the 256 KiB physical layout |
 | `VGA128` | 128 KiB | VGA, 128 KiB |
-| `VGA256` | 256 KiB | VGA/VBE 1.2, 256 KiB |
+| `VGA256` | 256 KiB | VGA/VBE 1.2, 256 KiB (default) |
+| `VGA512` | 512 KiB | VGA/VBE 1.2, direct QSPI guest RAM only |
 
-`VGA256` also offers VBE 101h (640×480, 256 colors) on a single board with direct QSPI PSRAM. The rows that do not fit into 256 KiB are kept in 110 KiB of PSRAM, taken from the shared native/XMS pool while the mode is set. XMS always reports 110 KiB less, so that a DOS extender which locks all of XMS at startup cannot block the mode. PIO HDMI shows every second pixel, as for VBE 100h.
+`VGA512` adds VBE 101h (640×480, 256 colors); every other mode is the same as with `VGA256`. The first 256 KiB of video RAM are SRAM, the rest takes 302 KiB of PSRAM out of the shared native/XMS pool from boot on. No other profile takes PSRAM. The profile needs guest RAM in QSPI PSRAM: with guest-RAM paging Win+F11 does not offer it, and a stored `VGA512` works as `VGA256`. PIO HDMI shows every second pixel of 101h, as for VBE 100h.
+
+When a program asks the BIOS for a video mode that the adapter does not have and does not set another graphics mode within a second, the guest is paused and a notice names the mode and, if there is one, the profile that has it. The same happens when a program finds no suitable VBE mode, sets none and still switches VBE banks (Heroes of Might and Magic). Any key closes it, otherwise it goes away after 5 seconds.
 
 Physical output is VGA or HDMI depending on the board and runtime/forced output selection. `--vga` and `--hdmi` in the build scripts force one path where the board supports it.
 
@@ -44,10 +47,10 @@ Physical output is VGA or HDMI depending on the board and runtime/forced output 
 
 The production build has two memory-model classes:
 
-- `RUNTIME`, `NO_PAGING=OFF` — normal paging firmware containing all five runtime video profiles;
-- `VGA256`, `NO_PAGING=ON` — separate direct-QSPI guest-RAM firmware, named with the `-np` suffix.
+- `NO_PAGING=OFF` — normal paging firmware;
+- `NO_PAGING=ON` — separate direct-QSPI guest-RAM firmware, named with the `-np` suffix. The video profile does not change its SRAM layout.
 
-For runtime profiles with 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
+In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
 
 The paging implementation lives in `src/ega128_paging.c`. SD-backed paging uses `tmp/pagefile.sys`; supported hardware can use its PSRAM paging backend when available.
 
@@ -123,18 +126,17 @@ The recommended entry points are:
 Examples:
 
 ```sh
-./build.sh -M1 -RUNTIME -504 -p 66 --clean
-./build.sh -M2 -RUNTIME --hdmi
-./build.sh -M2 -VGA256 --no-paging
-./build.sh --cpu 386 -M1 -RUNTIME -504 -p 66 --clean
-./build_all.sh all
-build.bat --cpu 386 -M1 -RUNTIME -504 -p 66 --clean
-build_all.bat all
+./build.sh -M1 -504 -p 66 --clean
+./build.sh -M2 --hdmi
+./build.sh -M2 --no-paging
+./build_all.sh
+build.bat -M1 -504 -p 66 --clean
+build_all.bat
 ```
 
-Both `build.sh` and `build.bat` default to 286 and accept `--cpu 286|386` (or `-286` / `-386`). Both `build_all` wrappers default to `all` (286 and 386); an optional first argument `286`, `386` or `all` selects the release matrix. For each CPU target it builds both `EMM=OFF` and `EMM=ON` variants and, for each board/EMM combination, one `RUNTIME` paging firmware plus one `VGA256 --no-paging` firmware: **20 builds per CPU target, 40 for `all`**. Audio output is runtime-selected and does not multiply the build matrix.
+Both `build.sh` and `build.bat` default to 286 and accept `--cpu 286|386` (or `-286` / `-386`). Both `build_all` wrappers default to `all` (286 and 386); an optional first argument `286`, `386` or `all` selects the release matrix. For each CPU target it builds both `EMM=OFF` and `EMM=ON` variants and, for each board/EMM combination, one paging firmware plus one `--no-paging` firmware: **20 builds per CPU target, 40 for `all`**. Audio output is runtime-selected and does not multiply the build matrix.
 
-The single-build wrappers default to `RUNTIME` with paging enabled. `--no-paging` is reserved for the separate `VGA256` direct-QSPI memory model.
+The single-build wrappers default to paging enabled. `--no-paging` selects the separate direct-QSPI memory model.
 
 See [README-host-build.md](README-host-build.md) for toolchain setup, script options, build matrix and output locations.
 
@@ -143,7 +145,7 @@ See [README-host-build.md](README-host-build.md) for toolchain setup, script opt
 CMake encodes the important build parameters in the firmware name. Typical output looks like:
 
 ```text
-m1p2-386-RUNTIME-504MHz-1.6V-P66-v1.18.uf2
+m1p2-386-504MHz-1.6V-P66-v1.18.uf2
 ```
 
 Outputs are written under:

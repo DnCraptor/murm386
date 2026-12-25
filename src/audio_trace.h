@@ -6,7 +6,7 @@
  * the level step they make), AdLib underruns and steps, and steps of the
  * other devices, to tell which source makes an audible click.
  *
- * Main SRAM (heap) is not used: on direct-QSPI VGA256 HSTX builds the
+ * Main SRAM (heap) is not used: on direct-QSPI HSTX builds the
  * state and the per-sample hooks live in SCRATCH_Y, as the PC sampler and
  * the PM32 statistics do (docs/FDOS-PM32-architecture.md, "Diagnostic
  * build SRAM headroom"). The hot paths only gain the calls. Other builds
@@ -187,7 +187,7 @@ static inline void audio_trace_adlib_svc(uint32_t start, uint32_t cmds, uint32_t
             a->ad_tile_max_us = tile_us;
     }
 }
-/* per-sample hooks (SCRATCH_Y on VGA256 HSTX) */
+/* per-sample hooks (SCRATCH_Y on HSTX) */
 void audio_trace_mix(uint32_t late_us, bool first);       /* core0_periodic_isr */
 void audio_trace_catchup(uint32_t calls);                 /* core0_periodic_isr */
 void audio_trace_final(int l, int r, int adlib);          /* timer_callback */

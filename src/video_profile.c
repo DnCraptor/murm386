@@ -1,31 +1,45 @@
 #include "video_profile.h"
 #include "mem.h"
+#include "ega128_paging.h"
+#include "psram_init.h"
+#ifndef MURM_EXT_HOST
+#include "fdos/psram_layout.h"
+#include "vbe_indexed.h"
+#endif
 #include <string.h>
 #include <strings.h>
 
+uint32_t video_vram_mask = 0x3ffffu;    /* VIDEO_ADAPTER_DEFAULT */
+
+#ifdef MURM_EXT_HOST
+void video_profile_set(VideoAdapterProfile profile)
+{
+    (void)profile;
+}
+#else
 VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_DEFAULT;
-uint32_t video_vram_mask =
-    VIDEO_ADAPTER_DEFAULT == VIDEO_ADAPTER_MCGA ? 0x0ffffu :
-    (VIDEO_ADAPTER_DEFAULT == VIDEO_ADAPTER_EGA128 || VIDEO_ADAPTER_DEFAULT == VIDEO_ADAPTER_VGA128) ? 0x1ffffu : 0x3ffffu;
 
 void video_profile_set(VideoAdapterProfile profile)
 {
-#if defined(NO_PAGING) || defined(MURM_EXT_HOST)
-    (void)profile;
-    video_adapter_profile = VIDEO_ADAPTER_VGA256;
-#else
-    if ((unsigned)profile > (unsigned)VIDEO_ADAPTER_VGA256)
+    if ((unsigned)profile >= VIDEO_ADAPTER_COUNT)
         profile = VIDEO_ADAPTER_DEFAULT;
     video_adapter_profile = profile;
-#endif
-    video_vram_mask =
-        video_adapter_profile == VIDEO_ADAPTER_MCGA ? 0x0ffffu :
-        (video_adapter_profile == VIDEO_ADAPTER_EGA128 || video_adapter_profile == VIDEO_ADAPTER_VGA128) ? 0x1ffffu : 0x3ffffu;
+    video_vram_mask = video_profile_is_mcga() ? 0x0ffffu :
+                      video_profile_has_256k_vram() ? 0x3ffffu : 0x1ffffu;
 }
+#endif
 
-VideoAdapterProfile video_profile_get(void)
+int video_profile_vga512_available(void)
 {
-    return video_adapter_profile;
+#ifdef MURM_EXT_HOST
+    return 0;
+#else
+#if !defined(NO_PAGING)
+    if (ega128_paging_active()) return 0;
+#endif
+    return psram_usable_size() >= FDOS_XMS_EMB_BASE_PHYS +
+           ARM_ELF_NATIVE_STACK_ARENA_SIZE + VBE_BANDED101_PSRAM;
+#endif
 }
 
 uint32_t video_profile_vram_size(void)
@@ -59,33 +73,44 @@ const char *video_profile_name(void)
     case VIDEO_ADAPTER_EGA128: return "EGA 128 KB";
     case VIDEO_ADAPTER_EGA256: return "EGA 256 KB";
     case VIDEO_ADAPTER_VGA128: return "VGA 128 KB";
+    case VIDEO_ADAPTER_VGA512: return "VGA VBE 1.2 512 KB";
     default:                   return "VGA VBE 1.2 256 KB";
     }
 }
 
-const char *video_profile_config_value(void)
+static const struct { const char *menu, *config; } profile_names[VIDEO_ADAPTER_COUNT] = {
+    [VIDEO_ADAPTER_MCGA]   = { "MCGA 64K", "MCGA"   },
+    [VIDEO_ADAPTER_EGA128] = { "EGA 128K", "EGA128" },
+    [VIDEO_ADAPTER_EGA256] = { "EGA 256K", "EGA256" },
+    [VIDEO_ADAPTER_VGA128] = { "VGA 128K", "VGA128" },
+    [VIDEO_ADAPTER_VGA256] = { "VGA 256K", "VGA256" },
+    [VIDEO_ADAPTER_VGA512] = { "VGA 512K", "VGA512" },
+};
+
+const char *video_profile_menu_name(int profile)
 {
-    switch (video_adapter_profile) {
-    case VIDEO_ADAPTER_MCGA: return "MCGA";
-    case VIDEO_ADAPTER_EGA128: return "EGA128";
-    case VIDEO_ADAPTER_EGA256: return "EGA256";
-    case VIDEO_ADAPTER_VGA128: return "VGA128";
-    default: return "VGA256";
-    }
+    return profile_names[(unsigned)profile < VIDEO_ADAPTER_COUNT
+                         ? profile : VIDEO_ADAPTER_DEFAULT].menu;
+}
+
+const char *video_profile_config_value(int profile)
+{
+    return profile_names[(unsigned)profile < VIDEO_ADAPTER_COUNT
+                         ? profile : VIDEO_ADAPTER_DEFAULT].config;
 }
 
 int video_profile_parse(const char *value, VideoAdapterProfile *profile)
 {
-    VideoAdapterProfile p;
     if (!value || !profile) return 0;
-    if (!strcasecmp(value, "MCGA")) p = VIDEO_ADAPTER_MCGA;
-    else if (!strcasecmp(value, "EGA128") || !strcasecmp(value, "EGA")) p = VIDEO_ADAPTER_EGA128;
-    else if (!strcasecmp(value, "EGA256")) p = VIDEO_ADAPTER_EGA256;
-    else if (!strcasecmp(value, "VGA128")) p = VIDEO_ADAPTER_VGA128;
-    else if (!strcasecmp(value, "VGA256") || !strcasecmp(value, "VGA")) p = VIDEO_ADAPTER_VGA256;
-    else return 0;
-    *profile = p;
-    return 1;
+    if (!strcasecmp(value, "EGA")) value = "EGA128";
+    else if (!strcasecmp(value, "VGA")) value = "VGA256";
+    for (int i = 0; i < VIDEO_ADAPTER_COUNT; ++i) {
+        if (!strcasecmp(value, profile_names[i].config)) {
+            *profile = (VideoAdapterProfile)i;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int video_profile_supports_mode(uint8_t mode)
@@ -102,6 +127,19 @@ int video_profile_supports_mode(uint8_t mode)
     default:
         return mode >= 0x0D && mode <= 0x13;
     }
+}
+
+int video_profile_for_mode(uint16_t mode)
+{
+#ifndef MURM_EXT_HOST
+    if (mode == 0x101u)
+        return !video_profile_is_vga512() && video_profile_vga512_available()
+            ? VIDEO_ADAPTER_VGA512 : -1;
+    if (mode >= 0x0Du && mode <= 0x13u && !video_profile_supports_mode((uint8_t)mode))
+        return VIDEO_ADAPTER_VGA256;
+#endif
+    (void)mode;
+    return -1;
 }
 
 #if !defined(NO_PAGING)

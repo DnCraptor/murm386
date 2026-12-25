@@ -19,8 +19,8 @@
 #define PM32_MPU_WRITE_GRAIN 256u
 #define PM32_MPU_WRITE_HISTORY 16u
 
-/* Same direct-QSPI VGA256/HSTX placement as the PM32 statistics. */
-#if defined(NO_PAGING) && defined(VGA256) && defined(M2P2_HSTX_AUDIO) && \
+/* Same direct-QSPI HSTX placement as the PM32 statistics. */
+#if defined(NO_PAGING) && defined(M2P2_HSTX_AUDIO) && \
     !defined(XLAT_HOST_TEST) && !defined(PM32_MPU_POLICY_TEST)
 #define PM32_MPU_SRAM_DATA(name) __attribute__((section(".scratch_y.pm32_mpu_" #name)))
 #else

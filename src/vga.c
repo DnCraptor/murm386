@@ -460,21 +460,19 @@ static int update_palette16(VGAState *s, uint32_t *palette)
 /* VGA graphics controller bit masks */
 #define VGA_GR06_GRAPHICS_MODE  0x01
 
-/* Physical VRAM size is a build-time property. Mask only after the VGA
- * address translation has produced an offset into the backing array. */
+/* Mask only after the VGA address translation has produced an offset into
+ * the backing array. */
 static inline uint32_t __attribute__((always_inline)) vga_phys_addr_mask(const VGAState *s)
 {
 #ifdef MURM_EXT_SLAVE
     return (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED)
         ? SVGA_VRAM_BYTES - 1u : 0x3ffffu;
-#elif defined(VIDEO_RUNTIME)
-    return video_vram_mask;
-#elif defined(MCGA)
-    return 0x0ffffu;
-#elif defined(EGA128) || defined(VGA128)
-    return 0x1ffffu;
-#else
+#elif defined(MURM_EXT_HOST)
+    (void)s;
     return 0x3ffffu;
+#else
+    (void)s;
+    return video_vram_mask;
 #endif
 }
 
@@ -730,12 +728,7 @@ static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
 
 static bool vbe_enabled(VGAState *s)
 {
-#if defined(VIDEO_RUNTIME)
-    if (!video_profile_is_vga256()) return false;
-#elif defined(EGA128) || defined(VGA128) || defined(MCGA)
-    (void)s;
-    return false;
-#endif
+    if (!video_profile_has_vbe()) return false;
     return s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED;
 }
 
@@ -1560,12 +1553,10 @@ uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
         if (click_profile_recording)
             click_profile_vga_status();
 #endif
-#if defined(VIDEO_RUNTIME) || defined(MCGA)
         if (video_profile_is_mcga()) {
         // W/A for [M]CGA "snow suppress" way (TODO: may be required to make it smarter)
         s->st01 ^= ST01_DISP_ENABLE;
         }
-#endif
         /* st01 is updated by the VGA ISR on every scanline — just return it.
          * Wolf3D polling this port sees exact hardware vblank timing. */
         val = vga_read_status1(s);
@@ -1875,10 +1866,8 @@ static void vga_write_ ## base(void *opaque, uint32_t addr, uint32_t val, int si
 
 void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
 {
-#if defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA)
-    if (!video_profile_is_vga256() && offset != 0)
+    if (!video_profile_has_vbe() && offset != 0)
         return;
-#endif
     if (offset == 0) {
         s->vbe_index = val;
     } else {
@@ -1946,8 +1935,7 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             break;
         case VBE_DISPI_INDEX_BANK:
 #ifdef VGA_VBE101_BANDED
-            /* Banks past the fifth read FFh and ignore writes. */
-            if (vbe101_psram) val &= 7;
+            if (vbe101_psram) val &= VBE_BANDED101_BANKS - 1u;
             else
 #endif
             val &= (s->vga_ram_size >> 16) - 1;
@@ -2279,7 +2267,6 @@ bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, in
     return false;
 }
 
-#if defined(VIDEO_RUNTIME) || defined(VGA128) || defined(MCGA)
 static inline bool reduced_linear_mono_access(const VGAState *s)
 {
     int w = (s->cr[0x01] + 1) * 8;
@@ -2294,7 +2281,6 @@ static inline bool reduced_linear_mono_access(const VGAState *s)
            s->sr[VGA_SEQ_PLANE_WRITE] == 0x01 &&
            ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1;
 }
-#endif
 
 void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, uint8_t val8)
 {
@@ -2334,12 +2320,10 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         break;
     }
 
-#if defined(VIDEO_RUNTIME) || defined(VGA128) || defined(MCGA)
     if ((video_profile_is_vga128() || video_profile_is_mcga()) && reduced_linear_mono_access(s)) {
         vga_backing_write8(s, vga_phys_offset(s, addr), (uint8_t)val);
         return;
     }
-#endif
 
     if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         /* chain 4 mode : simplest access */
@@ -2478,11 +2462,9 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
         break;
     }
 
-#if defined(VIDEO_RUNTIME) || defined(VGA128) || defined(MCGA)
     if ((video_profile_is_vga128() || video_profile_is_mcga()) && reduced_linear_mono_access(s)) {
         return vga_backing_read8(s, vga_phys_offset(s, addr));
     }
-#endif
 
     if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         /* chain 4 mode : simplest access */
@@ -3118,16 +3100,15 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
         return 0;  // text mode
     }
 
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(VGA128) && !defined(MCGA))
     // Hardware-renderer fast paths for VBE modes.
-    if (video_profile_is_vga256() && vbe_enabled(s)) {
+    if (video_profile_has_vbe() && vbe_enabled(s)) {
         if (width)  *width  = s->vbe_regs[VBE_DISPI_INDEX_XRES];
         if (height) *height = s->vbe_regs[VBE_DISPI_INDEX_YRES];
         if (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 8)
             return 7;  // VBE packed 8bpp
         if (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 4)
             return 9;  // VBE planar 4bpp
-#if defined(VGA256) && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+#if !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
         if (s->vbe_regs[VBE_DISPI_INDEX_XRES] == 320 &&
             s->vbe_regs[VBE_DISPI_INDEX_YRES] == 200 &&
             (s->vbe_regs[VBE_DISPI_INDEX_BPP] == 15 ||
@@ -3136,7 +3117,6 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
             return 10; // VBE 10Dh/10Eh/10Fh packed direct colour
 #endif
     }
-#endif
 
     // Get shift_control to determine graphics mode type
     int shift_control = (s->gr[0x05] >> 5) & 3;
@@ -3174,7 +3154,6 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
     //   VL_DePlaneVGA: SR[4] = (old & ~8) | 4  →  chain4=0 (bit3), seq=1 (bit2)
     // -----------------------------------------------------------------------
     int rv;
-#if defined(VIDEO_RUNTIME) || (!defined(EGA128) && !defined(MCGA))
     if (!video_profile_is_ega() && !video_profile_is_mcga() &&
         !(s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&   /* chain4 OFF */
          (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_SEQ_MODE) &&  /* sequential ON */
@@ -3184,7 +3163,6 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
         if (width) *width = (s->cr[0x01] + 1) * 4;
         rv = 5;  // Mode X
     } else
-#endif
     if (shift_control == 0) {
         /* SeaBIOS may leave the Bochs DISPI enable state out of the host fast
          * path after programming a standard planar mode.  Recognise VBE 102h

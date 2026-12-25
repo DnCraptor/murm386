@@ -18,13 +18,13 @@ goto collect_args
 set /a COUNT=0
 set "TOTAL=20"
 for %%B in (M1 M2 PC Z2 C2) do (
-    call :build_one %%B RUNTIME OFF
+    call :build_one %%B OFF
     if errorlevel 1 exit /b !errorlevel!
-    call :build_one %%B RUNTIME ON
+    call :build_one %%B ON
     if errorlevel 1 exit /b !errorlevel!
-    call :build_one %%B VGA256 OFF NP
+    call :build_one %%B OFF NP
     if errorlevel 1 exit /b !errorlevel!
-    call :build_one %%B VGA256 ON NP
+    call :build_one %%B ON NP
     if errorlevel 1 exit /b !errorlevel!
 )
 echo.
@@ -34,10 +34,9 @@ exit /b 0
 :build_one
 set /a COUNT+=1
 set "B=%~1"
-set "V=%~2"
-set "E=%~3"
-set "P=%~4"
-set "TAG=!B!-386-!V!"
+set "E=%~2"
+set "P=%~3"
+set "TAG=!B!-386"
 set "EMM_ARG="
 set "PAGING_ARG="
 if /I "!E!"=="ON" (
@@ -50,5 +49,5 @@ if /I "!P!"=="NP" (
 )
 echo.
 echo [!COUNT!/%TOTAL%] !TAG!
-call "%ROOT%build.bat" --board !B! --video !V! --build-dir "%ROOT%build\all\!TAG!" !EMM_ARG! !PAGING_ARG! %EXTRA_ARGS%
+call "%ROOT%build.bat" --board !B! --build-dir "%ROOT%build\all\!TAG!" !EMM_ARG! !PAGING_ARG! %EXTRA_ARGS%
 exit /b %errorlevel%

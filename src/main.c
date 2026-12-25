@@ -73,6 +73,7 @@
 #include "audio.h"
 
 #include "pc.h"
+#include "bios/bios.h"
 #include "tsr_callback.h"
 #include "compat/frank/pmapp_audio.h"
 #include "mem.h"
@@ -323,6 +324,67 @@ static void cpu_feature_warning_tick(void)
      */
     if (!diskui_is_open() && !settingsui_is_open())
         osd_hide();
+}
+
+/* Notice about a video mode the BIOS refused. Modal like the menus: the OSD
+ * borrows guest VRAM, so the guest stays paused until a key or the timeout. */
+static uint64_t video_notice_until_us = 0;
+static void prepare_modal_osd(void);
+
+static void video_notice_close(void)
+{
+    video_notice_until_us = 0;
+    osd_hide();
+    pc->paused = 0;
+    audio_set_enabled(true);
+}
+
+static void video_notice_tick(void)
+{
+    if (video_notice_until_us) {
+        if (time_us_64() >= video_notice_until_us)
+            video_notice_close();
+        return;
+    }
+    if (!pc || pc->paused || osd_is_visible())
+        return;
+    const uint16_t mode = bios_10h_take_refused_mode();
+    if (!mode)
+        return;
+
+    prepare_modal_osd();
+    osd_init();
+    osd_clear();
+
+    const int box_w = 60, box_h = 8;
+    const int box_x = (OSD_COLS - box_w) / 2;
+    const int box_y = (OSD_ROWS - box_h) / 2;
+    const uint8_t attr = OSD_ATTR(OSD_BLACK, OSD_YELLOW);
+    char text[56];
+
+    osd_fill(box_x, box_y, box_w, box_h, ' ', attr);
+    osd_draw_box_titled(box_x, box_y, box_w, box_h,
+                        " Unsupported video mode ", attr);
+    const bool no_mode = mode == BIOS_10H_NO_VBE_MODE;
+    if (no_mode)
+        snprintf(text, sizeof(text), "The program found no VBE mode it can use.");
+    else
+        snprintf(text, sizeof(text), "The program asked for %s mode %02Xh%s.",
+                 mode >= 0x100u ? "VBE" : "video", mode & 0x3fffu,
+                 mode & 0x4000u ? " (linear)" : "");
+    osd_print(box_x + 3, box_y + 2, text, attr);
+    snprintf(text, sizeof(text), "Adapter: %s", video_profile_name());
+    osd_print(box_x + 3, box_y + 3, text, attr);
+    const int better = video_profile_for_mode(no_mode ? 0x101u : mode);
+    if (better >= 0) {
+        snprintf(text, sizeof(text), "Win+F11 > Video adapter > %s adds %s.",
+                 video_profile_menu_name(better),
+                 no_mode ? "640x480x256" : "it");
+        osd_print(box_x + 3, box_y + 5, text, attr);
+    }
+    osd_show();
+
+    video_notice_until_us = time_us_64() + 5000000ull;
 }
 
 //=============================================================================
@@ -805,6 +867,10 @@ static bool process_keycode_impl(int is_down, int keycode, bool hotkey_release) 
             osd_hide();
         return false;
     }
+    if (video_notice_until_us && is_down) {
+        video_notice_close();
+        return false;
+    }
 
     // Track Win key state
     if (keycode == KEY_LEFTMETA) {
@@ -926,9 +992,11 @@ static bool process_keycode(int is_down, int keycode)
         if (owner[slot] != KEY_IDLE) {
             /* Do not re-arm a hotkey on typematic repeats. */
             return owner[slot] == KEY_GUEST && !diskui_is_open() &&
-                   !settingsui_is_open() && !cpu_feature_warning_until_us;
+                   !settingsui_is_open() && !cpu_feature_warning_until_us &&
+                   !video_notice_until_us;
         }
-        if (shortcut && win_key_pressed && !cpu_feature_warning_until_us) {
+        if (shortcut && win_key_pressed && !cpu_feature_warning_until_us &&
+            !video_notice_until_us) {
             owner[slot] = KEY_HOTKEY;
             return false;
         }
@@ -1332,6 +1400,7 @@ static void platform_poll(void *opaque) {
      * while an OSD warning is visible.
      */
     cpu_feature_warning_tick();
+    video_notice_tick();
     poll_keyboard();
 #if XLAT_LOG
     xlat_log_mark_service();
@@ -1342,10 +1411,11 @@ static void platform_poll(void *opaque) {
      * keep pc_service_impl's DMA/device work outside the remote lease. */
     while (pc && pc->paused && !pc->reset_request &&
            !settingsui_restart_requested() &&
-           (diskui_is_open() || settingsui_is_open()) &&
+           (diskui_is_open() || settingsui_is_open() || video_notice_until_us) &&
            config_get_usb_mode() != USB_MODE_DEVICE) {
         animate_modal_osd();
         sleep_ms(16);
+        video_notice_tick();
         poll_keyboard();
     }
 #endif
@@ -1409,7 +1479,7 @@ static void configure_guest_ram(void) {
 
 static void load_default_config(void) {
     memset(&config, 0, sizeof(config));
-    config.vga_mem_size = EMU_VGA_MEM_SIZE_KB * 1024;
+    config.vga_mem_size = (long)video_profile_vram_size();
 
     // CPU configuration
     /* config_save.c owns the user-visible defaults.  pc_new() consumes
@@ -2285,6 +2355,10 @@ static bool init_hardware(void) {
         }
     }
 
+    /* The SRAM layout is the same; config.ini keeps the choice. */
+    if (video_profile_is_vga512() && !video_profile_vga512_available())
+        video_profile_set(VIDEO_ADAPTER_VGA256);
+
     return true;
 }
 
@@ -2343,10 +2417,10 @@ static bool init_emulator(void) {
      * boundary and the fixed native-stack arena; XMS/native owners will raise
      * the reclaim floor dynamically as they consume PSRAM.
      */
-#if defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA)
-    const bool direct_qspi_guest = !ega128_paging_active();
-#else
+#if defined(NO_PAGING)
     const bool direct_qspi_guest = true;
+#else
+    const bool direct_qspi_guest = !ega128_paging_active();
 #endif
     size_t native_stack_top = fdos_native_stack_top(usable_psram, config.mem_size);
     if (direct_qspi_guest &&
@@ -2883,7 +2957,7 @@ bool core0_stack_uses_gfx_buffer;
 
 static void __attribute__((noinline, noreturn)) main_after_hardware(void);
 
-#if defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA)
+#if !defined(NO_PAGING) && !defined(MURM_EXT_HOST)
 static void __attribute__((noinline, used)) core0_enable_relocated_stack_services(void)
 {
     extern uint8_t __Core0StackRegionStart;
@@ -3044,7 +3118,7 @@ int main(void) {
     }
 #endif
 
-#if !defined(MURM_EXT_HOST) && (defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA))
+#if !defined(NO_PAGING) && !defined(MURM_EXT_HOST)
     /* With direct QSPI guest RAM the ram_pages tail of GFX_BUFFER is unused.
        Reuse that SRAM as a large core0 stack without adding checks to the
        guest-memory hot paths. Once SP has moved, the old CORE0_STACK becomes
@@ -3067,7 +3141,7 @@ int main(void) {
 
 void core0_expand_relocated_stack_services(void)
 {
-#if defined(VIDEO_RUNTIME) || defined(EGA128) || defined(VGA128) || defined(MCGA)
+#if !defined(NO_PAGING) && !defined(MURM_EXT_HOST)
     if (core0_stack_uses_gfx_buffer) {
         extern uint8_t __Core0StackExtRegionStart;
         extern uint8_t __Core0StackRegionEnd;
@@ -3238,6 +3312,7 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
         if (pc->paused) {
             // Still poll keyboard to handle UI input
             poll_keyboard();
+            video_notice_tick();
 
             // Animate and publish a completed OSD frame.
             animate_modal_osd();

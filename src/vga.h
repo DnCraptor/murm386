@@ -36,10 +36,9 @@ uint32_t vga_ioport_read(VGAState *s, uint32_t addr);
 void vbe_write(VGAState *s, uint32_t offset, uint32_t val);
 uint32_t vbe_read(VGAState *s, uint32_t offset);
 
-/* Single-board VGA256: VBE 101h with the rows that do not fit 256 KiB of
- * VRAM in PSRAM (layout in vbe_indexed.h). */
-#if defined(RP2350_BUILD) && defined(VGA256) && \
-    !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+/* Single board, VGA512: VBE 101h with the VRAM that does not fit 256 KiB
+ * of SRAM in PSRAM (layout in vbe_indexed.h). */
+#if defined(RP2350_BUILD) && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
 #define VGA_VBE101_BANDED 1
 /* Call with 640x480x8 already enabled in DISPI. psram: VBE_BANDED101_PSRAM
  * bytes, cleared here. Leaving the mode through DISPI detaches it. */

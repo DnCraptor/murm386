@@ -20,7 +20,7 @@
  * one with a count and summed durations: t is the time of the LAST merged
  * occurrence. Format and the decoder: tools/stream_trace/st_decode.py.
  *
- * Main SRAM: one pointer (SCRATCH_Y on VGA256 HSTX builds). The state, the
+ * Main SRAM: one pointer (SCRATCH_Y on HSTX builds). The state, the
  * ring and the FatFs file object are in the PSRAM span. */
 #ifndef FDOS_STREAM_TRACE_H
 #define FDOS_STREAM_TRACE_H

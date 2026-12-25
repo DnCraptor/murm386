@@ -326,7 +326,7 @@ The HOST BIOS no longer advertises the three 320x200 packed true-color
 modes that current SLAVE scanout cannot display. 102h remains digital
 output only on SLAVE; output-specific capability negotiation is pending.
 Standalone BIOS mode tables and VRAM size are unchanged. The firmware
-name is SVGA512-HOST (legacy VIDEO_MODE still VGA256 internally).
+name is SVGA512-HOST.
 The native raw-pointer framebuffer API and PCI LFB remain unavailable;
 WINN requires an explicit remote physical VRAM API. No new graphics
 buffer or protocol revision. Rebuild HOST only.

@@ -26,13 +26,13 @@ vbe_indexed100_row(const VGAState *s, unsigned line)
     return s->vga_ram + (unsigned)offset;
 }
 
-/* VBE 101h, 640x480x8, on 256 KiB of VRAM: 300 KiB of picture plus the rest
- * of the fifth 64 KiB bank. The layout is that of the native indexed scanout
+/* VBE 101h, 640x480x8, in 512 KiB of VRAM, half of which is SRAM: 300 KiB of
+ * picture, the rest off-screen. The layout is that of the native indexed scanout
  * (compat/frank/scanout.h): guest rows 168..239 and 408 up live in PSRAM,
  * where core 1 copies each half's band into the SRAM rows 168..239 shortly
  * before it is shown. All other rows stay at their linear VRAM address.
  * PSRAM holds the two bands back to back, then the off-screen tail. */
-#define VBE_BANDED101_BANKS 5u
+#define VBE_BANDED101_BANKS 8u
 #define VBE_BANDED101_BYTES (VBE_BANDED101_BANKS * 65536u)
 #define VBE_BANDED101_BAND0 (FRANK_GFX_BAND_START * 640u)
 #define VBE_BANDED101_HALF  (FRANK_GFX_HALF_ROWS * 640u)
@@ -43,7 +43,7 @@ _Static_assert(VBE_BANDED101_BAND1 == FRANK_GFX_INDEXED_SRAM &&
                VBE_BANDED101_PSRAM % 1024u == 0, "VBE 101h band layout");
 
 /* Storage of the linear display address off. *len is cut at the end of the
- * contiguous region. NULL past the fifth bank. */
+ * contiguous region. NULL past the last bank. */
 static inline __attribute__((always_inline)) uint8_t *
 vbe_banded101_span(uint8_t *vram, uint8_t *psram, uint32_t off, uint32_t *len)
 {
