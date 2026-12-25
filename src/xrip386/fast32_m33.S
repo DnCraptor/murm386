@@ -2633,7 +2633,8 @@ fast32_run:
     add     r0, r0, r3
     bx      r2
 
-/* ports: (port, size, EIP) */
+/* ports: (port, size, EIP). A VGA program in planes has one for each column. */
+    HOT
 .Lw_in:
 .Lw_out:
     movs    r1, #2
@@ -2665,6 +2666,7 @@ fast32_run:
 3:  cmp     r1, #2
     GO      fallback_start, beq
     GO      fallback
+    COLD
 
     CALLS   cold_
 /* to the code in SRAM */

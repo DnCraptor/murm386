@@ -453,7 +453,11 @@ static inline __attribute__((always_inline)) void pc_dev_leave(void)
 	pc_dev_busy--;
 }
 
-static u8 pc_io_read(void *o, int addr) {
+/* The VGA's own ports: a program that draws in planes selects one for each
+ * column, millions of times. From SRAM, past the list of all ports. */
+#define PC_VGA_PORT(addr) (((addr) & ~0x1F) == 0x3C0)
+
+static __attribute__((noinline)) u8 pc_io_read_any(void *o, int addr) {
 	pc_dev_enter();
 	u8 r = _pc_io_read(o, addr);
 	pc_dev_leave();
@@ -462,6 +466,11 @@ static u8 pc_io_read(void *o, int addr) {
 #endif
 	debug_write("R8: %ph <- %02Xh\n", addr, r);
 	return r;
+}
+
+static u8 __not_in_flash_func(pc_io_read)(void *o, int addr) {
+	if (PC_VGA_PORT(addr)) return vga_ioport_read(((PC *)o)->vga, addr);
+	return pc_io_read_any(o, addr);
 }
 
 static __always_inline u16 _pc_io_read16(void *o, int addr)
@@ -1085,11 +1094,17 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 	}
 }
 
-static void pc_io_write(void *o, int addr, u8 val)
+static __attribute__((noinline)) void pc_io_write_any(void *o, int addr, u8 val)
 {
 	pc_dev_enter();
 	pc_io_write_dev(o, addr, val);
 	pc_dev_leave();
+}
+
+static void __not_in_flash_func(pc_io_write)(void *o, int addr, u8 val)
+{
+	if (PC_VGA_PORT(addr)) vga_ioport_write(((PC *)o)->vga, addr, val);
+	else pc_io_write_any(o, addr, val);
 }
 
 static void pc_io_write16(void *o, int addr, u16 val)
@@ -1221,6 +1236,12 @@ static uint32_t pc_last_device_service;
 #if XLAT
 static uint32_t pc_last_full_service;
 #define PC_FULL_SERVICE_US 1000u
+/* The platform's poll (USB host, keyboards, mice, pads) is some KiB of flash:
+ * each one pushes as much guest memory out of the XIP cache, and all of it
+ * is events that wait in queues. Between the guest's bursts this is enough;
+ * pc_service() from native code always polls. */
+#define PC_POLL_US 4000u
+static uint32_t pc_last_poll;
 #endif
 
 /* One shared token bucket, including reentrant BIOS/DOS pc_step calls.
@@ -1256,7 +1277,7 @@ static void __not_in_flash_func(pc_rate_update)(PC *pc, int limit)
 #include "fdos/xlat/stream_trace.h"
 #endif
 
-static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
+static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
 {
     /*
      * Native ELF code runs synchronously on core0, so the outer emulation
@@ -1296,7 +1317,18 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
 
     {
         PROF_T(t_poll);
-        if (full && pc->poll) pc->poll(pc->redraw_data);
+        if (poll && pc->poll) {
+#if XLAT
+            pc_last_poll = pc_last_device_service;
+#endif
+#if FAST16_STATS
+            const uint32_t t0 = get_uticks();
+#endif
+            pc->poll(pc->redraw_data);
+#if FAST16_STATS
+            fast16_stats.poll_us += get_uticks() - t0;
+#endif
+        }
         PROF_ADD(t_poll, poll);
     }
     {
@@ -1316,6 +1348,10 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full)
     xlat_note_service(get_uticks() - pc_last_device_service);
 #endif
 #endif
+#if FAST16_STATS
+    fast16_stats.service_us += get_uticks() - pc_last_device_service;
+    fast16_stats.services++;
+#endif
 #if XLAT_STREAM_TRACE
     ST_REC(ST_SVC, full ? 1u : 0u, 0u, 0, 0, get_uticks() - pc_last_device_service, 0, 0);
 #endif
@@ -1327,15 +1363,15 @@ static void __not_in_flash_func(pc_service_due)(PC *pc)
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
     if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US)
-        pc_service_impl(pc, full);
+        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= PC_POLL_US);
 #else
-    pc_service_impl(pc, true);
+    pc_service_impl(pc, true, true);
 #endif
 }
 
 void __not_in_flash_func(pc_service)(PC *pc)
 {
-    pc_service_impl(pc, true);
+    pc_service_impl(pc, true, true);
 }
 
 /* Nonzero while native ELF or EZ application code runs (fdos/task.c). */
@@ -1408,7 +1444,7 @@ static void __not_in_flash_func(pc_step_impl)(PC *pc, size_t max_ops, bool conti
     if (pc->paused || limit < 0)
         pc_rate_limit = 0;
     if (!pc->paused) {
-        if (max_ops > 4096) max_ops = 4096;
+        if (max_ops > PC_STEP_OPS) max_ops = PC_STEP_OPS;
         if (limit > 0) {
             pc_rate_update(pc, limit);
             /* Accumulate a complete short slice rather than dispatching
@@ -1422,7 +1458,7 @@ static void __not_in_flash_func(pc_step_impl)(PC *pc, size_t max_ops, bool conti
                 pc_service_due(pc);
 #else
                 if ((uint32_t)(get_uticks() - pc_last_device_service) >= PC_RATE_WINDOW_US)
-                    pc_service_impl(pc, true);
+                    pc_service_impl(pc, true, true);
 #endif
                 return;
             }
@@ -1448,11 +1484,11 @@ static void __not_in_flash_func(pc_step_impl)(PC *pc, size_t max_ops, bool conti
 #if XLAT
     (void)was_native_done;
     if (pc->paused)
-        pc_service_impl(pc, true);
+        pc_service_impl(pc, true, true);
     else
         pc_service_due(pc);
 #else
-    pc_service_impl(pc, true);
+    pc_service_impl(pc, true, true);
 #endif
 
 #if SUBSYS_PROFILE

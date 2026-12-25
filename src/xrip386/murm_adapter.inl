@@ -1592,7 +1592,9 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
 #if FAST16_JIT
             /* (fast16 looks at the IRQs itself) */
-            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && (!protected_mode || F32_ON) ? 1024u : XLAT_XRIP_CHECK;
+            static uint32_t span = 1024u;       /* instructions for some 200 us */
+            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && (!protected_mode || F32_ON) ? span : XLAT_XRIP_CHECK;
+            const uint32_t span_t = timer_hw->timerawl;
 #else
             const uint32_t check = XLAT_XRIP_CHECK;
 #endif
@@ -1623,6 +1625,13 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
             RUN_GUEST(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
+#if FAST16_JIT
+            if (check >= 1024u && chunk == check) {
+                const uint32_t us = timer_hw->timerawl - span_t;
+                if (us < 125u && ran >= chunk) { if (span < 8192u) span *= 2u; }
+                else if (us > 250u) span = span > 2048u ? span / 2u : 1024u;
+            }
+#endif
 #if XLAT_STREAM_TRACE
             st_chunk(st_mark, st_lin, ran, st_t, st_excl,
                      (chunk == 1u ? 1u : 0u) | (burst_seq != seq0 ? 2u : 0u));

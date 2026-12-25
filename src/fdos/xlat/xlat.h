@@ -454,6 +454,7 @@ typedef struct {
     uint64_t own_us, own_insns, far_us, far_insns, port_us;
     uint32_t ports, stacks;
     volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
+    uint32_t service_us, services, poll_us;     /* pc_service_impl(); of it the platform's poll */
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;
 void fast16_stats_reset(bool all);        /* all: also the last program */

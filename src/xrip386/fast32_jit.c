@@ -2063,10 +2063,10 @@ bool jit32_ready(uint32_t extended)
     if (stale) reset();
     return true;
 }
-void jit32_tick(void)
+void jit32_tick(uint32_t count)
 {
     if (!J) return;
-    tick();
+    tick(count);
     if (!ticks) for (unsigned k = 0; k < JIT16_TRACES; ++k) J->misses[k] >>= 1;
 }
 void *jit32_slots(void) { return table.slot; }

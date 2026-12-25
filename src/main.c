@@ -3360,7 +3360,7 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
 
         // Run CPU steps - batch multiple steps for efficiency
         for (int i = 0; i < 10; i++) {
-            pc_step(pc, 4096);
+            pc_step(pc, PC_STEP_OPS);
 #ifdef I386_MODE
             throughput_tick();
 #endif

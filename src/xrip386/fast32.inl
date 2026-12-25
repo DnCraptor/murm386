@@ -7,6 +7,13 @@
 
 /* What fast32_m33.S calls stays in flash: its SRAM is for the traces. */
 #define F32_CODE(name) __attribute__((noinline, used)) name
+/* But for this: often enough to be worth more there than traces are. (Behind
+ * fast32 in its arena: only while F32_ON.) */
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+#define F32_HOT(name) __attribute__((noinline, used, section(".fast32.text"))) name
+#else
+#define F32_HOT(name) F32_CODE(name)
+#endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
 #endif
@@ -235,13 +242,13 @@ void F32_CODE(f32_write32)(uint32_t address, uint32_t value)
 }
 
 /* Ports, as f16_in() and f16_out(). */
-uint32_t F32_CODE(f32_in)(uint16_t port, uint32_t size, uint32_t ip)
+uint32_t F32_HOT(f32_in)(uint16_t port, uint32_t size, uint32_t ip)
 {
     XRIP_IP = ip;
     set_accumulator(port_read_sized(port, (uint8_t)size), (uint8_t)size);
     return XRIP_IP != ip || !protected_mode;
 }
-uint32_t F32_CODE(f32_out)(uint16_t port, uint32_t size, uint32_t ip)
+uint32_t F32_HOT(f32_out)(uint16_t port, uint32_t size, uint32_t ip)
 {
     XRIP_IP = ip;
     port_write_sized(port, accumulator((uint8_t)size), (uint8_t)size);
@@ -407,4 +414,100 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
         dwordregs[regcx] = count - done;
     return stop || count == done;
 #undef active_cpu
+}
+
+/* One instruction that neither fast32 nor fast16 takes, as run_instructions()
+ * does it, but without that loop: it is in flash, and a handler of an
+ * interrupt with its DOS extender has dozens of these. exec386() has the most
+ * of them. False: nothing is done. */
+static bool F32_HOT(f32_step)(CPU *c)
+{
+    const bool shadow = c->i286_irq_shadow;
+    if (c->native_done || halted || tf || XLAT_CUT_PENDING() || (c->intr && ifl && !shadow)) return false;
+    const uint32_t ip = XRIP_IP;
+    reptype = 0;
+    segoverride = 0;
+    opsize32 = addrsize32 = code32;
+    useseg = DS_BASE;
+    uint8_t opcode;
+    for (;;) {
+        unsigned segment;
+        opcode = getmem8(CS_BASE, XRIP_IP);
+        StepIP(1);
+        switch (opcode) {
+        case 0x66: opsize32 = !code32; continue;
+        case 0x67: addrsize32 = !code32; continue;
+        case 0x26: segment = reges; break;
+        case 0x2E: segment = regcs; break;
+        case 0x36: segment = regss; break;
+        case 0x3E: segment = regds; break;
+        case 0x64: segment = regfs; break;
+        case 0x65: segment = reggs; break;
+        default: goto decoded;
+        }
+        useseg = segment_base[segment];
+        segoverride = 1;
+    }
+decoded:
+    c->i286_irq_shadow = false;
+    pending_trap = false;
+    firstip = ip;
+    first_esp = dwordregs[regsp];
+    ++retired;                                  /* (a fault does not come back) */
+    switch (opcode) {
+    case 0x0F: {
+        const uint8_t second = getmem8(CS_BASE, XRIP_IP);
+        if ((second & 0xF6u) != 0xA0u) break;   /* PUSH and POP of FS and GS */
+        StepIP(1);
+        const unsigned segment = second & 8u ? reggs : regfs;
+        if (second & 1u) load_segment(segment, opsize32 ? (uint16_t)pop32() : pop());
+        else if (opsize32) push32(segregs[segment]);
+        else push(segregs[segment]);
+        return true;
+    }
+    case 0x8E:
+        modregrm();
+        if (reg > reggs || reg == regcs) {
+            cpu_fault(6);
+            return true;
+        }
+        load_segment(reg, readrm16(rm));
+        if (reg == regss) c->i286_irq_shadow = true;
+        return true;
+    case 0x90: return true;
+    case 0xFA: case 0xFB:
+        if (cpl > iopl) raise_fault(13, 0);
+        if (opcode == 0xFB && !ifl) c->i286_irq_shadow = true;
+        ifl = opcode & 1u;
+        return true;
+    case 0x6C: case 0x6D: case 0x6E: case 0x6F:
+    case 0xF0: case 0xF2: case 0xF3: break;
+    default:
+        if (!(opsize32 | addrsize32)) break;
+        if (exec386(opcode, 1)) return true;
+        /* 16-bit operands behind 32-bit addresses, or the other way round */
+        if (opcode == 0x89 || opcode == 0x8B) {
+            modregrm();
+            if (opcode == 0x89) writerm16(rm, getreg16(reg));
+            else putreg16(reg, readrm16(rm));
+            return true;
+        }
+        if ((opcode & 0xFEu) == 0xF6u && !(getmem8(CS_BASE, XRIP_IP) & 0x38u)) {
+            modregrm();                         /* TEST */
+            if (opcode & 1u) {
+                const uint32_t value = readrm16(rm);
+                logic_flags(16, value & getmem16(CS_BASE, XRIP_IP));
+                StepIP(2);
+            } else {
+                const uint32_t value = readrm8(rm);
+                logic_flags(8, value & getmem8(CS_BASE, XRIP_IP));
+                StepIP(1);
+            }
+            return true;
+        }
+    }
+    --retired;
+    c->i286_irq_shadow = shadow;
+    XRIP_IP = ip;
+    return false;
 }

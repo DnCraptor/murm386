@@ -177,9 +177,23 @@ static void copy_to_screen(void)
     if (!below(3)) put(0x66);
     put(below(4) ? 0xA5 : 0xA4);
 }
+/* What only f32_step() runs, but for what instruction() has of that */
+static void rare_instruction(void)
+{
+    const uint8_t r = ANY(0, 1, 2, 3, 5, 6, 7), selector = below(2) ? 0x20 : 0x10;
+    switch (below(5)) {
+        case 0: put(0x0F); put(ANY(0xA0, 0xA8)); return;    /* PUSH FS, GS */
+        case 1: put(0x6A); put(selector); put(0x0F); put(ANY(0xA1, 0xA9)); return;
+        case 2: put(0x6A); put(selector); put((uint8_t)(0x58 | r)); put(0x8E);      /* MOV sreg */
+            put((uint8_t)(0xC0 | (selector == 0x20 ? ANY(0, 4, 5) : ANY(0, 2, 3, 4, 5)) << 3 | r)); return;
+        case 3: put(0x66); put(0x0F); put(ANY(0xA0, 0xA8)); put(0x66); put(0x0F); put(ANY(0xA1, 0xA9)); return;
+        default: if (shifts) return; put(0x66); put(0x9C); put(0x66); put(0x9D); return;
+    }
+}
 static void instruction(void)
 {
     if (!below(100)) { copy_to_screen(); return; }
+    if (!below(40)) { rare_instruction(); return; }
     if (!below(14)) {                           /* transfers through a register or memory */
         const unsigned r = ANY(0, 1, 2, 3, 5, 6, 7);
         const uint32_t at = 0x101000u + below(0x3A000u);

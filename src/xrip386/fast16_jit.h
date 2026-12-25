@@ -61,7 +61,7 @@ void jit16_release(void);               /* its memory goes */
 uint8_t *jit16_arena(uint32_t *size);   /* xlat_cache.c: SRAM for the traces */
 void *jit16_memory(uint32_t size);      /* PSRAM */
 extern const uint32_t jit16_memory_size;
-void jit16_tick(void);                  /* the counters start again, now and then */
+void jit16_tick(uint32_t count);        /* so many instructions are to run: the counters start again, now and then */
 void jit16_code_written(void);          /* xlat_write_lo .. xlat_write_hi */
 void *jit16_table(void);                /* cpu_state.f16.table */
 
@@ -79,7 +79,7 @@ extern bool jit32_running;              /* fast32_run() is on the stack */
 extern uint32_t jit32_killed;           /* the trace that waits for a helper must end */
 uint32_t jit32_read(uint32_t address, uint32_t size);           /* fast32.inl */
 void jit32_write(uint32_t address, uint32_t value, uint32_t size);
-void jit32_tick(void);
+void jit32_tick(uint32_t count);
 bool jit32_record_begin(uint32_t eip);
 bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8]);
 bool jit32_record_next(uint32_t eip);

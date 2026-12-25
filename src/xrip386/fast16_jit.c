@@ -1618,7 +1618,7 @@ void jit16_reset(void)
     xlat_write_hi = 0;
     forget_all();
 }
-void jit16_tick(void) { tick(); }
+void jit16_tick(uint32_t count) { tick(count); }
 
 void *jit16_table(void) { return table.slot; }
 

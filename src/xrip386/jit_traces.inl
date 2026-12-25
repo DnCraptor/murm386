@@ -10,7 +10,7 @@
  *   UNLINKED(at, x)  the code of an exit at address at whose trace x goes
  *   SKIP(hw2, to)    halfwords of data after a branch
  */
-/* So many jumps to an address within JIT16_PERIOD calls of jit16_tick() make
+/* So many jumps to an address within JIT16_PERIOD * 1024 instructions make
  * a trace; the heat halves then. */
 #ifndef JIT16_HOT
 #define JIT16_HOT 200u
@@ -262,9 +262,10 @@ static void forget_all(void)
     STATS.live = 0;
 }
 
-static void tick(void)
+static void tick(uint32_t count)
 {
-    if (++ticks < JIT16_PERIOD)
+    ticks += count > 1024u ? count / 1024u : 1u;
+    if (ticks < JIT16_PERIOD)
         return;
     ticks = 0;
     memset(table.count, 256u - JIT16_HOT, sizeof(table.count));

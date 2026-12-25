@@ -152,6 +152,13 @@ int pc_ata_is_cd_device(int ata_slot);
 
 // XXX: still contains ESP32-specific logic
 void pc_vga_step(void *o);
+/* Guest instructions in one call at most. With the fast interpreters the
+ * time limit of a burst (XLAT_SLICE_US) comes first. */
+#if FAST16_JIT
+#define PC_STEP_OPS 16384u
+#else
+#define PC_STEP_OPS 4096u
+#endif
 void pc_step(PC *pc, size_t max_ops);
 /* Service emulated devices without executing guest CPU instructions.
  * Used by cooperative native-ELF yield. */

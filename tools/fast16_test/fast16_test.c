@@ -251,7 +251,7 @@ static void put32(uint32_t v) { put16(v); put16(v >> 16); }
 /* What fast16 has only in protected mode: 66h, 67h, some of 0F */
 static void wide_instruction(void)
 {
-    const unsigned kind = below(20);
+    const unsigned kind = below(23);
     const uint32_t v = rnd() & 1 ? rnd() : (uint32_t)(int32_t)(int16_t)value16();
     if (kind < 2) {                                 /* POP FS, GS of a good selector */
         put(0x68); put16(good_selector()); put(0x0F); put(kind ? 0xA1 : 0xA9);
@@ -274,6 +274,21 @@ static void wide_instruction(void)
     }
     if (kind == 4) { put(0x0F); put(0xB6); modrm(-1, false); return; }
     if (kind == 5) { put(0x67); put(0x90); return; }
+    if (kind >= 20) {                               /* 16 bits at [EBX], [ESP + d], [d32] */
+        put(0x66); put(0xBB); put32(below(0x20000));
+        if (kind == 22) put(0x66);
+        put(0x67);
+        const uint8_t op = (uint8_t[]){ 0x89, 0x8B, 0xF6, 0xF7 }[below(4)], field = op >= 0xF6 ? 0 : (uint8_t)(below(4) << 3);
+        put(op);
+        switch (below(3)) {
+            case 0: put(field | 3); break;
+            case 1: put(field | 0x44); put(0x24); put((uint8_t)below(64)); break;
+            default: put(field | 5); put32(below(0x20000));
+        }
+        if (op == 0xF6) put((uint8_t)rnd());
+        else if (op == 0xF7) { put16(rnd()); if (kind == 22) put16(rnd()); }
+        return;
+    }
     put(0x66);
     switch (kind) {
         case 6: case 7: put((uint8_t)(0x50 | below(16))); return;

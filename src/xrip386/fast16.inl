@@ -395,6 +395,9 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 71: return s->stacks;
         case 72: return s->synth_us / 1000u;
         case 73: return 0x4C;               /* there are 64 to 95 */
+        case 77: return s->service_us / 1000u;
+        case 78: return s->services;
+        case 79: return s->poll_us / 1000u;
         default: return 0;                  /* (74 to 76: the name of the program) */
     }
 }
@@ -529,7 +532,7 @@ static __time_critical_func() __attribute__((noinline)) bool run_left(CPU *c, ui
 }
 
 #if FAST32
-static __attribute__((noinline)) uint32_t f32_run(uint32_t count, CPU *c, bool traces)
+static uint32_t F32_HOT(f32_run)(uint32_t count, CPU *c, bool traces)
 {
     const uint32_t ss = F32_SS, sm = F32_SM, base = segment_base[regss], mask = stack32 ? UINT32_MAX : 0xFFFFu;
     if (ss != base || sm != mask) f32_stack(base, mask);
@@ -583,11 +586,16 @@ static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
 
 /* Protected mode: fast32 where it can, fast16 for 16-bit code. How many it
  * ran; XRIP takes n more. */
-static uint32_t F32_CODE(run_protected)(CPU *c, uint32_t count, uint32_t *n)
+static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
 {
     const bool flat = f32_ready(c);
     F16_STAT(f16_far = !flat && !f16_protected_ready(c);)
     if (!flat && !f16_protected_ready(c)) {
+        if (f32_step(c)) {
+            F16_STAT(fast16_stats.fast32_insns++;)
+            *n = 0;
+            return 1;
+        }
         *n = c->i286_irq_shadow ? 1u : count < 64u ? count : 64u;
         return 0;
     }
@@ -641,7 +649,9 @@ static uint32_t F32_CODE(run_protected)(CPU *c, uint32_t count, uint32_t *n)
     fast16_retired += ran;
 #endif
     if (ran >= count) return count;
-    if (again) {
+    if (again || f32_step(c)) {
+        ran += !again;
+        F16_STAT(fast16_stats.fast32_insns += !again;)
         *n = 0;
         return ran;
     }
@@ -661,9 +671,9 @@ static __time_critical_func() void run_guest(uint32_t count)
     uint32_t dense = 1;
 #if FAST16_JIT
     const bool may = !jit16_busy && !xlat_busy;
-    if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick();
+    if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick(count);
 #if FAST32
-    if (may && fast32_loaded) jit32_tick();
+    if (may && fast32_loaded) jit32_tick(count);
 #endif
 #endif
     /* Latched by a native caller that waits (request_terminate()): not one
