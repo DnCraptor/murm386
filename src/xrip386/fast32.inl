@@ -364,24 +364,31 @@ static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t addres
     return address < F16_LIMIT && n <= F16_LIMIT - address ? fast_memory + address : NULL;
 }
 
-/* MOVS of a block that does not start within what it is copied from. PSRAM
- * gives the lines of the cache twice as fast one behind the other as here and
- * there: blocks of 64 bytes, and not a word from here and one to there. */
-static void F32_CODE(f32_copy)(uint8_t *d, const uint8_t *s, uint32_t bytes)
+/* PSRAM gives the lines of the cache twice as fast one behind the other as
+ * here and there: from it to it 64 bytes at once, not a word from here and one
+ * to there. How many bytes that were: */
+static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t bytes)
 {
-    uint32_t v[16];
-    const bool psram = (uintptr_t)d >> 24 == (uintptr_t)s >> 24;
-    if (psram)
-        for (; bytes >= sizeof(v); d += sizeof(v), s += sizeof(v), bytes -= sizeof(v)) {
-            for (unsigned k = 0; k < 16u; ++k) __builtin_memcpy(&v[k], s + 4u * k, 4);
-            for (unsigned k = 0; k < 16u; ++k) __builtin_memcpy(d + 4u * k, &v[k], 4);
-        }
+    uint32_t v[16], k = 0;
+    for (; k + sizeof(v) <= bytes; k += sizeof(v)) {
+        for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(&v[i], s + k + 4u * i, 4);
+        for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(d + k + 4u * i, &v[i], 4);
+    }
+    return k;
+}
+/* MOVS of a block that does not start within what it is copied from */
+static inline __attribute__((always_inline)) void f32_copy(uint8_t *d, const uint8_t *s, uint32_t bytes)
+{
+    uint32_t k = 0;
+    if (bytes >= 64u && (uintptr_t)d >> 24 == (uintptr_t)s >> 24)
+        k = f32_copy_blocks(d, s, bytes);
     if (!(d < s && d + 4 > s))
-        for (; bytes >= 4u; d += 4, s += 4, bytes -= 4u) {
-            __builtin_memcpy(v, s, 4);
-            __builtin_memcpy(d, v, 4);
+        for (; k + 4u <= bytes; k += 4u) {
+            uint32_t v;
+            __builtin_memcpy(&v, s + k, 4);
+            __builtin_memcpy(d + k, &v, 4);
         }
-    while (bytes--) *d++ = *s++;
+    for (; k < bytes; ++k) d[k] = s[k];
 }
 
 /* MOVS, STOS, LODS, CMPS, SCAS with ESI, EDI, ECX: up to max elements. True
