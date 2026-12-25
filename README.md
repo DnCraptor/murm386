@@ -74,3 +74,5 @@ firmware/m2p2p-386-HSTX-504-P66-f3c02f0-sound-stats.uf2: cf6406e-tim-stats plus 
 firmware/m2p2p-386-HSTX-504-P66-f3c02f0-sound-emm-stats.uf2: the same with EMM=ON.
 firmware/m2p2p-386-HSTX-504-P66-0b8e2fa-quake-stats.uf2: f3c02f0-sound-stats plus the fix for JMP through a TSS (CWSDPMI, so Quake and other DJGPP programs start) and a TLB that leads straight to PSRAM while paging is on.
 firmware/m2p2p-386-HSTX-504-P66-0b8e2fa-quake-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-964ddeb-paging-stats.uf2: the user's main (5c53bbb) plus the fast interpreter for protected mode with paging (Quake and other DJGPP programs with CWSDPMI) and x87 instructions on the Cortex-M33's FPU.
+firmware/m2p2p-386-HSTX-504-P66-964ddeb-paging-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
