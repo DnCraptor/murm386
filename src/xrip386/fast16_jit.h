@@ -15,6 +15,7 @@
 #define JIT16_TRACES 256
 #endif
 #define JIT16_MAX 48u                   /* instructions of a trace, below a batch (f16j_refill) */
+#define JIT32_RUN 256                   /* instructions between two starts at the head of a loop, at most (f32j_refill) */
 #define JIT16_HEAT (2 * JIT16_TRACES + (1 << JIT16_COUNT_BITS))
 
 #ifndef __ASSEMBLER__
@@ -65,7 +66,9 @@ void jit16_code_written(void);          /* xlat_write_lo .. xlat_write_hi */
 void *jit16_table(void);                /* cpu_state.f16.table */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
+#ifndef JIT32_MEMORY
 #define JIT32_MEMORY 190000u            /* PSRAM: the same as jit16_memory() */
+#endif
 extern jit16_stats_t jit32_stats;
 /* Its code was put in place: the rest of the arena is for traces */
 void jit32_start(uint8_t *arena, uint32_t size);

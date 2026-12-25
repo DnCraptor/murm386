@@ -1392,7 +1392,7 @@ fast32_run:
     ldrh    r2, [lr, #-19]      /* its number */
     ldr     r1, =jit16_tables
     ldrh    r3, [r1, r2, lsl #1]
-    adds    r3, r3, #2          /* (a batch of 128 instructions) */
+    adds    r3, r3, #(JIT32_RUN / 64)
     strh    r3, [r1, r2, lsl #1]
     ldrb    r3, [lr, #-9]
     add     r8, r8, r3
@@ -1402,9 +1402,9 @@ fast32_run:
     ldr     r2, [sp, #16 + K_CPU]
     ldrb    r0, [r2, #C_INTR]
     cbnz    r0, 2f
-1:  cmp     r1, #128
+1:  cmp     r1, #JIT32_RUN
     ite     hi
-    movhi   r8, #128
+    movhi   r8, #JIT32_RUN
     movls   r8, r1
     sub     r1, r1, r8
     str     r1, [r12, #X_LEFT]
@@ -1419,6 +1419,14 @@ fast32_run:
     pop     {r1-r3, lr}
     TO_INTERPRETER
     b.w     .Lleave
+
+/* A check before a loop failed */
+    FN      f32j_miss
+    push    {r1-r3, lr}
+    mov     r0, lr
+    bl      jit32_missed
+    pop     {r1-r3, lr}
+    b       f32j_again
 
 /* The interpreter runs the instruction at the EIP behind the call. */
     FN      f32j_step
@@ -1466,36 +1474,15 @@ fast32_run:
     add     sp, sp, #4
     b       .Lj_none
 
-/* r12 to the address r0, which was in A0000-AFFFF when the trace was made */
-.macro VGA bits, st
+/* r12 to the address r0, not by one store as the trace has it */
+.irp bits, 8, 16, 32
     FN      f32j_vga\bits
     push    {r1-r3, lr}
-    ldr     r1, =vga_direct
-    sub     r0, r0, #0xA0000
-    ldrd    r2, r3, [r1]
-    .if \bits == 8
-    cmp     r0, #0x10000
-    .else
-    cmp     r0, #0xFF00
-    .endif
-    bhs     1f
-    cbz     r2, 1f
-    .if \bits != 8
-    cbnz    r3, 1f
-    .endif
-    lsls    r0, r0, r3
-    \st     r12, [r2, r0]
-    pop     {r1-r3, pc}
-1:  movs    r2, #(\bits / 8)
-    b       .Lj_vga
-.endm
-    VGA     8, strb
-    VGA     16, strh
-    VGA     32, str
-.Lj_vga:
-    add     r0, r0, #0xA0000
-    mov     r1, r12
-    ldr     r3, [sp, #12]
+    movs    r2, #(\bits / 8)
+    b       1f
+.endr
+1:  mov     r1, r12
+    mov     r3, lr
     bl      jit32_store
     cbnz    r0, 1f
     pop     {r1-r3, pc}
@@ -2283,6 +2270,67 @@ fast32_run:
     MUL_CV
     NEXT_
 
+/* ---- PUSHAD, POPAD: at the head and the end of every hand-written loop of
+ * Doom, Quake and Duke Nukem 3D ---- */
+.Lo_pushad:
+    ldr     r0, [r5, #C_SP]
+    subs    r0, r0, #32
+    ldrd    r3, r12, [r7, #X_WLO]
+    subs    r3, r0, r3
+    cmp     r3, r12
+    bhs     1f
+    adds    r3, r3, #31
+    cmp     r3, r12
+    bhs     1f
+    tst     r0, #3              /* (STRD takes no other address) */
+    bne     1f
+    add     r3, r11, r0
+    .irp n, 0, 8, 16, 24
+    ldrd    r2, r12, [r5, #24 - \n]
+    strd    r12, r2, [r3, #\n]
+    .endr
+    str     r0, [r5, #C_SP]
+    NEXT_
+1:  adds    r0, r0, #32         /* one by one, EAX first */
+    movs    r1, #0
+2:  ldr     r2, [r5, r1]
+    subs    r0, r0, #4
+    GO      write32, bl
+    adds    r1, r1, #4
+    cmp     r1, #32
+    bne     2b
+    str     r0, [r5, #C_SP]
+    NEXT_
+.Lo_popad:                      /* (ESP is not taken from there) */
+    ldr     r0, [r5, #C_SP]
+    sub     r3, r0, #EXT
+    cmp     r3, r6
+    bhs     1f
+    tst     r0, #3
+    bne     1f
+    add     r3, r11, r0
+    ldrd    r12, r2, [r3]
+    strd    r2, r12, [r5, #24]
+    ldr     r2, [r3, #8]
+    str     r2, [r5, #C_BP]
+    ldrd    r12, r2, [r3, #16]
+    strd    r2, r12, [r5, #C_DX]
+    ldrd    r12, r2, [r3, #24]
+    strd    r2, r12, [r5]
+    adds    r0, r0, #32
+    str     r0, [r5, #C_SP]
+    NEXT_
+1:  movs    r1, #28
+2:  GO      read32, bl
+    cmp     r1, #C_SP
+    it      ne
+    strne   r12, [r5, r1]
+    adds    r0, r0, #4
+    subs    r1, r1, #4
+    bpl     2b
+    str     r0, [r5, #C_SP]
+    NEXT_
+
 /* ---- the rest ---- */
 .Lw_cbw:
     ldrsb   r3, [r5, #C_AX]
@@ -2397,7 +2445,7 @@ fast32_tables:
          TN 8, o_dec
 /* 50 */ T o_push0, o_push1, o_push2, o_push3, o_push4, o_push5, o_push6, o_push7
          T o_pop0, o_pop1, o_pop2, o_pop3, o_pop4, o_pop5, o_pop6, o_pop7
-/* 60 */ T F, F, F, F, F, F, p_66, F
+/* 60 */ T o_pushad, o_popad, F, F, F, F, p_66, F
          T o_push_iv, o_69, o_push_ib, o_6b, F, F, F, F
 /* 70 */ T o_j0, o_j1, o_j2, o_j3, o_j4, o_j5, o_j6, o_j7
          T o_j8, o_j9, o_jp, o_jp, o_jc, o_jd, o_je, o_jf

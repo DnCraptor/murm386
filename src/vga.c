@@ -542,18 +542,18 @@ static void __not_in_flash_func(vga_direct_update)(const VGAState *s)
     const uint32_t mask = vga_phys_addr_mask(s);
     if (mask == 0x3ffffu && ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1) {
         const unsigned planes = s->sr[VGA_SEQ_PLANE_WRITE] & 15;
-        if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
+        shift = s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M ? 0 : 2;
+        if (!shift) {
             if (planes == 15) base = s->vga_ram + (s->bank_offset & mask & ~0xffffu);
         } else if (!(s->gr[VGA_GFX_MODE] & 0x13) && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
                    !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE]) &&
                    planes && !(planes & (planes - 1)) && !s->bank_offset) {
             base = s->vga_ram + __builtin_ctz(planes);
-            shift = 2;
         }
     }
 #endif
-    vga_direct.base = base;
-    vga_direct.shift = shift;
+    const uintptr_t from = base ? (uintptr_t)base - (0xA0000u << shift) : 0;
+    vga_direct = (vga_direct_t){ base, shift, shift ? 0 : from, shift ? from : 0 };
 }
 #else
 #define vga_direct_update(s) ((void)0)

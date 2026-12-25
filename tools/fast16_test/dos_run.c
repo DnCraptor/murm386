@@ -86,7 +86,7 @@ bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void
 #endif
 
 static uint8_t *ram, dac[768];
-static uint8_t vga[0x40000];                        /* 64 KB planes, one after the other; mode 13h uses the first */
+static uint8_t vga[0x40000];                        /* as in vga.c: byte a of plane k at 4 * a + k; mode 13h: a */
 static uint8_t seq[8] = { 0, 0, 15, 0, 0x0E }, seq_at, gc[16], gc_at, crtc[32], crtc_at, latches[4];
 #define UNCHAINED (!(seq[4] & 8))
 static unsigned dac_at;
@@ -100,7 +100,7 @@ uint8_t iomem_read8(void *o, uint32_t a)
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return 0xFF;
     if (!UNCHAINED) return vga[a];
-    for (unsigned k = 0; k < 4; ++k) latches[k] = vga[k << 16 | a];
+    for (unsigned k = 0; k < 4; ++k) latches[k] = vga[a << 2 | k];
     return latches[gc[4] & 3];
 }
 void iomem_write8(void *o, uint32_t a, uint8_t v)
@@ -108,14 +108,18 @@ void iomem_write8(void *o, uint32_t a, uint8_t v)
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return;
     if (!UNCHAINED) { vga[a] = v; return; }
-    for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) vga[k << 16 | a] = gc[5] & 1 ? latches[k] : v;
+    for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) vga[a << 2 | k] = gc[5] & 1 ? latches[k] : v;
 }
 /* (vga.c) */
-struct { uint8_t *base; uint32_t shift; } vga_direct;
+struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct;
 static void vga_direct_update(void)
 {
     const unsigned planes = seq[2] & 15;
-    vga_direct.base = !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + (__builtin_ctz(planes) << 16) : NULL;
+    uint8_t *const base = !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + __builtin_ctz(planes) : NULL;
+    vga_direct.base = base;
+    vga_direct.shift = UNCHAINED ? 2 : 0;
+    vga_direct.linear = UNCHAINED || !base ? 0 : (uintptr_t)base - 0xA0000u;
+    vga_direct.planar = UNCHAINED && base ? (uintptr_t)base - 0x280000u : 0;
 }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
 {
@@ -363,6 +367,13 @@ static bool int21(CPU *c, void *o)
             AX = (uint16_t)r; DX = (uint16_t)(r >> 16);
             break;
         }
+        case 0x43: {        /* attributes */
+            const int fd = AL ? -1 : host_open((const char *)ram + dsdx, O_RDONLY);
+            if (fd < 0) { fail(AL ? 1 : 2); break; }
+            close(fd);
+            CX = 0x20;
+            break;
+        }
         case 0x44: if (AL == 0) { if (BX < 5) DX = 0x80D3; else if (BX < 20 && files[BX]) DX = 2; else fail(6); } else fail(1); break;
         case 0x48: { uint16_t largest; const uint16_t at = allocate(BX, &largest);
             if (at) AX = at; else { fail(8); BX = largest; } break; }
@@ -402,7 +413,7 @@ static void screen(const char *name)
     const unsigned start = crtc[12] << 8 | crtc[13];
     for (unsigned k = 0; k < 64000; ++k)
         for (int j = 0; j < 3; ++j)
-            fputc(dac[vga[UNCHAINED ? (k & 3) << 16 | ((start + k / 4) & 0xFFFF) : k] * 3 + j] * 4, f);
+            fputc(dac[vga[UNCHAINED ? ((start + k / 4) & 0xFFFF) << 2 | (k & 3) : k] * 3 + j] * 4, f);
     fclose(f);
 }
 
@@ -620,6 +631,11 @@ __attribute__((noinline)) void profile_starts(void)
 #endif
 #ifdef F16_PROFILE
     memset((void *)0x44000000, 0, 0x440000);
+#endif
+#ifdef F32_PROFILE
+    memset(opcodes, 0, sizeof(opcodes));
+    memset(modes, 0, sizeof(modes));
+    memset(left_why, 0, sizeof(left_why));
 #endif
     __asm volatile ("");
 }

@@ -206,8 +206,9 @@ uint32_t get_uticks();
 
 #if FAST32
 /* A byte written to A0000-AFFFF is one store, at base + (offset << shift),
- * when there is a base (fast32_m33.S). */
-typedef struct { uint8_t *base; uint32_t shift; } vga_direct_t;
+ * when there is a base (fast32_m33.S). The same less A0000 << shift for the
+ * traces, each made for one shift: linear for 0, planar for 2, or 0. */
+typedef struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct_t;
 extern vga_direct_t vga_direct;
 #endif
 

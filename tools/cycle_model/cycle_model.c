@@ -13,6 +13,9 @@
  *   r ADDRESS      retired instructions (the harness), for the report
  *
  * blocks=FILE: the blocks that ran: address, end, runs, clocks of one run.
+ * x86=FILE: the clocks by x86 instruction, with all it called: "i address
+ * times clocks" when fast16 or fast32 fetched it (LDRB r2, [r4], #1), "t
+ * address times clocks" for the blocks of traces.
  *
  * An instruction takes 1 clock and more for loads, multiple transfers, taken
  * branches and divisions. The cache: 16 KB, 2 ways, lines of 8 bytes. What a
@@ -49,6 +52,24 @@ static uint64_t hits, data_misses, code_misses, writebacks, data_clocks, code_cl
 static block_t *previous, *translated;
 static const char *blocks_file;
 static range_t *running = &other;
+#define GUEST 0x11000000u
+#define X86 0x1000000u          /* of guest memory, and of the addresses of traces */
+static const char *x86_file;
+static uint32_t *x86_times, x86_at;
+static uint64_t *x86_clocks, x86_since;
+static inline void x86_goes_on(uint32_t at)
+{
+    x86_clocks[x86_at] += clocks - x86_since;
+    x86_since = clocks;
+    x86_at = at;
+    x86_times[at]++;
+}
+static void on_fetch(unsigned cpu, qemu_plugin_meminfo_t info, uint64_t vaddr, void *data)
+{
+    (void)cpu; (void)info; (void)data;
+    const uint32_t at = (uint32_t)vaddr - GUEST;
+    if (at < X86) x86_goes_on(at);
+}
 
 static inline uint32_t touch(uint32_t at, bool store, bool code)
 {
@@ -86,6 +107,11 @@ static void start_again(void)
     sram_code.clocks = sram_code.insns = sram_code.misses = psram_code.clocks = psram_code.insns = psram_code.misses = 0;
     hits = data_misses = code_misses = writebacks = data_clocks = code_clocks = 0;
     clocks0 = clocks;
+    if (x86_file) {
+        memset(x86_times, 0, 2u * X86 * sizeof(*x86_times));
+        memset(x86_clocks, 0, 2u * X86 * sizeof(*x86_clocks));
+        x86_since = clocks;
+    }
 }
 
 static void on_block(unsigned cpu, void *data)
@@ -96,6 +122,7 @@ static void on_block(unsigned cpu, void *data)
     range_t *r = running = b->range;
     b->runs++;
     if (r->kind == 'h') { host_insns += b->insns; previous = NULL; return; }
+    if (x86_file && r == &sram_code) x86_goes_on(X86 + b->at % X86);
     uint32_t n = b->clocks;
     if (previous && b->at != previous->end) n += 2;     /* a taken branch refills the pipeline */
     previous = b;
@@ -170,6 +197,8 @@ static void on_translate(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
         uint8_t p[4] = { 0 };
         const size_t size = qemu_plugin_insn_data(i, p, 4);
         bool memory;
+        if (x86_file && size == 4 && p[0] == 0x14 && p[1] == 0xF8 && p[2] == 0x01 && p[3] == 0x2B)
+            qemu_plugin_register_vcpu_mem_cb(i, on_fetch, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_R, NULL);
         b->clocks += 1 + extra(p, size, &memory);
         b->insns++;
         b->end += (uint32_t)size;
@@ -198,6 +227,13 @@ static void at_exit(qemu_plugin_id_t id, void *data)
         FILE *f = fopen(blocks_file, "w");
         for (const block_t *b = translated; f && b; b = b->next)
             if (b->runs) fprintf(f, "%x %x %llu %u\n", b->at, b->end, (unsigned long long)b->runs, b->clocks);
+        if (f) fclose(f);
+    }
+    if (x86_file) {
+        FILE *f = fopen(x86_file, "w");
+        x86_clocks[x86_at] += clocks - x86_since;
+        for (uint32_t k = 0; f && k < 2u * X86; ++k)
+            if (x86_clocks[k]) fprintf(f, "%c %06X %u %llu\n", k < X86 ? 'i' : 't', k % X86, x86_times[k], (unsigned long long)x86_clocks[k]);
         if (f) fclose(f);
     }
     char line[400];
@@ -244,6 +280,11 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
         *v++ = 0;
         if (!strcmp(argv[k], "map")) read_map(v);
         else if (!strcmp(argv[k], "blocks")) blocks_file = g_strdup(v);
+        else if (!strcmp(argv[k], "x86")) {
+            x86_file = g_strdup(v);
+            x86_times = calloc(2u * X86, sizeof(*x86_times));
+            x86_clocks = calloc(2u * X86, sizeof(*x86_clocks));
+        }
         else if (!strcmp(argv[k], "mhz")) mhz = atof(v);
         else if (!strcmp(argv[k], "psram")) psram = (uint32_t)atoi(v);
         else if (!strcmp(argv[k], "pseq")) pseq = (uint32_t)atoi(v);

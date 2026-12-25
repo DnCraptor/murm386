@@ -56,7 +56,7 @@ static bool bus_trace;           /* BUS=1 */
 static void bus_note(uint32_t v) { if (bus_trace) printf("  bus %08x\n", v); bus_hash = (bus_hash ^ v) * 0x01000193u + 0x9e3779b9u; }
 /* In half of the programs a byte written to A0000-AFFFF goes to planes, for
  * the direct writes of fast32; XRIP's are in a list. */
-struct { uint8_t *base; uint32_t shift; } vga_direct;
+struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct;
 static uint8_t planes[0x40010], expected[1024];
 static uint32_t planes_at[1024];
 static unsigned n_planes;
@@ -292,6 +292,68 @@ static void instruction(void)
     }
 }
 
+#if FAST16_JIT
+/* A loop as functions that draw have them: pointers that stay, or whose low
+ * byte is looked up, or that go on; stores to the VGA; loads between DEC and
+ * JNZ */
+static void begin(void) { starts[n_insns++] = code_len; }
+static void near_address(int field, unsigned base)      /* [base + disp8] */
+{
+    const uint8_t d = below(3) ? (uint8_t)rnd() : 0;
+    put((uint8_t)((d || base == 5 ? 0x40 : 0) | field << 3 | base));
+    if (d || base == 5) put(d);
+}
+static void loop_load(const uint8_t *pointer, const uint8_t *value)
+{
+    const unsigned base = pointer[below(4)], to = value[below(3)], index = value[below(3)];
+    begin();
+    switch (below(6)) {
+        case 0: put(0x8A); put((uint8_t)(0x04 | below(8) << 3)); put((uint8_t)((base == 5 ? 3 : base) | index << 3)); return;
+        case 1: put(0x0F); put(ANY(0xB6, 0xB7, 0xBE, 0xBF)); near_address((int)to, base); return;
+        case 2: put(0x8B); near_address((int)to, base); return;
+        case 3: put(0x66); put(0x8B); near_address((int)to, base); return;
+        default: put(0x8A); near_address((int)below(8), base); return;
+    }
+}
+static void a_loop(void)
+{
+    uint8_t seven[7] = { 0, 1, 2, 3, 5, 6, 7 };           /* four pointers, three values */
+    for (unsigned k = 0; k < 7; ++k) { const unsigned j = below(7); const uint8_t x = seven[k]; seven[k] = seven[j]; seven[j] = x; }
+    const uint8_t *const pointer = seven, *const value = seven + 4;
+    const uint32_t counter = 0x13B000u + 4u * below(64);
+    begin(); put(0xC7); put(0x05); put32(counter); put32(2 + below(90));
+    for (unsigned k = 0; k < 7; ++k) {
+        begin();
+        put((uint8_t)(0xB8 | seven[k]));
+        put32(k >= 4 ? below(0x400) : below(3) ? place() : 0xA0000u + below(below(4) ? 0xF000u : 0x10000u));
+    }
+    const unsigned head = code_len;
+    for (unsigned n = 1 + below(10); n--;) {
+        const unsigned p = pointer[below(4)], v = value[below(3)], w = value[below(3)];
+        const bool half = !below(4);
+        if (!below(3)) { loop_load(pointer, value); continue; }
+        begin();
+        switch (below(14)) {
+            case 0: put(0x88); near_address((int)below(8), p); break;
+            case 1: case 2: if (half) put(0x66); put(0x89); near_address((int)v, p); break;
+            case 3: put(ANY(0xC6)); near_address(0, p); put((uint8_t)rnd()); break;
+            case 4: if (half) put(0x66); put(0xC7); near_address(0, p); if (half) put16(rnd()); else put32(rnd()); break;
+            case 5: case 6: put(0x83); put((uint8_t)(0xC0 | p)); put(ANY(1, 2, 4, 0x50, 0x7F, 0xFF, 0xB0)); break;
+            case 7: put(0x81); put((uint8_t)(0xC0 | p)); put32(ANY(0xA0, 0x40) << below(4)); break;
+            case 8: put((uint8_t)(0x40 | below(2) << 3 | (below(2) ? p : v))); break;
+            case 9: put(0x81); put((uint8_t)(0xE0 | v)); put32(ANY(0x7F, 0xFF, 0x3F) << below(2) * 4); break;
+            case 10: put(0x8A); put((uint8_t)(0xC0 | rnd())); break;
+            case 11: put((uint8_t)(below(8) << 3 | 3)); put((uint8_t)(0xC0 | v << 3 | w)); break;
+            case 12: put((uint8_t)(below(8) << 3 | (below(2) ? 1 : 3))); near_address((int)v, p); break;
+            default: put((uint8_t)(0x50 | p)); begin(); put((uint8_t)(0x58 | v)); break;
+        }
+    }
+    begin(); put(0xFF); put(0x0D); put32(counter);
+    for (unsigned n = below(4); n--;) loop_load(pointer, value);
+    begin(); put(0x0F); put(0x85); put32(head - (code_len + 4u));
+}
+#endif
+
 static unsigned long fast_ran, slow_ran;
 struct state { uint32_t gpr[8]; uint32_t flags, ip; uint16_t seg[6]; uint32_t base[6]; uint32_t hash; };
 static CPU *cpu;
@@ -377,6 +439,7 @@ static int program(uint32_t seed)
 #if FAST16_JIT
     starts[n_insns++] = 0;                          /* a jump: the head of a trace */
     put(0xEB); put(0);
+    if (!below(2)) a_loop();
 #endif
     while (n_insns < count) {
         starts[n_insns] = code_len;
@@ -417,6 +480,8 @@ static int program(uint32_t seed)
     const struct state t0 = t;
     vga_direct.base = rnd() & 1 ? planes : NULL;
     vga_direct.shift = rnd() & 2;
+    vga_direct.linear = vga_direct.shift || !vga_direct.base ? 0 : (uintptr_t)planes - 0xA0000u;
+    vga_direct.planar = vga_direct.shift && vga_direct.base ? (uintptr_t)planes - 0x280000u : 0;
     bool written = true, ended = true;
     int bad = 0;
 #if FAST16_JIT

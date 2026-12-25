@@ -22,12 +22,15 @@
 #include "fast16_jit.h"
 #include "../fdos/xlat/xlat_internal.h"
 #include "../fdos/xlat/pm32_decode.h"
+#include "../vga.h"
 #include <string.h>
 
 #define JIT32_CODE  4096u       /* bytes of one trace, at most */
 #define JIT32_SITES 56u
 #define EXT         0x100000u
 #define MARGIN      0x4000u     /* of r6 */
+#define LOW_DATA    0x9F000u    /* conventional memory, as in fast32_m33.S */
+#define REACH       0x3000      /* one check is good for so many bytes on */
 #define SOFT        16u
 
 /* The frame of fast32_run(), and its state below fast32_tables */
@@ -35,13 +38,13 @@
 #define K_DST 8
 #define K_CPU 16
 
-enum { AX, CX, DX, BX, SP, BP, SI, DI, ABSOLUTE, NOWHERE };
+enum { AX, CX, DX, BX, SP, BP, SI, DI, ABSOLUTE, VIDEO_BASE, NOWHERE };
 static const uint8_t host_reg[8] = { 1, 2, 3, 4, 5, 7, 9, 10 };
 #define R(g) ((int)host_reg[g])
 
 /* fast32_m33.S */
 extern void f32j_refill(void), f32j_link(void), f32j_goto(void), f32j_again(void), f32j_step(void), f32j_slow(void);
-extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void);
+extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void), f32j_miss(void);
 
 jit16_stats_t jit32_stats;
 uint32_t jit32_range[2], jit32_window = EXT, jit32_window_size, jit32_extended, jit32_killed;
@@ -172,7 +175,16 @@ struct rec {
 };
 typedef struct { uint16_t pos; uint8_t link; uint32_t to; } call_t;
 typedef struct { uint16_t pos; uint8_t cond, rest, kind; uint32_t ip; } exit_t;
-enum { TO_LINK, TO_AGAIN, TO_R0 };  /* another trace; the interpreter runs this instruction; EIP is in r0 */
+/* A store that was to go to the VGA's memory and cannot: behind the trace */
+typedef struct { uint16_t outside, closed, back; uint8_t t, size, rest; uint32_t ip; } stub_t;
+enum { TO_LINK, TO_AGAIN, TO_R0, TO_MISS }; /* another trace; the interpreter runs this instruction; EIP is in r0;
+                                               the first instruction, and it counts */
+/* Register + d is there for lo <= d < hi, by a check of the trace */
+enum { UNKNOWN, EXTENDED, WINDOW, LOW, VIDEO };     /* the part of it where stores may go; conventional; A0000-AFFFF */
+typedef struct { uint8_t where; bool loose; int32_t lo, hi; } room_t;
+/* What a loop wants of a register that stays, but for the low byte, or goes
+ * on by the same number each time: from its value at the start */
+typedef struct { uint8_t where; bool clash; int32_t lo, hi; } want_t;
 enum { HOST_NONE, HOST_SUB, HOST_ADD };     /* the host's flags are x86's; C inverted or not */
 struct translation {
     arm_emit_t e;
@@ -182,17 +194,26 @@ struct translation {
     uint8_t host, host_ok;      /* the flags that are right there */
     uint8_t hostin, hostin_ok;  /* before this instruction */
     unsigned quiet_to;          /* the host's flags are for this instruction */
-    /* the address in register g + d is in extended memory (window: where a store may go) */
-    struct { bool ok, window; int32_t d; } chk[8];
+    room_t room[8];
+    struct { bool known; uint32_t value; } is[8];       /* a constant */
     uint32_t max[8];            /* the largest value the register can have */
     uint8_t p;                  /* r0 is the host address of register p + p_d, or p_d */
     int32_t p_d;
-    unsigned n_calls, n_exits, n_sites;
+    unsigned quiet_from;        /* the one that set the host's flags */
+    uint8_t fixed, low, went;   /* registers that a loop can check before; the low byte was written; it moved, */
+    int32_t by[8];              /* by so much */
+    bool open;                  /* vga_direct has the base that this trace uses */
+    unsigned n_calls, n_exits, n_sites, n_stubs;
     call_t call[200];
     exit_t exit[JIT16_MAX * 2u];
     site_t site[JIT16_MAX * 2u];
+    stub_t stub[JIT16_MAX];
     bool failed, left;
     bool soft_read;             /* this instruction's constant is read where it is */
+    /* What a pass learns for the next one */
+    bool again;
+    bool loud[JIT16_MAX];       /* this access needs the host's flags for itself */
+    want_t want[8];
 };
 static struct jit32_memory {
     struct rec path;
@@ -201,8 +222,11 @@ static struct jit32_memory {
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[JIT16_TRACES];
+    uint8_t misses[JIT16_TRACES];       /* checks before a loop that failed, lately */
+    uint32_t mixed[8];          /* heads of loops whose checks failed often */
+    unsigned n_mixed;
     uint32_t soft[SOFT];        /* constants that the program patches */
-    unsigned n_soft;
+    unsigned n_soft, soft_direct;       /* bits: a trace writes it without a look at the others */
     uint32_t code_lo, code_hi;  /* that was translated since the last reset */
 } *J;
 _Static_assert(sizeof(struct jit32_memory) <= JIT32_MEMORY, "");
@@ -217,7 +241,8 @@ _Static_assert(sizeof(struct jit32_memory) <= JIT32_MEMORY, "");
 /* An exit has its EIP behind the branch, linked or not. */
 static uint32_t helper(void (*f)(void)) { return (uint32_t)(uintptr_t)f & ~1u; }
 #define SKIP(hw2, to) ((to) - (uint32_t)(uintptr_t)arena < arena_size || ((to) & ~1u) == helper(f32j_link) || \
-                       ((to) & ~1u) == helper(f32j_again) || ((to) & ~1u) == helper(f32j_step) ? 2u : 0u)
+                       ((to) & ~1u) == helper(f32j_again) || ((to) & ~1u) == helper(f32j_step) || \
+                       ((to) & ~1u) == helper(f32j_miss) ? 2u : 0u)
 static uint32_t tag_of(uint32_t base, uint32_t ip) { (void)base; return ip; }
 static uint32_t branch_bits(uint32_t at, uint32_t to, bool link);
 
@@ -262,6 +287,7 @@ static void cover(uint32_t lo, uint32_t hi)
         jit32_code_size = J->code_hi - J->code_lo;
         if (choose_window()) {
             forget_all();
+            J->soft_direct = 0;
             for (unsigned i = 0; i < rec.n; ++i) mark(rec.in[i].ip, rec.in[i].ip + rec.in[i].len);
         }
     }
@@ -327,6 +353,12 @@ static void kill(unsigned k)
 uint64_t __attribute__((used)) jit32_store(uint32_t address, uint32_t value, uint32_t size, uint32_t ret)
 {
     jit32_write(address, value, size);
+    if (size == 4u && address - jit32_code < jit32_code_size && is_soft(address)) {
+        /* The trace is older than that: a new one writes it itself. */
+        const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
+        trace_t *const t = &trace[number[k]];
+        if (t->live && ++J->misses[number[k]] >= 32u) { kill(k); jit32_killed = 1; }
+    }
     if (!jit32_killed) return 0;
     jit32_killed = 0;
     const site_t *const s = site_at(ret);
@@ -357,6 +389,18 @@ uint32_t __attribute__((used)) jit32_access(uint32_t *r, uint32_t ret)
     return (uint32_t)end;
 }
 
+/* The check before a loop failed. If that is no exception, the next trace
+ * looks at each access. */
+void __attribute__((used)) jit32_missed(uint32_t ret)
+{
+    const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
+    trace_t *const t = &trace[number[k]];
+    uint8_t *const misses = &J->misses[number[k]];
+    if (!t->live || ++*misses < 32u || *misses * 8u < table.heat[number[k]]) return;
+    J->mixed[J->n_mixed++ & 7u] = t->ip;
+    kill(k);
+}
+
 /* ---- recording ---- */
 bool jit32_record_begin(uint32_t eip) { return record_begin(0, eip); }
 
@@ -371,7 +415,7 @@ static bool translatable(const pm32_insn_t *in)
     case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_XLAT: case PM32_STRING:
         return true;
     case PM32_LEA: case PM32_PUSH: case PM32_POP: case PM32_CALL: case PM32_JMP: case PM32_CALL_IND: case PM32_JMP_IND:
-    case PM32_RET: case PM32_LEAVE:
+    case PM32_RET: case PM32_LEAVE: case PM32_STACK:
         return wide;
     case PM32_JCC: return wide && (in->sub >> 1) != 5;
     case PM32_SETCC: return (in->sub >> 1) != 5;
@@ -408,6 +452,8 @@ bool jit32_record_next(uint32_t next)
 {
     const pm32_insn_t *const in = &rec.in[rec.n];
     if (next == in->ip && in->op == PM32_STRING) return false;
+    /* The last pass of a loop: the others will not end here. */
+    if ((in->op == PM32_JCC || in->op == PM32_LOOP) && in->target == rec.head) next = in->target;
     rec.next[rec.n++] = next;
     if (rec.spoiled || next == rec.head) return false;
     switch (in->op) {
@@ -421,10 +467,17 @@ bool jit32_record_next(uint32_t next)
 #define E (&T.e)
 #define FLAGS_STAY (T.i < T.quiet_to)        /* the host's flags must stay */
 
+/* The host's flags are lost. If they were to stay, another pass knows. */
+static void flags_lost(void)
+{
+    if (T.i > T.quiet_from && T.i < T.quiet_to) T.loud[T.i] = T.again = true;
+}
+
 static void call_out(void (*to)(void), bool link)
 {
     if (T.n_calls >= 200u) { T.failed = true; return; }
     T.call[T.n_calls++] = (call_t){ (uint16_t)E->pos, link, (uint32_t)(uintptr_t)to };
+    flags_lost();
     arm_e32(E, 0xBF00, 0xBF00);
 }
 static void word(uint32_t v) { arm_e32(E, (uint16_t)v, (uint16_t)(v >> 16)); }
@@ -443,21 +496,32 @@ static void again_if(int cond) { leave_if(cond, TO_AGAIN, rec.in[T.i].ip); }
 
 static void forget_registers(void)
 {
-    memset(T.chk, 0, sizeof(T.chk));
+    memset(T.room, 0, sizeof(T.room));
+    memset(T.is, 0, sizeof(T.is));
     memset(T.max, 0xFF, sizeof(T.max));
     T.p = NOWHERE;
+    T.fixed = 0;
+    T.open = false;
 }
 static void wrote(unsigned g)           /* it has another value */
 {
-    T.chk[g].ok = false;
+    T.fixed &= (uint8_t)~(1u << g);
+    T.is[g].known = false;
+    T.room[g].where = UNKNOWN;
     T.max[g] = UINT32_MAX;
     if (T.p == g) T.p = NOWHERE;
 }
 static void moved(unsigned g, int32_t by)       /* the same and by */
 {
+    room_t *const r = &T.room[g];
+    T.went |= (uint8_t)(1u << g);
+    T.by[g] += by;
+    T.is[g].value += (uint32_t)by;
     T.max[g] = UINT32_MAX;
-    T.chk[g].d -= by;
-    if (T.chk[g].d > 0x100000 || T.chk[g].d < -0x100000) T.chk[g].ok = false;
+    r->lo -= by;
+    r->hi -= by;
+    if (by > 0x100000 || by < -0x100000) wrote(g);
+    if (r->lo > 0x100000 || r->lo < -0x100000) r->where = UNKNOWN;
     if (T.p == g) {
         T.p_d -= by;
         if (T.p_d > 0x100000 || T.p_d < -0x100000) T.p = NOWHERE;
@@ -466,7 +530,15 @@ static void moved(unsigned g, int32_t by)       /* the same and by */
 static void wrote_part(unsigned g, uint32_t mask)       /* bits of it */
 {
     const uint32_t max = T.max[g] == UINT32_MAX ? UINT32_MAX : T.max[g] | mask;
+    room_t r = T.room[g];
+    const uint8_t fixed = T.fixed;
     wrote(g);
+    if (mask == 0xFFu) {                /* an address in it stays about where it was */
+        if (!r.loose) { r.loose = true; r.lo += 255; r.hi -= 255; }
+        T.room[g] = r;
+        T.fixed = fixed;
+        T.low |= (uint8_t)(1u << g);
+    }
     T.max[g] = max == UINT32_MAX ? max : max <= 0xFFu ? 0xFFu : max <= 0xFFFFu ? 0xFFFFu : UINT32_MAX;
 }
 
@@ -501,7 +573,7 @@ static void cmp_imm(int n, uint32_t k)                  /* k: a modified immedia
 /* ---- memory ---- */
 enum { AT_LINEAR, AT_CHECKED, AT_HOST, AT_TABLE };
 /* [r11, reg] to be checked; [r11, reg]; [reg, #off]; [reg, index, LSL #shift] */
-typedef struct { uint8_t how, reg, index, shift; int32_t off; } place_t;
+typedef struct { uint8_t how, reg, index, shift; int32_t off; uint8_t where; } place_t;
 enum { L8, L16, L32, L8S, L16S, S8, S16, S32 };
 
 static void encode(int kind, int t, const place_t *p)
@@ -523,26 +595,86 @@ static void encode(int kind, int t, const place_t *p)
 
 static bool in_extended(uint32_t a) { return a - EXT < jit32_extended - 16u; }
 static bool in_window(uint32_t a) { return a - jit32_window < jit32_window_size; }
-
-/* Flags: is register reg + d in extended memory (window: may be written)? */
-static void compare_address(int reg, int32_t d, bool window)
+/* Where it was, if a trace can go there directly */
+static unsigned part_of(uint32_t a, bool store)
 {
+    if (a < LOW_DATA - REACH) return LOW;
+    return store ? in_window(a) ? WINDOW : UNKNOWN : in_extended(a) ? EXTENDED : UNKNOWN;
+}
+
+/* Flags: is register reg + d there (reach: and REACH bytes more)? */
+static void compare_address(int reg, int32_t d, unsigned where, bool reach)
+{
+    flags_lost();
     if (d) { add_imm(A_R12, reg, d); reg = A_R12; }
-    if (!arm_dp_imm(E, DP_SUB, 0, A_R12, reg, window ? jit32_window : EXT)) T.failed = true;
-    if (window) cmp_imm(A_R12, jit32_window_size);
+    if (where == LOW) { cmp_imm(reg, LOW_DATA - (reach ? REACH : 0)); return; }
+    if (!arm_dp_imm(E, DP_SUB, 0, A_R12, reg, where == WINDOW ? jit32_window : EXT)) T.failed = true;
+    if (where == WINDOW) cmp_imm(A_R12, jit32_window_size);
     else arm_dp_reg(E, DP_SUB, 1, A_PC, A_R12, A_R6, SH_LSL, 0);
 }
-static bool known(unsigned g, int32_t d, bool window)
+/* The room behind and before register + d after that */
+static room_t room_at(unsigned where, bool loose, int32_t d)
 {
-    return T.chk[g].ok && (!window || T.chk[g].window) && d - T.chk[g].d >= -256 && d - T.chk[g].d < 0x3000;
+    return (room_t){ (uint8_t)where, loose, where == LOW ? d : d - 256, d + REACH };
 }
-static void check(unsigned g, int32_t d, bool window)
+static bool known(unsigned g, int32_t d, bool store)
 {
-    compare_address(R(g), d, window);
+    const room_t *const r = &T.room[g];
+    return (r->where == WINDOW || r->where == LOW || (r->where == EXTENDED && !store)) && d >= r->lo && d < r->hi;
+}
+static void wanted(unsigned g, int32_t d, int32_t size, unsigned where)
+{
+    want_t *const w = &T.want[g];
+    if (!(T.fixed >> g & 1u)) return;
+    const int32_t lo = d + T.by[g], hi = lo + size;
+    if (w->where && w->where != where && (w->where >= LOW || where >= LOW)) w->clash = true;
+    if (!w->where || lo < w->lo) w->lo = lo;
+    if (!w->where || hi > w->hi) w->hi = hi;
+    if (where > w->where) w->where = (uint8_t)where;
+}
+static void check(unsigned g, int32_t d, unsigned where)
+{
+    compare_address(R(g), d, where, true);
     again_if(C_CS);
-    T.chk[g].ok = true;
-    T.chk[g].window = window;
-    T.chk[g].d = d;
+    wanted(g, d, 0, where);
+    T.room[g] = room_at(where, false, d);
+}
+
+/* ---- loops ---- */
+/* What wanted() has gathered in the first pass is checked before the loop.
+ * That holds for all passes of a batch, which are few: SUBS r8 ends in the
+ * check again. False: not for register g. */
+static bool stays(unsigned g, int32_t *down, int32_t *up)
+{
+    const want_t *const w = &T.want[g];
+    if (!w->where || w->clash || (T.low & T.went & 1u << g) || !(T.fixed >> g & 1u)) return false;
+    if (T.by[g] > 0x1000 || T.by[g] < -0x1000) return false;
+    const int32_t all = T.by[g] * (int32_t)(JIT32_RUN / T.n - 1u), loose = T.low >> g & 1u ? 255 : 0;
+    *down = (all < 0 ? -all : 0) + loose;
+    *up = (all > 0 ? all : 0) + loose;
+    return w->hi - w->lo + *down + *up < REACH - 0x100;
+}
+static void miss_if(int cond) { leave_if(cond, TO_MISS, rec.head); }
+static void check_before(unsigned g, int32_t down, int32_t up, bool loose)
+{
+    const want_t *const w = &T.want[g];
+    room_t *const r = &T.room[g];
+    if (w->where == VIDEO) {
+        const int32_t lo = w->lo - down;
+        const uint32_t bound = (0x10000u - (uint32_t)(w->hi + up - lo)) & 0xFF00u;
+        if (lo) add_imm(A_R12, R(g), lo);
+        arm_dp_imm(E, DP_SUB, 0, A_R12, lo ? A_R12 : R(g), 0xA0000u);
+        cmp_imm(A_R12, bound);
+        miss_if(C_CS);
+        *r = (room_t){ VIDEO, loose, lo + down, lo + (int32_t)(0x10000u - bound) - up };
+        return;
+    }
+    const int32_t lo = down <= 256 && w->where != LOW ? w->lo : w->lo - down;
+    compare_address(R(g), lo, w->where, true);
+    miss_if(C_CS);
+    *r = room_at(w->where, loose, lo);
+    r->lo += down;
+    r->hi -= up;
 }
 
 /* Is register g the base of a later access, of a store? */
@@ -552,7 +684,7 @@ static bool used_again(unsigned g, bool *store)
     for (unsigned k = T.i + 1u; k < T.n; ++k) {
         const pm32_insn_t *const in = &rec.in[k];
         const pm32_operand_t *const m = memory_operand(in);
-        if (g == SP && (in->op == PM32_PUSH || in->op == PM32_CALL || in->op == PM32_CALL_IND)) { *store = true; return true; }
+        if (g == SP && (in->op == PM32_PUSH || in->op == PM32_CALL || in->op == PM32_CALL_IND || (in->op == PM32_STACK && in->sub == 0x60))) { *store = true; return true; }
         if (g == SP && (in->op == PM32_POP || in->op == PM32_RET)) { again = true; continue; }
         if (m && in->op != PM32_LEA && in->ea.base == g &&
             (in->ea.index == PM32_NO_REG || T.max[in->ea.index] <= 0xFFFFu)) {
@@ -563,7 +695,7 @@ static bool used_again(unsigned g, bool *store)
             !(in->op == PM32_ALU && (in->sub >= ALU_CMP || (in->b.kind == PM32_IMM && (in->sub == ALU_ADD || in->sub == ALU_SUB)))) &&
             in->op != PM32_INCDEC)
             break;
-        if (in->op == PM32_STRING || in->op == PM32_MULDIV) break;
+        if (in->op == PM32_STRING || in->op == PM32_MULDIV || in->op == PM32_STACK) break;
     }
     return again;
 }
@@ -613,16 +745,29 @@ static void load_soft(int h, const pm32_insn_t *in)
     arm_ls_imm(E, LS_LDR, h, h, 0);
 }
 
+/* A constant address? */
+static bool constant_address(const pm32_insn_t *in, uint32_t *a)
+{
+    const unsigned base = in->ea.base;
+    if (in->ea.index != PM32_NO_REG || in->ea.scale || (base != PM32_NO_REG && !T.is[base].known) ||
+        (in->ea.disp && soft_tail(in, in->ea.disp)))
+        return false;
+    *a = in->ea.disp + (base != PM32_NO_REG ? T.is[base].value : 0);
+    return true;
+}
+
 /* Where the operand is. Before anything of the instruction is done: it may
  * leave the trace. certain: it must be checked. */
 static place_t locate(const pm32_insn_t *in, bool store, bool certain)
 {
     unsigned base = in->ea.base, index = in->ea.index;
     unsigned scale = in->ea.scale;
-    const int32_t d = (int32_t)in->ea.disp;
+    int32_t d = (int32_t)in->ea.disp;
     const uint32_t seen = rec.ea[T.i];
-    const bool fine = store ? in_window(seen) : in_extended(seen);
-    bool stores = store;
+    uint32_t a;
+    if (base != PM32_NO_REG && constant_address(in, &a)) { base = PM32_NO_REG; d = (int32_t)a; }
+    unsigned where = part_of(seen, store);
+    bool stores = false;
     if (index == PM32_NO_REG && base != PM32_NO_REG && scale) { index = base; base = PM32_NO_REG; }     /* (as XRIP: it is scaled) */
     if (d && soft_tail(in, in->ea.disp)) {
         load_soft(A_R0, in);
@@ -636,9 +781,9 @@ static place_t locate(const pm32_insn_t *in, bool store, bool certain)
     }
     const uint32_t bound = index == PM32_NO_REG ? 0 : T.max[index] >> (31u - scale) ? UINT32_MAX : T.max[index] << scale;
     if (base == PM32_NO_REG) {
-        const uint32_t a = in->ea.disp;
+        a = (uint32_t)d;
         if (bound < 0x1000000u && a < 0x1000000u &&
-            (store ? in_window(a) && in_window(a + bound) : in_extended(a) && in_extended(a + bound))) {
+            part_of(a, store) != UNKNOWN && part_of(a, store) == part_of(a + bound, store)) {
             const int32_t off = point(ABSOLUTE, d, index != PM32_NO_REG);
             if (index == PM32_NO_REG) return (place_t){ AT_HOST, A_R0, 0, 0, off };
             return (place_t){ AT_TABLE, A_R0, (uint8_t)R(index), (uint8_t)scale, 0 };
@@ -652,10 +797,14 @@ static place_t locate(const pm32_insn_t *in, bool store, bool certain)
         goto linear;
     }
     if (bound < 0x2000u) {
+        if (where) {
+            wanted(base, d, 0, where);
+            if (bound) wanted(base, d + (int32_t)bound, 0, where);
+        }
         const bool both = known(base, d, store) && (!bound || known(base, d + (int32_t)bound, store));
-        if (!both && fine && (certain || used_again(base, &stores))) {
-            if (!store && !in_window(seen)) stores = false;
-            check(base, d, stores);
+        if (!both && where && (certain || used_again(base, &stores))) {
+            if (stores && where == EXTENDED && in_window(seen)) where = WINDOW;
+            check(base, d, where);
         }
         if (known(base, d, store) && (!bound || known(base, d + (int32_t)bound, store))) {
             if (index == PM32_NO_REG) {
@@ -669,8 +818,8 @@ static place_t locate(const pm32_insn_t *in, bool store, bool certain)
         }
     }
     if (index == PM32_NO_REG && !d) {
-        if (!certain) return (place_t){ AT_LINEAR, (uint8_t)R(base), 0, 0, 0 };
-        check(base, 0, store);
+        if (!certain) return (place_t){ AT_LINEAR, (uint8_t)R(base), 0, 0, 0, (uint8_t)where };
+        check(base, 0, where);
         return (place_t){ AT_CHECKED, (uint8_t)R(base), 0, 0, 0 };
     }
     T.p = NOWHERE;
@@ -682,17 +831,17 @@ static place_t locate(const pm32_insn_t *in, bool store, bool certain)
     }
 linear:
     if (certain) {
-        compare_address(A_R0, 0, store);
+        compare_address(A_R0, 0, where, false);
         again_if(C_CS);
         return (place_t){ AT_CHECKED, A_R0, 0, 0, 0 };
     }
-    return (place_t){ AT_LINEAR, A_R0, 0, 0, 0 };
+    return (place_t){ AT_LINEAR, A_R0, 0, 0, 0, (uint8_t)where };
 }
 
 static void access(int kind, int t, const place_t *p)
 {
     if (p->how != AT_LINEAR) { encode(kind, t, p); return; }
-    compare_address(p->reg, 0, kind >= S8);
+    compare_address(p->reg, 0, p->where ? p->where : kind >= S8 ? WINDOW : EXTENDED, false);
     const bool lost = kind >= S8 && t == A_LR;          /* by BL: r12 has it then */
     arm_e16(E, lost ? 0xBF32 : 0xBF34);         /* ITEE LO, ITE LO */
     encode(kind, t, p);
@@ -706,15 +855,99 @@ static void load(const pm32_insn_t *in, int kind, int t)
     const place_t p = locate(in, false, false);
     access(kind, t, &p);
 }
+/* t to the VGA's memory: vga_direct */
+static bool planar(void) { return vga_direct.shift != 0; }
+static void load_video_base(void)
+{
+    arm_mov32(E, A_R0, (uint32_t)(uintptr_t)(planar() ? &vga_direct.planar : &vga_direct.linear));
+    arm_ls_imm(E, LS_LDR, A_R0, A_R0, 0);
+}
+/* r0 has the base; address: register reg + d. r12 is lost, r0 may be. */
+static void put_video(int size, int t, int reg, int32_t d)
+{
+    if (!d && (!planar() || size == 8)) {
+        encode(size == 8 ? S8 : size == 16 ? S16 : S32, t, &(place_t){ AT_TABLE, A_R0, (uint8_t)reg, planar() ? 2 : 0, 0 });
+        return;
+    }
+    arm_dp_reg(E, DP_ADD, 0, A_R12, A_R0, reg, SH_LSL, planar() ? 2 : 0);
+    d <<= planar() ? 2 : 0;
+    if (d < -240 || d > 4080) { add_imm(A_R12, A_R12, d); d = 0; }     /* (-4096 < d) */
+    if (!planar() || size == 8) {
+        encode(size == 8 ? S8 : size == 16 ? S16 : S32, t, &(place_t){ AT_HOST, A_R12, 0, 0, d });
+        return;
+    }
+    encode(S8, t, &(place_t){ AT_HOST, A_R12, 0, 0, d });               /* its bytes are 4 apart */
+    for (int k = 1; k < size / 8; ++k) {
+        arm_lsr(E, A_R0, t, 8 * k);
+        encode(S8, A_R0, &(place_t){ AT_HOST, A_R12, 0, 0, d + 4 * k });
+    }
+    T.p = NOWHERE;
+}
+static bool in_video(uint32_t a) { return a - 0xA0000u < 0x10000u; }
+/* False: the address must be looked at. */
+static bool store_open_video(const pm32_insn_t *in, int size, int t)
+{
+    const unsigned g = in->ea.base;
+    const int32_t d = (int32_t)in->ea.disp;
+    if (g == PM32_NO_REG || in->ea.index != PM32_NO_REG || in->ea.scale || d < -0x400 || d > 0x400 ||
+        (d && soft_tail(in, in->ea.disp)))
+        return false;
+    wanted(g, d, size / 8, VIDEO);
+    if (!T.open || T.room[g].where != VIDEO || d < T.room[g].lo || d + size / 8 > T.room[g].hi) return false;
+    if (T.p != VIDEO_BASE) load_video_base();
+    T.p = VIDEO_BASE;
+    put_video(size, t, R(g), d);
+    return true;
+}
+static void store_video(int size, int t, int reg)       /* to register reg, if that is the VGA's */
+{
+    if (T.n_stubs >= JIT16_MAX) { T.failed = true; return; }
+    stub_t *const s = &T.stub[T.n_stubs++];
+    flags_lost();
+    arm_dp_imm(E, DP_SUB, 0, A_R12, reg, 0xA0000u);
+    cmp_imm(A_R12, size == 8 ? 0x10000u : 0xFF00u);
+    s->outside = (uint16_t)arm_branch_slot(E);
+    load_video_base();
+    cmp_imm(A_R0, 0);
+    s->closed = (uint16_t)arm_branch_slot(E);
+    if (reg == A_R0) { reg = A_R12; arm_dp_imm(E, DP_ADD, 0, reg, reg, 0xA0000u); }
+    put_video(size, t, reg, 0);
+    s->back = (uint16_t)E->pos;
+    s->t = (uint8_t)t;
+    s->size = (uint8_t)size;
+    s->rest = (uint8_t)(T.n - 1u - T.i);
+    s->ip = rec.next[T.i];
+    T.p = NOWHERE;
+}
+/* The last of a trace: the branch back has no EIP behind it as others do;
+ * what compact() leaves out there is the ADD of the next stub. */
+static void put_stubs(void)
+{
+    for (unsigned k = 0; k < T.n_stubs; ++k) {
+        const stub_t *const s = &T.stub[k];
+        if (!arm_patch_branch(E, s->outside, E->pos, C_CS) || !arm_patch_branch(E, s->closed, E->pos, C_EQ)) T.failed = true;
+        arm_dp_imm(E, DP_ADD, 0, A_R0, A_R12, 0xA0000u);
+        arm_mov(E, A_R12, s->t);
+        call_out(s->size == 8 ? f32j_vga8 : s->size == 16 ? f32j_vga16 : f32j_vga32, true);
+        if (T.n_sites >= JIT32_SITES) { T.failed = true; return; }
+        T.site[T.n_sites++] = (site_t){ .off = (uint16_t)E->pos, .rest = s->rest, .ip = s->ip };
+        const uint32_t back = arm_branch_slot(E);
+        if (!arm_patch_branch(E, back, s->back, C_AL)) T.failed = true;
+    }
+}
 static void store(const pm32_insn_t *in, int size, int t)
 {
+    if (t == A_R0 || t == A_R12) { T.failed = true; return; }
+    if (in_video(rec.ea[T.i]) && store_open_video(in, size, t)) return;
+    uint32_t a;
+    if (size == 32 && constant_address(in, &a) && is_soft(a)) {     /* its traces read it where it is */
+        for (unsigned k = 0; k < J->n_soft; ++k) if (J->soft[k] == a) J->soft_direct |= 1u << k;
+        encode(S32, t, &(place_t){ AT_HOST, A_R0, 0, 0, point(ABSOLUTE, (int32_t)a, false) });
+        return;
+    }
     const place_t p = locate(in, true, false);
-    if (p.how == AT_LINEAR && rec.ea[T.i] - 0xA0000u < 0x10000u) {
-        arm_mov(E, A_R12, t);
-        if (p.reg != A_R0) arm_mov(E, A_R0, p.reg);
-        T.p = NOWHERE;
-        call_out(size == 8 ? f32j_vga8 : size == 16 ? f32j_vga16 : f32j_vga32, true);
-        site_here();
+    if (p.how == AT_LINEAR && in_video(rec.ea[T.i])) {
+        store_video(size, t, p.reg);
         return;
     }
     access(size == 8 ? S8 : size == 16 ? S16 : S32, t, &p);
@@ -768,10 +1001,13 @@ static bool whole(const pm32_operand_t *o, int size)
 
 /* ---- flags ---- */
 /* Between the instruction that sets the host's flags and the one that reads
- * them: no address to check, nothing that needs flags itself */
-static bool leaves_flags(const pm32_insn_t *in)
+ * them: no address to check (as far as is known: flags_lost()), nothing that
+ * needs flags itself */
+static bool leaves_flags(unsigned j)
 {
-    if (memory_operand(in) && in->op != PM32_LEA) return false;
+    const pm32_insn_t *const in = &rec.in[j];
+    if (memory_operand(in) && in->op != PM32_LEA)
+        return !T.loud[j] && (in->op == PM32_MOV || in->op == PM32_MOVZX || in->op == PM32_MOVSX);
     switch (in->op) {
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX: case PM32_NOP: case PM32_NOT: case PM32_CLD: return true;
     case PM32_XCHG: case PM32_CBW: case PM32_CWD: return in->width == 32 && in->a.width != 8;
@@ -784,7 +1020,7 @@ static bool must_keep(unsigned ok, int sense, unsigned defines)
 {
     unsigned live = T.need[T.i] & defines;
     bool clean = true;
-    T.quiet_to = T.i;
+    T.quiet_from = T.quiet_to = T.i;
     for (unsigned j = T.i + 1u; j < T.n && live; ++j) {
         const pm32_insn_t *const in = &rec.in[j];
         unsigned d, u;
@@ -797,7 +1033,7 @@ static bool must_keep(unsigned ok, int sense, unsigned defines)
             T.quiet_to = j;
         } else if (u & ~ok) clean = false;      /* (it takes the others from memory) */
         if (T.exit_need[j] & live) return true;
-        if (!cc && !leaves_flags(in)) clean = false;
+        if (!cc && !leaves_flags(j)) clean = false;
         live &= ~d;
     }
     return live & T.end_need;
@@ -866,7 +1102,7 @@ static void carry_in(bool sub)
  * False: it is not where stores may go. */
 static bool open_memory(const pm32_insn_t *in, int kind, int t, place_t *p)
 {
-    if (!in_window(rec.ea[T.i])) return false;
+    if (!part_of(rec.ea[T.i], true)) return false;
     *p = locate(in, true, true);
     encode(kind, t, p);
     return true;
@@ -900,7 +1136,7 @@ static void alu(const pm32_insn_t *in)
     const int sense = sub || logic ? HOST_SUB : HOST_ADD;
     if (memory_operand(in)) T.hostin = HOST_NONE;       /* (it is looked up first) */
     if (carry && size != 32) { step(); return; }
-    if (memory && !in_window(rec.ea[T.i])) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
     const bool kept = need && must_keep(FLAGS, sense, F_ALL);
     const bool aux = kept && !logic && (need & F_A);
 
@@ -1066,7 +1302,7 @@ static void inc_dec(const pm32_insn_t *in)
     const int size = in->a.width, s = 32 - size, op = in->sub ? DP_SUB : DP_ADD, sense = in->sub ? HOST_SUB : HOST_ADD;
     const unsigned need = T.need[T.i] & (F_ALL & ~F_C), ok = F_Z | F_S | F_O;
     const bool memory = in->a.kind == PM32_MEM;
-    if (memory && !in_window(rec.ea[T.i])) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
     const bool kept = must_keep(ok, HOST_SUB, F_ALL & ~F_C), aux = kept && (need & F_A);
     place_t p;
     int h = 0;
@@ -1127,7 +1363,7 @@ static void shift(const pm32_insn_t *in)
     if (in->sub == 2 || in->sub == 3) { step(); return; }
     const unsigned need = T.need[T.i] & (in->sub < 4 ? F_C | F_O : F_ALL);
     if (need && (!by_imm || in->sub < 4)) { step(); return; }
-    if (memory && !in_window(rec.ea[T.i])) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
     const int sh = in->sub == 4 ? SH_LSL : in->sub == 5 ? SH_LSR : SH_ASR;
     const bool tested = need && !(need & F_C) && in->sub != 4 && !(in->sub == 5 && n == 1u);        /* C is not wanted: V = 0 */
     const bool kept = need && must_keep(tested ? FLAGS & ~F_C : F_C | F_Z | F_S, tested ? HOST_SUB : HOST_ADD, F_ALL);
@@ -1241,13 +1477,13 @@ static void lea(const pm32_insn_t *in)
         return;
     }
     if (index == PM32_NO_REG) {
-        if (base == PM32_NO_REG) { constant(h, (uint32_t)d); wrote(g); T.max[g] = (uint32_t)d; return; }
+        if (base == PM32_NO_REG) { constant(h, (uint32_t)d); wrote(g); T.max[g] = (uint32_t)d; T.is[g].known = true; T.is[g].value = (uint32_t)d; return; }
         add_imm(h, R(base), d);
         if (base == g) moved(g, d);
         else {
             wrote(g);
-            if (T.chk[base].ok) {
-                T.chk[g] = T.chk[base];
+            if (T.room[base].where) {
+                T.room[g] = T.room[base];
                 moved(g, d);
             }
         }
@@ -1281,7 +1517,7 @@ static void move(const pm32_insn_t *in)
             const bool soft = soft_tail(in, in->b.imm);
             if (soft) load_soft(R(g), in); else constant(R(g), in->b.imm);
             wrote(g);
-            if (!soft) T.max[g] = in->b.imm;
+            if (!soft) { T.max[g] = in->b.imm; T.is[g].known = true; T.is[g].value = in->b.imm; }
         } else if (in->b.kind == PM32_MEM) {
             load(in, L32, R(g));
             wrote(g);
@@ -1289,7 +1525,8 @@ static void move(const pm32_insn_t *in)
             arm_mov(E, R(g), R(in->b.reg));
             wrote(g);
             T.max[g] = T.max[in->b.reg];
-            T.chk[g] = T.chk[in->b.reg];
+            T.room[g] = T.room[in->b.reg];
+            T.is[g] = T.is[in->b.reg];
         }
         return;
     }
@@ -1333,14 +1570,17 @@ static void extend(const pm32_insn_t *in)
 
 /* ---- the stack ---- */
 /* Is ESP + d known to be in memory, from now on at least? */
-static bool stack_known(int32_t d, bool window)
+static bool stack_known(int32_t d, bool store)
 {
-    if (known(SP, d, window)) return true;
     const uint32_t at = rec.sp[T.i] + (uint32_t)d;
-    if (window ? !in_window(at) : !in_extended(at)) return false;
-    bool stores = window;
+    unsigned where = part_of(at, store);
+    if (where) wanted(SP, d, 0, where);
+    if (known(SP, d, store)) return true;
+    if (!where) return false;
+    bool stores = false;
     used_again(SP, &stores);
-    check(SP, d, stores && in_window(at));
+    if (stores && where == EXTENDED && in_window(at)) where = WINDOW;
+    check(SP, d, where);
     return true;
 }
 static void push(int h)
@@ -1403,9 +1643,11 @@ static void translate_insn(const pm32_insn_t *in)
         arm_mov(E, R(a), R(b));
         arm_mov(E, R(b), A_R12);
         const uint32_t max = T.max[a];
-        const __typeof__(T.chk[0]) c = T.chk[a];
-        T.max[a] = T.max[b]; T.chk[a] = T.chk[b];
-        T.max[b] = max; T.chk[b] = c;
+        T.fixed &= (uint8_t)~(1u << a | 1u << b);
+        T.is[a].known = T.is[b].known = false;
+        const room_t room = T.room[a];
+        T.max[a] = T.max[b]; T.room[a] = T.room[b];
+        T.max[b] = max; T.room[b] = room;
         if (T.p == a || T.p == b) T.p = NOWHERE;
         break;
     }
@@ -1443,14 +1685,29 @@ static void translate_insn(const pm32_insn_t *in)
         break;
     case PM32_LEAVE: {
         bool ok = known(BP, 0, false);
-        if (!ok && in_extended(rec.sp[T.i])) { check(BP, 0, false); ok = true; }
+        const unsigned where = part_of(rec.sp[T.i], false);
+        if (!ok && where) { check(BP, 0, where); ok = true; }
         const place_t p = { ok ? AT_CHECKED : AT_LINEAR, (uint8_t)R(BP), 0, 0, 0 };
         access(L32, A_LR, &p);
         add_imm(R(SP), R(BP), 4);
         wrote(SP);
-        if (T.chk[BP].ok) { T.chk[SP] = T.chk[BP]; moved(SP, 4); }
+        if (T.room[BP].where) { T.room[SP] = T.room[BP]; moved(SP, 4); }
         arm_mov(E, R(BP), A_LR);
         wrote(BP);
+        break;
+    }
+    case PM32_STACK: {                                  /* PUSHAD, POPAD */
+        const bool all = in->sub == 0x60;
+        const int32_t low = all ? -32 : 0;
+        const unsigned where = part_of(rec.sp[T.i] + (uint32_t)low, all);
+        if ((!all && in->sub != 0x61) || !where) { step(); break; }     /* (ENTER) */
+        if (!known(SP, low, all) || !known(SP, low + 28, all)) check(SP, low, where);
+        point(SP, low, true);
+        for (unsigned g = 0; g < 8; ++g)
+            if (all || g != SP) encode(all ? S32 : L32, R(g), &(place_t){ AT_HOST, A_R0, 0, 0, 4 * (int32_t)(7u - g) });
+        if (!all) for (unsigned g = 0; g < 8; ++g) if (g != SP) wrote(g);
+        add_imm(R(SP), R(SP), all ? -32 : 32);
+        moved(SP, all ? -32 : 32);
         break;
     }
     case PM32_CALL:
@@ -1537,29 +1794,33 @@ static void live_flags(void)
     }
 }
 
-bool jit32_record_end(bool stuck)
+/* All of it, from the start. before: registers whose addresses are checked
+ * before the loop, down[] and up[] beyond what it wants */
+static void translate(unsigned before, const int32_t *down, const int32_t *up)
 {
-    rec.on = false;
-    rec.refused |= stuck;
-    if (!rec.n || rec.spoiled || stale) return false;
-    jit32_stats.attempts++;
-    if (!wins_room(5u + rec.n * 5u / 2u)) return false;
-    memset(&T, 0, __builtin_offsetof(__typeof__(T), call));
-    T.failed = T.left = false;
-    T.e.buf = T.code;
-    T.e.cap = sizeof(T.code);
-    T.n = rec.n;
-    for (unsigned i = 0; i < rec.n; ++i)                /* constants that were patched since */
-        if (is_soft(rec.in[i].ip + rec.in[i].len - 4u)) {
-            const uint32_t ip = rec.in[i].ip;
-            if (!pm32_decode(fast_memory + ip, 15, ip, &rec.in[i])) return false;
-        }
-    live_flags();
+    const uint32_t end = rec.next[T.n - 1u];
+    const uint8_t low = T.low;
+    memset(&T.host, 0, __builtin_offsetof(__typeof__(T), call) - __builtin_offsetof(__typeof__(T), host));
+    T.failed = T.left = T.again = false;
+    T.e = (arm_emit_t){ .buf = T.code, .cap = sizeof(T.code) };
+    T.i = 0;
     forget_registers();
     /* SUBS.W r8, #n; IT MI; BLMI f32j_refill */
     arm_e32(E, 0xF1B8, (uint16_t)(0x0800u | T.n));
     arm_e16(E, 0xBF48);
     call_out(f32j_refill, true);
+    for (unsigned g = 0; g < 8u; ++g)
+        if (before >> g & 1u) {
+            check_before(g, down[g], up[g], low >> g & 1u);
+            T.open |= T.want[g].where == VIDEO;
+        }
+    if (T.open) {
+        load_video_base();
+        cmp_imm(A_R0, 0);
+        miss_if(C_EQ);
+    }
+    T.fixed = 0xFF;
+    const uint32_t body = E->pos;
     for (T.i = 0; T.i < T.n; ++T.i) {
         const pm32_insn_t *const in = &rec.in[T.i];
         T.soft_read = false;
@@ -1567,23 +1828,68 @@ bool jit32_record_end(bool stuck)
         /* A patch that this trace would not see must kill it. */
         for (unsigned k = 0; k < J->n_soft; ++k)
             if (J->soft[k] + 4u > in->ip && J->soft[k] < in->ip + in->len &&
-                !(T.soft_read && J->soft[k] == in->ip + in->len - 4u))
-                J->soft[k--] = J->soft[--J->n_soft];
+                !(T.soft_read && J->soft[k] == in->ip + in->len - 4u)) {
+                if (J->soft_direct >> k & 1u) { T.failed = true; return; }
+                const unsigned last = --J->n_soft;
+                J->soft_direct |= (J->soft_direct >> last & 1u) << k;
+                J->soft_direct &= ~(1u << last);
+                J->soft[k--] = J->soft[last];
+            }
     }
-    const uint32_t end = rec.next[T.n - 1u];
-    uint32_t loop_at = UINT32_MAX;
     if (!T.left) {
-        if (end == rec.head) loop_at = E->pos;
-        call_out(rec.refused ? f32j_again : f32j_link, true);
+        if (end == rec.head) {                          /* SUBS.W r8, #n; BPL body; else as from outside */
+            arm_e32(E, 0xF1B8, (uint16_t)(0x0800u | T.n));
+            const uint32_t on = arm_branch_slot(E);
+            arm_dp_imm(E, DP_ADD, 0, A_R8, A_R8, T.n);
+            const uint32_t over = arm_branch_slot(E);
+            if (!arm_patch_branch(E, on, body, C_PL) || !arm_patch_branch(E, over, 0, C_AL)) T.failed = true;
+        } else call_out(rec.refused ? f32j_again : f32j_link, true);
         word(end);
     }
     for (unsigned k = 0; k < T.n_exits; ++k) {
         const exit_t *const x = &T.exit[k];
-        const unsigned rest = x->rest + (x->kind == TO_AGAIN);
+        const unsigned rest = x->rest + (x->kind == TO_AGAIN || x->kind == TO_MISS);
         if (!arm_patch_branch(E, x->pos, E->pos, x->cond)) T.failed = true;
         if (rest) arm_dp_imm(E, DP_ADD, 0, A_R8, A_R8, rest);
-        call_out(x->kind == TO_R0 ? f32j_goto : x->kind == TO_AGAIN ? f32j_again : f32j_link, x->kind != TO_R0);
+        call_out(x->kind == TO_R0 ? f32j_goto : x->kind == TO_AGAIN ? f32j_again : x->kind == TO_MISS ? f32j_miss : f32j_link,
+                 x->kind != TO_R0);
         if (x->kind != TO_R0) word(x->ip);
+    }
+    put_stubs();
+}
+
+bool jit32_record_end(bool stuck)
+{
+    rec.on = false;
+    rec.refused |= stuck;
+    if (!rec.n || rec.spoiled || stale) return false;
+    jit32_stats.attempts++;
+    if (!wins_room(5u + rec.n * 5u / 2u)) return false;
+    T.n = rec.n;
+    for (unsigned i = 0; i < rec.n; ++i)                /* constants that were patched since */
+        if (is_soft(rec.in[i].ip + rec.in[i].len - 4u)) {
+            const uint32_t ip = rec.in[i].ip;
+            if (!pm32_decode(fast_memory + ip, 15, ip, &rec.in[i])) return false;
+        }
+    live_flags();
+    memset(T.loud, 0, sizeof(T.loud));
+    memset(T.want, 0, sizeof(T.want));
+    T.low = 0;
+    int32_t down[8], up[8];
+    unsigned before = 0;
+    translate(0, down, up);
+    if (rec.next[T.n - 1u] == rec.head && !T.left) {
+        for (unsigned g = 0; g < 8u; ++g)
+            if (stays(g, &down[g], &up[g]) && (T.want[g].where != VIDEO || vga_direct.base)) before |= 1u << g;
+        for (unsigned k = 0; k < 8u; ++k) if (J->mixed[k] == rec.head) before = 0;
+    }
+    if (before) {
+        memset(T.loud, 0, sizeof(T.loud));
+        translate(before, down, up);
+    }
+    for (unsigned pass = 0; T.again && !T.failed; ++pass) {
+        if (pass >= 3u) memset(T.loud, 1, sizeof(T.loud));
+        translate(before, down, up);
     }
     if (E->pos & 2u) arm_e16(E, 0xBF00);
     const uint32_t len = E->pos, words = (len + HEAD) / 4u;
@@ -1604,6 +1910,7 @@ bool jit32_record_end(bool stuck)
     t->len = (uint16_t)len;
     t->n = (uint8_t)T.n;
     t->live = 1;
+    J->misses[id] = 0;
     t->n_sites = (uint8_t)T.n_sites;
     memcpy(t->site, T.site, T.n_sites * sizeof(site_t));
     const uint32_t at = (uint32_t)(uintptr_t)arena + 4u * start[n_traces] + HEAD;
@@ -1612,7 +1919,6 @@ bool jit32_record_end(bool stuck)
     memcpy((void *)(uintptr_t)at, T.code, len);
     for (unsigned k = 0; k < T.n_calls; ++k)
         put_code(at + T.call[k].pos, branch_bits(at + T.call[k].pos, T.call[k].to, T.call[k].link));
-    if (loop_at != UINT32_MAX) put_code(at + loop_at, branch_bits(at + loop_at, at, false));
     xlat_sync_code((void *)(uintptr_t)(at - 8u), len + 8u);
     number[n_traces] = (uint16_t)id;
     start[n_traces + 1u] = (uint16_t)(start[n_traces] + words);
@@ -1632,6 +1938,7 @@ static void reset(void)
 {
     stale = false;
     forget_all();
+    J->soft_direct = 0;
     J->code_lo = UINT32_MAX;
     J->code_hi = 0;
     jit32_code_size = 0;
@@ -1677,7 +1984,12 @@ bool jit32_ready(uint32_t extended)
     if (stale) reset();
     return true;
 }
-void jit32_tick(void) { if (J) tick(); }
+void jit32_tick(void)
+{
+    if (!J) return;
+    tick();
+    if (!ticks) for (unsigned k = 0; k < JIT16_TRACES; ++k) J->misses[k] >>= 1;
+}
 void *jit32_slots(void) { return table.slot; }
 
 #if defined(XLAT_HOST_TEST)
@@ -1687,8 +1999,10 @@ void jit32_dump(const char *name)
     FILE *f = fopen(name, "w");
     for (unsigned k = 0; k < n_traces; ++k) {
         const trace_t *const t = &trace[number[k]];
-        fprintf(f, "%x %x %08X %u insns heat %u%s\n", (unsigned)(uintptr_t)arena + 4u * start[k] + HEAD, t->len, t->ip, t->n,
+        fprintf(f, "%x %x %08X %u insns heat %u%s", (unsigned)(uintptr_t)arena + 4u * start[k] + HEAD, t->len, t->ip, t->n,
                 table.heat[number[k]], t->live ? "" : " dead");
+        for (unsigned r = 0; r < t->n_ranges; ++r) fprintf(f, " %X-%X", (unsigned)t->range[r].lo, (unsigned)t->range[r].hi);
+        fputc('\n', f);
     }
     fclose(f);
     char code[256];
