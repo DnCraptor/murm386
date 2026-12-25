@@ -317,8 +317,11 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		if (pc->fdc) switches |= 0x40;
 		return pcspk_xt_port_c(pc->pcspk, switches);
 	}
+	/* The OPL of the Sound Blaster: an AdLib alone does not answer here, or
+	 * Sierra's INSTALL.COM offers a Sound Blaster that has no DSP. */
 	case 0x220: case 0x221: case 0x222: case 0x223:
-		if (pc->adlib_enabled) return adlib_read(pc->adlib, addr);
+	case 0x228: case 0x229:
+		if (pc->adlib_enabled && pc->sb16_enabled) return adlib_read(pc->adlib, addr);
 		return 0xff;
 	case 0x240:
 		if (pc->covox_enabled == COVOX_SOUND_MASTER_240) return 0xff;
@@ -332,7 +335,6 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	case 0x243: case 0x244:
 		if (pc->covox_enabled == COVOX_SOUND_MASTER_240) return 0xff;
 		return 0xff;
-	case 0x228: case 0x229:
 	case 0x388: case 0x389: case 0x38a: case 0x38b:
 		if (pc->adlib_enabled)
 			return adlib_read(pc->adlib, addr);
