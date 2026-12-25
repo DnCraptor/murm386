@@ -56,3 +56,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-72ae201-fast16-stats.uf2: fast16, L1 24 K
 firmware/m2p2p-386-VGA256-HSTX-504-P66-24f14b4-fast16-hang.uf2: as 72ae201-fast16-stats; Win+F9 appends the state of the guest to hang.log.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-1abc44b-fast16-stats.uf2: as 24f14b4-fast16-hang, with the native_done check of fast16.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-edfa259-traces-stats.uf2: fast16 with traces (JITMODE 2, the default), arena 36 KiB, FAST16_STATS; the older real-mode JIT is JITMODE 0, from flash; jitmode/JITMODE.COM updated (shows the traces).
+firmware/m2p2p-386-VGA256-HSTX-504-P66-2756b03-fast32-stats.uf2: as edfa259-traces-stats plus fast32 (protected mode, JITMODE 1 and 2) and both floppy drives in INT 13h AH=08h, CMOS and the drive table; jitmode/JITMODE.COM updated (shows fast32).
