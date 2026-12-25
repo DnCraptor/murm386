@@ -23,6 +23,20 @@
 #include <string.h>
 
 #include "xlat_internal.h"
+#if FAST16_JIT
+#include "../../xrip386/fast16_jit.h"
+#include "../../vga.h"
+#if VGA_LENDS
+#if defined(XLAT_HOST_TEST)
+#include "hardware/structs/timer.h"
+#else
+#include "hardware/timer.h"
+#endif
+#define ROOM_COPY VGA_LENT_BYTES        /* of the display memory lent to the traces */
+#else
+#define ROOM_COPY 0u
+#endif
+#endif
 #include <limits.h>
 #if XLAT_PM32
 #include "pm32_cache.h"
@@ -41,6 +55,7 @@
 
 xlat_stats_t xlat_stats;
 uint8_t xlat_run_miss;
+uint8_t xlat_policy = XLAT_POLICY_DEFAULT;
 #if XLAT_LOG
 #define RUN_MISS(w) (xlat_run_miss = (uint8_t)(w))
 #else
@@ -70,6 +85,7 @@ typedef struct {
     uint32_t entries;
     uint32_t insns;        /* instructions charged at its back edges */
     uint32_t us;           /* time inside it (rt->clock), entries included */
+    uint32_t judged_us, judged_insns;  /* XLAT_POLICY_FASTER: us, insns at the last look */
     uint32_t sides;        /* instructions sent to XRIP for memory outside fast memory */
     uint32_t exits[XLAT_EXIT_COUNT];
     uint32_t mem_size;     /* rt->mem_size it was built for (reads compare with it) */
@@ -154,6 +170,9 @@ typedef struct {
 #if XLAT_PM32
     uint32_t rm16_full_size; /* zero while no tail is loaned */
     bool pm32_return;
+#endif
+#if FAST16_JIT && FAST16_STATS
+    void *stats;            /* fast16_stats_memory(), in the same span */
 #endif
     region_t region[XLAT_MAX_REGIONS];
     uint32_t page_regions[REGION_PAGE_COUNT][REGION_WORDS];
@@ -361,7 +380,9 @@ static void gap_reset(void);
 static struct { uint32_t lo, hi; } gap_recent[GAP_RECENT];
 static unsigned gap_next;
 
+#if !FAST16_JIT || defined(XLAT_HOST_TEST)      /* (else fast16_jit.c has it) */
 uint8_t xlat_entry_map[XLAT_MAP_BITS / 8];
+#endif
 uint8_t xlat_code_map[XLAT_CODE_MAP_BYTES];
 uint32_t xlat_write_lo, xlat_write_hi;
 uint32_t xlat_call_key[XLAT_CALL_SLOTS];
@@ -370,8 +391,37 @@ bool xlat_call_queue_blocked;
 
 #if defined(XLAT_HOST_TEST)
 void *xlat_test_calloc(size_t size);   /* executable, zeroed */
-#define XLAT_ALLOC(size) xlat_test_calloc(size)
-#define XLAT_FREE() ((void)0)   /* test blocks are never reused */
+void *xlat_test_near(size_t size);     /* the same, in the reach of a BL from the program */
+#include <sys/mman.h>
+/* (whole pages: any use of a block after it was given back is a fault) */
+static uint8_t *test_block;
+static size_t test_block_size;
+static void *XLAT_ALLOC(size_t size)
+{
+    test_block_size = size;
+    return test_block = xlat_test_calloc(size);
+}
+static void XLAT_FREE(void)
+{
+    if (test_block) mprotect(test_block, (test_block_size + 4095u) & ~4095u, PROT_NONE);
+    test_block = NULL;
+}
+#if FAST16_JIT
+#define TEST_STACKS (256u * 1024u)
+bool xlat_test_stacks;                  /* a native program has its stack there */
+static void *test_stacks(uint32_t size, bool back)
+{
+    static uint8_t *arena;
+    if (!arena) arena = xlat_test_calloc(TEST_STACKS);
+    if (back || xlat_test_stacks || size > TEST_STACKS) {
+        if (back) mprotect(arena, TEST_STACKS, PROT_NONE);
+        return NULL;
+    }
+    mprotect(arena, TEST_STACKS, PROT_READ | PROT_WRITE);
+    return arena;
+}
+#define fdos_native_stack_arena_idle(size) test_stacks(size, false)
+#endif
 static uint32_t stack_free(void)
 {
     return 0xffffffffu;
@@ -442,6 +492,9 @@ void *xlat_pm32_alloc(size_t metadata, uint32_t minimum, uint32_t *arena_size)
     const uint32_t new_size=(st->arena.size-(uint32_t)bytes)&~7u;
     st->rm16_full_size=st->arena.size;
     st->arena.size=new_size;
+#if FAST16_JIT
+    jit16_lent=true;
+#endif
     /* Cancel suspended compiler work and discard all RM16 code pointers
      * before exposing the tail. PM32 is not published yet. */
     xlat_flush();
@@ -458,6 +511,206 @@ uint8_t *xlat_pm32_sram(uint32_t *size)
     }
 #endif
     return NULL;
+}
+#endif
+
+#if FAST16_JIT
+/* The L1 for the traces of fast16 (fast16_jit.c): while no PM32 code is in it
+ * (jit16_lent) and this translator is off (JITMODE 2). They mark their x86
+ * code in xlat_code_map: whoever clears that calls jit16_flush(). */
+bool jit16_lent;
+uint8_t *jit16_arena(uint32_t *size)
+{
+    xlat_release_due();                 /* the older translator's block */
+#if defined(XLAT_HOST_TEST)
+    static uint8_t *code;               /* in the reach of a BL */
+    if (!code) code = xlat_test_near(XLAT_SRAM_ARENA_SIZE);
+    *size = XLAT_SRAM_ARENA_SIZE;
+    return code;
+#elif XLAT_SRAM_ARENA_SIZE
+    *size = XLAT_SRAM_ARENA_SIZE;
+    return sram_arena;
+#else
+    return NULL;
+#endif
+}
+#if FAST32
+#if defined(XLAT_HOST_TEST)
+void fast32_test_arena(bool in);        /* tools/fast16_test/stub/fast32_arena.h */
+#endif
+bool fast32_loaded;
+#if VGA_LENDS
+/* ---- the last part of the display memory instead of the L1 ----
+ * When the traces fill the L1 and nothing shows that part. It goes back when
+ * something does, or the guest is there so often that the copy in PSRAM costs
+ * more than the traces gain, then each time for longer. */
+#define ROOM_BUSY 200u                  /* accesses in a ms */
+#ifndef ROOM_WAIT
+#define ROOM_WAIT (1u << 20)            /* us */
+#define ROOM_WAIT_MAX (64u << 20)
+#endif
+static uint32_t room_next, room_wait, room_from;        /* us */
+#if FAST16_STATS
+static uint32_t room_at;
+#endif
+static bool room_lent, room_never;
+static uint8_t *traces_block;
+static uint8_t *room_copy(void) { return traces_block + ALIGN8(jit16_memory_size); }
+static uint8_t *room_l1;                /* what the traces have otherwise */
+static uint32_t room_l1_size;
+static void fast32_room_back(void)
+{
+    if (!room_lent) return;
+    jit32_move(room_l1, room_l1_size);
+    vga_take_back();
+    room_lent = false;
+    room_next = timer_hw->timerawl + room_wait;
+    if (room_wait < ROOM_WAIT_MAX) room_wait *= 2u;
+}
+/* run_guest(), when vga_lent_look is set and no trace is on the stack */
+void fast32_room(void)
+{
+    vga_lent_look = false;
+    if (!fast32_loaded) return;
+    const uint32_t now = timer_hw->timerawl;
+    if (room_lent) {
+        bool busy = false;
+#if FAST16_STATS
+        fast16_stats.room_us += now - room_at;
+        room_at = now;
+#endif
+        if (now - room_from > 100000u) {
+            busy = vga_lent_accesses > (now - room_from) / 1000u * ROOM_BUSY;
+            vga_lent_accesses = 0;
+            room_from = now;
+        }
+        if (busy || room_never || !vga_can_lend()) fast32_room_back();
+        return;
+    }
+    if (room_never) return;
+    if (!vga_can_lend()) {              /* it is shown, maybe for each third frame only */
+        if ((int32_t)(room_next - now) < (int32_t)room_wait) room_next = now + room_wait;
+        return;
+    }
+    if ((int32_t)(now - room_next) < 0 || !jit32_full()) return;
+    uint8_t *const place = vga_lend(room_copy());
+    if (!place) return;
+    room_from = now;
+    room_lent = true;
+#if FAST16_STATS
+    room_at = now;
+    fast16_stats.rooms++;
+#endif
+    jit32_move(place, VGA_LENT_BYTES);
+}
+void vga_whole(bool for_good)
+{
+    room_never |= for_good;
+    vga_lent_look = true;
+    room_next = timer_hw->timerawl + room_wait;
+    if (!jit16_busy) fast32_room_back();        /* (else a trace may be on the stack, and it goes soon) */
+}
+#endif
+bool fast32_load(uint32_t now)
+{
+    /* Real-mode programs that only visit protected mode keep the traces:
+     * of the instructions since the first of 64 calls (up to 1024 each)
+     * a quarter must be protected-mode code. */
+    static uint32_t from, calls;
+    if (!calls++)
+        from = now;
+    if (calls < 64u)
+        return false;
+    calls = 0;
+    if (now - from > 4u * 64u * 1024u)
+        return false;
+    if (gap_rt || jit16_busy)           /* code there is still on the stack */
+        return false;
+    jit16_lent = true;
+    jit16_flush();
+#if defined(XLAT_HOST_TEST)
+    fast32_test_arena(true);
+    {
+        static uint8_t *code;
+        if (!code) code = xlat_test_near(JIT32_TEST_ARENA);
+        jit32_start(code, xlat_policy == XLAT_POLICY_FASTER ? JIT32_TEST_ARENA : 0u);
+#if VGA_LENDS
+        room_l1 = code;
+        room_l1_size = JIT32_TEST_ARENA;
+#endif
+    }
+#else
+    extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
+    const uint32_t size = (uint32_t)(__fast32_end__ - __fast32_start__);
+    xlat_memcpy(__fast32_start__, __fast32_source__, size);
+    xlat_sync_code(__fast32_start__, size);
+    jit32_start(sram_arena + ALIGN8(size), xlat_policy == XLAT_POLICY_FASTER ? XLAT_SRAM_ARENA_SIZE - ALIGN8(size) : 0u);
+#if VGA_LENDS
+    room_l1 = sram_arena + ALIGN8(size);
+    room_l1_size = XLAT_SRAM_ARENA_SIZE - ALIGN8(size);
+#endif
+#endif
+#if VGA_LENDS
+    room_wait = ROOM_WAIT;
+    room_next = timer_hw->timerawl + (room_wait >> 2);
+#endif
+    return fast32_loaded = true;
+}
+/* The traces come back. The arena of PM32 (JITMODE 0) keeps them out. */
+void fast32_unload(void)
+{
+    if (!fast32_loaded)
+        return;
+#if VGA_LENDS
+    fast32_room_back();
+#endif
+    fast32_loaded = false;
+    jit32_stop();
+#if defined(XLAT_HOST_TEST)
+    fast32_test_arena(false);
+#endif
+#if XLAT_PM32
+    if (st && st->rm16_full_size) return;
+#endif
+    jit16_lent = false;
+    jit16_flush();
+}
+#endif
+/* and what it need not have in SRAM */
+/* JITMODE 2: the traces have this block, and the older translator has no
+ * memory (st is NULL; not so in XLAT_LOG builds, whose log is there too).
+ * JITMODE 0: the other way round. 1: neither (or this, for FAST16_STATS). */
+static uint8_t *traces_block;
+/* It is where the native programs have their stacks, not in XMS, while none
+ * of them runs (xlat_stacks_enter()). */
+static bool traces_in_stacks;
+#if FAST16_STATS
+#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY)
+void *fast16_stats_memory(void)
+{
+    return st ? st->stats : traces_block ? traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY : NULL;
+}
+#else
+#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY)
+#endif
+void *jit16_memory(uint32_t size)
+{
+    (void)size;
+    if (traces_block) return traces_block;
+    if (xlat_policy == XLAT_POLICY_ALWAYS || native_depth || disabled || release_pending || !cfg_arena)
+        return NULL;
+    traces_block = fdos_native_stack_arena_idle(TRACES_BLOCK);
+    traces_in_stacks = traces_block != NULL;
+    if (!traces_block) traces_block = XLAT_ALLOC(TRACES_BLOCK);
+    if (!traces_block) {
+        disabled = true;                /* until xlat_release() */
+        xlat_stats.alloc_failed = 1;
+        return NULL;
+    }
+#if FAST16_STATS
+    xlat_memset(traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY, 0, FAST16_STATS_MEMORY);
+#endif
+    return traces_block;
 }
 #endif
 
@@ -1057,6 +1310,9 @@ static void reset_tables(void)
 #endif
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST16_JIT
+    jit16_flush();
+#endif
 #if XLAT_PM32
     pm32_cache_rm16_changed();
 #endif
@@ -1115,8 +1371,13 @@ static __attribute__((noinline)) bool ready(bool optional)
     uint32_t arena_size = cfg_arena;
     uint8_t *block;
     size_t log_off;
+#if FAST16_JIT && FAST16_STATS
+    const uint32_t stats_size = FAST16_STATS_MEMORY;
+#else
+    const uint32_t stats_size = 0;
+#endif
     for (;;) {
-        log_off = arena_off + arena_size;
+        log_off = arena_off + arena_size + stats_size;
         block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA +
                                       XLAT_CLICK_LOG_EXTRA + XLAT_AUDIO_LOG_EXTRA);
         if (block || arena_size <= 32768u)
@@ -1140,6 +1401,10 @@ static __attribute__((noinline)) bool ready(bool optional)
         sram_arena = xlat_test_calloc(XLAT_SRAM_ARENA_SIZE);
 #endif
     st->arena.size = arena_size;
+#if FAST16_JIT && FAST16_STATS
+    st->stats = block + arena_off + arena_size;
+    xlat_memset(st->stats, 0, FAST16_STATS_MEMORY);
+#endif
 #if XLAT_LOG
     st->log = (char *)block + log_off;
 #endif
@@ -1149,6 +1414,7 @@ static __attribute__((noinline)) bool ready(bool optional)
 
 void xlat_release(void)
 {
+    fast32_unload();
 #if XLAT_PM32
     pm32_cache_release();
 #endif
@@ -1164,10 +1430,21 @@ void xlat_release(void)
     xlat_memset(xlat_call_count, 0, sizeof(xlat_call_count));
     xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
     xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST16_JIT
+    jit16_release();
+    jit16_lent = false;
+#endif
 #if PC_SAMPLE && !defined(XLAT_HOST_TEST)
     ps_set_arenas(0, 0, 0, 0, 0, 0);
 #endif
     st = NULL;
+#if FAST16_JIT
+#if defined(XLAT_HOST_TEST)
+    if (traces_in_stacks) test_stacks(0, true);
+#endif
+    traces_block = NULL;
+    traces_in_stacks = false;
+#endif
     disabled = false;
 }
 
@@ -1176,8 +1453,21 @@ void xlat_flush(void)
 #if XLAT_PM32
     pm32_cache_flush();
 #endif
-    if (!st)
+    if (!st) {
+#if FAST16_JIT
+        xlat_write_hi = 0;
+        xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
+        xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST32
+        if (fast32_loaded) {            /* the tables are its own now */
+            jit32_flush();
+            return;
+        }
+#endif
+        jit16_flush();
+#endif
         return;
+    }
     if (gap_rt) {
         /* FDOS can switch processes inside a helper called by the
          * trampoline. Invalidate now, but keep code and descriptors
@@ -1199,6 +1489,9 @@ void xlat_flush(void)
         st->arena.size=st->rm16_full_size;
         st->rm16_full_size=0;
         st->pm32_return=false;
+#if FAST16_JIT
+        jit16_lent=false;
+#endif
     }
 #endif
     reset_tables();
@@ -1210,7 +1503,11 @@ void xlat_flush(void)
 /* Free the block, outside any native call. */
 static void free_block(void)
 {
+#if FAST16_JIT
+    const bool had = st || traces_block;
+#else
     const bool had = st != NULL;
+#endif
 #if XLAT_PM32
     if (!pm32_cache_release())
         return;             /* PM32 native code still on the stack */
@@ -1241,6 +1538,7 @@ void xlat_native_leave(void)
 #endif
 }
 
+static void give_back(void);
 bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
 {
     if (arena && (arena < XLAT_ARENA_MIN || arena > XLAT_ARENA_MAX))
@@ -1253,6 +1551,12 @@ bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
     (void)pm32;
 #endif
     cfg_arena_kb = (uint16_t)(arena >> 10);
+    give_back();
+    return true;
+}
+
+static void give_back(void)
+{
     /* A native call in progress (gap_rt) still returns into the block,
      * and PM32 native code may be on the stack: defer. */
     if (gap_rt
@@ -1265,7 +1569,54 @@ bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
     } else {
         free_block();
     }
-    return true;
+}
+
+/* JITMODE: each has its own block, or none. */
+void xlat_set_policy(uint8_t policy)
+{
+    if (policy == xlat_policy)
+        return;
+    xlat_policy = policy;
+    fast32_unload();
+    give_back();
+}
+
+#if FAST16_JIT
+/* Before a native program's stack goes to the arena. The traces get another
+ * block, from XMS, if guest code runs then. False: not possible now. */
+bool xlat_stacks_enter(void)
+{
+    if (traces_in_stacks && !gap_rt)
+        free_block();
+    return !traces_in_stacks;
+}
+/* No stack is there any more. */
+void xlat_stacks_leave(void)
+{
+    if (traces_block && !traces_in_stacks)
+        give_back();
+}
+#endif
+
+/* A deferred release, when xlat_run() does not come (JITMODE 1 and 2). */
+void xlat_release_due(void)
+{
+    if (release_pending && !gap_rt)
+        free_block();
+}
+
+uint32_t xlat_block_size(bool all)
+{
+#if FAST16_JIT
+    if (all && traces_in_stacks)
+        return (TRACES_BLOCK + 1023u) & ~1023u;
+#endif
+#if defined(XLAT_HOST_TEST)
+    return test_block ? test_block_size : 0;
+#else
+    const fdos_psram_span *const span = fdos_native_span_next(XLAT_SPAN_OWNER, NULL);
+    return span ? span->size : 0;
+#endif
 }
 
 void xlat_default_arenas(uint32_t *arena, uint32_t *pm32)
@@ -1294,6 +1645,7 @@ void xlat_get_arenas(xlat_arena_info_t *out)
 
 void xlat_process_exit(void)
 {
+    fast32_unload();
     if (release_pending && !gap_rt) {
         free_block();
         return;
@@ -3032,6 +3384,26 @@ bool XLAT_HOT_FN(xlat_run)(xlat_rt_t *rt)
             gap_reset();
             unlink_region(e->region);
             xlat_stats.cold++;
+        }
+#if XLAT_SRAM_ARENA_SIZE
+        const bool in_sram = r->sram_off != 0;
+#else
+        const bool in_sram = false;
+#endif
+        if (xlat_policy == XLAT_POLICY_FASTER && r->live && !in_sram &&
+            r->us - r->judged_us >= XLAT_JUDGE_US) {
+            const uint32_t us = r->us - r->judged_us, insns = r->insns - r->judged_insns;
+            r->judged_us = r->us;
+            r->judged_insns = r->insns;
+            if (us * XLAT_INTERPRETER_MIPS > insns) {
+                r->live = 0;
+                r->cold = 1;
+                gap_reset();
+                unlink_region(e->region);
+                xlat_stats.cold++;
+                /* its entry points must stop XRIP's cuts */
+                rebuild_maps();
+            }
         }
         const uint32_t exit_kind = rt->exit_kind == XLAT_EXIT_FAR_CALL ? XLAT_EXIT_BRANCH : rt->exit_kind;
         if (exit_kind < XLAT_EXIT_COUNT) {

@@ -54,9 +54,10 @@ do_set:
         int     0x2F
         jc      out_of_range
         jmp     show
-set_off:
+set_off:                            # the same as 0: PM32 needs the arena
+        mov     ax, 0xE301
+        int     0x2F
         xor     bx, bx
-        xor     cx, cx
         mov     ax, 0xE302
         int     0x2F
         jmp     show
@@ -73,6 +74,41 @@ show:
         mov     [pm32_now], si
         mov     [largest], di
         mov     [pending], al
+        mov     ax, 0xE30C          # CF: older firmware
+        xor     dx, dx
+        xor     di, di
+        int     0x2F
+        jc      show_sizes
+        mov     [all_now], bx
+        mov     [of_xms], si
+        mov     [xms_known], di
+        mov     [mode], cx
+        cmp     word ptr [arena], 0
+        jne     1f
+        mov     dx, offset msg_off
+        call    puts
+        jmp     show_all
+1:      cmp     dx, 0x5452          # without the traces: the arena in any mode
+        jne     show_sizes
+        mov     dx, offset msg_mode1
+        cmp     word ptr [mode], 1
+        jb      show_sizes
+        je      2f
+        mov     dx, offset msg_mode2
+2:      call    puts
+show_all:
+        mov     dx, offset msg_all
+        call    puts
+        mov     ax, [all_now]
+        call    putu
+        cmp     word ptr [xms_known], 0x4D58
+        jne     show_free
+        mov     dx, offset msg_xms
+        call    puts
+        mov     ax, [of_xms]
+        call    putu
+        jmp     show_free
+show_sizes:
         mov     dx, offset msg_cfg
         call    puts
         mov     ax, [arena]
@@ -89,6 +125,7 @@ show:
         call    puts
         mov     ax, [pm32_now]
         call    putu
+show_free:
         mov     dx, offset msg_free
         call    puts
         mov     ax, [largest]
@@ -180,6 +217,11 @@ putu:                               # AX unsigned decimal
         loop    2b
         ret
 
+msg_off:     .ascii "JIT is off (JITMEM 0): interpreter only, in any JITMODE\r\n$"
+msg_mode1:   .ascii "JITMODE 1: interpreter only, needs no JIT memory\r\n$"
+msg_mode2:   .ascii "JITMODE 2: traces, a fixed size (JITMEM sizes are for JITMODE 0)\r\n$"
+msg_all:     .ascii "allocated now, KiB: $"
+msg_xms:     .ascii ", taken from XMS: $"
 msg_cfg:     .ascii "JIT memory, KiB: arena $"
 msg_pm32:    .ascii ", PM32 $"
 msg_now:     .ascii "\r\nallocated now:   arena $"
@@ -187,7 +229,9 @@ msg_free:    .ascii "\r\nlargest free block of the native PSRAM pool: $"
 msg_crlf:    .ascii "\r\n$"
 msg_pending: .ascii "release deferred to the end of the current native call\r\n$"
 msg_usage:   .ascii "JITMEM [arena [pm32]] | OFF | DEFAULT\r\n"
-             .ascii "  arena  JIT memory, KiB: 0 or 64..8192 (PM32 is loaned from it)\r\n"
+             .ascii "  OFF, 0 no JIT memory: interpreter only\r\n"
+             .ascii "  arena  JIT memory, KiB: 64..8192 (PM32 is loaned from it).\r\n"
+             .ascii "         JITMODE 2 takes a fixed size instead, with any arena but 0\r\n"
              .ascii "  pm32   cap of the PM32 part, KiB: 0 (PM32 off) .. 1024\r\n"
              .ascii "The memory returns to the pool (XMS) at once; the next program\r\n"
              .ascii "allocates the new sizes.\r\n$"
@@ -199,4 +243,8 @@ pm32:       .word 0
 arena_now:  .word 0
 pm32_now:   .word 0
 largest:    .word 0
+all_now:    .word 0
+of_xms:     .word 0
+xms_known:  .word 0
+mode:       .word 0
 pending:    .byte 0

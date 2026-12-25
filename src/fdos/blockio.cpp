@@ -91,7 +91,10 @@ using fdos_guest::request_ref;
   const dos_far_ptr dpb_device = dpbp.device();
   const UBYTE dpb_unit = dpbp.dpb_unit();
   const UBYTE dpb_subunit = dpbp.dpb_subunit();
-  const UWORD dpb_secsize = dpbp.dpb_secsize();
+  /* 0: no BPB yet (a floppy drive nobody has looked at). INT 25h must reach
+     INT 13h all the same: Norton SI hooks that vector to learn the BIOS
+     number of the drive, with or without a diskette in it. */
+  const UWORD dpb_secsize = dpbp.dpb_secsize() ? dpbp.dpb_secsize() : 512u;
   const UBYTE dpb_mdb = dpbp.dpb_mdb();
   const UWORD device_attr = dhdr_ref(dpb_device).attr();
 

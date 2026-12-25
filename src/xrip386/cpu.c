@@ -14,6 +14,9 @@
 #endif
 #endif
 #include "../fdos/xlat/stream_trace.h"
+#if FAST16_STATS
+#include "../hang_dump.h"
+#endif
 
 static CPU *active_cpu;
 cpu_state_t cpu_state; // cpu.h
@@ -43,7 +46,7 @@ static uint8_t cpl; // current privilege level: 0 in real mode, 3 in V86 mode
 static bool halted;
 static bool pending_trap;
 static uint8_t protected_mode;
-static uint16_t segregs[6];
+#define segregs cpu_state.selector
 #define segment_base cpu_state.segment_base
 
 #if XLAT
@@ -176,12 +179,21 @@ static __time_critical_func() __attribute__((noinline)) uint32_t mem_read32_far(
     return value;
 }
 
+#if FAST16_JIT && FAST32
+#include "fast16_jit.h"
+#define JIT32_NOTE(address, width) jit32_note_write(address, width)
+#else
+#define JIT32_NOTE(address, width) ((void)0)
+#endif
 #if XLAT
 /* A write past fast memory: xlat_note_write() for translated code there
  * (upper memory, HMA: xlat_code_direct), or for a word that ends in fast
  * memory. */
 #define XLAT_NOTE_FAR(address, width) \
-    do { if ((address) < (XLAT_CODE_MAP_BYTES * 8u << XLAT_CODE_BLOCK_SHIFT)) xlat_note_write_n(address, width); } while (0)
+    do { \
+        if ((address) < (XLAT_CODE_MAP_BYTES * 8u << XLAT_CODE_BLOCK_SHIFT)) xlat_note_write_n(address, width); \
+        JIT32_NOTE(address, width); \
+    } while (0)
 #else
 #define XLAT_NOTE_FAR(address, width) ((void)0)
 #endif
@@ -704,7 +716,17 @@ static __time_critical_func() inline uint16_t sbb16(uint16_t v1, uint16_t v2, ui
 #define op_sbb8() { res8 = sbb8(oper1b, oper2b, cf); }
 #define op_sbb16() { res16 = sbb16(oper1, oper2, cf); }
 
-static __time_critical_func() uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
+/* What only the interpreter loop runs (16-bit groups, 0F xx): beside it, so in flash
+ * when fast16 has its place in SRAM. */
+#if FAST16 && defined(__ARM_ARCH_8M_MAIN__)
+#define XRIP_LOOP_FN __attribute__((section(".xrip_cold")))
+#elif FAST16
+#define XRIP_LOOP_FN
+#else
+#define XRIP_LOOP_FN __time_critical_func()
+#endif
+
+static XRIP_LOOP_FN uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
     uint16_t s = oper1b;
     cnt &= 0x1F; // the 386 uses five bits of the count
     if (!cnt) return s;
@@ -778,7 +800,7 @@ static __time_critical_func() uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
     return s & 0xFF;
 }
 
-static __time_critical_func() uint16_t op_grp2_16(uint8_t cnt) {
+static XRIP_LOOP_FN uint16_t op_grp2_16(uint8_t cnt) {
     register uint32_t s = oper1;
     cnt &= 0x1F; // the 386 uses five bits of the count
     if (!cnt) return s;
@@ -943,7 +965,7 @@ static __time_critical_func() inline void op_idiv16(uint32_t valdiv, uint16_t di
 }
 
 
-static __time_critical_func() void op_grp3_16() {
+static XRIP_LOOP_FN void op_grp3_16() {
     switch (reg) {
         case 0:
         case 1: /* TEST */
@@ -1007,7 +1029,7 @@ static __time_critical_func() void op_grp3_16() {
     }
 }
 
-static __time_critical_func() void op_grp5() {
+static XRIP_LOOP_FN void op_grp5() {
     switch (reg) {
         case 0: /* INC Ev */
             writerm16(rm, inc_dec(oper1, false, 16));
@@ -1253,7 +1275,10 @@ static inline void xrip_irq_boundary(CPU *cpu, bool bridge)
 
 // The instruction loop. It has no setjmp of its own: a function with setjmp is compiled with
 // fewer optimizations, so that is in exec86() around it.
-#if defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
+#if FAST16 && defined(__ARM_ARCH_8M_MAIN__)
+/* fast16 has the SRAM: flash, above the first MiB. */
+#define XRIP_INTERPRETER_CODE __attribute__((section(".xrip_cold")))
+#elif defined(NO_PAGING) && defined(XRIP_MAIN_RAM) && XRIP_MAIN_RAM
 /* Main SRAM (as fast), leaving RAM_4_EXT to a larger JIT L1. */
 #define XRIP_INTERPRETER_CODE __attribute__((section(".time_critical.xrip_interpreter")))
 #elif defined(NO_PAGING) && (!defined(XRIP_SRAM) || XRIP_SRAM)
@@ -3292,6 +3317,10 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
     }
 #undef active_cpu
 }
+
+#if FAST16
+#include "fast16.inl"
+#endif
 
 #if XLAT_STREAM_TRACE
 static ST_FLASH void st_int(uint8_t vector)

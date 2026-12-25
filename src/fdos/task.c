@@ -3319,6 +3319,10 @@ static int arm_elf_native_stack_acquire(ULONG size, uintptr_t *bottom,
   next = (cursor - size) & ~(uintptr_t)7u;
   if (next < arena_begin)
     return DE_NOMEM;
+#if XLAT
+  if (!xlat_stacks_enter())
+    return DE_NOMEM;
+#endif
 
   *previous_cursor = cursor;
   *bottom = next;
@@ -3335,6 +3339,23 @@ static void arm_elf_native_stack_release(uintptr_t bottom,
   /* Native EXEC is synchronous; stack reservations must unwind in LIFO order. */
   if (arm_elf_native_stack_cursor == bottom)
     arm_elf_native_stack_cursor = previous_cursor;
+#if XLAT
+  if (arm_elf_native_stack_cursor == arm_elf_native_stack_arena_end())
+    xlat_stacks_leave();
+#endif
+}
+
+void *fdos_native_stack_arena_idle(uint32_t size)
+{
+  const uintptr_t begin = arm_elf_native_stack_arena_begin();
+  const uintptr_t end = arm_elf_native_stack_arena_end();
+
+  if (!arm_native_runtime_available() ||
+      end <= (uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + ARM_ELF_NATIVE_STACK_ARENA_SIZE ||
+      size > end - begin ||
+      (arm_elf_native_stack_cursor != 0 && arm_elf_native_stack_cursor != end))
+    return NULL;
+  return (void *)begin;
 }
 
 /*
@@ -6233,7 +6254,7 @@ static int arm_ez_run_body(void *opaque)
   return arm_ez_entry_body(opaque);
 }
 
-#if (XLAT && XLAT_LOG) || AUDIO_STATS
+#if (XLAT && XLAT_LOG) || AUDIO_STATS || FAST16_STATS
 /* ChildEnvGuest appends the canonical executable path after the environment
  * strings and a word containing 1. Do not trust a guest-modified PSP/MCB or
  * scan past the owned environment block. The one-NUL empty environment is
@@ -6307,6 +6328,14 @@ static void __attribute__((noinline)) audio_stats_child(UWORD child)
   char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
   xlat_child_name(child, name, sizeof(name));
   audio_stats_exec_end(name, get_uticks());
+}
+#endif
+#if FAST16_STATS
+static void __attribute__((noinline)) fast16_stats_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+  fast16_stats_exec_end(name);
 }
 #endif
 #endif
@@ -6543,6 +6572,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #if AUDIO_STATS
     audio_stats_exec_start(get_uticks());
 #endif
+#if FAST16_STATS
+    fast16_stats_exec_start();
+#endif
     for (;;)
     {
       bool continuation = false;
@@ -6565,6 +6597,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 
 #if AUDIO_STATS
   audio_stats_child(start->child_psp);
+#endif
+#if FAST16_STATS
+  fast16_stats_child(start->child_psp);
 #endif
 #if XLAT && XLAT_LOG
   xlat_log_child(start->child_psp);

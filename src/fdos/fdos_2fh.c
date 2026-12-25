@@ -15,6 +15,9 @@
 #include "xlat/workload.h"
 #if XLAT
 #include "xlat/xlat.h"
+#if FAST16_JIT
+#include "../xrip386/fast16_jit.h"
+#endif
 #if XLAT_PM32
 #include "xlat/pm32_cache.h"
 #endif
@@ -552,6 +555,16 @@ ret:
     return res;
 }
 
+/* The traces of protected-mode code know nothing of these copies. */
+static inline void xms_written(uint32_t offset, uint32_t length)
+{
+#if FAST16_JIT && FAST32
+    jit32_note_write(FDOS_XMS_EMB_BASE_PHYS + offset, length);
+#else
+    (void)offset; (void)length;
+#endif
+}
+
 static inline void xms_move_to(uint32_t destination, uint32_t source, uint32_t length) {
     dpb_watch_check_chain("xms_move_to 1");
     while (length--)
@@ -877,6 +890,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
                 xms_move_mem_to_mem(move_data.destination_offset, move_data.source_offset, move_data.length);
             } else if (!move_data.source_handle) {
                 xms_move_to(move_data.destination_offset, move_data.source_offset, move_data.length);
+                xms_written(move_data.destination_offset, move_data.length);
             } else if (!move_data.destination_handle) {
                 const uint32_t src = move_data.source_offset;
                 const uint32_t dst = move_data.destination_offset;
@@ -904,6 +918,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
 #endif
             } else {
                 xms_move_xms_to_xms(move_data.destination_offset, move_data.source_offset, move_data.length);
+                xms_written(move_data.destination_offset, move_data.length);
             }
             CPU_AX = 1;
             CPU_BL = 0;
@@ -1064,6 +1079,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
             if (base != old_base && old_size) {
                 xms_update_ff_qspi_floor(base + new_size);
                 xms_move_xms_to_xms(base, old_base, old_size);
+                xms_written(base, old_size);
             }
             h->base = base;
             h->size = new_size;
@@ -1103,6 +1119,22 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
  *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
  *             their own loop (tools/dhry16).
+ *   AX=E30Ah  when translated real-mode code runs (tools/jitmode): BX=0
+ *             always, 1 never, 2 only where it is faster than the
+ *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
+ *             CX=4650h ('PF') if the build has fast16 (0 if not),
+ *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
+ *             CF=1 for another BX.
+ *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
+ *             BX=0..95 a number in DX:AX (fast16_stats_live(), fast16.inl),
+ *             from 16 on also an opcode in BX and from 80 on an INT, in
+ *             order; of the last DOS program that ran for 3 s or more, if
+ *             any. BX=FFFFh starts anew.
+ *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
+ *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
+ *             older translator's arena only, which is JITMODE 0), SI = what
+ *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
+ *             JITMODE, DX=5452h ('RT') if 2 means the traces. CF=0.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
  *             CX = number of counters, SI = records kept, BX=4153h
@@ -1199,6 +1231,52 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
+    case 0x0B:
+#if FAST16_STATS
+        {
+            uint32_t v = 0;
+            unsigned code = CPU_BX;
+            if (CPU_BX == 0xFFFFu) fast16_stats_reset(true);
+            else if (!fast16_stats_number(CPU_BX, &v, &code)) {
+                cf = 1;
+                return;
+            }
+            CPU_BX = (UWORD)code;
+            CPU_AX = (UWORD)v;
+            CPU_DX = (UWORD)(v >> 16);
+            CPU_CX = 0x5354;
+            cf = 0;
+        }
+#else
+        cf = 1;
+#endif
+        break;
+    case 0x0A:
+        if (CPU_BX < XLAT_POLICIES) {
+            xlat_set_policy((uint8_t)CPU_BX);
+        } else if (CPU_BX != 0xFFFFu) {
+            cf = 1;
+            return;
+        }
+        CPU_BX = xlat_policy;
+#if FAST16
+        CPU_CX = 0x4650;
+#else
+        CPU_CX = 0;
+#endif
+        CPU_DX = FAST16_JIT ? 0x5452 : 0;       /* 2 is fast16 with traces */
+        CPU_AX = 0;
+        cf = 0;
+        break;
+    case 0x0C:
+        CPU_BX = (UWORD)(xlat_block_size(true) >> 10);
+        CPU_SI = (UWORD)(xlat_block_size(false) >> 10);
+        CPU_DI = 0x4D58;
+        CPU_CX = xlat_policy;
+        CPU_DX = FAST16_JIT ? 0x5452 : 0;
+        CPU_AX = 0;
+        cf = 0;
+        break;
     case 0x09:
 #if AUDIO_STATS
         {

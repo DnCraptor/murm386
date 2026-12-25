@@ -79,10 +79,20 @@ if (NO_PAGING)
     option(XLAT_HW_PREEMPT "Hardware-preempted JIT compiler on Cortex-M33 NO_PAGING builds" ON)
     message(STATUS "XRIP_IRQ_BRIDGE=${XRIP_IRQ_BRIDGE}; XLAT=${XLAT}")
     set(XLAT_ARENA_KB 512 CACHE STRING "Translator code arena (ring), KiB, from the native PSRAM pool (default; JITMEM changes it at run time)")
+# A threaded interpreter in SRAM for 16-bit real-mode code (fast16_m33.S).
+# XRIP's loop is then its fallback and stays in flash.
+    option(FAST16 "Fast interpreter for real-mode code, in SRAM" ON)
+    option(FAST16_JIT "Traces for fast16 (JITMODE 2); the older RM16 JIT (JITMODE 0) then runs from flash" ON)
 # L1 mirror in RAM_4_EXT for standalone builds; its unused tail extends
 # the emergency core0 stack. EXT HOST has a separate upper-SRAM budget.
-    set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    if(FAST16 AND FAST16_JIT)
+        set(XLAT_SRAM_ARENA_KB 36 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    else()
+        set(XLAT_SRAM_ARENA_KB 24 CACHE STRING "Standalone JIT SRAM code cache, KiB (0 disables)")
+    endif()
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
+    option(FAST32 "Fast interpreter for flat protected-mode code (DOS extenders), in the SRAM of the traces" ON)
+    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (INT 2Fh AX=E30Bh, tools/jitmode)" OFF)
     option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
     option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
@@ -452,6 +462,9 @@ endif()
 #=============================================================================
 set(CPU_SOURCES src/xrip386/cpu.c)
 set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-fno-strict-aliasing")
+# They run seldom, from flash: what does not fit into its cache costs more than the
+# instructions. (fast16_jit.c is small enough with -O2.)
+set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
 set(EMU_CORE_SOURCES
     # CPU and core
     ${CPU_SOURCES}
@@ -817,11 +830,33 @@ if(CONTROL_STACK)
     target_compile_definitions(${BUILD_NAME} PRIVATE CONTROL_STACK=1)
 endif()
 
-if(XLAT AND NOT XRIP_SRAM)
-    target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)
-endif()
-if(XLAT AND XRIP_MAIN_RAM AND NO_PAGING)
-    target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_MAIN_RAM=1)
+if(FAST16 AND NO_PAGING)
+    target_compile_definitions(${BUILD_NAME} PRIVATE FAST16=1 XRIP_SRAM=0)
+    target_sources(${BUILD_NAME} PRIVATE src/xrip386/fast16_m33.S)
+    if(FAST16_JIT AND XLAT)
+        target_compile_definitions(${BUILD_NAME} PRIVATE FAST16_JIT=1 XLAT_POLICY_DEFAULT=2)
+        target_sources(${BUILD_NAME} PRIVATE src/xrip386/fast16_jit.c)
+        # The older JIT's tables leave SRAM with its code; its compiler
+        # needs no stack of its own any more.
+        set(XLAT_LINK_STAMPS_SRAM OFF)
+        set(XLAT_LINK_PRIMARY_SRAM OFF)
+        set(XLAT_HW_PREEMPT OFF)
+        if(FAST32 AND NOT XLAT_L1_MAIN_RAM AND NOT HOST AND XLAT_SRAM_ARENA_KB GREATER_EQUAL 32)
+            target_compile_definitions(${BUILD_NAME} PRIVATE FAST32=1)
+            target_sources(${BUILD_NAME} PRIVATE src/xrip386/fast32_m33.S src/xrip386/fast32_jit.c)
+        endif()
+    endif()
+    if(FAST16_STATS)
+        target_compile_definitions(${BUILD_NAME} PRIVATE FAST16_STATS=1)
+        target_sources(${BUILD_NAME} PRIVATE src/hang_dump.c)
+    endif()
+else()
+    if(XLAT AND NOT XRIP_SRAM)
+        target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_SRAM=0)
+    endif()
+    if(XLAT AND XRIP_MAIN_RAM AND NO_PAGING)
+        target_compile_definitions(${BUILD_NAME} PRIVATE XRIP_MAIN_RAM=1)
+    endif()
 endif()
 
 if(XRIP_IRQ_BRIDGE)
@@ -980,7 +1015,7 @@ if(CORE0_DIRECT_PERIODIC)
 endif()
 # The 44.1-kHz mixer (timer_callback0) on an alarm pool core 1 owns, as in
 # frank-dos, instead of core 0's interrupts. Core 1's HSTX line IRQ keeps
-# priority 0 and preempts it. TSR0 and the OPL synth stay on core 0.
+# priority 0 and preempts it. TSR0 stays on core 0.
 option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" ON)
 if(AUDIO_MIXER_CORE1)
     target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
@@ -988,7 +1023,13 @@ endif()
 # The OPL synth in core 1's main loop instead of a 200-us timer IRQ on
 # core 0 (frank-dos does this on NX: about 18% of Doom with music). Needs the
 # mixer on core 1 as well, so the PCM buffers have a single owner.
-option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" OFF)
+# Not on the EXT HOST by default: its core 1 serves the link too (untried).
+if(AUDIO_MIXER_CORE1 AND NOT HOST)
+    set(adlib_core1_default ON)
+else()
+    set(adlib_core1_default OFF)
+endif()
+option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" ${adlib_core1_default})
 if(ADLIB_CORE1)
     if(NOT AUDIO_MIXER_CORE1)
         message(FATAL_ERROR "ADLIB_CORE1 requires AUDIO_MIXER_CORE1")

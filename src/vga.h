@@ -43,7 +43,7 @@ uint32_t vbe_read(VGAState *s, uint32_t offset);
 #define VGA_VBE101_BANDED 1
 /* Call with 640x480x8 already enabled in DISPI. psram: VBE_BANDED101_PSRAM
  * bytes, cleared here. Leaving the mode through DISPI detaches it. */
-void vga_vbe101_attach(uint8_t *psram);
+void vga_vbe101_attach(VGAState *s, uint8_t *psram);
 bool vga_vbe101_attached(void);
 /* Linear 512 KiB VRAM of the attached mode; off + len within it. */
 void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len);
@@ -51,6 +51,28 @@ void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len);
 /* vga_chain4_write_span() for a block that is not contiguous in 101h: cuts
  * *len to the part that is. NULL if 101h is not attached. */
 uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
+#endif
+
+/* The last part of the display memory (planes: from C400h on, behind three
+ * pages of 320x200 or Wolfenstein's) is lent to the traces of fast32
+ * (xlat_cache.c) while nothing of it is shown. What the guest has there is
+ * in PSRAM then; the accesses in vga.c go there. */
+#if FAST16_JIT && FAST32 && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+#define VGA_LENDS 1
+#define VGA_LENT_FROM 0x31000u
+#define VGA_LENT_BYTES (0x40000u - VGA_LENT_FROM)
+/* NULL if it cannot be. copy: VGA_LENT_BYTES in PSRAM */
+uint8_t *vga_lend(uint8_t *copy);
+void vga_take_back(void);
+bool vga_can_lend(void);
+extern uint32_t vga_lent_accesses;      /* since vga_lend() */
+extern volatile bool vga_lent_look;     /* vga_can_lend() may have changed: fast32_room() */
+/* For who uses the memory past vga.c: all is in its place. for_good: and
+ * stays there until the next start. */
+void vga_whole(bool for_good);
+#else
+#define VGA_LENDS 0
+#define vga_whole(for_good) ((void)0)
 #endif
 
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);
@@ -221,5 +243,12 @@ struct VGAState {
 
 uint32_t get_uticks();
 
+#if FAST32
+/* A byte written to A0000-AFFFF is one store, at base + (offset << shift),
+ * when there is a base (fast32_m33.S). The same less A0000 << shift for the
+ * traces, each made for one shift: linear for 0, planar for 2, or 0. */
+typedef struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct_t;
+extern vga_direct_t vga_direct;
+#endif
 
 #endif /* VGA_H */

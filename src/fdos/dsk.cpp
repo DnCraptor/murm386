@@ -88,7 +88,8 @@ static inline ddt_ref getddt_ref(int dev)
 /*
  * During early kernel bootstrap no guest driver can have hooked INT 13h yet,
  * so the native BIOS may be called directly.  Once the first CONFIG.SYS
- * driver is loaded, all runtime disk traffic must honor the current IVT[13h].
+ * driver is loaded, or CONFIG.SYS is done and programs can run, all runtime
+ * disk traffic must honor the current IVT[13h].
  */
 static BOOL disk_guest_int13 = FALSE;
 
@@ -326,9 +327,10 @@ STATIC WORD getbpb(CPU *cpu, ddt_ref pddt)
   media_state = diskchange(cpu, pddt);
   if (media_state == M_NO_MEDIA)
   {
-    /* The medium was removed.  Keep the DDT itself alive, but make all
-       subsequent block reads fail until a valid BPB is built after mount. */
-    pddt.descflags(pddt.descflags() | DF_NOACCESS);
+    /* The medium was removed.  The DDT stays, with the geometry of the drive;
+       block reads go to INT 13h, which says "not ready" itself.  Not
+       DF_NOACCESS: that is the flag of 440Dh/0847h, and refusing here kept
+       INT 25h of an empty drive from INT 13h (see dskxfer()). */
     pddt.copy_current_bpb_from_default();
     return failure(E_NOTRDY);
   }
@@ -800,7 +802,7 @@ STATIC WORD blk_rw(CPU* cpu, fdos_guest::request_ref &rq, ddt_ref pddt)
       return failure(E_FAILURE);
   }
 
-  if (pddt.descflags() & DF_NOACCESS)      /* drive has no usable medium */
+  if (pddt.descflags() & DF_NOACCESS)      /* 440Dh/0847h: access denied */
     return failure(E_NOTRDY);
 
   tmark(pddt);

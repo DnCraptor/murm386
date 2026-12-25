@@ -1,0 +1,777 @@
+/*
+ * fast16: the C side of fast16_m33.S, a threaded interpreter in SRAM for
+ * 16-bit real-mode code. What it does not take (66h, 67h, INT, IRET, x87,
+ * SS loads, POPF, ...) run_guest() hands to run_instructions(), one
+ * instruction at a time. Its state between two calls is XRIP's own.
+ * tools/fast16_test compares the two on random programs.
+ */
+#if FAST16_JIT
+#include "fast16_jit.h"
+#endif
+_Static_assert(__builtin_offsetof(CPU, flags) == 40 && __builtin_offsetof(CPU, intr) == 48,
+               "fast16_m33.S uses these offsets");
+
+#define F16_LIMIT 0xA0000u      /* conventional memory: read and written directly */
+
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+#define F16_CODE(name) __attribute__((noinline, used, section(".time_critical.fast16_" #name))) name
+#else
+#define F16_CODE(name) __attribute__((noinline, used)) name
+#endif
+
+/* Runs up to limit instructions; the count. Leaves with XRIP_IP at the next
+ * one: the limit, a cut (f16.cut), an IRQ to deliver, or an instruction for
+ * run_instructions(). */
+uint32_t fast16_run(uint32_t limit, CPU *cpu);
+
+/* May it run now? Real mode, 16-bit code and stack, no single step, no
+ * interrupt shadow, direct conventional memory. */
+static inline __attribute__((always_inline)) bool f16_ready(const CPU *c)
+{
+    return !(protected_mode | code32 | stack32 | c->i286_irq_shadow | halted) &&
+           fast_memory_size == F16_LIMIT && !tf;
+}
+
+/* Memory outside conventional RAM, the end of it, and blocks with
+ * translated code. */
+uint32_t F16_CODE(f16_read8)(uint32_t address) { return mem_read8(address); }
+uint32_t F16_CODE(f16_read16)(uint32_t address) { return mem_read16(address); }
+#if FAST16_JIT
+#define F16_WRITTEN() do { if (unlikely(xlat_write_hi) && jit16_busy && jit16_on) jit16_code_written(); } while (0)
+#else
+#define F16_WRITTEN() ((void)0)
+#endif
+void F16_CODE(f16_write8)(uint32_t address, uint8_t value) { mem_write8(address, value); F16_WRITTEN(); }
+void F16_CODE(f16_write16)(uint32_t address, uint16_t value) { mem_write16(address, value); F16_WRITTEN(); }
+#if FAST16_JIT
+/* CS:IP on the stack, where a trace cannot do it itself (seldom: in flash). */
+uint32_t __attribute__((noinline, used)) f16_popped32(void)
+{
+    const uint32_t sp = (uint16_t)(XRIP_SP - 4u);
+    return mem_read16(SS_BASE + sp) | (uint32_t)mem_read16(SS_BASE + (uint16_t)(sp + 2u)) << 16;
+}
+void __attribute__((noinline, used)) f16_push32(uint32_t value)
+{
+    mem_write16(SS_BASE + (uint16_t)(XRIP_SP + 2u), (uint16_t)(value >> 16));
+    mem_write16(SS_BASE + XRIP_SP, (uint16_t)value);
+    F16_WRITTEN();
+}
+#endif
+
+/* Ports, with the IP where a device may look for it. A handler may run
+ * guest code of its own, or reset the CPU: then it is not at ip any more
+ * and fast16_run() leaves (true). */
+uint32_t F16_CODE(f16_in)(uint16_t port, uint32_t word, uint32_t ip)
+{
+    const __typeof__(cpu_state.f16) kept = cpu_state.f16;
+    const uint32_t base = CS_BASE;
+    XRIP_IP = ip;
+    if (word) XRIP_AX = (uint16_t)port_read_sized(port, 2);
+    else XRIP_AL = (uint8_t)port_read_sized(port, 1);
+    F16_WRITTEN();
+    const uint32_t killed = cpu_state.f16.killed;
+    cpu_state.f16 = kept;
+    cpu_state.f16.killed |= killed;
+    return XRIP_IP != ip || CS_BASE != base;
+}
+uint32_t F16_CODE(f16_out)(uint16_t port, uint32_t word, uint32_t ip)
+{
+    const bool was = protected_mode;
+    const __typeof__(cpu_state.f16) kept = cpu_state.f16;
+    const uint32_t base = CS_BASE;
+    XRIP_IP = ip;
+    if (word) port_write_sized(port, XRIP_AX, 2);
+    else port_write_sized(port, XRIP_AL, 1);
+    F16_WRITTEN();
+    const uint32_t killed = cpu_state.f16.killed;
+    cpu_state.f16 = kept;
+    cpu_state.f16.killed |= killed;
+    return XRIP_IP != ip || CS_BASE != base || protected_mode != was;
+}
+
+/* RCL and RCR by more than one: XRIP's own, on EFLAGS. */
+uint32_t F16_CODE(f16_group2)(uint32_t field, uint32_t count, uint32_t value, uint32_t wide)
+{
+    reg = (uint8_t)field;
+    if (!wide)
+        return op_grp2_8((uint8_t)count, (uint8_t)value);
+    oper1 = (uint16_t)value;
+    return op_grp2_16((uint8_t)count);
+}
+
+/* A CALL to XRIP_IP: is there, or should there be, translated code? */
+uint32_t F16_CODE(f16_call_seen)(void)
+{
+#if XLAT
+    xlat_call_seen();
+    return xlat_cut;
+#else
+    return 0;
+#endif
+}
+
+/* MOVS, STOS, LODS, CMPS, SCAS, with or without REP: up to max elements.
+ * True when the instruction is complete (the IP can move on). */
+static inline __attribute__((always_inline)) bool f16_direct(uint32_t address, uint32_t n)
+{
+#if FAST32
+    if (address >= F16_LIMIT) {
+        address -= 0x100000u;
+        return address < cpu_state.f16.extended && n <= cpu_state.f16.extended - address;
+    }
+#endif
+    return address + n <= F16_LIMIT;
+}
+static __attribute__((noinline)) void f16_note_high(uint32_t address, uint32_t bytes) { JIT32_NOTE(address, bytes); }
+bool F16_CODE(f16_string)(uint8_t opcode, uint8_t rep, uint32_t src_base, uint32_t max)
+{
+    CPU *const c = active_cpu;
+#define active_cpu c
+    const uint32_t size = 1u + (opcode & 1u);
+    const uint32_t kind = opcode & 0xFEu;
+    uint32_t count = rep ? XRIP_CX : 1u;
+    if (!count)
+        return true;
+    const uint32_t es = ES_BASE;
+    const int32_t step = df ? -(int32_t)size : (int32_t)size;
+    uint32_t si = XRIP_SI, di = XRIP_DI;
+    uint32_t n = count < max ? count : max;
+    const uint32_t bytes = n * size;
+
+    /* A forward MOVS/STOS between conventional (in protected mode also
+     * extended) blocks, without code in the destination: whole words. */
+    if (!df && (kind == 0xA4 || kind == 0xAA) && n > 1u && di + bytes <= 0x10000u &&
+        f16_direct(es + di, bytes)) {
+        uint8_t *d = fast_memory + es + di;
+        bool direct = true;
+#if XLAT
+        for (uint32_t b = es + di >= F16_LIMIT ? UINT32_MAX : (es + di) >> (XLAT_CODE_BLOCK_SHIFT + 3u);
+             b <= (es + di + bytes - 1u) >> (XLAT_CODE_BLOCK_SHIFT + 3u); ++b)
+            if (xlat_code_map[b]) {
+                direct = false;
+                break;
+            }
+#endif
+        if (direct && kind == 0xAA) {
+            uint32_t v = size == 1u ? XRIP_AL * 0x01010101u : XRIP_AX * 0x00010001u;
+            uint32_t k = 0;
+            for (; k + 4u <= bytes; k += 4u)
+                __builtin_memcpy(d + k, &v, 4);
+            for (; k < bytes; ++k, v >>= 8)
+                d[k] = (uint8_t)v;
+        } else if (direct) {
+            const uint32_t sa = src_base + si;
+            const uint32_t da = es + di;
+            if (si + bytes > 0x10000u || !f16_direct(sa, bytes) ||
+                (da > sa && da < sa + bytes)) {
+                direct = false;
+            } else {
+                const uint8_t *s = fast_memory + sa;
+                uint32_t k = 0;
+                for (; k + 4u <= bytes; k += 4u) {
+                    uint32_t v;
+                    __builtin_memcpy(&v, s + k, 4);
+                    __builtin_memcpy(d + k, &v, 4);
+                }
+                for (; k < bytes; ++k)
+                    d[k] = s[k];
+                XRIP_SI = (uint16_t)(si + bytes);
+            }
+        }
+        if (direct) {
+            if (es + di >= F16_LIMIT) f16_note_high(es + di, bytes);
+            XRIP_DI = (uint16_t)(di + bytes);
+            if (rep)
+                XRIP_CX = (uint16_t)(count - n);
+            return count == n;
+        }
+    }
+
+    /* MOVS into linear video memory: the device takes the block at once,
+     * or whole elements of a part of it */
+    if (kind == 0xA4 && !df && n > 1u && si + bytes <= 0x10000u && di + bytes <= 0x10000u &&
+        es + di - 0xA0000u < 0x10000u) {
+        const uint32_t moved = pc_guest_video_copy(src_base + si, es + di, bytes) & ~(size - 1u);
+        if (moved) {
+            XRIP_SI = (uint16_t)(si + moved);
+            XRIP_DI = (uint16_t)(di + moved);
+            if (rep)
+                XRIP_CX = (uint16_t)(count - moved / size);
+            return moved == count * size;
+        }
+    }
+
+    bool stop = false;
+    uint32_t a = 0, b = 0, done = 0;
+    while (done < n && !stop) {
+        ++done;
+        switch (kind) {
+            case 0xA4:
+                if (size == 1u) mem_write8(es + di, mem_read8(src_base + si));
+                else mem_write16(es + di, mem_read16(src_base + si));
+                si = (uint16_t)(si + step);
+                di = (uint16_t)(di + step);
+                break;
+            case 0xAA:
+                if (size == 1u) mem_write8(es + di, XRIP_AL);
+                else mem_write16(es + di, XRIP_AX);
+                di = (uint16_t)(di + step);
+                break;
+            case 0xAC:
+                if (size == 1u) XRIP_AL = mem_read8(src_base + si);
+                else XRIP_AX = mem_read16(src_base + si);
+                si = (uint16_t)(si + step);
+                break;
+            default:
+                if (kind == 0xA6) {
+                    a = size == 1u ? mem_read8(src_base + si) : mem_read16(src_base + si);
+                    si = (uint16_t)(si + step);
+                } else {
+                    a = size == 1u ? XRIP_AL : XRIP_AX;
+                }
+                b = size == 1u ? mem_read8(es + di) : mem_read16(es + di);
+                di = (uint16_t)(di + step);
+                stop = rep && (rep == 1u ? a != b : a == b);
+                break;
+        }
+    }
+    if (kind == 0xA6 || kind == 0xAE)
+        sub_flags((uint8_t)(size * 8u), a, b);
+    XRIP_SI = (uint16_t)si;
+    XRIP_DI = (uint16_t)di;
+    if (rep)
+        XRIP_CX = (uint16_t)(count - done);
+    F16_WRITTEN();
+    return stop || count == done;
+#undef active_cpu
+}
+
+
+#ifdef FAST16_COUNT
+unsigned long fast16_retired;
+#endif
+
+#if FAST16_STATS
+/* Who ran the guest since the last reset, by timer_hw (1 us: single runs
+ * are shorter, the sums are right on average), and what fast16 left to
+ * XRIP, by opcode. Read by INT 2Fh AX=E30Bh (tools/jitmode). */
+fast16_stats_t fast16_stats;
+struct f16_more {
+    struct { uint32_t us, calls; } native[64];  /* DOS and BIOS calls without the guest code they run, by INT */
+    uint32_t value[FAST16_STATS_COUNT];         /* the last program's */
+    uint8_t code[FAST16_STATS_COUNT];
+    uint16_t left[256];                         /* halved together when one is full */
+};
+_Static_assert(sizeof(struct f16_more) <= FAST16_STATS_MEMORY, "");
+
+static __attribute__((noinline)) void f16_note_left(uint32_t linear)
+{
+    static uint32_t notes;              /* halved n times: every 2^n-th counts */
+    struct f16_more *const m = fast16_stats_memory();
+    if (!m || notes++ & ((1u << fast16_stats.left_shift) - 1u))
+        return;
+    uint8_t opcode = mem_read8(linear);
+    for (unsigned k = 0; k < 3u && (opcode & 0xE7u) == 0x26u; ++k)
+        opcode = mem_read8(++linear);
+    if (++m->left[opcode] == UINT16_MAX) {
+        for (unsigned k = 0; k < 256u; ++k)
+            m->left[k] >>= 1;
+        fast16_stats.left_shift++;
+    }
+}
+
+static uint32_t f16_stats_top(unsigned rank, unsigned *opcode)
+{
+    const struct f16_more *const m = fast16_stats_memory();
+    unsigned best = 0;
+    uint32_t below = UINT32_MAX;        /* count << 8 | opcode, descending */
+    uint32_t found = 0;
+    for (unsigned r = 0; r <= rank; ++r) {
+        found = 0;
+        for (unsigned k = 0; k < 256u; ++k) {
+            const uint32_t v = (uint32_t)m->left[k] << 8 | k;
+            if (m->left[k] && v < below && v > found)
+                found = v;
+        }
+        if (!found)
+            return 0;
+        below = found;
+        best = found & 255u;
+    }
+    *opcode = best;
+    return (found >> 8) << fast16_stats.left_shift;
+}
+
+static uint64_t f16_noted_us(void)
+{
+    return fast16_stats.fast_us + fast16_stats.fast32_us + fast16_stats.xrip_us + fast16_stats.jit_us + fast16_stats.record_us;
+}
+
+static uint64_t f16_noted_insns(void)
+{
+    return fast16_stats.fast_insns + fast16_stats.fast32_insns + fast16_stats.xrip_insns + fast16_stats.jit_insns;
+}
+
+void fast16_stats_reset(bool all)
+{
+    struct f16_more *const m = fast16_stats_memory();
+    if (m) memset(m->native, 0, sizeof(m->native));
+    if (m) memset(m->left, 0, sizeof(m->left));
+    if (m && all) m->value[0] = 0;
+    memset(&fast16_stats, 0, sizeof(fast16_stats));
+#if FAST16_JIT
+    const uint32_t live = jit16_stats.live;
+    memset(&jit16_stats, 0, sizeof(jit16_stats));
+    jit16_stats.live = live;
+#endif
+#if FAST16_JIT && FAST32
+    const uint32_t live32 = jit32_stats.live;
+    memset(&jit32_stats, 0, sizeof(jit32_stats));
+    jit32_stats.live = live32;
+#endif
+    fast16_stats.start_us = timer_hw->timerawl;
+    fast16_stats.compile0_us = xlat_stats.translate_us;
+}
+
+#if FAST16_JIT && FAST32
+#define JIT_STAT(field) (jit16_stats.field + jit32_stats.field)
+#elif FAST16_JIT
+#define JIT_STAT(field) jit16_stats.field
+#else
+#define JIT_STAT(field) 0u
+#endif
+static uint32_t f16_ms(uint64_t us) { return (uint32_t)(us / 1000u); }
+static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
+{
+    const fast16_stats_t *const s = &fast16_stats;
+    const struct f16_more *const m = fast16_stats_memory();
+    *code = idx;
+    if (!m && (idx == 70u || idx >= 80u || (idx >= 16u && idx < 48u))) return 0;
+    if (idx >= 16u && idx < 48u) return f16_stats_top(idx - 16u, code);
+    if (idx >= 80u && idx < 96u) {                  /* the INTs that took most: ms; how many */
+        uint32_t below = UINT32_MAX;
+        for (unsigned r = (idx - 80u) & 7u;; --r) {
+            unsigned best = 64;
+            for (unsigned k = 0; k < 64u; ++k)
+                if (m->native[k].us < below && m->native[k].us && (best == 64u || m->native[k].us > m->native[best].us)) best = k;
+            if (best == 64u) return 0;
+            below = m->native[best].us;
+            *code = best;
+            if (!r) return idx < 88u ? below / 1000u : m->native[best].calls;
+        }
+    }
+    uint64_t native = 0;
+    switch (idx) {
+        case 0: return (timer_hw->timerawl - s->start_us) / 1000u;
+        case 1: return f16_ms(s->fast_us);
+        case 2: return f16_ms(s->fast_insns);
+        case 3: return f16_ms(s->jit_us);
+        case 4: return f16_ms(s->jit_insns);
+        case 5: return f16_ms(s->xrip_us);
+        case 6: return f16_ms(s->xrip_insns);
+        case 7: return f16_ms(xlat_stats.translate_us - s->compile0_us);
+        case 8: return s->jit_enters;
+        case 9: return s->jit_misses;
+        case 10: return s->irqs;
+        case 11: return xlat_stats.translations;
+        case 12: return xlat_stats.cold;
+        case 13: return s->record_us / 1000u;
+        case 14: return JIT_STAT(traces);
+        case 15: return JIT_STAT(live);
+        case 48: return JIT_STAT(evicted);
+        case 49: return JIT_STAT(killed);
+        case 50: return JIT_STAT(flushes);
+        case 51: return f16_ms(s->fast32_us);
+        case 52: return f16_ms(s->fast32_insns);
+        case 53: return s->room_us / 1000u;
+        case 54: return s->rooms;
+        case 64: return f16_ms(s->own_us);
+        case 65: return f16_ms(s->own_insns);
+        case 66: return f16_ms(s->far_us);
+        case 67: return f16_ms(s->far_insns);
+        case 68: return f16_ms(s->port_us);
+        case 69: return s->ports;
+        case 70:
+            for (unsigned k = 0; k < 64u; ++k) native += m->native[k].us;
+            return f16_ms(native);
+        case 71: return s->stacks;
+        case 72: return s->synth_us / 1000u;
+        case 73: return 0x4C;               /* there are 64 to 95 */
+        case 77: return s->service_us / 1000u;
+        case 78: return s->services;
+        case 79: return s->poll_us / 1000u;
+        default: return 0;                  /* (74 to 76: the name of the program) */
+    }
+}
+
+bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code)
+{
+    const struct f16_more *const m = fast16_stats_memory();
+    if (idx >= FAST16_STATS_COUNT) return false;
+    if (m && m->value[0]) {
+        *value = m->value[idx];
+        *code = m->code[idx];
+    } else {
+        *value = fast16_stats_live(idx, code);
+    }
+    return true;
+}
+void fast16_stats_exec_start(void) { fast16_stats_reset(false); }
+/* The parent goes on: what it runs from here on is a new count. */
+void fast16_stats_exec_end(const char *path)
+{
+    struct f16_more *const m = fast16_stats_memory();
+    if (m && timer_hw->timerawl - fast16_stats.start_us >= FAST16_STATS_LONG) {
+        for (unsigned k = 0; k < FAST16_STATS_COUNT; ++k) {
+            unsigned code;
+            m->value[k] = fast16_stats_live(k, &code);
+            m->code[k] = (uint8_t)code;
+        }
+        const char *name = path;
+        for (const char *p = path; *p; ++p)
+            if (*p == '\\' || *p == '/' || *p == ':') name = p + 1;
+        strncpy((char *)&m->value[74], name, 12);
+    }
+    fast16_stats_reset(false);
+}
+/* A native DOS or BIOS call, without what it ran of the guest */
+static uint64_t f16_native_begin(uint32_t *t0)
+{
+    *t0 = timer_hw->timerawl;
+    return f16_noted_us();
+}
+static void f16_native_end(uint8_t id, uint32_t t0, uint64_t noted)
+{
+    const uint32_t all = timer_hw->timerawl - t0;
+    const uint64_t inner = f16_noted_us() - noted;
+    struct f16_more *const m = fast16_stats_memory();
+    if (!m) return;
+    id = id < 63u ? id : 63u;
+    if (all > inner) m->native[id].us += (uint32_t)(all - inner);
+    m->native[id].calls++;
+}
+#define F16_STAT(...) __VA_ARGS__
+#else
+#define F16_STAT(...)
+#endif
+#if FAST16_JIT
+#define F16_JIT(...) __VA_ARGS__
+#else
+#define F16_JIT(...)
+#endif
+
+#if FAST16_JIT
+static bool xlat_busy;          /* murm_adapter.inl: the RM16 JIT runs (JITMODE 0) */
+
+/* Records the path from here, running it, and translates it. */
+static __attribute__((noinline)) uint32_t jit16_record(CPU *c, uint32_t count)
+{
+    uint32_t done = 0;
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u || !jit16_record_begin(CS_BASE, XRIP_IP))
+        return 0;
+    cpu_state.f16.armed = 0;
+    bool stuck = false;
+    while (done < count && !(c->intr && ifl) && !c->native_done && f16_ready(c)) {
+        const unsigned how = jit16_record_insn(CS_BASE, XRIP_IP);
+        if (!how)
+            break;
+        const unsigned long before = retired;
+        cpu_state.f16.stack = SS_BASE;
+        if (how == 1u) retired += fast16_run(1, c);
+        else run_instructions(1);
+        if (retired == before) {
+            stuck = !(c->intr && ifl);
+            break;
+        }
+        ++done;
+        if (!jit16_record_next(CS_BASE, XRIP_IP))
+            break;
+    }
+    jit16_record_end(stuck);
+    return done;
+}
+
+#endif
+
+#if XLAT
+#define F16_CODE_MAP xlat_code_map
+#elif defined(F16_TEST_MARKS)   /* tools/fast16_test: every write by a call, as in marked blocks */
+static const uint8_t no_code[F16_LIMIT >> 9] = { [0 ... (F16_LIMIT >> 9) - 1] = 0xFF };
+#define F16_CODE_MAP no_code
+#else
+static const uint8_t no_code[F16_LIMIT >> 9];
+#define F16_CODE_MAP no_code
+#endif
+
+#if FAST32
+#include "../vga.h"             /* VGA_LENDS */
+#include "fast32.inl"
+#else
+#define F32_ON 0
+#endif
+/* n instructions by XRIP. False: the burst ends here. */
+F16_STAT(static bool f16_far;)   /* they are protected-mode code that neither interpreter takes */
+static __time_critical_func() __attribute__((noinline)) bool run_left(CPU *c, uint32_t *count, uint32_t n)
+{
+    const unsigned long before = retired;
+    F16_STAT(const bool far = f16_far;          /* (a native call may run more of the guest) */
+             const uint32_t t0 = timer_hw->timerawl;
+             const uint64_t us0 = f16_noted_us();
+             const uint64_t insns0 = f16_noted_insns();)
+#ifdef F32_LEFT                 /* tools/fast16_test */
+    if (protected_mode) F32_LEFT(c, &n);
+#endif
+    run_instructions(n);
+    const uint32_t done = (uint32_t)(retired - before);
+    F16_STAT(const uint32_t all_us = timer_hw->timerawl - t0;
+             const uint64_t inner_us = f16_noted_us() - us0;    /* a guest program within a native call */
+             const uint32_t own_us = all_us > inner_us ? all_us - (uint32_t)inner_us : 0u;
+             const uint32_t insns = done - (uint32_t)(f16_noted_insns() - insns0);
+             if (far) { fast16_stats.far_us += own_us; fast16_stats.far_insns += insns; }
+             fast16_stats.xrip_us += own_us;
+             fast16_stats.xrip_insns += insns;)
+    *count = done < *count ? *count - done : 0;
+    return !(c->native_done || halted || XLAT_CUT_PENDING() || !done);
+}
+
+#if FAST32
+static uint32_t F32_HOT(f32_run)(uint32_t count, CPU *c, bool traces)
+{
+    const uint32_t ss = F32_SS, sm = F32_SM, base = segment_base[regss], mask = stack32 ? UINT32_MAX : 0xFFFFu;
+    if (ss != base || sm != mask) f32_stack(base, mask);
+    const uint32_t es_prefix = F32_ES_PREFIX;   /* (guest code of a port handler changes it) */
+    F32_ES_PREFIX = ES_BASE ? F32_NOT_HERE : F32_DS_PREFIX;
+#if FAST16_JIT
+    const bool within = jit32_running;          /* guest code of a port handler */
+    traces = traces && jit32_traces();
+    F32_TABLE = traces ? (uint32_t)(uintptr_t)jit32_slots() : 0u;
+    F32_WINDOW = jit32_window;
+    F32_WINDOW_SIZE = jit32_window_size;
+    jit32_running = true;
+#else
+    (void)traces;
+    F32_WINDOW = 0x100000u;
+    F32_WINDOW_SIZE = extended_memory_size - 0x4000u;
+#endif
+    const uint32_t ran = fast32_run(count, c, extended_memory_size, cpl <= iopl);
+#if FAST16_JIT
+    jit32_running = within;
+    if (within && (ss != base || sm != mask)) f32_stack(ss, sm);
+#endif
+    F32_ES_PREFIX = es_prefix;
+    retired += ran;
+    return ran;
+}
+
+#if FAST16_JIT
+/* As jit16_record() */
+static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
+{
+    uint32_t done = 0;
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u || !jit32_record_begin(XRIP_IP))
+        return 0;
+    bool stuck = false;
+    while (done < count && !(c->intr && ifl) && !c->native_done && f32_ready(c)) {
+        if (!jit32_record_insn(XRIP_IP, dwordregs))
+            break;
+        if (!f32_run(1, c, false)) {
+            stuck = !(c->intr && ifl);
+            break;
+        }
+        ++done;
+        if (!jit32_record_next(XRIP_IP))
+            break;
+    }
+    jit32_record_end(stuck);
+    return done;
+}
+#endif
+
+/* Protected mode: fast32 where it can, fast16 for 16-bit code. How many it
+ * ran; XRIP takes n more. */
+static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
+{
+    const bool flat = f32_ready(c);
+    F16_STAT(f16_far = !flat && !f16_protected_ready(c);)
+    if (!flat && !f16_protected_ready(c)) {
+        if (f32_step(c)) {
+            F16_STAT(fast16_stats.fast32_insns++;)
+            *n = 0;
+            return 1;
+        }
+        *n = c->i286_irq_shadow ? 1u : count < 64u ? count : 64u;
+        return 0;
+    }
+    F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
+#if FAST16_JIT
+    const bool busy = jit16_busy;
+    jit16_busy = true;                          /* no traces from a port handler either */
+#endif
+    uint32_t ran;
+    bool again = false;
+    if (flat) {
+#if !FAST16_JIT
+        ran = f32_run(count, c, false);
+#else
+        const bool traces = jit32_ready(extended_memory_size);
+        ran = f32_run(count, c, traces);
+        if (traces && F32_CUT && ran < count && !(c->intr && ifl)) {
+            F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
+            ran += jit32_record(c, count - ran);
+            F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
+            again = true;
+        }
+#endif
+    } else {
+        if (!f16_tables_changed) f16_tables();
+        cpu_state.f16.sreg = segregs;
+        cpu_state.f16.code_map = F16_CODE_MAP;
+        cpu_state.f16.armed = 0;
+        cpu_state.f16.extended = extended_memory_size - 4u;
+#if FAST16_JIT
+        cpu_state.f16.table = NULL;
+        cpu_state.f16.killed = 0;
+#endif
+        cpu_state.f16.stack = f16_stack();
+        const uint32_t limit = stack32 && count > F16_STACK_BATCH ? F16_STACK_BATCH : count;
+        ran = fast16_run(limit, c);
+        cpu_state.f16.extended = 0;
+        retired += ran;
+        again = ran >= limit;
+        if (cpu_state.f16.cut) {                /* another ESP: from the start */
+            c->i286_irq_shadow = false;
+            again = true;
+        }
+    }
+    F16_JIT(jit16_busy = busy;)
+    F16_STAT(const uint32_t took = timer_hw->timerawl - t0;
+             fast16_stats.fast32_us += took;
+             fast16_stats.fast32_insns += ran;
+             if (flat && (F32_SS || F32_SM != UINT32_MAX)) { fast16_stats.own_us += took; fast16_stats.own_insns += ran; })
+#ifdef FAST16_COUNT
+    fast16_retired += ran;
+#endif
+    if (ran >= count) return count;
+    if (again || f32_step(c)) {
+        ran += !again;
+        F16_STAT(fast16_stats.fast32_insns += !again;)
+        *n = 0;
+        return ran;
+    }
+    *n = 1;                     /* (coming back costs less than an instruction of XRIP) */
+    F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
+             else f16_note_left(CS_BASE + XRIP_IP);)
+    return ran;
+}
+#endif
+
+/* Up to count instructions of the guest: fast16 where it can, XRIP for the
+ * rest. While what fast16 cannot run comes dense, XRIP takes more at a
+ * time. */
+static __time_critical_func() void run_guest(uint32_t count)
+{
+    CPU *const c = active_cpu;
+    uint32_t dense = 1;
+#if FAST16_JIT
+    const bool may = !jit16_busy && !xlat_busy;
+    if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick(count);
+#if FAST32
+    if (may && fast32_loaded) {
+#if VGA_LENDS
+        if (vga_lent_look) fast32_room();
+#endif
+        jit32_tick(count);
+    }
+#endif
+#endif
+    /* Latched by a native caller that waits (request_terminate()): not one
+     * instruction, as in run_instructions(). */
+    if (c->native_done || XLAT_CUT_PENDING())
+        return;
+    while (count) {
+#if FAST32
+        if (protected_mode && F32_ON && f32_here()) {
+            uint32_t n;
+            count -= run_protected(c, count, &n);
+            if (!count || (n ? !run_left(c, &count, n) : c->native_done || halted)) return;
+            continue;
+        }
+        if (unlikely(f16_tables_changed)) f16_tables();
+#endif
+        if (!f16_ready(c)) {
+            if (!c->i286_irq_shadow || protected_mode || count == 1u) {
+                run_instructions(count);
+                return;
+            }
+            const unsigned long r0 = retired;   /* the one after MOV SS or STI */
+            run_instructions(1);
+            if (c->native_done || halted || XLAT_CUT_PENDING() || retired == r0)
+                return;
+            --count;
+            continue;
+        }
+        cpu_state.f16.sreg = segregs;
+#if XLAT
+        cpu_state.f16.code_map = F16_CODE_MAP;
+        cpu_state.f16.entry_map = xlat_entry_map;
+        cpu_state.f16.armed = xlat_armed ? 3u : 0u;     /* CALL targets are counted */
+#if FAST16_JIT
+        cpu_state.f16.table = NULL;
+        cpu_state.f16.killed = 0;
+        /* (looked at each time: XRIP can change all of it) */
+        const bool traces = may && jit16_on && !jit16_lent && xlat_policy == XLAT_POLICY_FASTER;
+        if (traces) {
+            if (jit16_stale) jit16_reset();
+            if (xlat_write_hi) jit16_code_written();
+            cpu_state.f16.killed = 0;
+            cpu_state.f16.armed = 1;
+            cpu_state.f16.table = jit16_table();
+            cpu_state.f16.code_map_host = (uint32_t)(uintptr_t)xlat_code_map - (0x11000000u >> 9);
+            jit16_busy = true;
+        }
+#endif
+#else
+        cpu_state.f16.code_map = F16_CODE_MAP;
+        cpu_state.f16.armed = 0;
+#endif
+        F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
+        cpu_state.f16.stack = SS_BASE;
+        const uint32_t ran = fast16_run(count, c);
+        F16_JIT(if (traces) jit16_busy = false;)
+        retired += ran;
+        F16_STAT(const uint32_t t1 = timer_hw->timerawl;
+                 fast16_stats.fast_us += t1 - t0;
+                 fast16_stats.fast_insns += ran;)
+#ifdef FAST16_COUNT
+        fast16_retired += ran;
+#endif
+        count = ran < count ? count - ran : 0;      /* (a trace is not cut short) */
+#if FAST16_JIT
+        if (traces && cpu_state.f16.cut) {
+            if (count && !(c->intr && ifl)) {
+                jit16_busy = true;
+                count -= jit16_record(c, count);
+                jit16_busy = false;
+                F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
+            }
+            if (c->native_done || halted || !count)
+                return;
+            continue;
+        }
+#endif
+#if XLAT
+        if (cpu_state.f16.cut) {
+            xlat_cut = true;
+            return;
+        }
+#endif
+        if (!count)
+            return;
+        dense = ran > 4u ? 1u : dense < 32u ? dense * 2u : 32u;
+        F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
+                 else f16_note_left(CS_BASE + XRIP_IP);)
+        F16_STAT(f16_far = false;)
+        if (!run_left(c, &count, dense < count ? dense : count))
+            return;
+    }
+}

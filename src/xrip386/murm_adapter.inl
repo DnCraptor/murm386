@@ -114,7 +114,14 @@ static bool bios_escape_impl(uint8_t id, bool leaf)
     const uint32_t st_t0 = stream_trace_now(), st_eax = dwordregs[regax];
     stream_trace_native_enter();
 #endif
+#if FAST16_STATS
+    uint32_t stat_t0;
+    const uint64_t noted = f16_native_begin(&stat_t0);
+#endif
     const bool iret = rp2350_bios_handler(active_cpu, id);
+#if FAST16_STATS
+    f16_native_end(id, stat_t0, noted);
+#endif
 #if XLAT_STREAM_TRACE
     stream_trace_native_leave();
     ST_REC(ST_ESC, id, 0u, address, st_eax, stream_trace_now() - st_t0, 0, 0);
@@ -592,7 +599,11 @@ static void xlat_direct_sti_pop(CPU *cpu, uint32_t ctl)
 
 /* Called by translated code: execute one instruction or a native helper.
  * Registers are in cpu->gprx; lazy flags come from and go back to rt. */
+#if FAST16_JIT      /* only the older JIT calls it, from flash itself */
+uint32_t xlat_interp_one(xlat_rt_t *rt, uint32_t flags)
+#else
 uint32_t __time_critical_func(xlat_interp_one)(xlat_rt_t *rt, uint32_t flags)
+#endif
 {
     CPU *const cpu = active_cpu;
     if (xlat_stack_free() < XLAT_STACK_NEEDED)
@@ -669,11 +680,13 @@ static void xrip_service_precompile(CPU *cpu, uint32_t ip)
     if ((!xlat_load_exec_pending && !xlat_load_page_test(linear)) ||
         xlat_busy || !xlat_real_mode_ok(cpu, ip) || (cr0 & CR0_PG))
         return;
+#if defined(__ARM_ARCH_8M_MAIN__)      /* not in tools/fast16_test */
     uint32_t ipsr, primask, basepri;
     __asm volatile("mrs %0, ipsr\n\tmrs %1, primask\n\tmrs %2, basepri"
                    : "=r"(ipsr), "=r"(primask), "=r"(basepri));
     if (ipsr || primask || basepri)
         return;
+#endif
     xlat_load_service(fast_memory, fast_memory_size,
                       (uint32_t)segregs[regcs] << 16 | ip, &timer_hw->timerawl);
 }
@@ -1305,6 +1318,7 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     if (protected_mode && !xlat_busy) {
         xlat_armed = false;
         xlat_fn_key = UINT32_MAX;
+        if (F32_ON) return 0;       /* fast32.inl */
 #if XLAT_LOG
         const uint32_t pm32_start = timer_hw->timerawl;
         ++pm32_stats.ctx_calls;
@@ -1329,6 +1343,10 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     xlat_armed = false;
     return 0;
 #endif
+    if (xlat_policy == XLAT_POLICY_NEVER || (FAST16_JIT && xlat_policy == XLAT_POLICY_FASTER)) {
+        xlat_armed = false;
+        return 0;
+    }
     if (xlat_busy || !xlat_mode_ok(cpu)) {
         XLAT_ENTER_NOTE(xlat_busy ? XLAT_ENTER_S_BUSY : XLAT_ENTER_S_MODE, XLAT_ENTER_C_MODE);
         xlat_armed = false;
@@ -1393,8 +1411,21 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     const uint32_t miss_key = (uint32_t)rt->cs << 16 | (rt->ip & 0xffffu);
     const uint32_t miss_linear = segment_base[regcs] + (rt->ip & 0xffffu);
 #endif
+#if FAST16_STATS
+    const uint32_t stat_t0 = timer_hw->timerawl;
+#endif
     const bool ran = xlat_run(rt);
     xlat_busy = false;
+#if FAST16_STATS
+    fast16_stats.jit_us += timer_hw->timerawl - stat_t0;
+    if (ran) {
+        const int32_t stat_n = (int32_t)(initial + rt->extra) - rt->budget;
+        fast16_stats.jit_insns += stat_n > 0 ? (uint32_t)stat_n : 0u;
+        fast16_stats.jit_enters++;
+    } else {
+        fast16_stats.jit_misses++;
+    }
+#endif
 #if XLAT_LOG
     if (!ran)
         xlat_note_miss(miss_key, miss_linear, !at_start);
@@ -1464,12 +1495,27 @@ void xrip_precompile_exec(CPU *cpu, uint32_t linear, uint32_t size)
 {
     if (!size || cpu->next_ip > 0xffffu || (cr0 & CR0_PG))
         return;
+#if FAST16_JIT && !XLAT_LOG
+    if (xlat_policy != XLAT_POLICY_ALWAYS) {    /* nothing of it would run */
+        xlat_release_due();
+#if FAST16_STATS
+        (void)jit16_memory(0);                  /* the counters, in JITMODE 1 too */
+#endif
+        return;
+    }
+#endif
     if (!xlat_busy)
         xrip_bind_memory();
     const uint32_t key = (uint32_t)segregs[regcs] << 16 | cpu->next_ip;
     xlat_load_exec(linear, size, key);
     xrip_service_precompile(cpu, cpu->next_ip);
 }
+#endif
+
+#if FAST16
+#define RUN_GUEST(n) run_guest(n)
+#else
+#define RUN_GUEST(n) run_instructions(n)
 #endif
 
 void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
@@ -1553,14 +1599,22 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             const bool pm32 = protected_mode && code32;
             const uint32_t pc_before = pm32 ? CS_BASE + XRIP_IP : 0;
 #endif
-            uint32_t chunk = left < XLAT_XRIP_CHECK ? left : XLAT_XRIP_CHECK;
+#if FAST16_JIT
+            /* (fast16 looks at the IRQs itself) */
+            static uint32_t span = 1024u;       /* instructions for some 200 us */
+            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && (!protected_mode || F32_ON) ? span : XLAT_XRIP_CHECK;
+            const uint32_t span_t = timer_hw->timerawl;
+#else
+            const uint32_t check = XLAT_XRIP_CHECK;
+#endif
+            uint32_t chunk = left < check ? left : check;
 #if XLAT_PM32
             /* PM32 follows a known branch target instead of bouncing on
              * every uncompiled instruction. Keep periodic chunk probes for
              * discovery, fall-through and collisions in the hint table. */
             if (pm32_resume)
                 chunk = 1;
-            const bool pm32_credit = protected_mode && code32 && !xlat_busy;
+            const bool pm32_credit = protected_mode && code32 && !xlat_busy && !F32_ON;
             pm32_cut_armed = pm32_credit && pm32_mode_ok(cpu) &&
                 xlat_cut_misses < XLAT_CUT_MISSES;
             const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;
@@ -1578,8 +1632,15 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
             const uint32_t st_lin = CS_BASE + XRIP_IP, st_mark = st_chunk_mark();
             const uint32_t st_excl = stream_trace_excl_us(), st_t = timer_hw->timerawl;
 #endif
-            run_instructions(chunk);
+            RUN_GUEST(chunk);
             const uint32_t ran = (uint32_t)(retired - r0);
+#if FAST16_JIT
+            if (check >= 1024u && chunk == check) {
+                const uint32_t us = timer_hw->timerawl - span_t;
+                if (us < 125u && ran >= chunk) { if (span < 8192u) span *= 2u; }
+                else if (us > 250u) span = span > 2048u ? span / 2u : 1024u;
+            }
+#endif
 #if XLAT_STREAM_TRACE
             st_chunk(st_mark, st_lin, ran, st_t, st_excl,
                      (chunk == 1u ? 1u : 0u) | (burst_seq != seq0 ? 2u : 0u));
@@ -1672,7 +1733,7 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
 #else
     else
-        run_instructions((uint32_t)count);
+        RUN_GUEST((uint32_t)count);
 #endif
     fault_point = outer_fault_point;
 #if XLAT
@@ -1961,3 +2022,22 @@ void cpu_pending_trap_set(bool value) { pending_trap = value; }
 /* XRIP owns IRQ shadow after the legacy 286 object is removed. */
 bool __not_in_flash_func(cpu_irq_shadow)(const CPU *cpu) { return cpu->i286_irq_shadow; }
 void __not_in_flash_func(cpu_irq_shadow_set)(CPU *cpu, bool value) { cpu->i286_irq_shadow = value; }
+
+#if FAST16_STATS
+void xrip_debug_state(xrip_debug_t *d)
+{
+    memcpy(d->gpr, dwordregs, sizeof(d->gpr));
+    d->eflags = flags_now()->value;
+    d->ip = XRIP_IP;
+    memcpy(d->seg, segregs, sizeof(d->seg));
+    memcpy(d->base, segment_base, sizeof(d->base));
+    d->pe = protected_mode;
+    d->cs32 = code32;
+    d->is_halted = halted;
+    d->in_shadow = active_cpu->i286_irq_shadow;
+    d->irq = active_cpu->intr;
+    d->at_native_end = active_cpu->native_done;
+    d->jit_busy = xlat_busy;
+    d->in_fault_scope = fault_point != NULL;
+}
+#endif

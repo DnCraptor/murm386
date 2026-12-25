@@ -507,6 +507,26 @@ static inline bool host_text_access(const VGAState *s)
 }
 #endif
 
+#if VGA_LENDS
+static uint32_t vga_near = 0x40000u;    /* what is below is in SRAM */
+static uint8_t *vga_far;                /* + offset: the rest, in PSRAM */
+static VGAState *vga_lender;
+uint32_t vga_lent_accesses;
+volatile bool vga_lent_look;
+static uint8_t *__attribute__((noinline)) __not_in_flash_func(vga_far_at)(uint32_t off)
+{
+    vga_lent_accesses++;
+    return vga_far + off;
+}
+/* Up to 4 bytes that do not cross a block of 4 KiB */
+static inline uint8_t *__attribute__((always_inline)) vga_at(const VGAState *s, uint32_t off)
+{
+    return __builtin_expect(off < vga_near, 1) ? s->vga_ram + off : vga_far_at(off);
+}
+#else
+#define vga_at(s, off) ((s)->vga_ram + (off))
+#endif
+
 static inline uint8_t vga_backing_read8(VGAState *s, uint32_t addr)
 {
 #ifdef MURM_EXT_SLAVE
@@ -515,7 +535,7 @@ static inline uint8_t vga_backing_read8(VGAState *s, uint32_t addr)
     uint32_t off = host_text_offset(addr);
     return off < HOST_LOCAL_VIDEO_BYTES ? s->vga_ram[off] : 0xff;
 #else
-    return s->vga_ram[addr];
+    return *vga_at(s, addr);
 #endif
 }
 
@@ -527,9 +547,55 @@ static inline void vga_backing_write8(VGAState *s, uint32_t addr, uint8_t val)
     uint32_t off = host_text_offset(addr);
     if (off < HOST_LOCAL_VIDEO_BYTES) s->vga_ram[off] = val;
 #else
-    s->vga_ram[addr] = val;
+    *vga_at(s, addr) = val;
 #endif
 }
+
+#ifdef VGA_VBE101_BANDED
+/* PSRAM part of VBE 101h; NULL in every other mode. Core 0 only. */
+static uint8_t *vbe101_psram;
+#endif
+
+#if FAST32
+/* For fast32: where a byte written to A0000-AFFFF goes with one store and
+ * nothing else (chain 4; mode Y with one plane). Anew after each change of a
+ * register that takes part. No such place in VBE 101h: its banks are not
+ * contiguous. */
+vga_direct_t vga_direct;
+static void __not_in_flash_func(vga_direct_update)(const VGAState *s)
+{
+    uint8_t *base = NULL;
+    uint32_t shift = 0;
+#if !defined(MURM_EXT_SLAVE) && !defined(MURM_EXT_HOST)
+    const uint32_t mask = vga_phys_addr_mask(s);
+#ifdef VGA_VBE101_BANDED
+    const bool banded = vbe101_psram != NULL;
+#else
+    const bool banded = false;
+#endif
+    if (!banded && mask == 0x3ffffu && ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1) {
+        const unsigned planes = s->sr[VGA_SEQ_PLANE_WRITE] & 15;
+        shift = s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M ? 0 : 2;
+        if (!shift) {
+            const uint32_t bank = s->bank_offset & mask & ~0xffffu;
+#if VGA_LENDS
+            if (planes == 15 && bank < vga_near - 0xffffu) base = s->vga_ram + bank;
+#else
+            if (planes == 15) base = s->vga_ram + bank;
+#endif
+        } else if (!(s->gr[VGA_GFX_MODE] & 0x13) && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
+                   !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE]) &&
+                   planes && !(planes & (planes - 1)) && !s->bank_offset) {
+            base = s->vga_ram + __builtin_ctz(planes);
+        }
+    }
+#endif
+    const uintptr_t from = base ? (uintptr_t)base - (0xA0000u << shift) : 0;
+    vga_direct = (vga_direct_t){ base, shift, shift ? 0 : from, shift ? from : 0 };
+}
+#else
+#define vga_direct_update(s) ((void)0)
+#endif
 
 static inline uint32_t vga_backing_read_word(VGAState *s, uint32_t word)
 {
@@ -541,7 +607,7 @@ static inline uint32_t vga_backing_read_word(VGAState *s, uint32_t word)
         v |= (uint32_t)vga_backing_read8(s,word*4u+i) << (8u*i);
     return v;
 #else
-    return ((uint32_t *)s->vga_ram)[word];
+    return *(uint32_t *)vga_at(s, word * 4u);
 #endif
 }
 
@@ -553,33 +619,29 @@ static inline void vga_backing_write_word(VGAState *s, uint32_t word, uint32_t v
     for (unsigned i=0;i<4;++i)
         vga_backing_write8(s,word*4u+i,(uint8_t)(val>>(8u*i)));
 #else
-    ((uint32_t *)s->vga_ram)[word] = val;
+    *(uint32_t *)vga_at(s, word * 4u) = val;
 #endif
 }
 
 #ifdef VGA_VBE101_BANDED
-/* PSRAM part of VBE 101h; NULL in every other mode. Core 0 only. */
-static uint8_t *vbe101_psram;
-
-static uint8_t *__not_in_flash_func(vbe101_span)(const VGAState *s, uint32_t off, uint32_t *len)
+/* In SRAM once: inlined into each access it costs the heap 1 KiB. */
+static uint8_t *__attribute__((noinline)) __not_in_flash_func(vbe101_span)(
+    const VGAState *s, uint32_t off, uint32_t *len)
 {
     return vbe_banded101_span(s->vga_ram, vbe101_psram, off, len);
 }
 
-/* Any length: a write may cross the end of a band. */
-static void __not_in_flash_func(vbe101_write)(const VGAState *s, uint32_t off,
-                                              const void *data, size_t len)
+/* 1, 2 or 4 bytes */
+static void __attribute__((noinline)) __not_in_flash_func(vbe101_store)(
+    VGAState *s, uint32_t off, uint32_t val, uint32_t size)
 {
-    const uint8_t *src = data;
-    while (len) {
-        uint32_t n = (uint32_t)len;
-        uint8_t *dst = vbe101_span(s, off, &n);
-        if (!dst) return;
-        dos_api_memcpy(dst, src, n);
-        off += n;
-        src += n;
-        len -= n;
-    }
+    uint32_t n = size;
+    uint8_t *p = vbe101_span(s, off, &n);
+    if (!p) return;
+    if (n != size) vga_vbe101_write(s, off, &val, size);    /* across the end of a band */
+    else if (size == 1u) *p = (uint8_t)val;
+    else if (size == 2u) *(uint16_t *)p = (uint16_t)val;
+    else *(uint32_t *)p = val;
 }
 
 bool vga_vbe101_attached(void)
@@ -603,14 +665,24 @@ void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len)
 
 void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len)
 {
-    vbe101_write(s, off, data, len);
+    const uint8_t *src = data;
+    while (len) {
+        uint32_t n = (uint32_t)len;
+        uint8_t *dst = vbe101_span(s, off, &n);
+        if (!dst) return;
+        dos_api_memcpy(dst, src, n);
+        off += n;
+        src += n;
+        len -= n;
+    }
 }
 
-void vga_vbe101_attach(uint8_t *psram)
+void vga_vbe101_attach(VGAState *s, uint8_t *psram)
 {
     nf_memset(psram, 0, VBE_BANDED101_PSRAM);
     frank_bios_gfx_set_bands(psram);
     vbe101_psram = psram;
+    vga_direct_update(s);
     __atomic_store_n(&frank_scanout_format, 8u, __ATOMIC_RELEASE);
 }
 
@@ -648,13 +720,18 @@ vga_chain4_write8(VGAState *s, uint32_t addr, uint8_t val)
 {
 #ifdef VGA_VBE101_BANDED
     if (vbe101_psram) {
-        uint32_t n = 1;
-        uint8_t *p = vbe101_span(s, addr, &n);
-        if (p) *p = val;
+        vbe101_store(s, addr, val, 1u);
         return;
     }
 #endif
     vga_backing_write8(s, vga_phys_offset(s, addr), val);
+}
+
+/* One that crosses a block of 4 KiB: the end of the memory, or of what is in
+ * SRAM */
+static void __attribute__((noinline)) vga_phys_write_bytes(VGAState *s, uint32_t addr, uint32_t val, unsigned n)
+{
+    for (; n; --n, val >>= 8) vga_backing_write8(s, vga_phys_offset(s, addr++), (uint8_t)val);
 }
 
 static inline void __attribute__((always_inline))
@@ -662,27 +739,22 @@ vga_phys_write16(VGAState *s, uint32_t addr, uint16_t val)
 {
 #ifdef VGA_VBE101_BANDED
     if (vbe101_psram) {
-        uint32_t n = sizeof val;
-        uint8_t *p = vbe101_span(s, addr, &n);
-        if (p && n == sizeof val) *(uint16_t *)p = val;
-        else vbe101_write(s, addr, &val, sizeof val);
+        vbe101_store(s, addr, val, 2u);
         return;
     }
 #endif
     addr = vga_phys_offset(s, addr);
-    uint32_t phys_mask = vga_phys_addr_mask(s);
-    if (addr != phys_mask) {
+    if ((addr & 0xfffu) != 0xfffu) {        /* (neither the end nor a lent part) */
 #ifdef MURM_EXT_SLAVE
         svga_vram_write16(addr, val);
 #elif defined(MURM_EXT_HOST)
         vga_backing_write8(s,addr,(uint8_t)val);
         vga_backing_write8(s,addr+1u,(uint8_t)(val>>8));
 #else
-        *(uint16_t *)(s->vga_ram + addr) = val;
+        *(uint16_t *)vga_at(s, addr) = val;
 #endif
     } else {
-        vga_backing_write8(s, addr, (uint8_t)val);
-        vga_backing_write8(s, 0, (uint8_t)(val >> 8));
+        vga_phys_write_bytes(s, addr, val, 2);
     }
 }
 
@@ -691,29 +763,22 @@ vga_phys_write32(VGAState *s, uint32_t addr, uint32_t val)
 {
 #ifdef VGA_VBE101_BANDED
     if (vbe101_psram) {
-        uint32_t n = sizeof val;
-        uint8_t *p = vbe101_span(s, addr, &n);
-        if (p && n == sizeof val) *(uint32_t *)p = val;
-        else vbe101_write(s, addr, &val, sizeof val);
+        vbe101_store(s, addr, val, 4u);
         return;
     }
 #endif
     addr = vga_phys_offset(s, addr);
-    uint32_t phys_mask = vga_phys_addr_mask(s);
-    if (addr <= phys_mask - 3u) {
+    if ((addr & 0xfffu) <= 0xffcu) {
 #ifdef MURM_EXT_SLAVE
         svga_vram_write32(addr, val);
 #elif defined(MURM_EXT_HOST)
         for (unsigned i=0;i<4;++i)
             vga_backing_write8(s,addr+i,(uint8_t)(val>>(8u*i)));
 #else
-        *(uint32_t *)(s->vga_ram + addr) = val;
+        *(uint32_t *)vga_at(s, addr) = val;
 #endif
     } else {
-        vga_backing_write8(s, addr, (uint8_t)val);
-        vga_backing_write8(s, vga_phys_offset(s, addr + 1u), (uint8_t)(val >> 8));
-        vga_backing_write8(s, vga_phys_offset(s, addr + 2u), (uint8_t)(val >> 16));
-        vga_backing_write8(s, vga_phys_offset(s, addr + 3u), (uint8_t)(val >> 24));
+        vga_phys_write_bytes(s, addr, val, 4);
     }
 }
 
@@ -722,13 +787,17 @@ static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
 {
 #ifdef VGA_VBE101_BANDED
     if (vbe101_psram) {
-        vbe101_write(s, addr, src, len);
+        vga_vbe101_write(s, addr, src, len);
         return;
     }
 #endif
     while (len) {
         addr = vga_phys_offset(s, addr);
         size_t chunk = (size_t)vga_phys_addr_mask(s) + 1u - addr;
+#if VGA_LENDS
+        if (addr < vga_near && chunk > vga_near - addr)
+            chunk = vga_near - addr;
+#endif
         if (chunk > len)
             chunk = len;
 #ifdef MURM_EXT_SLAVE
@@ -737,13 +806,54 @@ static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
         /* No local linear graphics backing store. */
         (void)src;
 #else
-        dos_api_memcpy(s->vga_ram + addr, src, chunk);
+        dos_api_memcpy(vga_at(s, addr), src, chunk);
 #endif
         addr += (uint32_t)chunk;
         src += chunk;
         len -= chunk;
     }
 }
+
+#if VGA_LENDS
+/* Is all that is shown before the part that can be lent? */
+bool vga_can_lend(void)
+{
+    const VGAState *const s = vga_lender;
+    if (!s || vga_phys_addr_mask(s) != 0x3ffffu || (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED))
+        return false;
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram || frank_scanout_mode()) return false;
+#endif
+    const uint32_t lines = (s->cr[0x12] | (s->cr[7] & 2u) << 7 | (s->cr[7] & 0x40u) << 3) + 1u;
+    const uint32_t rows = lines / ((s->cr[9] & 0x1fu) + 1u) / (s->cr[9] & 0x80u ? 2u : 1u) + 2u;
+    const uint32_t from = (uint32_t)s->cr[0xc] << 8 | s->cr[0xd];
+    if (from + rows * 2u * s->cr[0x13] > VGA_LENT_FROM / 4u)
+        return false;
+    /* fonts of text modes: 32 KiB each */
+    const unsigned map = s->sr[3];
+    return (s->gr[VGA_GFX_MISC] & 1) ||
+           ((((map >> 4 & 1u) | (map << 1 & 6u)) < 6u) && (((map >> 5 & 1u) | (map >> 1 & 6u)) < 6u));
+}
+uint8_t *vga_lend(uint8_t *copy)
+{
+    VGAState *const s = vga_lender;
+    if (vga_near != 0x40000u || !vga_can_lend()) return NULL;
+    dos_api_memcpy(copy, s->vga_ram + VGA_LENT_FROM, VGA_LENT_BYTES);
+    vga_far = copy - VGA_LENT_FROM;
+    vga_near = VGA_LENT_FROM;
+    vga_lent_accesses = 0;
+    vga_direct_update(s);
+    return s->vga_ram + VGA_LENT_FROM;
+}
+void vga_take_back(void)
+{
+    VGAState *const s = vga_lender;
+    if (vga_near == 0x40000u) return;
+    dos_api_memcpy(s->vga_ram + VGA_LENT_FROM, vga_far + VGA_LENT_FROM, VGA_LENT_BYTES);
+    vga_near = 0x40000u;
+    vga_direct_update(s);
+}
+#endif
 
 static bool vbe_enabled(VGAState *s)
 {
@@ -1734,6 +1844,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write SR%x = 0x%02x\n", s->sr_index, val);
 #endif
         s->sr[s->sr_index] = val & sr_mask[s->sr_index];
+        vga_direct_update(s);
         break;
     case 0x3c6:
         s->pel_mask = val;
@@ -1766,6 +1877,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write GR%x = 0x%02x\n", s->gr_index, val);
 #endif
         s->gr[s->gr_index] = val & gr_mask[s->gr_index];
+        vga_direct_update(s);
         break;
     case 0x3b4:
     case 0x3d4:
@@ -1802,6 +1914,9 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         case 0x12: /* vertical display end */
         default:
             s->cr[s->cr_index] = val;
+#if VGA_LENDS
+            vga_lent_look = true;
+#endif
             break;
         }
         break;
@@ -1930,7 +2045,15 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
                 /* The remote VBE write already cleared its own VRAM. */
                 (void)bytes; (void)vram_size;
 #else
-                nf_memset(s->vga_ram, 0, bytes < vram_size ? (size_t)bytes : vram_size);
+                size_t clear = bytes < vram_size ? (size_t)bytes : vram_size;
+#if VGA_LENDS
+                vga_lent_look = true;
+                if (clear > vga_near) {
+                    nf_memset(vga_far + vga_near, 0, clear - vga_near);
+                    clear = vga_near;
+                }
+#endif
+                nf_memset(s->vga_ram, 0, clear);
 #ifdef VGA_VBE101_BANDED
                 if (vbe101_psram)
                     nf_memset(vbe101_psram, 0, VBE_BANDED101_PSRAM);
@@ -1962,6 +2085,7 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->bank_offset = (val << 16);
             break;
         }
+        vga_direct_update(s);
     }
 }
 
@@ -2298,7 +2422,7 @@ bool IRAM_ATTR vga_mem_write_string(VGAState *s, uint32_t addr, uint8_t *buf, in
     return false;
 }
 
-static inline bool reduced_linear_mono_access(const VGAState *s)
+static bool __attribute__((noinline)) __not_in_flash_func(reduced_linear_mono_access)(const VGAState *s)
 {
     int w = (s->cr[0x01] + 1) * 8;
     int h = s->cr[0x12] |
@@ -2386,6 +2510,21 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
     } else {
         /* standard VGA latched access */
         write_mode = s->gr[VGA_GFX_MODE] & 3;
+        if (!write_mode && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
+            !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE])) {
+            /* the byte itself into the planes (mode Y): no latch, one
+             * plane or all of them without reading the others */
+            mask = s->sr[VGA_SEQ_PLANE_WRITE] & 15;
+            if (mask && !(mask & (mask - 1))) {
+                vga_backing_write8(s, vga_plane_word_offset(s, addr) * 4u +
+                                   (uint32_t)__builtin_ctz(mask), val8);
+                return;
+            }
+            if (mask == 15) {
+                vga_backing_write_word(s, vga_plane_word_offset(s, addr), val * 0x01010101u);
+                return;
+            }
+        }
         switch(write_mode) {
         default:
         case 0:
@@ -2562,12 +2701,16 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
     fb_dev->fb_data = fb;
 
     s->vga_ram = (uint8_t *) vga_ram;
+#if VGA_LENDS
+    vga_lender = s;
+#endif
     s->vga_ram_size = vga_ram_size;
 
     s->vbe_regs[VBE_DISPI_INDEX_ID] = VBE_DISPI_ID5;
     s->vbe_regs[VBE_DISPI_INDEX_VIDEO_MEMORY_64K] = s->vga_ram_size >> 16;
 
     vga_initmode(s);
+    vga_direct_update(s);
     return s;
 }
 

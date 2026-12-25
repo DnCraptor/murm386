@@ -1848,7 +1848,7 @@ static bool bios_10h_4F02h(CPU *cpu)
     bios10_vbe_program_mode(cpu, m->xres, m->yres, m->bpp, no_clear);
 #ifdef VGA_VBE101_BANDED
     if (mode == BIOS10_VBE_MODE_640x480x8)
-        vga_vbe101_attach(bios10_vbe101_psram());
+        vga_vbe101_attach(pc->vga, bios10_vbe101_psram());
 #endif
 
     bios10_vbe_ok(cpu);
@@ -4804,6 +4804,7 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
     if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
         video_profile_is_ega() || video_profile_is_mcga() ||
         pc->vga_mem_size < FRANK_GFX_BYTES) return NULL;
+    vga_whole(false);
     *capacity = (size_t)pc->vga_mem_size;
     return (uint8_t *)pc->vga_mem;
 #endif

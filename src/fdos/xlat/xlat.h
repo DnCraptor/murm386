@@ -428,6 +428,60 @@ static inline bool xlat_load_page_test(uint32_t linear)
 bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 #endif
 
+/* When translated code runs (INT 2Fh AX=E30Ah, tools/jitmode).
+ * ALWAYS: as soon as a region exists. NEVER: the interpreter runs all.
+ * FASTER: with FAST16_JIT, fast16 and its traces (fast16_jit.c). Without: a
+ * region that runs from PSRAM slower than fast16 would is dropped after
+ * XLAT_JUDGE_US of it (it is large, or its code and data do not fit the XIP
+ * cache); what runs from SRAM stays. */
+#ifndef FAST16_JIT
+#define FAST16_JIT 0
+#endif
+enum { XLAT_POLICY_ALWAYS, XLAT_POLICY_NEVER, XLAT_POLICY_FASTER, XLAT_POLICIES };
+extern uint8_t xlat_policy;
+
+#if FAST16_STATS
+typedef struct {
+    uint32_t start_us, compile0_us;
+    uint64_t fast_us, fast_insns;       /* fast16 */
+    uint64_t xrip_us, xrip_insns;       /* what it left: with the native DOS and BIOS calls */
+    uint64_t jit_us, jit_insns;         /* xlat_run(), with the compiler's slices */
+    uint64_t fast32_us, fast32_insns;   /* FAST32: flat protected-mode code */
+    uint32_t record_us;                 /* FAST16_JIT: recording and translating traces */
+    uint32_t jit_enters, jit_misses, irqs, left_shift;
+    /* Of these: fast32 with a stack segment that is not flat, protected-mode
+     * code that neither interpreter takes, I/O */
+    uint64_t own_us, own_insns, far_us, far_insns, port_us;
+    uint32_t ports, stacks;
+    volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
+    uint32_t service_us, services, poll_us;     /* pc_service_impl(); of it the platform's poll */
+    uint32_t room_us, rooms;            /* display memory was lent to the traces (vga_lend()) */
+} fast16_stats_t;
+extern fast16_stats_t fast16_stats;
+void fast16_stats_reset(bool all);        /* all: also the last program */
+/* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
+ * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
+#define FAST16_STATS_LONG 3000000u
+#define FAST16_STATS_COUNT 96u
+#define FAST16_STATS_MEMORY 1536u       /* in PSRAM, with the traces' (NULL before that is there) */
+void *fast16_stats_memory(void);
+bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code);
+void fast16_stats_exec_start(void);
+void fast16_stats_exec_end(const char *path);
+#endif
+
+#if FAST32
+/* The interpreter of flat protected-mode code (fast32_m33.S) shares SRAM with
+ * the traces of fast16 and the L1 of the older translator: fast32_load()
+ * puts it there when a program runs enough protected-mode code; it stays
+ * until the DOS program ends or JITMODE 0 comes. */
+extern bool fast32_loaded;
+bool fast32_load(uint32_t now);         /* now: instructions run so far */
+void fast32_unload(void);
+#else
+#define fast32_unload() ((void)0)
+#endif
+
 /* Drop every translation; defer recycling while a trampoline is active. */
 void xlat_flush(void);
 /* DOS process termination: also return the PM32 tail to the RM16 ring. */
@@ -446,8 +500,24 @@ void xlat_release(void);
 void xlat_native_enter(void);
 void xlat_native_leave(void);
 
+void xlat_set_policy(uint8_t policy);   /* JITMODE, at run time */
+void xlat_release_due(void);
+/* all the JIT memory allocated now, bytes, or what XMS lacks for it */
+uint32_t xlat_block_size(bool all);
+/* The native stack arena is wanted (task.c), and is free again. */
+#if FAST16_JIT
+bool xlat_stacks_enter(void);
+void xlat_stacks_leave(void);
+#else
+#define xlat_stacks_enter() true
+#define xlat_stacks_leave() ((void)0)
+#endif
+
 /* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
  * live in one span of the native PSRAM pool, which XMS shares.
+ * They are the older translator's: with FAST16_JIT it runs in JITMODE 0
+ * only, and the traces (JITMODE 2) have a block of a fixed size instead.
+ * An arena of 0 is no JIT memory in any mode: the interpreters only.
  * arena: the RM16 ring including the PM32 loan, bytes; 0: no JIT memory.
  * pm32:  cap of the PM32 ring loaned from it, bytes; 0: PM32 off.
  * The current block is returned to the pool at once, or when the native

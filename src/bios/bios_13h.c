@@ -583,7 +583,7 @@ static bool bios_13h_08h(CPU* cpu)
         CPU_DI = 0x0000;
     } else {
         CPU_DL = 2;       /* BDA equipment word currently advertises two floppy drives. */
-        CPU_BL = fdds_types() >> (drive ? 4 : 0);
+        CPU_BX = (fdds_types() >> (drive ? 4 : 0)) & 0x0F;
         SET_ES ((FLOPPY_DPT_ADDR >> 4) & 0xFFFF);
         CPU_DI = FLOPPY_DPT_ADDR & 0x000F;
     }
