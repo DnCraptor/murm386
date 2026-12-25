@@ -54,17 +54,22 @@ uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
 #endif
 
 /* The last part of the display memory (planes: from C400h on, behind three
- * pages of 320x200 or Wolfenstein's) is lent to the traces of fast32
- * (xlat_cache.c) while nothing of it is shown. What the guest has there is
- * in PSRAM then; the accesses in vga.c go there. */
+ * pages of 320x200 or Wolfenstein's; in mode 13h, which has 64 KB, much more)
+ * is lent to the traces of fast32 (xlat_cache.c) while nothing of it is
+ * shown. What the guest has there is in PSRAM then; the accesses in vga.c
+ * go there. */
 #if FAST16_JIT && FAST32 && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
 #define VGA_LENDS 1
 #define VGA_LENT_FROM 0x31000u
-#define VGA_LENT_BYTES (0x40000u - VGA_LENT_FROM)
+#ifndef VGA_LENT_CHAINED
+#define VGA_LENT_CHAINED 0x19000u       /* (as much as PSRAM has room for: TRACES_BLOCK) */
+#endif
+#define VGA_LENT_BYTES (0x40000u - VGA_LENT_CHAINED)    /* at most */
+/* From where on it can be lent now, or 0 */
+uint32_t vga_can_lend(void);
 /* NULL if it cannot be. copy: VGA_LENT_BYTES in PSRAM */
-uint8_t *vga_lend(uint8_t *copy);
+uint8_t *vga_lend(uint8_t *copy, uint32_t *size);
 void vga_take_back(void);
-bool vga_can_lend(void);
 extern uint32_t vga_lent_accesses;      /* since vga_lend() */
 extern volatile bool vga_lent_look;     /* vga_can_lend() may have changed: fast32_room() */
 /* For who uses the memory past vga.c: all is in its place. for_good: and

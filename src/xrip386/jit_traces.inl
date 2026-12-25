@@ -3,8 +3,13 @@
  * in common: finding them, their heat, room for a new one, and written code.
  * Only one of the two has traces at a time: they share the tables in SRAM.
  *
- * Before: site_t, trace_t, slot_t, table, start, number, n_traces, arena,
- * arena_size, rec, J, trace, CS_OF, tag_of(), and
+ * Before: site_t, trace_t, slot_t, start, number, n_traces, arena,
+ * arena_size, rec, J, CS_OF, tag_of(), and
+ *   HEATS, COUNTS, SLOTS, N_SLOTS, MAX_TRACES    the tables (jit16_tables_t) and their size
+ *   TRACE_AT(k), RANGE(t, r), SITE(t, i)         trace k by address, what is known of it
+ *   MOVE_FACTS(k, to)  that goes with its code, to word to of the arena
+ *   HOT              so many jumps to an address, and its path is recorded
+ *   BATCH            words that make room at once
  *   HEAD             bytes before the code of a trace, the first two its number
  *   STATS            jit16_stats_t
  *   UNLINKED(at, x)  the code of an exit at address at whose trace x goes
@@ -35,9 +40,11 @@
 #define EMPTY 0xFFFFFFFFu       /* tags no CS:IP has: the search ends here, */
 #define GONE  0xFFFFFFFEu       /* or goes on */
 #define FREE 0xFFFFu            /* heat of a number without a trace */
+#define N_COUNTS (1u << JIT16_COUNT_BITS)
+#define GOES 0x8000u            /* compact() */
 static slot_t *slot_of(uint32_t base, uint32_t ip)
 {
-    slot_t *s = &table.slot[(base + ip) & ((1u << JIT16_BITS) - 1u)];
+    slot_t *s = &SLOTS[(base + ip) & (N_SLOTS - 1u)];
     const uint32_t tag = tag_of(base, ip);
     for (unsigned k = 0; k < JIT16_PROBES && s->tag != EMPTY; ++k, ++s)
         if (s->tag == tag) return s;
@@ -45,7 +52,7 @@ static slot_t *slot_of(uint32_t base, uint32_t ip)
 }
 static void enter(uint32_t base, uint32_t ip, uint32_t code)
 {
-    slot_t *s = &table.slot[(base + ip) & ((1u << JIT16_BITS) - 1u)];
+    slot_t *s = &SLOTS[(base + ip) & (N_SLOTS - 1u)];
     for (unsigned k = 1; k < JIT16_PROBES && s->tag < GONE; ++k) ++s;
     /* (one that loses its slot is still reached by its links) */
     s->code = code;
@@ -67,15 +74,15 @@ static const site_t *site_at(uint32_t ret)
     const uint32_t at = (ret & ~1u) - (uint32_t)(uintptr_t)arena;
     const unsigned k = index_at(at >> 2);
     if (k < n_traces) {
-        const trace_t *const t = &trace[number[k]];
+        const trace_t *const t = TRACE_AT(k);
         const uint32_t off = at - 4u * start[k] - HEAD;
         unsigned lo = 0, hi = t->n_sites;
         while (hi - lo > 1u) {
             const unsigned mid = (lo + hi) / 2u;
-            if (t->site[mid].off <= off) lo = mid; else hi = mid;
+            if (SITE(t, mid).off <= off) lo = mid; else hi = mid;
         }
-        if (t->site[lo].off == off)
-            return &t->site[lo];
+        if (SITE(t, lo).off == off)
+            return &SITE(t, lo);
     }
     panic("traces: no such call %08x", (unsigned)ret);
     return NULL;
@@ -101,9 +108,9 @@ static bool code_written(uint32_t lo, uint32_t hi)
 {
     bool gone = false;
     for (unsigned k = 0; k < n_traces; ++k) {
-        const trace_t *const t = &trace[number[k]];
+        const trace_t *const t = TRACE_AT(k);
         for (unsigned r = 0; t->live && r < t->n_ranges; ++r)
-            if (t->range[r].lo < hi && t->range[r].hi > lo) {
+            if (RANGE(t, r).lo < hi && RANGE(t, r).hi > lo) {
                 kill(k);
                 gone = true;
             }
@@ -133,7 +140,6 @@ static uint32_t of_density(unsigned d, uint32_t words)      /* the least heat */
 /* Takes the traces out that are marked (their number has bit 15), moves the
  * others together. Every branch out of a trace is a BL or B.W: to a helper,
  * to its new distance; to a trace, too, or back to what it was if it goes. */
-#define GOES 0x8000u
 static void compact(void)
 {
     uint8_t *const base = arena;
@@ -169,21 +175,22 @@ static void compact(void)
             i += SKIP(hw2, target);
         }
     }
-    memset(table.slot, 0xFF, sizeof(table.slot));
+    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(slot_t));
     for (unsigned k = 0; k < n_traces; ++k) {
         const uint32_t from = start[k], words = start[k + 1u] - from;
-        const trace_t *const t = &trace[number[k] & ~GOES];
+        const trace_t *const t = TRACE_AT(k);
         if (number[k] & GOES) {
             if (t->live) STATS.live--;
-            table.heat[number[k] & ~GOES] = FREE;
+            HEATS[number[k] & ~GOES] = FREE;
             STATS.evicted++;
             continue;
         }
         if (t->live) {
-            if (slot_of(t->base, t->ip)) table.heat[number[k]] = 0;     /* a second one */
+            if (slot_of(t->base, t->ip)) HEATS[number[k]] = 0;     /* a second one */
             else enter(t->base, t->ip, (uint32_t)(uintptr_t)base + 4u * to[k] + HEAD + 1u);
         }
         memmove(base + 4u * to[k], base + 4u * from, 4u * words);
+        MOVE_FACTS(k, to[k]);
         start[left] = to[k];
         number[left++] = number[k];
     }
@@ -197,18 +204,18 @@ static uint32_t ticks;
 /* A place for so many words, if the trace is worth more than what is there */
 static bool wins_room(uint32_t words)
 {
-    if (start[n_traces] + words <= arena_size / 4u && n_traces < JIT16_TRACES)
+    if (start[n_traces] + words <= arena_size / 4u && n_traces < MAX_TRACES)
         return true;
     uint16_t in[DENSITIES], many[DENSITIES];      /* words of each density, and traces */
     memset(in, 0, sizeof(in));
     memset(many, 0, sizeof(many));
     for (unsigned k = 0; k < n_traces; ++k) {
         const uint32_t w = start[k + 1u] - start[k];
-        const unsigned at = density(table.heat[number[k]], w);
+        const unsigned at = density(HEATS[number[k]], w);
         in[at] += (uint16_t)w;
         many[at]++;
     }
-    uint32_t free = arena_size / 4u - start[n_traces], numbers = JIT16_TRACES - n_traces;
+    uint32_t free = arena_size / 4u - start[n_traces], numbers = MAX_TRACES - n_traces;
     unsigned d = 0;                     /* what is below it must go */
     while (d < DENSITIES && (free < words || !numbers)) { free += in[d]; numbers += many[d++]; }
     const uint32_t heat = rec.jumps * rec.n * JIT16_WORTH / 128u;
@@ -217,16 +224,16 @@ static bool wins_room(uint32_t words)
         uint32_t need = of_density(d - 1u + JIT16_MARGIN, words);
         if (need < JIT16_PAYS) need = JIT16_PAYS;
         need = need * 128u / (rec.n * JIT16_WORTH) + 1u;
-        J->need[(rec.head_cs + rec.head) & (sizeof(table.count) - 1u)] = (uint16_t)(need < 0xFFFFu ? need : 0xFFFFu);
+        J->need[(rec.head_cs + rec.head) & (N_COUNTS - 1u)] = (uint16_t)(need < 0xFFFFu ? need : 0xFFFFu);
         STATS.cold++;
         return false;
     }
-    while (d < own && (free < JIT16_BATCH || numbers < JIT16_BATCH / 32u)) { free += in[d]; numbers += many[d++]; }
+    while (d < own && (free < BATCH || numbers < BATCH / 32u)) { free += in[d]; numbers += many[d++]; }
     free = arena_size / 4u - start[n_traces];
-    numbers = JIT16_TRACES - n_traces;
-    for (unsigned k = 0; k < n_traces && (free < JIT16_BATCH || free < words || numbers < JIT16_BATCH / 32u); ++k) {
+    numbers = MAX_TRACES - n_traces;
+    for (unsigned k = 0; k < n_traces && (free < BATCH || free < words || numbers < BATCH / 32u); ++k) {
         const uint32_t w = start[k + 1u] - start[k];
-        if (density(table.heat[number[k]], w) < d) { number[k] |= GOES; free += w; ++numbers; }
+        if (density(HEATS[number[k]], w) < d) { number[k] |= GOES; free += w; ++numbers; }
     }
     compact();
     return true;
@@ -235,10 +242,10 @@ static bool wins_room(uint32_t words)
 /* ---- recording ---- */
 static bool record_begin(uint32_t base, uint32_t ip)
 {
-    const uint32_t hash = (base + ip) & (sizeof(table.count) - 1u);
+    const uint32_t hash = (base + ip) & (N_COUNTS - 1u);
     const uint8_t tries = J->tries[hash];
-    rec.jumps = JIT16_HOT + tries * 256u;
-    table.count[hash] = 0;
+    rec.jumps = HOT + tries * 256u;
+    COUNTS[hash] = 0;
     if (tries < 255u) J->tries[hash]++;
     rec.head_cs = base;
     rec.head = ip;
@@ -253,9 +260,9 @@ static void forget_all(void)
 {
     if (n_traces)
         STATS.flushes++;
-    memset(table.slot, 0xFF, sizeof(table.slot));
-    memset(table.count, 256u - JIT16_HOT, sizeof(table.count));
-    memset(table.heat, 0xFF, sizeof(table.heat));
+    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(slot_t));
+    memset(COUNTS, 256u - HOT, N_COUNTS);
+    memset(HEATS, 0xFF, MAX_TRACES * sizeof(*HEATS));
     memset(xlat_code_map, 0, sizeof(xlat_code_map));
     n_traces = 0;
     start[0] = 0;
@@ -268,9 +275,9 @@ static void tick(uint32_t count)
     if (ticks < JIT16_PERIOD)
         return;
     ticks = 0;
-    memset(table.count, 256u - JIT16_HOT, sizeof(table.count));
+    memset(COUNTS, 256u - HOT, N_COUNTS);
     memset(J->tries, 0, sizeof(J->tries));
     memset(J->need, 0, sizeof(J->need));
-    for (unsigned k = 0; k < JIT16_TRACES; ++k)
-        if (table.heat[k] != FREE) table.heat[k] >>= 1;
+    for (unsigned k = 0; k < MAX_TRACES; ++k)
+        if (HEATS[k] != FREE) HEATS[k] >>= 1;
 }

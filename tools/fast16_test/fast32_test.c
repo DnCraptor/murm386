@@ -262,12 +262,25 @@ static bool with_fpu;
  * the operands are numbers of a usual size (CALM), and most instructions
  * are of the x87. */
 static bool calm_fpu;
-#define CALM 0x139000u          /* 32 floats, 16 integers, 4 control words */
+#define CALM 0x139000u          /* 32 floats, 16 integers, 4 control words, 8 doubles, 8 long doubles (16 bytes each), 4 64-bit integers */
 static void calm_x87(void)
 {
     const uint32_t number = CALM + 4u * below(32), integer = CALM + 128u + 4u * below(16);
+    const uint32_t real = CALM + 200u + 8u * below(8), wide = CALM + 264u + 16u * below(8), large = CALM + 392u + 8u * below(4);
     const uint8_t sti = below(3) ? (uint8_t)below(4) : (uint8_t)below(8), what = ANY(0, 1, 4, 5, 6, 7);
 #define ABSOLUTE_OPERAND(op, group, at) do { put(op); put((uint8_t)((group) << 3 | 5)); put32(at); } while (0)
+    if (!below(4)) switch (below(12)) {
+        case 0: case 1: ABSOLUTE_OPERAND(0xDD, 0, real); return;
+        case 2: ABSOLUTE_OPERAND(0xDD, ANY(2, 3), real); return;
+        case 3: ABSOLUTE_OPERAND(0xDC, below(8), real); return;
+        case 4: case 5: ABSOLUTE_OPERAND(0xDA, below(8), integer); return;
+        case 6: ABSOLUTE_OPERAND(0xDE, below(8), integer); return;
+        case 7: ABSOLUTE_OPERAND(0xDB, 5, wide); return;
+        case 8: ABSOLUTE_OPERAND(0xDB, 7, wide); return;
+        case 9: ABSOLUTE_OPERAND(0xDF, ANY(0, 5), large); return;
+        case 10: ABSOLUTE_OPERAND(0xDF, ANY(3, 7), large); return;
+        default: put(0xDA); put(0xE9); return;
+    }
     switch (below(20)) {
         case 0: case 1: case 2: ABSOLUTE_OPERAND(0xD9, 0, number); return;
         case 3: ABSOLUTE_OPERAND(0xD9, ANY(2, 3, 3), number); return;
@@ -719,12 +732,33 @@ static int program(uint32_t seed)
     ram[memory(t.ip + code_len)] = (uint8_t)times;
 #endif
     if (calm_fpu) {
-        union { float f[52]; uint32_t w[52]; uint16_t h[104]; } data;
+        union { float f[106]; uint32_t w[106]; uint16_t h[212]; double d[53]; } data;
         for (unsigned k = 0; k < 32; ++k) data.f[k] = (float)((int32_t)rnd() >> below(24)) / (float)(1u << below(16));
         for (unsigned k = 0; k < 32; k += 1u + below(24)) data.w[k] = (rnd() & 0x807FFFFFu) | (below(2) ? 20u + below(40) : 200u + below(50)) << 23;
         for (unsigned k = 32; k < 48; ++k) data.w[k] = (uint32_t)((int32_t)rnd() >> (4u + below(20)));
         for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(10) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
-        poke(CALM, (const uint8_t *)&data, 200);
+        for (unsigned k = 25; k < 33; ++k) {
+            data.d[k] = below(8) ? data.f[k - 25u] : (double)data.f[k - 25u] * 1.1;
+            if (!below(24)) data.h[4u * k + 3u] = below(2) ? 0x8000u : (uint16_t)rnd();
+            if (!below(24)) data.w[2u * k] = below(2) ? 0 : rnd();
+        }
+        for (unsigned k = 0; k < 8; ++k) {          /* (long double is a double here) */
+            uint16_t *const h = &data.h[132u + 8u * k];
+            uint32_t bits;
+            memcpy(&bits, &data.f[8u + k], 4);
+            const uint32_t e = bits >> 23 & 255u, top = e ? 0x80000000u | bits << 8 : 0u;
+            h[0] = h[1] = 0;
+            if (!below(10)) h[1] = (uint16_t)rnd();
+            h[2] = (uint16_t)top | (below(16) ? 0 : 0x10u); h[3] = (uint16_t)(top >> 16);
+            h[4] = (uint16_t)((bits >> 31) << 15 | (e ? e + 16256u : 0u));
+            if (!below(24)) h[4] = (uint16_t)rnd();
+            h[5] = h[6] = h[7] = 0;
+        }
+        for (unsigned k = 0; k < 4; ++k) {
+            const int64_t v = below(4) ? (int32_t)data.w[32u + k] : (int64_t)rnd() * (int32_t)rnd();
+            memcpy(&data.w[98u + 2u * k], &v, 8);
+        }
+        poke(CALM, (const uint8_t *)&data, sizeof(data));
     }
     memcpy(before, ram, RAM_SIZE);
     if (getenv("SHOW")) { show("start ", &t); show_code(t.ip); }
@@ -737,6 +771,15 @@ static int program(uint32_t seed)
     int bad = 0;
 #if FAST16_JIT
     if (!below(64)) jit32_flush();      /* (else the traces of other programs stay in the arena) */
+#if VGA_LENDS
+    const uint32_t other = seed * 2246822519u;
+    if (!(other >> 26)) {               /* another room for the traces */
+        static const uint32_t rooms[] = { 0, 0x1000, JIT32_BIG, JIT32_BIG + 0x1400, VGA_LENT_BYTES, 0xF000, VGA_LENT_BYTES, JIT32_BIG };
+        vga_lend_room = rooms[other >> 20 & 7u];
+    }
+    stub_timer.timerawl += 1u << 21;    /* (longer than ROOM_WAIT_MAX) */
+    vga_lent_look = true;
+#endif
 #endif
     for (unsigned r = 0; r < RUNS && ended && !bad; ++r) {
     t = t0;
@@ -888,6 +931,9 @@ int main(int argc, char **argv)
     printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions, %u flushes\n", jit32_stats.traces,
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,
            jit32_stats.compactions, jit32_stats.flushes);
+#if VGA_LENDS
+    printf("display memory: lent %u times\n", vga_lends);
+#endif
 #endif
     return failed != 0;
 }

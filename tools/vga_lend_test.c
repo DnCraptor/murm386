@@ -21,28 +21,28 @@ static uint32_t seed;
 static uint32_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; }
 static uint8_t memory[2][0x40010], copy[VGA_LENT_BYTES + 16];
 static uint32_t reads[2];
-static unsigned lent_times, far_accesses;
+static unsigned lent_times, lent_more, far_accesses;
 
 static void run(unsigned lending, uint32_t from)
 {
     VGAState *const s = vga_init((char *)memory[lending], 0x40000, NULL, 0, 0);
     uint32_t other = from * 7u + 1u, hash = 0;
-    bool lent = false;
+    uint32_t lent = 0;                  /* so many bytes */
     seed = from * 2654435761u + 1u;
     for (unsigned n = 0; n < 60000; ++n) {
         if (lending) {
             other = other * 1103515245u + 12345u;
             if (!(other >> 16 & 63u)) {
                 if (lent) {
-                    for (unsigned k = 0; k < VGA_LENT_BYTES; ++k)
-                        if (memory[1][VGA_LENT_FROM + k] != 0x5A) { printf("seed %u: %x written while it was lent\n", from, VGA_LENT_FROM + k); exit(1); }
+                    for (uint32_t k = 0x40000u - lent; k < 0x40000u; ++k)
+                        if (memory[1][k] != 0x5A) { printf("seed %u: %x written while it was lent\n", from, k); exit(1); }
                     far_accesses += vga_lent_accesses;
                     vga_take_back();
-                    lent = false;
-                } else if (vga_lend(copy)) {
-                    memset(memory[1] + VGA_LENT_FROM, 0x5A, VGA_LENT_BYTES);
-                    lent = true;
+                    lent = 0;
+                } else if (vga_lend(copy, &lent)) {
+                    memset(memory[1] + 0x40000u - lent, 0x5A, lent);
                     lent_times++;
+                    lent_more += lent > 0x40000u - VGA_LENT_FROM;
                 }
             }
         }
@@ -102,6 +102,6 @@ int main(int argc, char **argv)
         for (unsigned a = 0; a < 0x40000; ++a)
             if (memory[0][a] != memory[1][a]) { printf("seed %u: [%05x] %02x, lent %02x\n", k, a, memory[0][a], memory[1][a]); return 1; }
     }
-    printf("%u programs, the same; lent %u times, %u accesses to what was lent\n", programs, lent_times, far_accesses);
+    printf("%u programs, the same; lent %u times (%u in mode 13h), %u accesses to what was lent\n", programs, lent_times, lent_more, far_accesses);
     return 0;
 }

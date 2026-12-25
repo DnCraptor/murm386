@@ -585,6 +585,9 @@ static void __not_in_flash_func(vga_direct_update)(const VGAState *s)
 #endif
         } else if (!(s->gr[VGA_GFX_MODE] & 0x13) && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
                    !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE]) &&
+#if VGA_LENDS                       /* (who writes there looks for VGA_LENT_FROM only) */
+                   vga_near >= VGA_LENT_FROM &&
+#endif
                    planes && !(planes & (planes - 1)) && !s->bank_offset) {
             base = s->vga_ram + __builtin_ctz(planes);
         }
@@ -815,41 +818,48 @@ static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
 }
 
 #if VGA_LENDS
-/* Is all that is shown before the part that can be lent? */
-bool vga_can_lend(void)
+/* All that is shown is before the part that can be lent. */
+uint32_t vga_can_lend(void)
 {
     const VGAState *const s = vga_lender;
     if (!s || vga_phys_addr_mask(s) != 0x3ffffu || (s->vbe_regs[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED))
-        return false;
+        return 0;
 #ifdef VGA_VBE101_BANDED
-    if (vbe101_psram || frank_scanout_mode()) return false;
+    if (vbe101_psram || frank_scanout_mode()) return 0;
 #endif
     const uint32_t lines = (s->cr[0x12] | (s->cr[7] & 2u) << 7 | (s->cr[7] & 0x40u) << 3) + 1u;
     const uint32_t rows = lines / ((s->cr[9] & 0x1fu) + 1u) / (s->cr[9] & 0x80u ? 2u : 1u) + 2u;
     const uint32_t from = (uint32_t)s->cr[0xc] << 8 | s->cr[0xd];
-    if (from + rows * 2u * s->cr[0x13] > VGA_LENT_FROM / 4u)
-        return false;
+    const uint32_t shown = from + rows * 2u * s->cr[0x13];      /* to here */
+    if (shown > VGA_LENT_FROM / 4u)
+        return 0;
     /* fonts of text modes: 32 KiB each */
     const unsigned map = s->sr[3];
-    return (s->gr[VGA_GFX_MISC] & 1) ||
-           ((((map >> 4 & 1u) | (map << 1 & 6u)) < 6u) && (((map >> 5 & 1u) | (map >> 1 & 6u)) < 6u));
+    if (!(s->gr[VGA_GFX_MISC] & 1) &&
+        (((map >> 4 & 1u) | (map << 1 & 6u)) >= 6u || ((map >> 5 & 1u) | (map >> 1 & 6u)) >= 6u))
+        return 0;
+    /* chain 4: a program reaches 64 KiB */
+    return (s->gr[VGA_GFX_MISC] & 0xDu) == 5u && s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M && !s->bank_offset &&
+           shown <= 0x10000u / 4u ? VGA_LENT_CHAINED : VGA_LENT_FROM;
 }
-uint8_t *vga_lend(uint8_t *copy)
+uint8_t *vga_lend(uint8_t *copy, uint32_t *size)
 {
     VGAState *const s = vga_lender;
-    if (vga_near != 0x40000u || !vga_can_lend()) return NULL;
-    dos_api_memcpy(copy, s->vga_ram + VGA_LENT_FROM, VGA_LENT_BYTES);
-    vga_far = copy - VGA_LENT_FROM;
-    vga_near = VGA_LENT_FROM;
+    const uint32_t from = vga_near != 0x40000u ? 0u : vga_can_lend();
+    if (!from) return NULL;
+    *size = 0x40000u - from;
+    dos_api_memcpy(copy, s->vga_ram + from, *size);
+    vga_far = copy - from;
+    vga_near = from;
     vga_lent_accesses = 0;
     vga_direct_update(s);
-    return s->vga_ram + VGA_LENT_FROM;
+    return s->vga_ram + from;
 }
 void vga_take_back(void)
 {
     VGAState *const s = vga_lender;
     if (vga_near == 0x40000u) return;
-    dos_api_memcpy(s->vga_ram + VGA_LENT_FROM, vga_far + VGA_LENT_FROM, VGA_LENT_BYTES);
+    dos_api_memcpy(s->vga_ram + vga_near, vga_far + vga_near, 0x40000u - vga_near);
     vga_near = 0x40000u;
     vga_direct_update(s);
 }
@@ -1991,6 +2001,9 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
 #endif
         s->sr[s->sr_index] = val & sr_mask[s->sr_index];
         vga_direct_update(s);
+#if VGA_LENDS
+        if (s->sr_index == VGA_SEQ_MEMORY_MODE) vga_lent_look = true;
+#endif
         break;
     case 0x3c6:
         s->pel_mask = val;

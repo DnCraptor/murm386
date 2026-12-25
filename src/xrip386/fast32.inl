@@ -364,6 +364,33 @@ static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t addres
     return address < F16_LIMIT && n <= F16_LIMIT - address ? fast_memory + address : NULL;
 }
 
+/* PSRAM gives the lines of the cache twice as fast one behind the other as
+ * here and there: from it to it 64 bytes at once, not a word from here and one
+ * to there. How many bytes that were: */
+static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t bytes)
+{
+    uint32_t v[16], k = 0;
+    for (; k + sizeof(v) <= bytes; k += sizeof(v)) {
+        for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(&v[i], s + k + 4u * i, 4);
+        for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(d + k + 4u * i, &v[i], 4);
+    }
+    return k;
+}
+/* MOVS of a block that does not start within what it is copied from */
+static inline __attribute__((always_inline)) void f32_copy(uint8_t *d, const uint8_t *s, uint32_t bytes)
+{
+    uint32_t k = 0;
+    if (bytes >= 64u && (uintptr_t)d >> 24 == (uintptr_t)s >> 24)
+        k = f32_copy_blocks(d, s, bytes);
+    if (!(d < s && d + 4 > s))
+        for (; k + 4u <= bytes; k += 4u) {
+            uint32_t v;
+            __builtin_memcpy(&v, s + k, 4);
+            __builtin_memcpy(d + k, &v, 4);
+        }
+    for (; k < bytes; ++k) d[k] = s[k];
+}
+
 /* MOVS, STOS, LODS, CMPS, SCAS with ESI, EDI, ECX: up to max elements. True
  * when the instruction is complete. */
 bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t max)
@@ -396,15 +423,7 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
                 d[k] = (uint8_t)v;
             moved = bytes;
         } else if (d && !(di > si && di < si + bytes) && (s = f32_direct(si, bytes))) {
-            uint32_t k = 0;
-            if (!(di < si && di + 4u > si))
-                for (; k + 4u <= bytes; k += 4u) {
-                    uint32_t v;
-                    __builtin_memcpy(&v, s + k, 4);
-                    __builtin_memcpy(d + k, &v, 4);
-                }
-            for (; k < bytes; ++k)
-                d[k] = s[k];
+            f32_copy(d, s, bytes);
             moved = bytes;
         } else if (!d && kind == 0xA4 && n > 1u && di - 0xA0000u < 0x10000u) {
             /* the device takes the block at once, or whole elements of a part of it */
