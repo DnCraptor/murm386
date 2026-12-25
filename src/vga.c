@@ -3083,6 +3083,14 @@ void vga_load_default_palette(VGAState *s, VGADefaultPalette palette)
         for (unsigned i = 0; i < 64; ++i)
             vga_cga_rgb(&s->palette[3 * i], (i & 7u) | ((i & 0x10u) >> 1));
         break;
+    case VGA_DEFAULT_PALETTE_MONO:
+        /* Bits 3 and 4 are the video and the intensity signal of the
+         * monochrome adapter: black, normal, dim (intensity alone), bright. */
+        for (unsigned i = 0; i < 64; ++i) {
+            const uint8_t level = ((i & 0x08u) ? 0x2a : 0) + ((i & 0x10u) ? 0x15 : 0);
+            s->palette[3 * i] = s->palette[3 * i + 1] = s->palette[3 * i + 2] = level;
+        }
+        break;
     case VGA_DEFAULT_PALETTE_256:
         vga_load_256_palette(s->palette);
         break;

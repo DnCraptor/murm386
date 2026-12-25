@@ -442,6 +442,9 @@ static inline __attribute__((always_inline)) void render_text_line_to(
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
     const unsigned blink = vga_text_blink_state;
+    const unsigned underline = vga_text_underline_key(vga_state ? vga_state->cr[0x14] : 0x1fu,
+                                                      glyph_line);
+    const bool mono = vga_state && vga_text_is_mono(vga_state->ar[0x10]);
 
     if (char_row < text_rows) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
@@ -477,6 +480,8 @@ static inline __attribute__((always_inline)) void render_text_line_to(
                 glyph = 0xFF;
             } else if (vga_text_glyph_hidden(attr, blink)) {
                 glyph = 0;
+            } else if (vga_text_underlined(attr, underline)) {
+                glyph = 0xFF;
             } else if (frank_overlay_row((frame_vram_offset + char_row *
                            (unsigned)text_stride_cells + (unsigned)col) & 0x3fffu,
                            ch, glyph_line, (unsigned)char_height, &glyph)) {
@@ -493,8 +498,9 @@ static inline __attribute__((always_inline)) void render_text_line_to(
             }
             const unsigned colors = vga_text_effective_attr(attr, blink);
             if (colors != cached_attr) {
-                const unsigned fg = colors & 0x0fu;
-                const unsigned bg = colors >> 4;
+                const unsigned shown = mono ? vga_text_mono_attr((uint8_t)colors) : colors;
+                const unsigned fg = shown & 0x0fu;
+                const unsigned bg = shown >> 4;
 #if defined(M2P2_HSTX_AUDIO)
                 if (output == TEXT_HSTX_HDMI) {
                     left[0] = hstx_text_palette[(bg << 4) | bg];

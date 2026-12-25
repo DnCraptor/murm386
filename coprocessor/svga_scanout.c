@@ -23,7 +23,7 @@ typedef struct {
     const volatile uint8_t *sram, *tail;
     uint32_t start, stride;
     unsigned width, height, top, scale;
-    unsigned cols, char_height, font_a, font_b;
+    unsigned cols, char_height, underline, font_a, font_b;
     unsigned cursor_start, cursor_end;
     int cursor_x, cursor_y;
     bool text, blink, cursor, legacy;
@@ -41,7 +41,7 @@ static scan_config scan;
 #define SCAN_FIELDS(F) \
     F(sram); F(tail); F(start); F(stride); \
     F(width); F(height); F(top); F(scale); \
-    F(cols); F(char_height); F(font_a); F(font_b); \
+    F(cols); F(char_height); F(underline); F(font_a); F(font_b); \
     F(cursor_start); F(cursor_end); F(cursor_x); F(cursor_y); \
     F(text); F(blink); F(cursor); F(legacy); \
     F(format); F(compare); F(panning); F(plane_mask)
@@ -124,7 +124,7 @@ bool svga_scanout_planar800(const uint8_t *sram, const uint8_t *tail,
 }
 
 bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
-                       unsigned char_height, unsigned stride_cells,
+                       unsigned char_height, unsigned underline, unsigned stride_cells,
                        unsigned start_cell, unsigned font_a, unsigned font_b,
                        bool blink, int cursor_x, int cursor_y,
                        unsigned cursor_start, unsigned cursor_end, bool cursor) {
@@ -139,6 +139,7 @@ bool svga_scanout_text(const uint8_t *sram, unsigned cols, unsigned rows,
     requested.scale = requested.height <= 200 ? 2 : 1;
     requested.top = (OUT_H - requested.height * requested.scale) / 2u;
     requested.cols = cols; requested.char_height = char_height;
+    requested.underline = underline;
     requested.font_a = font_a * 32768u + 2u; requested.font_b = font_b * 32768u + 2u;
     requested.blink = blink; requested.cursor = cursor;
     requested.cursor_x = cursor_x; requested.cursor_y = cursor_y;
@@ -375,6 +376,7 @@ static void SCAN_OVERLAY(render_text, text)(unsigned y, hstx_video_packet_t *pac
         unsigned ch = cell[0], attr = cell[1];
         unsigned font = attr & 8u ? scan.font_b : scan.font_a;
         unsigned glyph = scan.sram[font + (ch * 32u + glyph_line) * 4u];
+        if (glyph_line == scan.underline && (attr & 0x77u) == 1u) glyph = 0xff;
         if (scan.blink && (attr & 0x80u) && !blink_phase) glyph = 0;
         if (scan.cursor && blink_phase && (int)col == scan.cursor_x &&
             (int)row == scan.cursor_y && glyph_line >= scan.cursor_start &&

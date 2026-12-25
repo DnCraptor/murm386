@@ -582,6 +582,21 @@ static const VgaRegs vga_320x200x256 = {
      0x41,0x00,0x0F,0x00,0x00}
 };
 
+/* Mode 07h: the monochrome adapter. Miscellaneous Output bit 0 puts the CRTC
+ * at 3B4h, GR06h the buffer at B0000h, CR14h the underline into the last line
+ * of the character. The attribute registers leave black, normal and bright. */
+static const VgaRegs vga_80x25_mono = {
+    0x66,
+    {0x03,0x00,0x03,0x00,0x02},
+    {0x5F,0x4F,0x50,0x82,0x55,0x81,0xBF,0x1F,
+     0x00,0x4F,0x0D,0x0E,0x00,0x00,0x00,0x00,
+     0x9C,0x0E,0x8F,0x28,0x0F,0x96,0xB9,0xA3,0xFF},
+    {0x00,0x00,0x00,0x00,0x00,0x10,0x0A,0x00,0xFF},
+    {0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,
+     0x10,0x18,0x18,0x18,0x18,0x18,0x18,0x18,
+     0x0E,0x00,0x0F,0x08,0x00}
+};
+
 static const VgaMode vga_modes[] = {
     {0x00,1,40,24,16,0x0800,0x3D4,0xB8000,0x8000,&vga_40x25_text},
     {0x01,1,40,24,16,0x0800,0x3D4,0xB8000,0x8000,&vga_40x25_text},
@@ -591,7 +606,7 @@ static const VgaMode vga_modes[] = {
     {0x04,0,40,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_320x200x4},
     {0x05,0,40,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_320x200x4},
     {0x06,0,80,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_640x200x2},
-    {0x07,1,80,24,16,0x1000,0x3B4,0xB0000,0x8000,&vga_80x25_text},
+    {0x07,1,80,24,16,0x1000,0x3B4,0xB0000,0x8000,&vga_80x25_mono},
 
     {0x0D,0,40,24,8, 0x2000,0x3D4,0xA0000,0x20000,&vga_320x200x16},
     {0x0E,0,80,24,8, 0x4000,0x3D4,0xA0000,0x20000,&vga_640x200x16},
@@ -1348,6 +1363,16 @@ static uint8_t bios_10h_selected_scanline_char_height(void)
     }
 }
 
+/* Mode 07h underlines in the last line of the character, whatever font is
+ * loaded. The colour modes keep the underline below the character. */
+static void bios_10h_program_mono_underline(CPU* cpu, uint8_t height)
+{
+    if (read86(0x449) != 0x07)
+        return;
+    cpu_portout8(0x3B4, 0x14);
+    cpu_portout8(0x3B5, (height - 1) & 0x1F);
+}
+
 /*
  * Apply AH=12h/BL=30h text scan-line selection on the next mode set.
  *
@@ -1389,6 +1414,7 @@ static void bios_10h_apply_selected_text_scanlines(CPU* cpu)
     reg09 = (reg09 & 0xE0) | ((height - 1) & 0x1F);
     cpu_portout8(crtc, 0x09);
     cpu_portout8(crtc + 1, reg09);
+    bios_10h_program_mono_underline(cpu, height);
 }
 
 /* Point INT 43h (graphics character table) at the ROM font of HEIGHT. */
@@ -1450,6 +1476,8 @@ static bool bios_10h_00h(CPU* cpu)
         VGADefaultPalette palette = VGA_DEFAULT_PALETTE_EGA;
         if (bios_10h_uses_cga_dac(mode))
             palette = VGA_DEFAULT_PALETTE_CGA;
+        else if (mode == 0x07)
+            palette = VGA_DEFAULT_PALETTE_MONO;
         else if (mode == 0x13)
             palette = VGA_DEFAULT_PALETTE_256;
 #ifdef MURM_EXT_HOST
@@ -3247,11 +3275,10 @@ static uint16_t bios_10h_restore_bda(uint32_t src)
 
 static uint16_t bios_10h_save_hw(CPU* cpu, uint32_t dst)
 {
-    uint16_t crtc = readw86(0x463);
-    if (crtc == 0)
-        crtc = 0x3D4;
+    const uint8_t misc = cpu_portin8(VGA_MISC_OUTPUT_READ_PORT);
+    const uint16_t crtc = (misc & MSR_COLOR_EMULATION) ? 0x3D4 : 0x3B4;
 
-    write86(dst++, cpu_portin8(VGA_MISC_OUTPUT_READ_PORT));
+    write86(dst++, misc);
 
     for (uint8_t i = 0; i < 5; i++)
         write86(dst++, bios_10h_indexed_read(cpu, VGA_SEQ_INDEX_PORT, i));
@@ -3270,11 +3297,11 @@ static uint16_t bios_10h_save_hw(CPU* cpu, uint32_t dst)
 
 static uint16_t bios_10h_restore_hw(CPU* cpu, uint32_t src)
 {
-    uint16_t crtc = readw86(0x463);
-    if (crtc == 0)
-        crtc = 0x3D4;
+    /* As saved, not as set now: 07h has the CRTC at the other address. */
+    const uint8_t misc = read86(src++);
+    const uint16_t crtc = (misc & MSR_COLOR_EMULATION) ? 0x3D4 : 0x3B4;
 
-    cpu_portout8(VGA_MISC_OUTPUT_WRITE_PORT, read86(src++));
+    cpu_portout8(VGA_MISC_OUTPUT_WRITE_PORT, misc);
 
     for (uint8_t i = 0; i < 5; i++)
         bios_10h_indexed_write(cpu, VGA_SEQ_INDEX_PORT, i, read86(src++));
@@ -3861,7 +3888,10 @@ static void bios_10h_font_access_end(CPU* cpu)
     cpu_portout8(0x3C4, 0x00); cpu_portout8(0x3C5, 0x03);
     cpu_portout8(0x3CE, 0x04); cpu_portout8(0x3CF, 0x00);
     cpu_portout8(0x3CE, 0x05); cpu_portout8(0x3CF, 0x10); /* odd/even write */
-    cpu_portout8(0x3CE, 0x06); cpu_portout8(0x3CF, 0x0E); /* map B8000/32K, text */
+    /* text, map B8000/32K; mode 07h: B0000/32K */
+    const PC *pc = cpu->cb.io;
+    cpu_portout8(0x3CE, 0x06);
+    cpu_portout8(0x3CF, (pc->vga->msr & MSR_COLOR_EMULATION) ? 0x0E : 0x0A);
 }
 
 /*
@@ -3889,6 +3919,7 @@ static void bios_10h_set_text_char_height(CPU* cpu, uint8_t height)
     reg09 = (reg09 & 0xE0) | ((height - 1) & 0x1F);
     cpu_portout8(crtc, 0x09);
     cpu_portout8(crtc + 1, reg09);
+    bios_10h_program_mono_underline(cpu, height);
     writew86(0x485, height);
     /*
      * Current native BIOS standard text modes are 400 scan-line VGA modes.

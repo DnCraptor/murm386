@@ -82,7 +82,7 @@ static void text(void) {
     sram[0] = 66; sram[1] = 0x81;
     sram[2 + 65 * 128] = 0x81;
     sram[2 + 66 * 128] = 0xff;
-    assert(svga_scanout_text(sram, 80, 25, 16, 80, 0xffff, 0, 0,
+    assert(svga_scanout_text(sram, 80, 25, 16, 31, 80, 0xffff, 0, 0,
                                  true, 0, 0, 1, 2, true));
     svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, false, true);
@@ -94,7 +94,7 @@ static void text(void) {
     for (unsigned x = 0; x < 8; ++x) assert(P.pixels[x] == 31);
     check_packet();
     colors(true);
-    assert(svga_scanout_text(sram, 40, 25, 16, 40, 0xffff, 0, 0,
+    assert(svga_scanout_text(sram, 40, 25, 16, 31, 40, 0xffff, 0, 0,
                                  true, -1, -1, 0, 0, false));
     svga_scanout_latch();
     reset_packet(); svga_scanout_render(40, &buf.packet, true, true);
@@ -104,7 +104,23 @@ static void text(void) {
     memset(P.vga, 0xff, sizeof P.vga);
     svga_scanout_render(0, &buf.packet, true, true);
     for (unsigned x = 0; x < 640; ++x) assert(P.vga[x] == 0);
-    assert(!svga_scanout_text(sram, 80, 25, 0, 80, 0, 0, 0, false, 0, 0, 0, 0, false));
+    // Mode 07h: line 15 of attribute 01h (and 81h while it shows), no other.
+    colors(false);
+    sram[4] = 66; sram[5] = 0x01; sram[8] = 66; sram[9] = 0x81;
+    sram[12] = 66; sram[13] = 0x11;
+    assert(svga_scanout_text(sram, 80, 25, 16, 15, 80, 0, 0, 0,
+                                 true, -1, -1, 0, 0, false));
+    svga_scanout_latch();
+    for (unsigned blink = 0; blink < 2; ++blink)
+        for (unsigned line = 14; line < 16; ++line) {
+            reset_packet(); svga_scanout_render(40 + line, &buf.packet, false, blink);
+            for (unsigned x = 0; x < 8; ++x) {
+                assert((P.pixels[8 + x] == 31) == (line == 15));
+                assert((P.pixels[16 + x] == 31) == (line == 15 && blink));
+                assert(P.pixels[24 + x] == P.pixels[24]);
+            }
+        }
+    assert(!svga_scanout_text(sram, 80, 25, 0, 31, 80, 0, 0, 0, false, 0, 0, 0, 0, false));
 }
 /* OSD uses the ordinary text renderer with a different physical start,
  * font slot 0, full background intensity and no guest cursor/blink. */
@@ -120,7 +136,7 @@ static void osd_text(void) {
         colors(analog != 0);
         svga_scanout_color(8, 255, 255, 255, true, analog != 0);
         assert(svga_scanout_text(sram, EXT_OSD_COLS, EXT_OSD_ROWS,
-            EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
+            EXT_OSD_CHAR_HEIGHT, EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
             EXT_OSD_CELLS_OFFSET / EXT_OSD_CELL_BYTES, 0, 0,
             false, -1, -1, 0, 0, false));
         svga_scanout_latch();
@@ -378,7 +394,7 @@ static void overlay_selection(void) {
     assert(svga_scanout_indexed(sram, NULL, 640, 480, 640, 0));
     svga_scanout_latch();
     assert(svga_scanout_overlay_kind() == SVGA_OVL_INDEXED);
-    assert(svga_scanout_text(sram, 80, 25, 16, 80, 0, 0, 0,
+    assert(svga_scanout_text(sram, 80, 25, 16, 31, 80, 0, 0, 0,
                               false, 0, 0, 0, 0, false));
     assert(svga_scanout_overlay_kind() == SVGA_OVL_INDEXED);
     svga_scanout_latch();
