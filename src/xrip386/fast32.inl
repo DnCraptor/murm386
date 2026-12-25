@@ -5,16 +5,21 @@
  * run_instructions(). tools/fast16_test compares the two.
  */
 
-#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
-#define F32_CODE(name) __attribute__((noinline, used, section(".fast32.text." #name))) name
-#else
-#define F32_CODE(name) __attribute__((noinline, used, section("fast32_text"))) name
+/* What fast32_m33.S calls stays in flash: its SRAM is for the traces. */
+#define F32_CODE(name) __attribute__((noinline, used)) name
+#if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
 #endif
 
 /* As fast16_run(); extended: the size of extended memory, ports: I/O needs
  * no look at the permission map. */
 uint32_t fast32_run(uint32_t limit, CPU *cpu, uint32_t extended, uint32_t ports);
+/* Its state (X_*) lies below its tables. */
+extern uint32_t fast32_tables[];
+#define F32_WINDOW (fast32_tables[-12])         /* stores that need no look at translated code */
+#define F32_WINDOW_SIZE (fast32_tables[-11])
+#define F32_TABLE (fast32_tables[-13])          /* the traces, or 0 */
+#define F32_CUT (fast32_tables[-14])            /* one should start here */
 
 /* JITMODE 0 has the PM32 translator instead */
 #if XLAT
@@ -148,7 +153,17 @@ uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opco
     return true;
 }
 
-/* Memory that is not conventional or extended RAM */
+#if FAST16_JIT
+/* What a trace leaves to C: memory other than that it knows (fast32_jit.c) */
+uint32_t jit32_read(uint32_t address, uint32_t size) { return read_sized(address, (uint8_t)size); }
+void jit32_write(uint32_t address, uint32_t value, uint32_t size)
+{
+    if (size == 1u && address - 0xA0000u < 0x20000u) iomem_write8(g_pc, address, (uint8_t)value);
+    else write_sized(address, value, (uint8_t)size);    /* (tells jit32_note_write() of code) */
+}
+#endif
+
+/* Memory that is not conventional or extended RAM, or has code */
 uint32_t F32_CODE(f32_read8)(uint32_t address) { return mem_read8(address); }
 uint32_t F32_CODE(f32_read16)(uint32_t address) { return mem_read16(address); }
 uint32_t F32_CODE(f32_read32)(uint32_t address) { return mem_read32(address); }
@@ -283,6 +298,7 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
             moved = pc_guest_video_copy(si, di, bytes);     /* the device takes the block at once */
         }
         if (moved) {
+            JIT32_NOTE(di, moved);
             if (kind == 0xA4) dwordregs[regsi] = si + moved;
             dwordregs[regdi] = di + moved;
             if (!rep) return true;

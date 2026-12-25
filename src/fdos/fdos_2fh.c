@@ -17,6 +17,11 @@
 #if FAST16_JIT
 #include "../xrip386/fast16_jit.h"
 #endif
+#if FAST16_JIT && FAST32
+#define JIT32_STAT(field) jit32_stats.field
+#else
+#define JIT32_STAT(field) 0u
+#endif
 #if XLAT_PM32
 #include "xlat/pm32_cache.h"
 #endif
@@ -553,6 +558,16 @@ ret:
     return res;
 }
 
+/* The traces of protected-mode code know nothing of these copies. */
+static inline void xms_written(uint32_t offset, uint32_t length)
+{
+#if FAST16_JIT && FAST32
+    jit32_note_write(FDOS_XMS_EMB_BASE_PHYS + offset, length);
+#else
+    (void)offset; (void)length;
+#endif
+}
+
 static inline void xms_move_to(uint32_t destination, uint32_t source, uint32_t length) {
     dpb_watch_check_chain("xms_move_to 1");
     while (length--)
@@ -878,6 +893,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
                 xms_move_mem_to_mem(move_data.destination_offset, move_data.source_offset, move_data.length);
             } else if (!move_data.source_handle) {
                 xms_move_to(move_data.destination_offset, move_data.source_offset, move_data.length);
+                xms_written(move_data.destination_offset, move_data.length);
             } else if (!move_data.destination_handle) {
                 const uint32_t src = move_data.source_offset;
                 const uint32_t dst = move_data.destination_offset;
@@ -905,6 +921,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
 #endif
             } else {
                 xms_move_xms_to_xms(move_data.destination_offset, move_data.source_offset, move_data.length);
+                xms_written(move_data.destination_offset, move_data.length);
             }
             CPU_AX = 1;
             CPU_BL = 0;
@@ -1065,6 +1082,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
             if (base != old_base && old_size) {
                 xms_update_ff_qspi_floor(base + new_size);
                 xms_move_xms_to_xms(base, old_base, old_size);
+                xms_written(base, old_size);
             }
             h->base = base;
             h->size = new_size;
@@ -1236,11 +1254,11 @@ static void jit_2fh(CPU *cpu)
             case 13: v = s->record_us / 1000u; break;
             case 51: v = (uint32_t)(s->fast32_us / 1000u); break;
             case 52: v = (uint32_t)(s->fast32_insns / 1000u); break;
-            case 14: v = jit16_stats.traces; break;
-            case 15: v = jit16_stats.live; break;
-            case 48: v = jit16_stats.evicted; break;
-            case 49: v = jit16_stats.killed; break;
-            case 50: v = jit16_stats.flushes; break;
+            case 14: v = jit16_stats.traces + JIT32_STAT(traces); break;
+            case 15: v = jit16_stats.live + JIT32_STAT(live); break;
+            case 48: v = jit16_stats.evicted + JIT32_STAT(evicted); break;
+            case 49: v = jit16_stats.killed + JIT32_STAT(killed); break;
+            case 50: v = jit16_stats.flushes + JIT32_STAT(flushes); break;
 #endif
             default: {
                 unsigned opcode = 0;

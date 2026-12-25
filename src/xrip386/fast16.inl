@@ -391,9 +391,50 @@ static __time_critical_func() __attribute__((noinline)) bool run_left(CPU *c, ui
 }
 
 #if FAST32
+static __attribute__((noinline)) uint32_t f32_run(uint32_t count, CPU *c, bool traces)
+{
+#if FAST16_JIT
+    F32_TABLE = traces ? (uint32_t)(uintptr_t)jit32_slots() : 0u;
+    F32_WINDOW = jit32_window;
+    F32_WINDOW_SIZE = jit32_window_size;
+    jit32_running = true;
+#else
+    (void)traces;
+    F32_WINDOW = 0x100000u;
+    F32_WINDOW_SIZE = extended_memory_size - 0x4000u;
+#endif
+    const uint32_t ran = fast32_run(count, c, extended_memory_size, cpl <= iopl);
+    F16_JIT(jit32_running = false;)
+    retired += ran;
+    return ran;
+}
+
+#if FAST16_JIT
+/* As jit16_record() */
+static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
+{
+    uint32_t done = 0;
+    if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u || !jit32_record_begin(XRIP_IP))
+        return 0;
+    bool stuck = false;
+    while (done < count && !(c->intr && ifl) && !c->native_done && f32_ready(c)) {
+        if (!jit32_record_insn(XRIP_IP, dwordregs))
+            break;
+        if (!f32_run(1, c, false)) {
+            stuck = !(c->intr && ifl);
+            break;
+        }
+        ++done;
+        if (!jit32_record_next(XRIP_IP))
+            break;
+    }
+    jit32_record_end(stuck);
+    return done;
+}
+#endif
+
 /* Protected mode: fast32 where it can, fast16 for 16-bit code. How many it
- * ran; XRIP takes n more. This lies with fast32: nothing here may run guest
- * code, which could end the program and with it this code. */
+ * ran; XRIP takes n more. */
 static uint32_t F32_CODE(run_protected)(CPU *c, uint32_t count, uint32_t *n, uint32_t *dense)
 {
     const bool flat = f32_ready(c);
@@ -407,8 +448,20 @@ static uint32_t F32_CODE(run_protected)(CPU *c, uint32_t count, uint32_t *n, uin
     jit16_busy = true;                          /* no traces from a port handler either */
 #endif
     uint32_t ran;
+    bool again = false;
     if (flat) {
-        ran = fast32_run(count, c, extended_memory_size, cpl <= iopl);
+#if !FAST16_JIT
+        ran = f32_run(count, c, false);
+#else
+        const bool traces = jit32_ready(extended_memory_size);
+        ran = f32_run(count, c, traces);
+        if (traces && F32_CUT && ran < count && !(c->intr && ifl)) {
+            F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
+            ran += jit32_record(c, count - ran);
+            F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
+            again = true;
+        }
+#endif
     } else {
         if (!f16_tables_changed) f16_tables();
         cpu_state.f16.sreg = segregs;
@@ -421,15 +474,19 @@ static uint32_t F32_CODE(run_protected)(CPU *c, uint32_t count, uint32_t *n, uin
 #endif
         ran = fast16_run(count, c);
         cpu_state.f16.extended = 0;
+        retired += ran;
     }
     F16_JIT(jit16_busy = busy;)
-    retired += ran;
     F16_STAT(fast16_stats.fast32_us += timer_hw->timerawl - t0;
              fast16_stats.fast32_insns += ran;)
 #ifdef FAST16_COUNT
     fast16_retired += ran;
 #endif
     if (ran >= count) return count;
+    if (again) {
+        *n = 0;
+        return ran;
+    }
     *dense = ran > 4u ? 1u : *dense < 32u ? *dense * 2u : 32u;
     *n = *dense < count - ran ? *dense : count - ran;
     F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
@@ -448,6 +505,9 @@ static __time_critical_func() void run_guest(uint32_t count)
 #if FAST16_JIT
     const bool may = !jit16_busy && !xlat_busy;
     if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick();
+#if FAST32
+    if (may && fast32_loaded) jit32_tick();
+#endif
 #endif
     /* Latched by a native caller that waits (request_terminate()): not one
      * instruction, as in run_instructions(). */
@@ -458,7 +518,7 @@ static __time_critical_func() void run_guest(uint32_t count)
         if (protected_mode && F32_ON && f32_here()) {
             uint32_t n;
             count -= run_protected(c, count, &n, &dense);
-            if (!count || !run_left(c, &count, n)) return;
+            if (!count || (n ? !run_left(c, &count, n) : c->native_done || halted)) return;
             continue;
         }
         if (unlikely(f16_tables_changed)) f16_tables();

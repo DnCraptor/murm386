@@ -68,9 +68,11 @@ void *xlat_test_calloc(size_t size)
 }
 void *xlat_test_near(size_t size)
 {
-    void *p = mmap((void *)0x00900000, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    static uintptr_t at = 0x00900000;
+    void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    at += 0x10000u;
 #if FAST32
-    fast32_test_traces = p; fast32_test_traces_size = (uint32_t)size;     /* stub/fast32_arena.h */
+    if (!fast32_test_traces) fast32_test_traces = p, fast32_test_traces_size = (uint32_t)size;     /* stub/fast32_arena.h */
 #endif
     return p == MAP_FAILED ? NULL : p;
 }
@@ -107,6 +109,13 @@ void iomem_write8(void *o, uint32_t a, uint8_t v)
     if ((a -= 0xA0000u) >= 0x10000u) return;
     if (!UNCHAINED) { vga[a] = v; return; }
     for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) vga[k << 16 | a] = gc[5] & 1 ? latches[k] : v;
+}
+/* (vga.c) */
+struct { uint8_t *base; uint32_t shift; } vga_direct;
+static void vga_direct_update(void)
+{
+    const unsigned planes = seq[2] & 15;
+    vga_direct.base = !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + (__builtin_ctz(planes) << 16) : NULL;
 }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
 {
@@ -226,9 +235,9 @@ static void out8(void *o, int p, u8 v)
             break;
         case 0x61: port61 = v; break;
         case 0x3C4: seq_at = v & 7; break;
-        case 0x3C5: seq[seq_at] = v; break;
+        case 0x3C5: seq[seq_at] = v; vga_direct_update(); break;
         case 0x3CE: gc_at = v & 15; break;
-        case 0x3CF: gc[gc_at] = v; break;
+        case 0x3CF: gc[gc_at] = v; vga_direct_update(); break;
         case 0x3D4: crtc_at = v & 31; break;
         case 0x3D5: crtc[crtc_at] = v; break;
         case 0x3C8: dac_at = v * 3u; break;
@@ -404,7 +413,7 @@ static bool int10(CPU *c, void *o)
     if (AH == 0) {
         if (shot && ram[0x449] == 0x13) { screen(shot); shot_taken = true; }
         ram[0x449] = AL & 0x7F; memset(vga, 0, sizeof(vga));
-        seq[2] = 15; seq[4] = 0x0E; memset(gc, 0, sizeof(gc)); memset(crtc, 0, sizeof(crtc));
+        seq[2] = 15; seq[4] = 0x0E; memset(gc, 0, sizeof(gc)); vga_direct_update(); memset(crtc, 0, sizeof(crtc));
     }
     else if (AH == 0x0F) { AX = 80 << 8 | ram[0x449]; BX &= 0xFF; }
     else if (AX == 0x1A00) { AL = 0x1A; BX = 8; }
@@ -539,6 +548,12 @@ static void report(void)
     fprintf(stderr, "traces: %u tried, %u translated, %u insns, %u bytes; %u live; %u too cold, %u evicted, %u flushes, %u killed, %u links\n",
             j->attempts, j->traces, j->insns, j->bytes, j->live, j->cold, j->evicted, j->flushes, j->killed, j->links);
     if (getenv("TRACES")) jit16_dump(getenv("TRACES"));
+#if FAST32
+    j = &jit32_stats;
+    fprintf(stderr, "32-bit: %u tried, %u translated, %u insns, %u bytes; %u live; %u too cold, %u evicted, %u flushes, %u killed, %u links\n",
+            j->attempts, j->traces, j->insns, j->bytes, j->live, j->cold, j->evicted, j->flushes, j->killed, j->links);
+    if (getenv("TRACES32")) jit32_dump(getenv("TRACES32"));
+#endif
 #endif
 #if XLAT_PM32
     const pm32_stats_t *p = &pm32_stats;

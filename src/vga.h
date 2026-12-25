@@ -204,5 +204,11 @@ struct VGAState {
 
 uint32_t get_uticks();
 
+#if FAST32
+/* A byte written to A0000-AFFFF is one store, at base + (offset << shift),
+ * when there is a base (fast32_m33.S). */
+typedef struct { uint8_t *base; uint32_t shift; } vga_direct_t;
+extern vga_direct_t vga_direct;
+#endif
 
 #endif /* VGA_H */

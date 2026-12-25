@@ -25,15 +25,15 @@ own = set(re.findall(r'^[A-Za-z_][\w \*]*?\b(\w+)\([^;]*$', open(harness).read()
 sources = set(re.findall(r'^[A-Za-z_][\w \*\(\)]*?\b(\w+)\([^;]*$', ''.join(
     open(f, errors='replace').read() for f in sys.argv[4:]), re.M))
 labels = sorted((int(l.split()[0], 16) & ~1, l.split()[2]) for l in     # parts of fast16_run
-                subprocess.run([NM, program], capture_output=True, text=True).stdout.splitlines() if ' f16j_' in l)
+                subprocess.run([NM, program], capture_output=True, text=True).stdout.splitlines() if re.search(r' f(16|32)j_', l))
 for (at, name), (end, _) in zip(labels, labels[1:]):
     print('s %x %x' % (at, end), name)
 for at, size, name in functions(program):
     b = base(name)
     if not size:
         continue
-    kind = 'h' if b in own else where.get(b) or ('s' if re.match(r'fast32_run|f32_|run_protected', b) else
-                                                 'f' if b in sources else None)
+    kind = 'h' if b in own else where.get(b) or ('s' if b in ('fast32_run', 'f16_protected_op', 'f16_protected_ff') else
+                                                 'f' if b in sources or b == 'fast32_cold' else None)
     if kind:
         print(kind, '%x %x' % (at, at + size), name)
 symbols = dict((l.split()[-1], l.split()[0]) for l in
@@ -44,6 +44,6 @@ print('d 11000000 11800000')       # guest memory
 print('d 12000000 13000000')       # the translator's state and L2
 for l in subprocess.run([NM, '-S', program], capture_output=True, text=True).stdout.splitlines():
     f = l.split()
-    if f[-1] == 'jit16_psram': print('d %x %x' % (int(f[0], 16), int(f[0], 16) + int(f[1], 16)))
+    if f[-1] in ('jit16_psram', 'fast32_table_66') and len(f) == 4: print('d %x %x' % (int(f[0], 16), int(f[0], 16) + int(f[1], 16)))
 print('l 13000000 14000000')       # L1
 print('l 900000 a00000')           # the traces of fast16

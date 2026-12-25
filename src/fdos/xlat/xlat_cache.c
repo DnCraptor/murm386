@@ -518,11 +518,17 @@ bool fast32_load(uint32_t now)
     jit16_flush();
 #if defined(XLAT_HOST_TEST)
     fast32_test_arena(true);
+    {
+        static uint8_t *code;
+        if (!code) code = xlat_test_near(JIT32_TEST_ARENA);
+        jit32_start(code, xlat_policy == XLAT_POLICY_FASTER ? JIT32_TEST_ARENA : 0u);
+    }
 #else
     extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
     const uint32_t size = (uint32_t)(__fast32_end__ - __fast32_start__);
     xlat_memcpy(__fast32_start__, __fast32_source__, size);
     xlat_sync_code(__fast32_start__, size);
+    jit32_start(sram_arena + ALIGN8(size), xlat_policy == XLAT_POLICY_FASTER ? XLAT_SRAM_ARENA_SIZE - ALIGN8(size) : 0u);
 #endif
     return fast32_loaded = true;
 }
@@ -532,6 +538,7 @@ void fast32_unload(void)
     if (!fast32_loaded)
         return;
     fast32_loaded = false;
+    jit32_stop();
 #if defined(XLAT_HOST_TEST)
     fast32_test_arena(false);
 #endif

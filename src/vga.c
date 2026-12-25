@@ -529,6 +529,36 @@ static inline void vga_backing_write8(VGAState *s, uint32_t addr, uint8_t val)
 #endif
 }
 
+#if FAST32
+/* For fast32: where a byte written to A0000-AFFFF goes with one store and
+ * nothing else (chain 4; mode Y with one plane). Anew after each change of a
+ * register that takes part. */
+vga_direct_t vga_direct;
+static void __not_in_flash_func(vga_direct_update)(const VGAState *s)
+{
+    uint8_t *base = NULL;
+    uint32_t shift = 0;
+#if !defined(MURM_EXT_SLAVE) && !defined(MURM_EXT_HOST)
+    const uint32_t mask = vga_phys_addr_mask(s);
+    if (mask == 0x3ffffu && ((s->gr[VGA_GFX_MISC] >> 2) & 3) == 1) {
+        const unsigned planes = s->sr[VGA_SEQ_PLANE_WRITE] & 15;
+        if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
+            if (planes == 15) base = s->vga_ram + (s->bank_offset & mask & ~0xffffu);
+        } else if (!(s->gr[VGA_GFX_MODE] & 0x13) && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
+                   !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE]) &&
+                   planes && !(planes & (planes - 1)) && !s->bank_offset) {
+            base = s->vga_ram + __builtin_ctz(planes);
+            shift = 2;
+        }
+    }
+#endif
+    vga_direct.base = base;
+    vga_direct.shift = shift;
+}
+#else
+#define vga_direct_update(s) ((void)0)
+#endif
+
 static inline uint32_t vga_backing_read_word(VGAState *s, uint32_t word)
 {
 #ifdef MURM_EXT_SLAVE
@@ -1615,6 +1645,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write SR%x = 0x%02x\n", s->sr_index, val);
 #endif
         s->sr[s->sr_index] = val & sr_mask[s->sr_index];
+        vga_direct_update(s);
         break;
     case 0x3c6:
         s->pel_mask = val;
@@ -1647,6 +1678,7 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         printf("vga: write GR%x = 0x%02x\n", s->gr_index, val);
 #endif
         s->gr[s->gr_index] = val & gr_mask[s->gr_index];
+        vga_direct_update(s);
         break;
     case 0x3b4:
     case 0x3d4:
@@ -1831,6 +1863,7 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->bank_offset = (val << 16);
             break;
         }
+        vga_direct_update(s);
     }
 }
 
@@ -2439,6 +2472,7 @@ VGAState *vga_init(char *vga_ram, int vga_ram_size,
     s->vbe_regs[VBE_DISPI_INDEX_VIDEO_MEMORY_64K] = s->vga_ram_size >> 16;
 
     vga_initmode(s);
+    vga_direct_update(s);
     return s;
 }
 

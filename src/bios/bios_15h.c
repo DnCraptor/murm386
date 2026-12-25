@@ -4,6 +4,9 @@
 #include "bios.h"
 #if XLAT
 #include "../fdos/xlat/xlat.h"
+#if FAST16_JIT
+#include "../xrip386/fast16_jit.h"
+#endif
 #endif
 
 /*
@@ -358,6 +361,10 @@ static bool bios_15h_87h(CPU* cpu)
         uint16_t w = pload16(src + i * 2);
         pstore16(dst + i * 2, w);
     }
+
+#if FAST16_JIT && FAST32
+    jit32_note_write(dst, bytes);
+#endif
 
     cpu_set_a20(cpu, prev_a20);
 

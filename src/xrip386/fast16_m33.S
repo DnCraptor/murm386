@@ -1897,6 +1897,15 @@ fast16_run:
     sub     lr, r0, #0x100000
     cmp     lr, r1
     bhs     1f
+#if FAST16_JIT
+    .ifc \v, r2                 /* not into the code of a trace of fast32 */
+    ldr     lr, =jit32_range
+    ldrd    lr, r1, [lr]
+    sub     lr, r0, lr
+    cmp     lr, r1
+    blo     1f
+    .endif
+#endif
     \ls     \v, [r11, r0]
     add     lr, r7, #T_EA
     pop     {r1, pc}

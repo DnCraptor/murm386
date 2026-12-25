@@ -38,13 +38,20 @@ static void *pages(void *at, size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 void *xlat_test_calloc(size_t size) { return pages(NULL, size); }
-void *xlat_test_near(size_t size) { return pages((void *)0x00900000, size); }
+void *xlat_test_near(size_t size)
+{
+    static uintptr_t at = 0x00900000;
+    void *p = pages((void *)at, size);
+    at += (size + 0xFFFFu) & ~0xFFFFu;
+    return p;
+}
 #endif
 FPU *fpu_new(void) { return NULL; }
 void fpu_delete(FPU *f) { (void)f; }
 bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (void)o; (void)g; (void)i; return true; }
 bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void)f; (void)c; (void)z; (void)o; (void)g; (void)s; (void)a; return true; }
 
+struct { void *base; uint32_t shift; } vga_direct;      /* (vga.c: no direct writes) */
 /* VGA memory and ports: a hash of every access in order */
 static uint32_t bus_hash;
 static bool bus_trace;

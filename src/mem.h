@@ -78,7 +78,9 @@ static inline void guest_note_ptr_write_n(const void *ptr, uint32_t len)
 #define guest_note_ptr_write_n(ptr, len) ((void)0)
 #endif
 
+#ifndef CHECK_RAM_BOARDER_ENABLED
 #define CHECK_RAM_BOARDER_ENABLED 0
+#endif
 extern unsigned long phys_mem_size;
 extern void* g_pc;
 

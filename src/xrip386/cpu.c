@@ -179,12 +179,21 @@ static __time_critical_func() __attribute__((noinline)) uint32_t mem_read32_far(
     return value;
 }
 
+#if FAST16_JIT && FAST32
+#include "fast16_jit.h"
+#define JIT32_NOTE(address, width) jit32_note_write(address, width)
+#else
+#define JIT32_NOTE(address, width) ((void)0)
+#endif
 #if XLAT
 /* A write past fast memory: xlat_note_write() for translated code there
  * (upper memory, HMA: xlat_code_direct), or for a word that ends in fast
  * memory. */
 #define XLAT_NOTE_FAR(address, width) \
-    do { if ((address) < (XLAT_CODE_MAP_BYTES * 8u << XLAT_CODE_BLOCK_SHIFT)) xlat_note_write_n(address, width); } while (0)
+    do { \
+        if ((address) < (XLAT_CODE_MAP_BYTES * 8u << XLAT_CODE_BLOCK_SHIFT)) xlat_note_write_n(address, width); \
+        JIT32_NOTE(address, width); \
+    } while (0)
 #else
 #define XLAT_NOTE_FAR(address, width) ((void)0)
 #endif

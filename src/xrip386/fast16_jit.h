@@ -14,6 +14,7 @@
 #ifndef JIT16_TRACES
 #define JIT16_TRACES 256
 #endif
+#define JIT16_MAX 48u                   /* instructions of a trace, below a batch (f16j_refill) */
 #define JIT16_HEAT (2 * JIT16_TRACES + (1 << JIT16_COUNT_BITS))
 
 #ifndef __ASSEMBLER__
@@ -26,6 +27,17 @@ typedef struct {
     uint32_t flushes, killed, links, attempts, cold, evicted, compactions;
 } jit16_stats_t;
 extern jit16_stats_t jit16_stats;
+
+/* In SRAM, for the traces of fast16 or those of fast32 */
+typedef struct { uint32_t tag, code; } jit16_slot_t;    /* IP | CS << 16, or EIP; host address | 1 */
+typedef struct {
+    uint16_t heat[JIT16_TRACES];
+    uint8_t count[1u << JIT16_COUNT_BITS];
+    jit16_slot_t slot[(1u << JIT16_BITS) + JIT16_PROBES - 1u];
+} jit16_tables_t;
+extern jit16_tables_t jit16_tables;
+extern uint16_t jit16_start[JIT16_TRACES + 1u];         /* of each, in words, and the end; by address */
+extern uint16_t jit16_number[JIT16_TRACES];
 
 /* Records a path from here on. False: no place for it, or it is there. */
 bool jit16_record_begin(uint32_t cs_base, uint32_t ip);
@@ -52,7 +64,41 @@ void jit16_tick(void);                  /* the counters start again, now and the
 void jit16_code_written(void);          /* xlat_write_lo .. xlat_write_hi */
 void *jit16_table(void);                /* cpu_state.f16.table */
 
+/* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
+#define JIT32_MEMORY 190000u            /* PSRAM: the same as jit16_memory() */
+extern jit16_stats_t jit32_stats;
+/* Its code was put in place: the rest of the arena is for traces */
+void jit32_start(uint8_t *arena, uint32_t size);
+void jit32_stop(void);
+void jit32_flush(void);                 /* forgets all, from anywhere */
+bool jit32_ready(uint32_t extended);    /* before fast32_run(): are there traces? */
+extern bool jit32_running;              /* fast32_run() is on the stack */
+extern uint32_t jit32_killed;           /* the trace that waits for a helper must end */
+uint32_t jit32_read(uint32_t address, uint32_t size);           /* fast32.inl */
+void jit32_write(uint32_t address, uint32_t value, uint32_t size);
+void jit32_tick(void);
+bool jit32_record_begin(uint32_t eip);
+bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8]);
+bool jit32_record_next(uint32_t eip);
+bool jit32_record_end(bool stuck);
+/* Memory was written: is a trace gone? Only the range that has code needs a call. */
+bool jit32_written(uint32_t address, uint32_t size);
+extern uint32_t jit32_range[2];         /* from where, how much */
+#define jit32_code (jit32_range[0])
+#define jit32_code_size (jit32_range[1])
+/* Where a store needs no such look */
+extern uint32_t jit32_window, jit32_window_size, jit32_extended;
+void *jit32_slots(void);
+/* A write by anyone but fast32 */
+static inline void jit32_note_write(uint32_t address, uint32_t size)
+{
+    if (__builtin_expect(jit32_code_size && address < jit32_code + jit32_code_size && address + size > jit32_code, 0) &&
+        jit32_written(address, size))
+        jit32_killed = 1;
+}
+
 #if defined(XLAT_HOST_TEST)
+void jit32_dump(const char *name);
 void jit16_dump(const char *name);      /* the traces and their code, for tools/cycle_model */
 #endif
 
