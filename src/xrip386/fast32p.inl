@@ -383,7 +383,7 @@ static uint32_t F32_PAGED(f32p_run)(uint32_t count, CPU *c, bool traces)
         F16_JIT(f32p_epoch++;)
     }
 #if FAST16_JIT
-    if (f32p_traces != traces) {                /* (F32P_TABLE comes with the code) */
+    if (f32p_traces != traces || (F32P_TABLE && F32P_TABLE != (uint32_t)(uintptr_t)jit32_slots())) {    /* (F32P_TABLE comes with the code) */
         f32p_traces = traces;
         F32P_CSIZE = 0;
     }

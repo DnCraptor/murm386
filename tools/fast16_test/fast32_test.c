@@ -737,6 +737,15 @@ static int program(uint32_t seed)
     int bad = 0;
 #if FAST16_JIT
     if (!below(64)) jit32_flush();      /* (else the traces of other programs stay in the arena) */
+#if VGA_LENDS
+    const uint32_t other = seed * 2246822519u;
+    if (!(other >> 26)) {               /* another room for the traces */
+        static const uint32_t rooms[] = { 0, 0x1000, JIT32_BIG, JIT32_BIG + 0x1400, VGA_LENT_BYTES, 0xF000, VGA_LENT_BYTES, JIT32_BIG };
+        vga_lend_room = rooms[other >> 20 & 7u];
+    }
+    stub_timer.timerawl += 1u << 21;    /* (longer than ROOM_WAIT_MAX) */
+    vga_lent_look = true;
+#endif
 #endif
     for (unsigned r = 0; r < RUNS && ended && !bad; ++r) {
     t = t0;
@@ -888,6 +897,9 @@ int main(int argc, char **argv)
     printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions, %u flushes\n", jit32_stats.traces,
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,
            jit32_stats.compactions, jit32_stats.flushes);
+#if VGA_LENDS
+    printf("display memory: lent %u times\n", vga_lends);
+#endif
 #endif
     return failed != 0;
 }

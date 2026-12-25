@@ -32,8 +32,8 @@ if [[ "${1:-}" == --jit || "${1:-}" == --jit32 ]]; then
     sources+=(../../src/fdos/xlat/*.c ../../src/xrip386/fast16_jit.c ../../src/xrip386/fast32_jit.c)
     # a small arena: every trace makes room for itself; a large one: they stay
     arm-linux-gnueabihf-gcc "${flags[@]}" -DJIT32_PATIENCE=1u -DXLAT_SRAM_ARENA_SIZE=1536u -DJIT32_TEST_ARENA=2560u -DJIT16_PAYS=0u -DJIT16_MARGIN=0u \
-        -DJIT16_BATCH=64u "${sources[@]}" -lm -Wl,-z,noexecstack -o "$out-small"
-    arm-linux-gnueabihf-gcc "${flags[@]}" -DJIT32_PATIENCE=2u -DXLAT_SRAM_ARENA_SIZE=36864u -DJIT32_TEST_ARENA=24576u "${sources[@]}" -lm \
+        -DJIT16_BATCH=64u -DJIT32_BIG=0x3C00u -DJIT32_TRACES=40u -DJIT32_ENOUGH=0u -DROOM_WAIT=4096u -DROOM_WAIT_MAX=8192u "${sources[@]}" -lm -Wl,-z,noexecstack -o "$out-small"
+    arm-linux-gnueabihf-gcc "${flags[@]}" -DJIT32_PATIENCE=2u -DXLAT_SRAM_ARENA_SIZE=36864u -DJIT32_TEST_ARENA=24576u -DJIT32_ENOUGH=0u -DROOM_WAIT=4096u -DROOM_WAIT_MAX=8192u "${sources[@]}" -lm \
         -Wl,-z,noexecstack -o "$out"
     qemu-arm "$out-small" "${1:-25000}" "${2:-1}" | grep -v '^\[op_'
 else

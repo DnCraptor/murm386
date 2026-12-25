@@ -96,7 +96,7 @@
 
 #define X_WLO     -48           /* where a store needs no look at translated code: from here, */
 #define X_WSIZE   -44           /* so many bytes */
-#define X_TABLE   -52           /* the traces (jit16_tables.slot), or 0 */
+#define X_TABLE   -52           /* the traces (jit32_place.slot), or 0 */
 #define X_CUT     -56           /* a trace should start at EIP */
 #define X_SS      -64           /* the base of the stack segment */
 #define X_SM      -68           /* the part of ESP that is the stack pointer */
@@ -543,7 +543,9 @@ fast32_cold:
 .Llook:
     ldr     r1, [r7, #X_TABLE]
     cbz     r1, .Lnext
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r2, =jit32_place
+    ldr     r2, [r2, #8]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1645,8 +1647,9 @@ fast32p_sync:
 /* To EIP r0 */
     FN      f32j_goto
     push    {r1, r2}
-    ldr     r1, =jit16_tables + JIT16_HEAT
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r1, =jit32_place
+    ldrd    r1, r2, [r1, #4]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1665,8 +1668,9 @@ fast32p_sync:
     FN      f32j_link
     ldr     r0, [lr, #-1]
     push    {r1, r2}
-    ldr     r1, =jit16_tables + JIT16_HEAT
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r1, =jit32_place
+    ldrd    r1, r2, [r1, #4]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1689,7 +1693,8 @@ fast32p_sync:
     push    {r1-r3, lr}
     ldr     r12, =fast32_tables
     ldrh    r2, [lr, #-19]      /* its number */
-    ldr     r1, =jit16_tables
+    ldr     r1, =jit32_place
+    ldr     r1, [r1]
     ldrh    r3, [r1, r2, lsl #1]
     adds    r3, r3, #(JIT32_RUN / 64)
     strh    r3, [r1, r2, lsl #1]

@@ -121,42 +121,48 @@ static double mips = 10;
 /* LEND=1: the last part of vga[] is lent to the traces, as in vga.c: they get
  * another place, in reach of a BL here; what the guest has there is in
  * vga_copy[] then, and vga[] keeps a pattern that nobody may touch. LEND=2: it is
- * shown, off and on. */
+ * shown, off and on. LEND=3: never more than in mode Y. */
 static uint8_t vga_copy[VGA_LENT_BYTES];
-static bool vga_is_lent;
+static uint32_t vga_near = 0x40000u;               /* what is lent begins here */
+static void vga_direct_update(void);
 static unsigned lend, lends;
 uint32_t vga_lent_accesses;
 volatile bool vga_lent_look;
-#define VGA_AT(at) (*(vga_is_lent && (at) >= VGA_LENT_FROM ? (vga_lent_accesses++, vga_copy + (at) - VGA_LENT_FROM) : vga + (at)))
-bool vga_can_lend(void)
+#define VGA_AT(at) (*((at) >= vga_near ? (vga_lent_accesses++, vga_copy + (at) - vga_near) : vga + (at)))
+uint32_t vga_can_lend(void)
 {
     static uint32_t some = 1;
     static bool shown;
     some = some * 1103515245u + 12345u;
     if (lend == 2 && !(some >> 16 & 255u)) shown = !shown;
-    return lend && !shown;
+    return !lend || shown ? 0u : UNCHAINED || lend == 3 ? VGA_LENT_FROM : VGA_LENT_CHAINED;
 }
-uint8_t *vga_lend(uint8_t *copy)
+uint8_t *vga_lend(uint8_t *copy, uint32_t *size)
 {
     static uint8_t *place;
     (void)copy;
-    if (vga_is_lent || !vga_can_lend()) return NULL;
+    const uint32_t from = vga_near != 0x40000u ? 0u : vga_can_lend();
+    if (!from) return NULL;
     if (!place) place = xlat_test_near(VGA_LENT_BYTES);
-    memcpy(vga_copy, vga + VGA_LENT_FROM, VGA_LENT_BYTES);
-    memset(vga + VGA_LENT_FROM, 0x5A, VGA_LENT_BYTES);
-    vga_is_lent = true;
+    *size = 0x40000u - from;
+    memcpy(vga_copy, vga + from, *size);
+    memset(vga + from, 0x5A, *size);
+    vga_near = from;
+    vga_direct_update();
     vga_lent_accesses = 0;
     lends++;
     return place;
 }
 void vga_take_back(void)
 {
-    if (!vga_is_lent) return;
-    for (unsigned k = 0; k < VGA_LENT_BYTES; ++k) if (vga[VGA_LENT_FROM + k] != 0x5A) panic("a direct write to what is lent");
-    memcpy(vga + VGA_LENT_FROM, vga_copy, VGA_LENT_BYTES);
-    vga_is_lent = false;
+    for (uint32_t k = vga_near; k < 0x40000u; ++k) if (vga[k] != 0x5A) panic("a direct write to what is lent");
+    memcpy(vga + vga_near, vga_copy, 0x40000u - vga_near);
+    vga_near = 0x40000u;
+    vga_direct_update();
 }
 #else
+#define vga_near 0x40000u
+#define VGA_LENT_FROM 0u
 #define VGA_AT(at) vga[at]
 #endif
 
@@ -186,7 +192,7 @@ vga_direct_t vga_direct;
 static void vga_direct_update(void)
 {
     const unsigned planes = seq[2] & 15;
-    uint8_t *const base = vbe_on ? NULL : !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + __builtin_ctz(planes) : NULL;
+    uint8_t *const base = vbe_on ? NULL : !UNCHAINED ? vga : vga_near >= VGA_LENT_FROM && !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + __builtin_ctz(planes) : NULL;
     vga_direct.base = base;
     vga_direct.shift = UNCHAINED ? 2 : 0;
     vga_direct.linear = UNCHAINED || !base ? 0 : (uintptr_t)base - 0xA0000u;
@@ -912,7 +918,7 @@ static void report(void)
 #if FAST32
     fprintf(stderr, "fast32: loaded %u times, now %s\n", fast32_test_loads, fast32_loaded ? "in" : "out");
 #if VGA_LENDS
-    fprintf(stderr, "display memory: lent %u times, %s; %u accesses since\n", lends, vga_is_lent ? "now too" : "not now", vga_lent_accesses);
+    fprintf(stderr, "display memory: lent %u times, %s; %u accesses since\n", lends, vga_near != 0x40000u ? "now too" : "not now", vga_lent_accesses);
     vga_take_back();
 #endif
 #endif
