@@ -72,3 +72,5 @@ firmware/m2p2p-386-HSTX-504-P66-cf6406e-tim-stats.uf2: c04b501-heroes2-stats plu
 firmware/m2p2p-386-HSTX-504-P66-cf6406e-tim-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-f3c02f0-sound-stats.uf2: cf6406e-tim-stats plus the OPL status ports: 38Ah/38Bh no longer look like a second chip, 220h-229h answer only with the Sound Blaster enabled. INSTALL.COM of The Incredible Machine now offers the Sound Blaster (or the AdLib when the Sound Blaster is off) in place of Pro Audio.
 firmware/m2p2p-386-HSTX-504-P66-f3c02f0-sound-emm-stats.uf2: the same with EMM=ON.
+firmware/m2p2p-386-HSTX-504-P66-0b8e2fa-quake-stats.uf2: f3c02f0-sound-stats plus the fix for JMP through a TSS (CWSDPMI, so Quake and other DJGPP programs start) and a TLB that leads straight to PSRAM while paging is on.
+firmware/m2p2p-386-HSTX-504-P66-0b8e2fa-quake-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
