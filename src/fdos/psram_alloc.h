@@ -20,5 +20,8 @@ uint32_t fdos_native_span_capacity(const fdos_psram_span *span);
 /* Callers grow within capacity; a size of zero releases the span. */
 void fdos_native_span_set_size(fdos_psram_span *span, uint32_t size);
 void fdos_native_span_release_owner(uint16_t owner);
+/* The native stack arena (task.c) while no program has its stack there, if
+ * it is that large: for the traces, which leave it in xlat_stacks_enter(). */
+void *fdos_native_stack_arena_idle(uint32_t size);
 
 #endif

@@ -3319,6 +3319,10 @@ static int arm_elf_native_stack_acquire(ULONG size, uintptr_t *bottom,
   next = (cursor - size) & ~(uintptr_t)7u;
   if (next < arena_begin)
     return DE_NOMEM;
+#if XLAT
+  if (!xlat_stacks_enter())
+    return DE_NOMEM;
+#endif
 
   *previous_cursor = cursor;
   *bottom = next;
@@ -3335,6 +3339,23 @@ static void arm_elf_native_stack_release(uintptr_t bottom,
   /* Native EXEC is synchronous; stack reservations must unwind in LIFO order. */
   if (arm_elf_native_stack_cursor == bottom)
     arm_elf_native_stack_cursor = previous_cursor;
+#if XLAT
+  if (arm_elf_native_stack_cursor == arm_elf_native_stack_arena_end())
+    xlat_stacks_leave();
+#endif
+}
+
+void *fdos_native_stack_arena_idle(uint32_t size)
+{
+  const uintptr_t begin = arm_elf_native_stack_arena_begin();
+  const uintptr_t end = arm_elf_native_stack_arena_end();
+
+  if (!arm_native_runtime_available() ||
+      end <= (uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + ARM_ELF_NATIVE_STACK_ARENA_SIZE ||
+      size > end - begin ||
+      (arm_elf_native_stack_cursor != 0 && arm_elf_native_stack_cursor != end))
+    return NULL;
+  return (void *)begin;
 }
 
 /*

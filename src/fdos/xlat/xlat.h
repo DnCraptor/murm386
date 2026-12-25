@@ -502,7 +502,16 @@ void xlat_native_leave(void);
 
 void xlat_set_policy(uint8_t policy);   /* JITMODE, at run time */
 void xlat_release_due(void);
-uint32_t xlat_block_size(void);         /* all the JIT memory allocated now, bytes */
+/* all the JIT memory allocated now, bytes, or what XMS lacks for it */
+uint32_t xlat_block_size(bool all);
+/* The native stack arena is wanted (task.c), and is free again. */
+#if FAST16_JIT
+bool xlat_stacks_enter(void);
+void xlat_stacks_leave(void);
+#else
+#define xlat_stacks_enter() true
+#define xlat_stacks_leave() ((void)0)
+#endif
 
 /* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
  * live in one span of the native PSRAM pool, which XMS shares.

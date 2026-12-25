@@ -406,6 +406,22 @@ static void XLAT_FREE(void)
     if (test_block) mprotect(test_block, (test_block_size + 4095u) & ~4095u, PROT_NONE);
     test_block = NULL;
 }
+#if FAST16_JIT
+#define TEST_STACKS (256u * 1024u)
+bool xlat_test_stacks;                  /* a native program has its stack there */
+static void *test_stacks(uint32_t size, bool back)
+{
+    static uint8_t *arena;
+    if (!arena) arena = xlat_test_calloc(TEST_STACKS);
+    if (back || xlat_test_stacks || size > TEST_STACKS) {
+        if (back) mprotect(arena, TEST_STACKS, PROT_NONE);
+        return NULL;
+    }
+    mprotect(arena, TEST_STACKS, PROT_READ | PROT_WRITE);
+    return arena;
+}
+#define fdos_native_stack_arena_idle(size) test_stacks(size, false)
+#endif
 static uint32_t stack_free(void)
 {
     return 0xffffffffu;
@@ -665,6 +681,9 @@ void fast32_unload(void)
  * memory (st is NULL; not so in XLAT_LOG builds, whose log is there too).
  * JITMODE 0: the other way round. 1: neither (or this, for FAST16_STATS). */
 static uint8_t *traces_block;
+/* It is where the native programs have their stacks, not in XMS, while none
+ * of them runs (xlat_stacks_enter()). */
+static bool traces_in_stacks;
 #if FAST16_STATS
 #define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY)
 void *fast16_stats_memory(void)
@@ -680,7 +699,9 @@ void *jit16_memory(uint32_t size)
     if (traces_block) return traces_block;
     if (xlat_policy == XLAT_POLICY_ALWAYS || native_depth || disabled || release_pending || !cfg_arena)
         return NULL;
-    traces_block = XLAT_ALLOC(TRACES_BLOCK);
+    traces_block = fdos_native_stack_arena_idle(TRACES_BLOCK);
+    traces_in_stacks = traces_block != NULL;
+    if (!traces_block) traces_block = XLAT_ALLOC(TRACES_BLOCK);
     if (!traces_block) {
         disabled = true;                /* until xlat_release() */
         xlat_stats.alloc_failed = 1;
@@ -1418,7 +1439,11 @@ void xlat_release(void)
 #endif
     st = NULL;
 #if FAST16_JIT
+#if defined(XLAT_HOST_TEST)
+    if (traces_in_stacks) test_stacks(0, true);
+#endif
     traces_block = NULL;
+    traces_in_stacks = false;
 #endif
     disabled = false;
 }
@@ -1556,6 +1581,23 @@ void xlat_set_policy(uint8_t policy)
     give_back();
 }
 
+#if FAST16_JIT
+/* Before a native program's stack goes to the arena. The traces get another
+ * block, from XMS, if guest code runs then. False: not possible now. */
+bool xlat_stacks_enter(void)
+{
+    if (traces_in_stacks && !gap_rt)
+        free_block();
+    return !traces_in_stacks;
+}
+/* No stack is there any more. */
+void xlat_stacks_leave(void)
+{
+    if (traces_block && !traces_in_stacks)
+        give_back();
+}
+#endif
+
 /* A deferred release, when xlat_run() does not come (JITMODE 1 and 2). */
 void xlat_release_due(void)
 {
@@ -1563,8 +1605,12 @@ void xlat_release_due(void)
         free_block();
 }
 
-uint32_t xlat_block_size(void)
+uint32_t xlat_block_size(bool all)
 {
+#if FAST16_JIT
+    if (all && traces_in_stacks)
+        return (TRACES_BLOCK + 1023u) & ~1023u;
+#endif
 #if defined(XLAT_HOST_TEST)
     return test_block ? test_block_size : 0;
 #else

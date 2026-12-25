@@ -1,8 +1,9 @@
 # JITMEM: JIT memory sizes at run time
 
-The JIT takes one span of the native PSRAM pool, the same pool XMS hands
-out. A game that needs more XMS than is left beside it refuses to start;
-JITMEM gives the memory back from DOS, for example in the game's batch file:
+The older translator (JITMODE 0) takes one span of the native PSRAM pool,
+the same pool XMS hands out. A game that needs more XMS than is left beside
+it refuses to start; JITMEM gives the memory back from DOS, for example in
+the game's batch file:
 
     JITMEM 0
     GAME.EXE
@@ -12,7 +13,7 @@ What it is depends on `JITMODE` (../jitmode):
 
 | JITMODE | JIT memory, KiB |
 |---|---|
-| 2, the default: interpreter with traces | about 245, a fixed size: the tables of the traces and a copy of 60 KiB of video memory. The traces themselves are in SRAM |
+| 2, the default: interpreter with traces | about 245, a fixed size: the tables of the traces and a copy of 60 KiB of video memory. The traces themselves are in SRAM. Not from XMS: it is where native programs have their stacks, and from XMS only while such a program runs guest code |
 | 1: interpreter only | none (245 in `FAST16_STATS` builds, for the counters) |
 | 0: the older translator | its state, about 130, and the arena that JITMEM sets: the RM16 ring with the PM32 ring loaned from it |
 
@@ -23,7 +24,7 @@ is slower than with traces but far from as slow as XRIP alone.
 
 | Command | Effect |
 |---|---|
-| `JITMEM` | show whether the JIT is on, all of its memory allocated now and the largest free block of the pool; in JITMODE 0 the configured and allocated sizes |
+| `JITMEM` | show whether the JIT is on, all of its memory allocated now, how much of it XMS lacks and the largest free block of the pool; in JITMODE 0 the configured and allocated sizes |
 | `JITMEM 0`, `JITMEM OFF` | no JIT memory: everything back to XMS, guest code only interpreted |
 | `JITMEM <arena> [<pm32>]` | JIT memory on. arena: 64..8192 KiB; pm32: cap of the PM32 part, KiB, 0..1024 (0: PM32 off); pm32 omitted: unchanged. The sizes matter in JITMODE 0 only |
 | `JITMEM DEFAULT` | the firmware build defaults |
@@ -46,7 +47,7 @@ Exit code: 0 done, 1 bad arguments or out of range, 2 no JIT control
 | E301h | | KiB: BX arena, CX PM32 cap (configured); DX arena, SI PM32 (allocated now); DI largest free block of the native pool; AL bit 0: release deferred |
 | E302h | BX arena, CX PM32 cap, KiB | CF=0, or CF=1 AX=0001h out of range |
 | E303h | | build defaults restored; BX, CX = them |
-| E30Ch | | CF=0, KiB: BX all the JIT memory allocated now, in any JITMODE (E301h: the arena of JITMODE 0 only); CX the JITMODE; DX=5452h ('RT') if 2 means the traces. CF=1: older firmware |
+| E30Ch | | CF=0, KiB: BX all the JIT memory allocated now, in any JITMODE (E301h: the arena of JITMODE 0 only); SI what XMS lacks for it, if DI=4D58h ('XM'); CX the JITMODE; DX=5452h ('RT') if 2 means the traces. CF=1: older firmware |
 | E304h | BX counter number | CF=0, DX:AX unsigned PM32 counter, or CF=1 when unavailable |
 
 E304h is an optional read-only query on JIT32 builds. BX selects successful

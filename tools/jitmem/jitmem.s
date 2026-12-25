@@ -76,9 +76,12 @@ show:
         mov     [pending], al
         mov     ax, 0xE30C          # CF: older firmware
         xor     dx, dx
+        xor     di, di
         int     0x2F
         jc      show_sizes
         mov     [all_now], bx
+        mov     [of_xms], si
+        mov     [xms_known], di
         mov     [mode], cx
         cmp     word ptr [arena], 0
         jne     1f
@@ -97,6 +100,12 @@ show_all:
         mov     dx, offset msg_all
         call    puts
         mov     ax, [all_now]
+        call    putu
+        cmp     word ptr [xms_known], 0x4D58
+        jne     show_free
+        mov     dx, offset msg_xms
+        call    puts
+        mov     ax, [of_xms]
         call    putu
         jmp     show_free
 show_sizes:
@@ -212,6 +221,7 @@ msg_off:     .ascii "JIT is off (JITMEM 0): interpreter only, in any JITMODE\r\n
 msg_mode1:   .ascii "JITMODE 1: interpreter only, needs no JIT memory\r\n$"
 msg_mode2:   .ascii "JITMODE 2: traces, a fixed size (JITMEM sizes are for JITMODE 0)\r\n$"
 msg_all:     .ascii "allocated now, KiB: $"
+msg_xms:     .ascii ", taken from XMS: $"
 msg_cfg:     .ascii "JIT memory, KiB: arena $"
 msg_pm32:    .ascii ", PM32 $"
 msg_now:     .ascii "\r\nallocated now:   arena $"
@@ -234,5 +244,7 @@ arena_now:  .word 0
 pm32_now:   .word 0
 largest:    .word 0
 all_now:    .word 0
+of_xms:     .word 0
+xms_known:  .word 0
 mode:       .word 0
 pending:    .byte 0

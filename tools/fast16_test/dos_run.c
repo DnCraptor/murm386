@@ -18,6 +18,8 @@
  *     -S        a Sound Blaster 16 (220h, IRQ 5, DMA 1 and 5) and AdLib, silent
  *     -E -M     no EMS, no XMS (default: a 64 KB EMS frame at E000, XMS)
  *     -K N      the end of conventional memory, KB (640)
+ *     -X N      XMS, KB (all above the HMA)
+ *     -Z SEED   random bytes in memory at the start (0: zeros)
  *     -b N      instructions between device services (4096, as pc_step());
  *               0: random, 1 to 4096
  *     -a        time is the host's clock, IRQ 0 comes at any instruction
@@ -36,6 +38,11 @@
 #include <strings.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <fnmatch.h>
+#ifndef FNM_CASEFOLD
+#define FNM_CASEFOLD 16
+#endif
+#include <sys/stat.h>
 #include <signal.h>
 #include <time.h>
 #include <sys/time.h>
@@ -154,10 +161,14 @@ void vga_take_back(void)
 #endif
 
 /* Mode 13h, and its unchained form (mode Y) with write modes 0 (no logic) and 1. */
+static uint8_t vbe[0x80000];                       /* VBE 101h: no place for a direct write, as in vga.c */
+static uint32_t vbe_bank;
+static bool vbe_on;
 uint8_t iomem_read8(void *o, uint32_t a)
 {
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return 0xFF;
+    if (vbe_on) return vbe[vbe_bank + a];
     if (!UNCHAINED) return vga[a];
     for (unsigned k = 0; k < 4; ++k) latches[k] = VGA_AT(a << 2 | k);
     return latches[gc[4] & 3];
@@ -166,6 +177,7 @@ void iomem_write8(void *o, uint32_t a, uint8_t v)
 {
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return;
+    if (vbe_on) { vbe[vbe_bank + a] = v; return; }
     if (!UNCHAINED) { vga[a] = v; return; }
     for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) VGA_AT(a << 2 | k) = gc[5] & 1 ? latches[k] : v;
 }
@@ -174,7 +186,7 @@ vga_direct_t vga_direct;
 static void vga_direct_update(void)
 {
     const unsigned planes = seq[2] & 15;
-    uint8_t *const base = !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + __builtin_ctz(planes) : NULL;
+    uint8_t *const base = vbe_on ? NULL : !UNCHAINED ? vga : !(gc[5] & 3) && planes && !(planes & (planes - 1)) ? vga + __builtin_ctz(planes) : NULL;
     vga_direct.base = base;
     vga_direct.shift = UNCHAINED ? 2 : 0;
     vga_direct.linear = UNCHAINED || !base ? 0 : (uintptr_t)base - 0xA0000u;
@@ -185,7 +197,7 @@ uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
     if (s + n > 0xA0000u || d < 0xA0000u || d + n > 0xB0000u || UNCHAINED) return 0;
     const uint32_t band = 3200u - (d - 0xA0000u) % 3200u;           /* VBE 101h cuts copies like this */
     if (n > band) n = band;
-    memcpy(vga + d - 0xA0000u, ram + s, n);
+    memcpy(vbe_on ? vbe + vbe_bank + d - 0xA0000u : vga + d - 0xA0000u, ram + s, n);
     return n;
 }
 uint16_t iomem_read16(void *o, uint32_t a) { return iomem_read8(o, a) | iomem_read8(o, a + 1) << 8; }
@@ -264,9 +276,13 @@ static void sb_command(void)
     else if (c == 0xD0 || c == 0xD5 || c == 0xD9 || c == 0xDA) sb.playing = false;
     else if (c == 0xE1) { sb.out[0] = 4; sb.out[1] = 5; sb.outs = 2; }
 }
+static int opl_port(int p)      /* adlib_canonical_port() */
+{
+    return (p >= 0x220 && p <= 0x223) || p == 0x228 || p == 0x229 || p == 0x38A || p == 0x38B ? 0x388 | (p & 1) : p;
+}
 static bool sound_in(int p, u8 *v)
 {
-    if (p == 0x388) { *v = opl_timers & 0x80 ? 0 : (opl_timers & 1 ? 0xC0 : 0) | (opl_timers & 2 ? 0xA0 : 0); return true; }
+    if ((opl_port(p) & ~1) == 0x388) { *v = opl_timers & 0x80 ? 0 : (opl_timers & 1 ? 0xC0 : 0) | (opl_timers & 2 ? 0xA0 : 0); return true; }
     if (p == 0x224) { *v = sb.mixer_at; return true; }
     if (p == 0x225) { *v = sb.mixer_at == 0x82 ? sb.status : sb.mixer[sb.mixer_at]; return true; }
     if (p == 0x22A) { *v = sb.outs ? sb.out[0] : 0xFF; if (sb.outs) { sb.out[0] = sb.out[1]; sb.outs--; } return true; }
@@ -285,6 +301,7 @@ static bool sound_in(int p, u8 *v)
 }
 static void sound_out(int p, u8 v)
 {
+    p = opl_port(p);
     if (p == 0x388) { opl_at = v; return; }
     if (p == 0x389) { if (opl_at == 4) opl_timers = v; if (sound_log) fprintf(sound_log, "opl %02X %02X\n", opl_at, v); return; }
     if (p == 0x224) { sb.mixer_at = v; return; }
@@ -437,13 +454,24 @@ static void out32(void *o, int p, u32 v) { out16(o, p, (u16)v); out16(o, p + 2, 
 static bool finished;
 static cpu_int_hook_t services[256];
 #if XLAT
-static unsigned shuffle_every, shuffles[8];
+static unsigned shuffle_every, shuffles[8], native_runs;
+#if FAST16_JIT
+extern bool xlat_test_stacks;
+#endif
 static void shuffle(unsigned rarer)
 {
     static uint32_t seed = 7;
     seed = seed * 1103515245u + 12345u;
     if (!shuffle_every || (seed >> 8) % (shuffle_every * rarer)) return;
     seed = seed * 1103515245u + 12345u;
+#if FAST16_JIT
+    if (!(seed >> 27 & 3u)) {           /* a native program begins, or ends */
+        native_runs++;
+        if (xlat_test_stacks) { xlat_test_stacks = false; xlat_stacks_leave(); }
+        else xlat_test_stacks = xlat_stacks_enter();
+        return;
+    }
+#endif
     const unsigned what = seed >> 24 & 7u;
     shuffles[what]++;
     if (what < 3u) xlat_set_policy((uint8_t)what);
@@ -463,7 +491,7 @@ static void jit_control(void)
         case 0x02: if (!xlat_set_arenas(BX * 1024u, CX * 1024u)) carry(true); break;
         case 0x03: xlat_default_arenas(&i.arena, &i.pm32); xlat_set_arenas(i.arena, i.pm32); break;
         case 0x0A: if (BX < XLAT_POLICIES) xlat_set_policy((uint8_t)BX); BX = xlat_policy; CX = 0x4650; DX = 0x5452; AX = 0; break;
-        case 0x0C: BX = xlat_block_size() >> 10; CX = xlat_policy; DX = 0x5452; AX = 0; break;
+        case 0x0C: BX = xlat_block_size(true) >> 10; SI = xlat_block_size(false) >> 10; DI = 0x4D58; CX = xlat_policy; DX = 0x5452; AX = 0; break;
         default: carry(true);
     }
 }
@@ -507,29 +535,80 @@ static uint16_t allocate(uint32_t size, uint16_t *largest)
     }
     return 0;
 }
+/* A DOS path below -d, whatever its case */
+static char dos_cwd[68];
+static bool host_path(const char *name, char *path, size_t size)
+{
+    size_t at = (size_t)snprintf(path, size, "%s", directory);
+    if (name[0] && name[1] == ':') name += 2;
+    char all[300];
+    if (*name != '\\' && *name != '/') { snprintf(all, sizeof(all), "%s\\%s", dos_cwd, name); name = all; }
+    while (*name) {
+        char part[64];
+        size_t n = 0;
+        while (*name == '\\' || *name == '/') ++name;
+        while (*name && *name != '\\' && *name != '/' && n < sizeof(part) - 1) part[n++] = *name++;
+        part[n] = 0;
+        if (!n || !strcmp(part, ".")) continue;
+        DIR *d = opendir(path);
+        struct dirent *e;
+        bool found = false;
+        while (d && (e = readdir(d)))
+            if (!strcasecmp(e->d_name, part)) { snprintf(part, sizeof(part), "%s", e->d_name); found = true; break; }
+        if (d) closedir(d);
+        at += (size_t)snprintf(path + at, size - at, "/%s", part);
+        if (!found) return false;
+    }
+    return true;
+}
 static int host_open(const char *name, int access)
 {
     char path[512];
-    const char *base = name;
-    for (const char *p = name; *p; ++p) if (*p == '\\' || *p == '/' || *p == ':') base = p + 1;
-    DIR *d = opendir(directory);
+    return host_path(name, path, sizeof(path)) ? open(path, access) : -1;
+}
+/* INT 21h AH=4Eh and 4Fh: how many were found already is in the DTA */
+static uint32_t dta = PSP * 16u + 0x80u;
+static char found_pattern[128];
+static bool host_find(void)
+{
+    char where[512], *name;
+    snprintf(where, sizeof(where), "%s", found_pattern);
+    name = where;
+    for (char *p = where; *p; ++p) if (*p == '\\' || *p == '/' || *p == ':') name = p + 1;
+    char pattern[16];
+    snprintf(pattern, sizeof(pattern), "%s", name);
+    if (name > where && name[-1] != ':') name[-1] = 0; else *name = 0;
+    char path[512];
+    if (!host_path(where, path, sizeof(path))) return false;
+    DIR *d = opendir(path);
     struct dirent *e;
-    int fd = -1;
-    while (d && (e = readdir(d)))
-        if (!strcasecmp(e->d_name, base)) {
-            snprintf(path, sizeof(path), "%s/%s", directory, e->d_name);
-            fd = open(path, access);
-            break;
-        }
+    uint32_t skip;
+    memcpy(&skip, ram + dta, 4);
+    for (uint32_t k = 0; d && (e = readdir(d)); ) {
+        if (strlen(e->d_name) > 12 || e->d_name[0] == '.' || fnmatch(!strcmp(pattern, "*.*") ? "*" : pattern, e->d_name, FNM_CASEFOLD) || k++ < skip) continue;
+        struct stat st;
+        char full[800];
+        snprintf(full, sizeof(full), "%s/%s", path, e->d_name);
+        if (stat(full, &st)) continue;
+        memcpy(ram + dta, &k, 4);
+        ram[dta + 0x15] = S_ISDIR(st.st_mode) ? 0x10 : 0x20;
+        const uint32_t size = (uint32_t)st.st_size;
+        memcpy(ram + dta + 0x1A, &size, 4);
+        for (unsigned j = 0; j < 13; ++j) ram[dta + 0x1E + j] = (uint8_t)toupper(j < strlen(e->d_name) ? e->d_name[j] : 0);
+        closedir(d);
+        return true;
+    }
     if (d) closedir(d);
-    return fd;
+    return false;
 }
 
 static bool int21(CPU *c, void *o)
 {
     (void)c; (void)o;
     const uint32_t dsdx = DS_BASE + DX;
-    if (tracing && AH != 0x2C) fprintf(stderr, "[%lu] INT21 AX=%04X BX=%04X CX=%04X DX=%04X\n", retired, AX, BX, CX, DX);
+    if (tracing && AH != 0x2C) fprintf(stderr, "[%lu] INT21 AX=%04X BX=%04X CX=%04X DX=%04X%s%.64s\n", retired, AX, BX, CX, DX,
+                                       AH == 0x3C || AH == 0x3D || AH == 0x4E || AH == 0x41 || AH == 0x43 ? " " : "",
+                                       AH == 0x3C || AH == 0x3D || AH == 0x4E || AH == 0x41 || AH == 0x43 ? (const char *)ram + dsdx : "");
     carry(false);
     switch (AH) {
         case 0x02: putchar(DX & 0xFF); break;
@@ -537,14 +616,44 @@ static bool int21(CPU *c, void *o)
         case 0x09: for (uint32_t a = dsdx; ram[a] != '$'; ++a) putchar(ram[a]); break;
         case 0x0E: AL = 26; break;
         case 0x19: AL = 2; break;
-        case 0x1A: break;
+        case 0x1A: dta = dsdx; break;
+        case 0x2F: BX = (uint16_t)(dta & 15); load_segment(reges, (uint16_t)(dta >> 4)); break;
+        case 0x36: AX = 64; BX = 20000; CX = 512; DX = 40000; break;
+        case 0x3B: {
+            const char *to = (const char *)ram + dsdx;
+            char path[512], all[200];
+            struct stat st;
+            if (to[0] && to[1] == ':') to += 2;
+            if (!host_path(to, path, sizeof(path)) || stat(path, &st) || !S_ISDIR(st.st_mode)) { fail(3); break; }
+            snprintf(all, sizeof(all), "%s\\%s", *to == '\\' ? "" : dos_cwd, to);
+            dos_cwd[0] = 0;
+            for (char *part = strtok(all, "\\/"); part; part = strtok(NULL, "\\/")) {
+                size_t n = strlen(dos_cwd);
+                if (strcmp(part, ".") && n + strlen(part) + 2 < sizeof(dos_cwd)) sprintf(dos_cwd + n, "%s%s", n ? "\\" : "", part);
+            }
+            break;
+        }
+        case 0x47: strcpy((char *)ram + DS_BASE + SI, dos_cwd); break;
+        case 0x3C: {
+            char path[512];
+            host_path((const char *)ram + dsdx, path, sizeof(path));
+            int h = 5;
+            while (h < 20 && files[h]) ++h;
+            const int fd = h < 20 ? open(path, O_RDWR | O_CREAT | O_TRUNC, 0644) : -1;
+            if (fd < 0) { fail(5); break; }
+            files[h] = fd; AX = (uint16_t)h;
+            break;
+        }
         case 0x25: memcpy(ram + 4u * AL, &DX, 2); memcpy(ram + 4u * AL + 2, &segregs[regds], 2); break;
         case 0x35:
             memcpy(&BX, ram + 4u * AL, 2);
             { uint16_t s; memcpy(&s, ram + 4u * AL + 2, 2); load_segment(reges, s); }
             break;
         case 0x2A: CX = 2026; DX = 12 << 8 | 24; AL = 4; break;
-        case 0x2C: { const unsigned long cs = (unsigned long)(guest_us() / 10000);
+        case 0x2C: {        /* ClkEntry(): from the BIOS ticks */
+            uint32_t ticks;
+            memcpy(&ticks, ram + 0x46C, 4);
+            const unsigned long cs = (unsigned long)(ticks * 6553600ull / 1193182u);
             CX = (uint16_t)((cs / 360000 % 24) << 8 | cs / 6000 % 60); DX = (uint16_t)((cs / 100 % 60) << 8 | cs % 100); break; }
         case 0x30: AX = 0x0005; BX = CX = 0; break;
         case 0x33: DX = 0; break;
@@ -566,6 +675,7 @@ static bool int21(CPU *c, void *o)
         }
         case 0x40:
             if (BX == 1 || BX == 2) { fwrite(ram + dsdx, 1, CX, stdout); fflush(stdout); AX = CX; }
+            else if (BX < 20 && files[BX]) AX = (uint16_t)write(files[BX], ram + dsdx, CX);
             else fail(6);
             break;
         case 0x42: {
@@ -604,7 +714,8 @@ static bool int21(CPU *c, void *o)
             fail(9);
             break;
         case 0x4C: case 0x00: exit_code = AL; finished = true; cpu->native_done = true; break;
-        case 0x4E: case 0x4F: fail(18); break;
+        case 0x4E: snprintf(found_pattern, sizeof(found_pattern), "%s", (const char *)ram + dsdx); memset(ram + dta, 0, 4);     /* fall through */
+        case 0x4F: if (!host_find()) fail(18); break;
         case 0x58: AX = 0; break;
         case 0x62: BX = PSP; break;
         default: fprintf(stderr, "INT 21h AX=%04X\n", AX); fail(1); break;
@@ -616,6 +727,13 @@ static bool shot_taken;
 static void screen(const char *name)
 {
     FILE *f = fopen(name, "wb");
+    if (vbe_on) {
+        fprintf(f, "P6 640 480 255\n");
+        for (unsigned k = 0; k < 640u * 480u; ++k)
+            for (int j = 0; j < 3; ++j) fputc(dac[vbe[k] * 3 + j] * 4, f);
+        fclose(f);
+        return;
+    }
     fprintf(f, "P6 320 200 255\n");
     const unsigned start = crtc[12] << 8 | crtc[13];
     for (unsigned k = 0; k < 64000; ++k)
@@ -628,8 +746,33 @@ static bool int10(CPU *c, void *o)
 {
     (void)c; (void)o;
     if (tracing) fprintf(stderr, "[%lu] INT10 AX=%04X\n", retired, AX);
-    if (AH == 0) {
+    if (AH == 0x4F) {               /* VBE 1.2 with the mode 101h, as in bios_10h.c */
+        uint8_t *const to = ram + ES_BASE + DI;
+        const uint16_t what = AX;
+        AX = 0x004F;
+        if (what == 0x4F00) {
+            static const uint16_t info[] = { 0x4556, 0x4153, 0x0102, 0x1200, 0xF000, 0, 0, 0x1210, 0xF000, 8 };
+            memset(to, 0, 256);
+            memcpy(to, info, sizeof(info));
+            memcpy(ram + 0xF1200, "stand", 6);
+            memcpy(ram + 0xF1210, "\x01\x01\xFF\xFF", 4);
+        } else if (what == 0x4F01 && (CX & 0x3FFF) == 0x101) {
+            static const uint8_t info[] = { 0x19, 0, 7, 0, 64, 0, 64, 0, 0, 0xA0, 0, 0, 0x20, 0x12, 0, 0xF0, 640 & 255, 640 >> 8, 640 & 255, 640 >> 8,
+                                            480 & 255, 480 >> 8, 8, 16, 1, 8, 5, 4, 64 };
+            memset(to, 0, 256);
+            memcpy(to, info, sizeof(info));
+            ram[0xF1220] = 0xCB;
+        } else if (what == 0x4F02 && (BX & 0x7FFF) == 0x101) {
+            ram[0x449] = 0x13; vbe_on = true; vbe_bank = 0; vga_direct_update();
+            if (!(BX & 0x8000)) memset(vbe, 0, sizeof(vbe));
+        } else if (what == 0x4F03) BX = vbe_on ? 0x101 : ram[0x449];
+        else if (what == 0x4F05 && vbe_on && BX == 0 && DX < 8) vbe_bank = DX << 16;
+        else if (what == 0x4F05 && vbe_on && BX == 0x100) DX = (uint16_t)(vbe_bank >> 16);
+        else AX = 0x014F;
+    }
+    else if (AH == 0) {
         if (shot && ram[0x449] == 0x13) { screen(shot); shot_taken = true; }
+        vbe_on = false;
         ram[0x449] = AL & 0x7F; for (uint32_t k = 0; k < sizeof(vga); ++k) VGA_AT(k) = 0;
         seq[2] = 15; seq[4] = 0x0E; memset(gc, 0, sizeof(gc)); vga_direct_update(); memset(crtc, 0, sizeof(crtc));
     }
@@ -640,6 +783,7 @@ static bool int10(CPU *c, void *o)
 }
 /* XMS: blocks above the HMA, moves by the driver entry (INT F1h; RETF at F000:1100) */
 #define XMS_LOW 0x110000u
+static uint32_t xms_top = RAM_SIZE;
 static struct { uint32_t at, size; uint8_t locks; bool used; } xms_blocks[32];     /* handle - 1 */
 static uint32_t xms_hole(uint32_t size, uint32_t *largest)
 {
@@ -647,7 +791,7 @@ static uint32_t xms_hole(uint32_t size, uint32_t *largest)
     *largest = 0;
     for (unsigned k = 0; k <= 32; ++k) {        /* from the bottom or after a block, up to the next one */
         const uint32_t from = k ? xms_blocks[k - 1].at + xms_blocks[k - 1].size : XMS_LOW;
-        uint32_t to = RAM_SIZE;
+        uint32_t to = xms_top;
         if (k && !xms_blocks[k - 1].used) continue;
         for (unsigned j = 0; j < 32; ++j)
             if (xms_blocks[j].used && xms_blocks[j].size && xms_blocks[j].at >= from && xms_blocks[j].at < to) to = xms_blocks[j].at;
@@ -729,6 +873,13 @@ static bool int_none(CPU *c, void *o)
     }
     else if (v == 0x16) { if ((AH & 0x0F) == 1) flags_now()->bits.ZF = 1; else AX = 0; }
     else if (v == 0x1A) { CX = ram[0x46E] | ram[0x46F] << 8; DX = ram[0x46C] | ram[0x46D] << 8; AL = 0; }
+    else if (v == 0x33) {
+        if (tracing) fprintf(stderr, "[%lu] INT33 AX=%04X\n", retired, AX);
+        if (AX == 0 || AX == 0x21) { AX = 0xFFFF; BX = 2; }
+        else if (AX == 3) { BX = 0; CX = 320; DX = 240; }
+        else if (AX == 5 || AX == 6) { AX = BX = CX = DX = 0; }
+        else if (AX == 0x0B) CX = DX = 0;
+    }
     else if (v == 0x15) { carry(true); AH = 0x86; }
     return true;
 }
@@ -764,8 +915,8 @@ static void report(void)
 #endif
 #endif
     if (shuffle_every)
-        fprintf(stderr, "shuffles: JITMODE 0 %u, 1 %u, 2 %u; JITMEM 0 %u, 64 %u, 512 %u; now %u, JITMEM block %u KB\n", shuffles[0], shuffles[1],
-                shuffles[2] + shuffles[7], shuffles[3], shuffles[4], shuffles[5] + shuffles[6], xlat_policy, xlat_block_size() >> 10);
+        fprintf(stderr, "shuffles: JITMODE 0 %u, 1 %u, 2 %u; JITMEM 0 %u, 64 %u, 512 %u; stacks %u; now %u, JIT memory %u KB, in XMS %u\n", shuffles[0], shuffles[1],
+                shuffles[2] + shuffles[7], shuffles[3], shuffles[4], shuffles[5] + shuffles[6], native_runs, xlat_policy, xlat_block_size(true) >> 10, xlat_block_size(false) >> 10);
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
                     "  %u translations, %.1f ms; %u evictions, %u cold, %u rejects\n",
@@ -858,6 +1009,15 @@ __attribute__((noinline)) void profile_starts(void)
 }
 
 /* argv[a] with the arguments up to a "+" */
+/* What programs before this one left in memory */
+static uint32_t dirt;
+static void make_dirty(uint32_t from, uint32_t to)
+{
+    for (uint32_t at = from; dirt && at < to; ++at) {
+        dirt ^= dirt << 13, dirt ^= dirt >> 17, dirt ^= dirt << 5;
+        ram[at] = (uint8_t)(dirt >> 11);
+    }
+}
 static bool load_program(int argc, char **argv, int a)
 {
     n_blocks = 0;
@@ -882,6 +1042,7 @@ static bool load_program(int argc, char **argv, int a)
         const uint32_t header = h[4] * 16u, length = h[2] * 512u - (h[1] ? 512u - h[1] : 0u) - header;
         const uint16_t base = PSP + 0x10;
         memcpy(ram + base * 16u, image + header, length);
+        make_dirty(base * 16u + length, top_paragraph * 16u);
         for (unsigned k = 0; k < h[3]; ++k) {
             uint16_t at[2]; memcpy(at, image + h[12] + 4 * k, 4);
             uint16_t w; uint8_t *p = ram + (base + at[1]) * 16u + at[0];
@@ -949,6 +1110,8 @@ int main(int argc, char **argv)
             if (getenv("SOUND_LOG")) sound_log = fopen(getenv("SOUND_LOG"), "w");
         }
         else if (!strcmp(argv[a], "-M")) no_xms = true;
+        else if (!strcmp(argv[a], "-Z")) dirt = strtoul(argv[++a], NULL, 0);
+        else if (!strcmp(argv[a], "-X")) xms_top = XMS_LOW + strtoul(argv[++a], NULL, 0) * 1024u;
         else if (!strcmp(argv[a], "-b")) burst = atoi(argv[++a]);
         else if (!strcmp(argv[a], "-m")) mips = atof(argv[++a]);
         else if (!strcmp(argv[a], "-n")) limit = strtoul(argv[++a], NULL, 0) * 1000000ul;
@@ -970,7 +1133,9 @@ int main(int argc, char **argv)
     active_cpu = cpu;
     xrip_bind_memory();
 
-    /* BIOS: every vector an IRET at F000, INT 8 counts ticks and ends the IRQ */
+    make_dirty(XMS_LOW, RAM_SIZE);
+
+    /* BIOS: every vector an IRET (which one, as in bios_post()), INT 8 counts ticks and ends the IRQ */
     static const uint8_t int8[] = { 0x50, 0x1E, 0x31, 0xC0, 0x8E, 0xD8, 0x83, 0x06, 0x6C, 0x04, 0x01, 0x83, 0x16, 0x6E, 0x04,
                                     0x00, 0xB0, 0x20, 0xE6, 0x20, 0x1F, 0x58, 0xCF };
     memset(ram + 0xF0000, 0xCF, 0x10000);
@@ -979,7 +1144,7 @@ int main(int argc, char **argv)
     for (unsigned v = 0; v < 256; ++v) { const uint8_t stub[] = { 0x0F, 0xFF, (uint8_t)v }; memcpy(ram + NATIVE_BIOS_STUB_PHYS + 3 * v, stub, 3); }
     if (!no_ems) memcpy(ram + 0xF000A, "EMMXXXX0", 8);
     memset(ram + 0xC0000, 0xFF, 0x20000);
-    for (unsigned v = 0; v < 256; ++v) { const uint32_t e = 0xF0000000u | (v == 8 ? 0x1000 : v >= 0x10 && v < 0x78 && v != 0x67 && v != 0x70 ? NATIVE_BIOS_STUB_OFF_FOR(v) : 0x0400); memcpy(ram + 4 * v, &e, 4); }
+    for (unsigned v = 0; v < 256; ++v) { const uint32_t e = v == 1 || v == 3 || v == 4 || v >= 0x78 ? 0xFFF00006u : 0xF0000000u | (v == 8 ? 0x1000 : v >= 0x10 && v < 0x78 && v != 0x67 && v != 0x70 ? NATIVE_BIOS_STUB_OFF_FOR(v) : 0x0400); memcpy(ram + 4 * v, &e, 4); }
     ram[0x413] = 0x80; ram[0x414] = 2; ram[0x449] = 3; ram[0x44A] = 80; ram[0x463] = 0xD4; ram[0x464] = 3;
     for (unsigned v = 0x10; v < 0x70; ++v) {
         services[v].handler = v == 0x21 ? int21 : v == 0x10 ? int10 : int_none;

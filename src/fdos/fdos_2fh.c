@@ -1132,7 +1132,8 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             any. BX=FFFFh starts anew.
  *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
  *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
- *             older translator's arena only, which is JITMODE 0). CX = the
+ *             older translator's arena only, which is JITMODE 0), SI = what
+ *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
  *             JITMODE, DX=5452h ('RT') if 2 means the traces. CF=0.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
@@ -1268,7 +1269,9 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     case 0x0C:
-        CPU_BX = (UWORD)(xlat_block_size() >> 10);
+        CPU_BX = (UWORD)(xlat_block_size(true) >> 10);
+        CPU_SI = (UWORD)(xlat_block_size(false) >> 10);
+        CPU_DI = 0x4D58;
         CPU_CX = xlat_policy;
         CPU_DX = FAST16_JIT ? 0x5452 : 0;
         CPU_AX = 0;
