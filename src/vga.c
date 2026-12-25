@@ -1686,7 +1686,7 @@ static const uint8_t gr_mask[16] __not_in_flash("gr_mask") = {
 #define HERC_CONFIG_PAGE1    0x02
 
 /* The 6845 has 18 registers; the rest of cr[] keeps its setting. */
-static const uint8_t herc_crtc_mask[16] = {
+static const uint8_t crtc_6845_mask[16] = {
     0xff, 0xff, 0xff, 0xff, 0x7f, 0x1f, 0x7f, 0x7f,
     0x03, 0x1f, 0x7f, 0x1f, 0x3f, 0xff, 0x3f, 0xff,
 };
@@ -1722,8 +1722,8 @@ static void HERCULES_CODE(vga_hercules_write)(VGAState *s, uint32_t addr, uint32
     if (addr <= 0x3b7) {
         if (!(addr & 1))
             s->cr_index = val & 0x1f;
-        else if (s->cr_index < sizeof(herc_crtc_mask))
-            s->cr[s->cr_index] = val & herc_crtc_mask[s->cr_index];
+        else if (s->cr_index < sizeof(crtc_6845_mask))
+            s->cr[s->cr_index] = val & crtc_6845_mask[s->cr_index];
     } else if (addr == 0x3b8) {
         /* 3BFh guards setting these two bits, not clearing them. */
         unsigned allowed = s->cga_mode_control & (HERC_MODE_GRAPHICS | HERC_MODE_PAGE1);
@@ -1738,12 +1738,76 @@ static void HERCULES_CODE(vga_hercules_write)(VGAState *s, uint32_t addr, uint32
     }
 }
 
+/*
+ * Tandy Graphics Adapter (Tandy 1000): the ports of a CGA, the video array
+ * behind 3DAh (index) and 3DEh (data), and the page register 3DFh. The 128 KiB
+ * of video memory are its own, not the top of the conventional memory, and
+ * linear: page P is at P * 16 KiB. The guest sees one page at B8000, twice, or
+ * two of them.
+ */
+static uint32_t TGA_CODE(vga_tga_read)(VGAState *s, uint32_t addr)
+{
+    if (addr >= 0x3d0 && addr <= 0x3d7) {
+        if (!(addr & 1))
+            return s->cr_index;
+        /* Start address and cursor; the others are write-only. */
+        return s->cr_index >= 0x0c && s->cr_index <= 0x0f ? s->cr[s->cr_index] : 0;
+    }
+    return addr == 0x3da ? vga_read_status1(s) : 0xff;
+}
+
+static void TGA_CODE(vga_tga_write)(VGAState *s, uint32_t addr, uint32_t val)
+{
+    if (addr >= 0x3d0 && addr <= 0x3d7) {
+        if (!(addr & 1))
+            s->cr_index = val & 0x1f;
+        else if (s->cr_index < sizeof(crtc_6845_mask))
+            s->cr[s->cr_index] = val & crtc_6845_mask[s->cr_index];
+    } else if (addr == 0x3d8) {
+        s->cga_mode_control = val;
+        s->ar[0x10] = val & TGA_MODE_BLINK ? 8u : 0u;
+    } else if (addr == 0x3d9) {
+        s->cga_color_select = val;
+    } else if (addr == 0x3da) {
+        s->ar_index = val & 0x1f;
+    } else if (addr == 0x3df) {
+        s->tga_pages = val;
+    } else if (addr == 0x3de) {
+        if (s->ar_index & 0x10)
+            s->ar[s->ar_index & 0x0f] = val & 0x0f;
+        else if (s->ar_index == 0x01)
+            s->ar[0x12] = val & 0x0f;
+        else if (s->ar_index == 0x02)
+            s->ar[0x11] = val & 0x0f;
+        else if (s->ar_index == 0x03)
+            s->tga_mode = val;
+    }
+}
+
+/* ADDR counts from B8000, less than 32 KiB. */
+static inline uint32_t vga_tga_cpu_offset(const VGAState *s, uint32_t addr)
+{
+    const uint32_t page = vga_tga_page(s, s->tga_pages >> 3);
+    return page + (page & 0x4000u ? addr & 0x3fffu : addr);
+}
+
+static uint8_t TGA_CODE(vga_tga_mem_read)(const VGAState *s, uint32_t addr)
+{
+    return s->vga_ram[vga_tga_cpu_offset(s, addr)];
+}
+
+static void TGA_CODE(vga_tga_mem_write)(VGAState *s, uint32_t addr, uint8_t val)
+{
+    if (!(addr & 1)) frank_overlay_erase((addr & 0x3fffu) >> 1);
+    s->vga_ram[vga_tga_cpu_offset(s, addr)] = val;
+}
+
 uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
 {
     int val, index;
 
-    if (video_profile_is_hercules())
-        return vga_hercules_read(s, addr);
+    if (video_profile_has_6845())
+        return video_profile_is_tga() ? vga_tga_read(s, addr) : vga_hercules_read(s, addr);
 
     /* Always handle status registers 0x3BA and 0x3DA regardless of color mode.
      * Some games (like Goblins) poll 0x3BA for vertical retrace even in color mode.
@@ -1861,8 +1925,11 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
         (addr >= 0x3d0 && addr <= 0x3df && !(s->msr & MSR_COLOR_EMULATION)))
         return;
 
-    if (video_profile_is_hercules()) {
-        vga_hercules_write(s, addr, val);
+    if (video_profile_has_6845()) {
+        if (video_profile_is_tga())
+            vga_tga_write(s, addr, val);
+        else
+            vga_hercules_write(s, addr, val);
         return;
     }
 
@@ -2554,6 +2621,10 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         addr -= 0x18000;
         if (addr >= 0x8000)
             return;
+        if (video_profile_is_tga()) {
+            vga_tga_mem_write(s, addr, val8);
+            return;
+        }
         break;
     }
 
@@ -2713,6 +2784,8 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
         addr -= 0x18000;
         if (addr >= 0x8000)
             return 0xff;
+        if (video_profile_is_tga())
+            return vga_tga_mem_read(s, addr);
         break;
     }
 
@@ -3258,9 +3331,35 @@ void vga_hercules_reset(VGAState *s, const uint8_t *font)
             s->vga_ram[(ch * 32u + y) * 4u + 2u] = font[ch * 14u + y];
 }
 
+void vga_tga_reset(VGAState *s)
+{
+    s->cga_mode_control = 0;        /* no video until the BIOS sets the mode */
+    s->cga_color_select = 0;
+    s->tga_mode = 0;
+    s->tga_pages = 0x3f;
+    s->msr = MSR_COLOR_EMULATION;   /* no monochrome ports, now and later */
+    /* B8000-BFFFF, one byte an access: the rest of the way of a byte does not
+     * matter. */
+    s->sr[VGA_SEQ_MEMORY_MODE] = VGA_SR04_EXT_MEM;
+    memset(s->gr, 0, sizeof(s->gr));
+    s->gr[VGA_GFX_MISC] = 0x0e;
+    memset(s->ar, 0, sizeof(s->ar));
+    for (unsigned i = 0; i < 16; ++i)
+        s->ar[i] = i;
+    s->ar[0x12] = 0x0f;
+    s->ar_index = 0;
+}
+
 //=============================================================================
 // Accessor functions for hardware VGA driver integration
 //=============================================================================
+
+/* The modes as below, from 3D8h. Not asked for a scanline. */
+static __attribute__((noinline)) int vga_tga_mode(const VGAState *s)
+{
+    return !(s->cga_mode_control & TGA_MODE_VIDEO) ? 0 :
+           s->cga_mode_control & TGA_MODE_GRAPHICS ? 2 : 1;
+}
 
 static int HERCULES_CODE(vga_hercules_mode)(const VGAState *s)
 {
@@ -3291,7 +3390,8 @@ int __time_critical_func(vga_get_text_cols)(VGAState *s) {
 int __not_in_flash("vga_get_mode") vga_get_mode(VGAState *s)
 {
     if (s->cga_text_cols) return 1;
-    if (video_profile_is_hercules()) return vga_hercules_mode(s);
+    if (video_profile_has_6845())
+        return video_profile_is_tga() ? vga_tga_mode(s) : vga_hercules_mode(s);
     if (!(s->ar_index & 0x20)) {
         return 0;  // blank
     } else if (s->gr[0x06] & 1) {
@@ -3341,18 +3441,6 @@ void __time_critical_func(vga_get_cursor_info)(VGAState *s, int *x, int *y, int 
 
     // Cursor is hidden if start > end or if cursor disable bit is set
     if (visible) *visible = !((s->cr[0x0a] & 0x20) || ((s->cr[0x0a] & 0x1f) > (s->cr[0x0b] & 0x1f)));
-}
-
-bool HERCULES_CODE(vga_hercules_cursor_info)(const VGAState *s, int *x, int *y, int *start, int *end)
-{
-    const int offset = (s->cr[0x0e] << 8 | s->cr[0x0f]) - (s->cr[0x0c] << 8 | s->cr[0x0d]);
-    const int width = vga_hercules_columns(s) ? vga_hercules_columns(s) : 80;
-    *x = offset % width;
-    *y = offset / width;
-    *start = s->cr[0x0a] & 0x1f;
-    *end = s->cr[0x0b] & 0x1f;
-    /* Bits 5-6 of register 10: 1 is a hidden cursor, 3 a blinking one. */
-    return (s->cr[0x0a] & 0x60) != 0x20 && *start <= *end;
 }
 
 /* Legacy cursor function (for compatibility) */

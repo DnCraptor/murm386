@@ -20,25 +20,31 @@ void video_profile_set(VideoAdapterProfile profile)
 VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_DEFAULT;
 
 #ifdef RP2350_BUILD
-static void load_hercules_code(void)
+static void load_profile_code(VideoAdapterProfile profile)
 {
     extern uint8_t __hercules_code_start__[], __hercules_code_end__[];
     extern const uint8_t __hercules_code_source__[];
-    memcpy(__hercules_code_start__, __hercules_code_source__,
-           (size_t)(__hercules_code_end__ - __hercules_code_start__));
+    extern uint8_t __tga_code_start__[], __tga_code_end__[];
+    extern const uint8_t __tga_code_source__[];
+    if (profile == VIDEO_ADAPTER_HERCULES)
+        memcpy(__hercules_code_start__, __hercules_code_source__,
+               (size_t)(__hercules_code_end__ - __hercules_code_start__));
+    else if (profile == VIDEO_ADAPTER_TGA)
+        memcpy(__tga_code_start__, __tga_code_source__,
+               (size_t)(__tga_code_end__ - __tga_code_start__));
     /* Core 1 may call it as soon as it sees the profile. */
     __asm volatile ("dsb\n\tisb" ::: "memory");
 }
 #else
-static void load_hercules_code(void) {}
+static void load_profile_code(VideoAdapterProfile profile) { (void)profile; }
 #endif
 
 void video_profile_set(VideoAdapterProfile profile)
 {
     if ((unsigned)profile >= VIDEO_ADAPTER_COUNT)
         profile = VIDEO_ADAPTER_DEFAULT;
-    if (profile == VIDEO_ADAPTER_HERCULES && !video_profile_is_hercules())
-        load_hercules_code();
+    if (profile != video_adapter_profile)
+        load_profile_code(profile);
     video_adapter_profile = profile;
     video_vram_mask = video_profile_is_mcga() ? 0x0ffffu :
                       video_profile_has_256k_vram() ? 0x3ffffu : 0x1ffffu;
@@ -66,14 +72,15 @@ uint32_t video_profile_vram_size(void)
 uint32_t video_profile_tail_offset(void)
 {
     return video_profile_vram_size() +
-           (video_profile_is_hercules() ? HERCULES_CODE_BYTES : 0u);
+           (video_profile_has_6845() ? VIDEO_PROFILE_CODE_BYTES : 0u);
 }
 
 uint32_t video_profile_page_cache_size(void)
 {
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:   return 192u << 10;
-    case VIDEO_ADAPTER_HERCULES: return (128u << 10) - HERCULES_CODE_BYTES;
+    case VIDEO_ADAPTER_HERCULES:
+    case VIDEO_ADAPTER_TGA:    return (128u << 10) - VIDEO_PROFILE_CODE_BYTES;
     case VIDEO_ADAPTER_EGA128:
     case VIDEO_ADAPTER_VGA128: return 128u << 10;
     case VIDEO_ADAPTER_EGA256:
@@ -93,6 +100,7 @@ const char *video_profile_name(void)
 #endif
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_HERCULES: return "Hercules 64 KB";
+    case VIDEO_ADAPTER_TGA:    return "Tandy TGA 128 KB";
     case VIDEO_ADAPTER_MCGA:   return "MCGA 64 KB";
     case VIDEO_ADAPTER_EGA128: return "EGA 128 KB";
     case VIDEO_ADAPTER_EGA256: return "EGA 256 KB";
@@ -104,6 +112,7 @@ const char *video_profile_name(void)
 
 static const struct { const char *menu, *config; } profile_names[VIDEO_ADAPTER_COUNT] = {
     [VIDEO_ADAPTER_HERCULES] = { "Hercules", "HERCULES" },
+    [VIDEO_ADAPTER_TGA]    = { "Tandy TGA", "TGA"   },
     [VIDEO_ADAPTER_MCGA]   = { "MCGA 64K", "MCGA"   },
     [VIDEO_ADAPTER_EGA128] = { "EGA 128K", "EGA128" },
     [VIDEO_ADAPTER_EGA256] = { "EGA 256K", "EGA256" },
@@ -130,6 +139,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
     if (!strcasecmp(value, "EGA")) value = "EGA128";
     else if (!strcasecmp(value, "VGA")) value = "VGA256";
     else if (!strcasecmp(value, "HGC") || !strcasecmp(value, "MDA")) value = "HERCULES";
+    else if (!strcasecmp(value, "TANDY")) value = "TGA";
     for (int i = 0; i < VIDEO_ADAPTER_COUNT; ++i) {
         if (!strcasecmp(value, profile_names[i].config)) {
             *profile = (VideoAdapterProfile)i;
@@ -142,6 +152,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
 int video_profile_supports_mode(uint8_t mode)
 {
     if (video_profile_is_hercules()) return mode == 0x07;
+    if (video_profile_is_tga()) return mode <= 0x0A && mode != 0x07;
     if (mode <= 0x07) return 1;
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:
@@ -165,6 +176,8 @@ int video_profile_for_mode(uint16_t mode)
     if ((mode <= 0x07u || (mode >= 0x0Du && mode <= 0x13u)) &&
         !video_profile_supports_mode((uint8_t)mode))
         return VIDEO_ADAPTER_VGA256;
+    if (mode >= 0x08u && mode <= 0x0Au && !video_profile_is_tga())
+        return VIDEO_ADAPTER_TGA;
 #endif
     (void)mode;
     return -1;

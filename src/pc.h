@@ -71,7 +71,7 @@ typedef struct PC {
 	int adlib_enabled;
 	int sb16_enabled;
 	int pcspk_enabled;
-	int tandy_enabled;
+	int tandy_enabled;	/* config, or the TGA profile: part of the machine */
 	int covox_enabled;
 	int mpu401_enabled;
 	int dss_enabled;

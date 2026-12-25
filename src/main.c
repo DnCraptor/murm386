@@ -2536,7 +2536,7 @@ static bool init_emulator(void) {
     pc->pcspk_enabled = config_get_pcspeaker();
     pc->adlib_enabled = config_get_adlib();
     pc->sb16_enabled = config_get_soundblaster();
-    pc->tandy_enabled = config_get_tandy();
+    pc->tandy_enabled = config_get_tandy() || video_profile_is_tga();
     pc->covox_enabled = config_get_covox();
     pc->mpu401_enabled = config_get_mpu401();
     pc->dss_enabled = config_get_dss();

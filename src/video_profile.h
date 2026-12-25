@@ -9,6 +9,9 @@ typedef enum VideoAdapterProfile {
     /* Monochrome: MDA text and Hercules graphics, 720 dots wide. No colour
      * adapter answers: B8000 is its second graphics page. */
     VIDEO_ADAPTER_HERCULES = 0,
+    /* Tandy 1000: CGA plus 16 colours in 160x200 and 320x200, a palette and
+     * 16 KiB pages. The machine presents itself as that computer. */
+    VIDEO_ADAPTER_TGA,
     VIDEO_ADAPTER_MCGA,
     VIDEO_ADAPTER_EGA128,
     VIDEO_ADAPTER_EGA256,
@@ -31,16 +34,19 @@ extern VideoAdapterProfile video_adapter_profile;
 /* Offset mask of the VRAM in SRAM: 256 KiB for VGA512, too. */
 extern uint32_t video_vram_mask;
 
-/* Code that only the Hercules profile runs takes no SRAM of the others. It
- * stays in flash, and video_profile_set() copies it into gfx_buffer, behind
- * the 128 KiB of VRAM of this profile, before the profile is in effect.
- * Call it only behind video_profile_is_hercules(). */
-#define HERCULES_CODE_BYTES (8u << 10)  /* checked in memmap.ld.in */
+/* Code that only the Hercules or only the TGA profile runs takes no SRAM of
+ * the others. It stays in flash, and video_profile_set() copies it into
+ * gfx_buffer, behind the 128 KiB of VRAM of these profiles, before the profile
+ * is in effect. Call it only behind video_profile_is_hercules() and
+ * video_profile_is_tga(). */
+#define VIDEO_PROFILE_CODE_BYTES (8u << 10)  /* checked in memmap.ld.in */
 #define HERCULES_CODE(name) __attribute__((noinline, section(".hercules_code." #name))) name
+#define TGA_CODE(name) __attribute__((noinline, section(".tga_code." #name))) name
+#define TGA_DATA(name) __attribute__((section(".tga_code.data." #name))) name
 
 void video_profile_set(VideoAdapterProfile profile);
 uint32_t video_profile_vram_size(void);
-/* The rest of gfx_buffer, behind the VRAM and the code of Hercules. */
+/* The rest of gfx_buffer, behind the VRAM and the code of the profile. */
 uint32_t video_profile_tail_offset(void);
 uint32_t video_profile_page_cache_size(void);
 uint32_t video_profile_page_cache_count(void);
@@ -58,6 +64,10 @@ int video_profile_for_mode(uint16_t mode);
 int video_profile_vga512_available(void);
 
 static inline int video_profile_is_hercules(void) { return video_adapter_profile == VIDEO_ADAPTER_HERCULES; }
+static inline int video_profile_is_tga(void)    { return video_adapter_profile == VIDEO_ADAPTER_TGA; }
+/* Hercules and TGA: a bare 6845, no EGA/VGA registers and no BIOS of theirs.
+ * One comparison keeps the others at the cost of one adapter. */
+static inline int video_profile_has_6845(void)  { return video_adapter_profile <= VIDEO_ADAPTER_TGA; }
 static inline int video_profile_is_mcga(void)   { return video_adapter_profile == VIDEO_ADAPTER_MCGA; }
 static inline int video_profile_is_ega128(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA128; }
 static inline int video_profile_is_ega256(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA256; }

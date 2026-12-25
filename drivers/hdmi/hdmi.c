@@ -22,6 +22,7 @@
 #include "vga_osd.h"
 #include "vga_hw.h"
 #include "vga_text_attr.h"
+#include "vga_tga.h"
 #include "hdmi.h"
 #include "font8x16.h"
 #include "font8x8.h"
@@ -701,7 +702,25 @@ static void HERCULES_CODE(render_hercules)(uint32_t line, uint8_t *out) {
 }
 #endif
 
+/* Every mode of the Tandy adapter, as pairs of colours. */
+static void TGA_CODE(render_tga)(uint32_t line, uint8_t *output_buffer) {
+    vga_tga_render_line(vga_state, line >> 1, output_buffer);
+#if !defined(M2P2_HSTX_AUDIO)
+    /* hdmi_pair_index() for four at a time */
+    hdmi_text_word *out = (hdmi_text_word *)output_buffer;
+    for (unsigned i = 0; i < TGA_PAIRS / 4u; ++i) {
+        const uint32_t p = out[i];
+        const uint32_t moved = ((p & 0x7f7f7f7fu) + 0x04040404u) & p & 0x80808080u;
+        out[i] = p ^ moved >> 1;
+    }
+#endif
+}
+
 static void __time_critical_func(render_text_line)(uint32_t line, uint8_t *output_buffer) {
+    if (video_profile_is_tga()) {
+        render_tga(line, output_buffer);
+        return;
+    }
     // PIO's text payload starts 72 bytes into a word-aligned DMA buffer.
     render_text_line_to(line, (hdmi_text_word *)output_buffer, TEXT_PIO);
 }
@@ -1998,7 +2017,7 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line
         hstx_render_indexed_line(packet, src, vga_output);
         return packet;
     }
-    if (vga_state && current_mode == 1 && !osd_is_visible() &&
+    if (vga_state && current_mode == 1 && !osd_is_visible() && !video_profile_is_tga() &&
             line >= (uint32_t)active_start && line < (uint32_t)active_end) {
         if (vga_output && !hstx_video_vga_is_wide())
             return NULL;  // Switch the shifter at the next vblank.

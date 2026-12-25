@@ -541,7 +541,8 @@ static void cycle_option(int direction) {
             break;
 
         case SETTING_TANDY:
-            config_set_tandy(config_get_tandy() ? 0 : 1);
+            if (!video_profile_is_tga())
+                config_set_tandy(config_get_tandy() ? 0 : 1);
             break;
 
         case SETTING_MPU401:
@@ -815,7 +816,10 @@ static void draw_settings_menu(void) {
                 snprintf(value, sizeof(value), "< %s >", config_get_soundblaster() ? "Enabled" : "Disabled");
                 break;
             case SETTING_TANDY:
-                snprintf(value, sizeof(value), "< %s >", config_get_tandy() ? "Enabled" : "Disabled");
+                /* The sound chip of the Tandy 1000 comes with its adapter. */
+                snprintf(value, sizeof(value), "< %s >",
+                         video_profile_is_tga() ? "With TGA" :
+                         config_get_tandy() ? "Enabled" : "Disabled");
                 break;
             case SETTING_MPU401:
                 snprintf(value, sizeof(value), "< %s >", config_get_mpu401() ? "Enabled" : "Disabled");
