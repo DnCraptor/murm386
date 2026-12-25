@@ -143,6 +143,7 @@ static void insn_flags(const pm32_insn_t *in, unsigned *def, unsigned *use)
     case PM32_STRING:
         if (!in->rep && (in->sub & ~9u) == 0xA6) d = F_ALL;
         break;
+    case PM32_BIT: d = F_C; break;
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX: case PM32_XCHG: case PM32_NOT: case PM32_PUSH:
     case PM32_POP: case PM32_CALL: case PM32_JMP: case PM32_NOP: case PM32_LEAVE: case PM32_CBW: case PM32_CWD:
     case PM32_CLD: case PM32_STD: case PM32_STACK: case PM32_XLAT: case PM32_IO:
@@ -640,7 +641,7 @@ static bool translatable(const pm32_insn_t *in, bool x87)
     switch (in->op) {
     case PM32_ALU: case PM32_INCDEC: case PM32_NOT: case PM32_NEG: case PM32_MOV: case PM32_MOVZX: case PM32_MOVSX:
     case PM32_XCHG: case PM32_SHIFT: case PM32_SHLD: case PM32_SHRD: case PM32_IMUL: case PM32_MULDIV: case PM32_NOP:
-    case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_XLAT: case PM32_STRING:
+    case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_XLAT: case PM32_STRING: case PM32_BIT:
         return true;
     case PM32_LEA: case PM32_PUSH: case PM32_POP: case PM32_CALL: case PM32_JMP: case PM32_CALL_IND: case PM32_JMP_IND:
     case PM32_RET: case PM32_LEAVE: case PM32_STACK:
@@ -1046,6 +1047,7 @@ static unsigned effect(const pm32_insn_t *in, unsigned g, int32_t *by)
         *by = (int32_t)(4u + in->a.imm);
         return g == SP;
     case PM32_LOOP: *by = -1; return g == CX;
+    case PM32_BIT: return to_a && in->sub ? 2 : 0;
     case PM32_XCHG: return to_a || (in->b.kind == PM32_REG && (in->b.width == 8 ? in->b.reg & 3u : in->b.reg) == g) ? 2 : 0;
     case PM32_LEAVE: case PM32_STACK: case PM32_STRING: case PM32_MULDIV: case PM32_CBW: case PM32_CWD: case PM32_XLAT:
     case PM32_IO: case PM32_FPU: case PM32_FLAGS:
@@ -2120,6 +2122,39 @@ static void shift(const pm32_insn_t *in)
     T.max[in->a.reg] = max;
 }
 
+/* BT, BTS, BTR, BTC: only C changes */
+static void bit(const pm32_insn_t *in)
+{
+    const bool by_imm = in->b.kind == PM32_IMM;
+    const unsigned n = in->b.imm & 31u;
+    if (in->a.width != 32 || (in->a.kind == PM32_MEM && (in->sub || !by_imm))) { step(); return; }
+    const bool need = T.need[T.i] & F_C, kept = need && must_keep(F_C, HOST_ADD, F_C);
+    const int a = value(in, &in->a, 32, A_LR, false);
+    if (!need && !in->sub) return;
+    if (by_imm) {
+        if (need && n) arm_lsr(E, A_LR, a, (int)n);
+        else if (need && a != A_LR) arm_mov(E, A_LR, a);
+        if (in->sub) arm_dp_imm(E, in->sub == 1 ? DP_ORR : in->sub == 2 ? DP_BIC : DP_EOR, 0, a, a, 1u << n);
+    } else {
+        arm_dp_imm(E, DP_AND, 0, A_R12, R(in->b.reg), 31);
+        arm_shift_reg(E, SH_ROR, A_LR, a, A_R12);       /* the bit is bit 0 */
+        if (in->sub) {
+            arm_dp_imm(E, in->sub == 1 ? DP_ORR : in->sub == 2 ? DP_BIC : DP_EOR, 0, a, A_LR, 1);
+            arm_dp_imm(E, DP_RSB, 0, A_R12, A_R12, 32);
+            arm_shift_reg(E, SH_ROR, a, a, A_R12);
+        }
+    }
+    if (in->sub) wrote(in->a.reg);
+    if (!need) return;
+    if (kept) {
+        arm_ls_imm(E, LS_LDR, A_R12, A_SP, K_NZ);
+        arm_bfi(E, A_R12, A_LR, 29, 1);
+        arm_ls_imm(E, LS_STR, A_R12, A_SP, K_NZ);
+    }
+    arm_dp_reg(E, DP_ORR, 1, A_LR, A_PC, A_LR, SH_LSR, 1);
+    host_flags(HOST_ADD, F_C);
+}
+
 static void double_shift(const pm32_insn_t *in)
 {
     if (T.need[T.i] || in->a.kind != PM32_REG || in->a.width != 32 || in->c.kind != PM32_IMM) { step(); return; }
@@ -2646,6 +2681,7 @@ static void translate_insn(const pm32_insn_t *in)
     case PM32_NEG: negate(in); break;
     case PM32_SHIFT: shift(in); break;
     case PM32_SHLD: case PM32_SHRD: double_shift(in); break;
+    case PM32_BIT: bit(in); break;
     case PM32_IMUL: case PM32_MULDIV: multiply(in); break;
     case PM32_MOV: move(in); break;
     case PM32_MOVZX: case PM32_MOVSX: extend(in); break;
@@ -3131,6 +3167,7 @@ static bool pages_same(void)
     for (uint32_t k = 0; k < PAGES; ++k) {
         if (!J->known_page[k >> 5]) { k |= 31u; continue; }
         if (!BIT(J->known_page, k)) continue;
+        if (f32p_known(k, J->plain[k], BIT(J->stored_page, k))) continue;
         bool writable;
         if (f32p_plain(k << 12, &writable) != J->plain[k] || (BIT(J->stored_page, k) && !writable)) return false;
         if (!BIT(J->code_page, k)) f32p_used(k << 12, BIT(J->stored_page, k));

@@ -118,6 +118,7 @@ void *jit32_piece(uint32_t host, uint32_t offset, uint32_t size, uint32_t epoch)
 bool jit32_has_code(uint32_t physical, uint32_t size);          /* pages */
 uint32_t f32p_look(uint32_t offset);    /* fast32p.inl */
 uint32_t f32p_plain(uint32_t offset, bool *writable);
+bool f32p_known(uint32_t k, uint32_t plain, bool store);
 void f32p_used(uint32_t offset, bool store);            /* accessed, dirty */
 bool f32p_there(uint32_t offset, uint32_t size, bool write);
 void f32p_protect(uint32_t physical);

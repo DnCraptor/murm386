@@ -5,9 +5,11 @@
  * address there: f32p_pages leads from its page to the host's memory, for
  * CS, DS and SS, which must have one base.
  *
- * A word of that table is made when an access came to C (f32p_fill()), and
- * all go when a TLB would lose its entries: CR3 was loaded, paging went on
- * or off, or another base or privilege level is there. A page fault leaves
+ * A word of that table is made when an access came to C (f32p_fill()). When
+ * a TLB would lose its entries (CR3 was loaded, paging went on or off) each
+ * is compared with the page tables (f32p_compare()): a DPMI host does that
+ * twice for an interrupt, and comes back to the same ones. All go when there
+ * is another address space, base or privilege level. A page fault leaves
  * the interpreter by raise_fault(), as those of XRIP do: f32p_fault() puts
  * the state of the instruction's start in place before.
  */
@@ -34,10 +36,11 @@ extern uint32_t __xlat_arena_end__[];
 static uint32_t f32p_pages[F32P_PAGES];
 #endif
 static uint32_t f32p_base, f32p_dirty, f32p_seen;       /* the parts of the table with words, of 64 each; paging_changes then */
+static uint32_t f32p_from;      /* the page directory, + 1; 0: no paging, or the table has to go in any case */
 static bool f32p_user, f32p_running, f32p_was_busy;
 #if FAST16_JIT
 static bool f32p_traces;        /* this run may have them */
-static uint32_t f32p_epoch;     /* so often the table was emptied */
+static uint32_t f32p_epoch;     /* so often the page tables may have changed */
 #endif
 
 /* Its code was put in place (xlat_cache.c) */
@@ -45,6 +48,7 @@ void fast32p_start(void)
 {
     f32p_dirty = UINT32_MAX;
     f32p_seen = paging_changes - 1u;
+    f32p_from = 0;
 }
 
 static inline __attribute__((always_inline)) bool f32p_here(const CPU *c)
@@ -132,6 +136,45 @@ static __attribute__((noinline)) struct f32p_piece *f32p_new_piece(uint32_t offs
     *p = (struct f32p_piece){ lo - f32p_base, hi - lo, (uint32_t)(uintptr_t)host - (page - lo) };
     return p;
 }
+
+/* ---- the TLBs lost their entries: what is as it was? ---- */
+struct f32p_tables { const uint32_t *directory, *table; uint32_t at, rights; };
+/* Does a page (its number) still lead to that host address, with all these
+ * bits in its entry and its table's? */
+static inline __attribute__((always_inline)) bool f32p_leads(struct f32p_tables *t, uint32_t page, uint32_t host, uint32_t bits)
+{
+    if (page >> 10 != t->at) {
+        const uint32_t entry = t->directory[t->at = page >> 10];
+        t->table = entry & 1u ? (const uint32_t *)(const void *)direct_frame(entry & PAGE_MASK) : NULL;
+        t->rights = entry | ~0x27u;
+    }
+    if (!t->table) return false;
+    const uint32_t entry = t->table[page & 0x3FFu] & t->rights;
+    return (entry & bits) == bits && (uint32_t)(uintptr_t)direct_frame(entry & PAGE_MASK) == host;
+}
+static __attribute__((noinline)) void f32p_compare(void)
+{
+    struct f32p_tables t = { .directory = (const uint32_t *)(const void *)direct_frame(cr3 & PAGE_MASK), .at = UINT32_MAX };
+    const uint32_t first = f32p_base >> 12, user = f32p_user ? 4u : 0u;
+    for (unsigned k = 0; k < 4u; ++k) {
+        struct f32p_piece *const p = &f32p_pieces[k];
+        for (uint32_t at = 0; at < p->size; at += 0x1000u)
+            if (!t.directory || !f32p_leads(&t, first + ((p->offset + at) >> 12), p->host + at, 0x21u | user)) p->size = 0;
+    }
+    const uint32_t bits = 0x61u | user | user >> 1;     /* (accessed, dirty) */
+    uint32_t good = 0;                                  /* the page after the last word's, with that word */
+    for (uint32_t parts = f32p_dirty; parts; parts &= parts - 1u) {
+        const uint32_t from = (uint32_t)__builtin_ctz(parts) * 64u;
+        for (uint32_t k = from; k < from + 64u; ++k) {
+            const uint32_t word = f32p_pages[k], host = word + (k << 12);
+            if (word <= 1u) continue;
+            if (t.directory && ((good == k && f32p_pages[k - 1u] == word) || f32p_leads(&t, first + k, host, bits)) &&
+                f32p_leads(&t, first + k + 1u, host + 0x1000u, bits)) good = k + 1u;
+            else f32p_pages[k] = 0;
+        }
+    }
+}
+
 /* The code goes on at an offset that is not in the piece it was in. Its
  * host address, or 0: XRIP runs what is there (or has the fault). */
 uint32_t F32_CODE(f32p_code)(uint32_t offset)
@@ -209,6 +252,15 @@ uint32_t f32p_plain(uint32_t offset, bool *writable)
     const uint32_t linear = f32p_base + offset;
     uint8_t *const page = f32p_base & 0xFFFu ? NULL : f32p_page(linear & PAGE_MASK, writable);
     return page ? (uint32_t)(uintptr_t)page + (linear & 0xFFFu) - offset : 0u;
+}
+/* Is it known without a look at the page tables that page k still leads there (as f32p_plain() has it)? */
+bool f32p_known(uint32_t k, uint32_t plain, bool store)
+{
+    if (f32p_pages[k] > 1u) return f32p_pages[k] == plain;
+    if (!store)
+        for (unsigned n = 0; n < 4u; ++n)
+            if ((k << 12) - f32p_pieces[n].offset < f32p_pieces[n].size) return f32p_pieces[n].host - f32p_pieces[n].offset == plain;
+    return false;
 }
 void f32p_used(uint32_t offset, bool store)             /* its page has the bits for that; it is there */
 {
@@ -371,15 +423,20 @@ static uint32_t F32_PAGED(f32p_run)(uint32_t count, CPU *c, bool traces)
     const uint32_t base = segment_base[regds];
     const bool user = USER_ACCESS;
     if (f32p_seen != paging_changes || f32p_base != base || f32p_user != user) {
+        const uint32_t from = cr0 & CR0_PG && !(base & 0xFFFu) ? (cr3 & PAGE_MASK) | 1u : 0u;
         f32p_seen = paging_changes;
-        f32p_base = base;
-        f32p_user = user;
-        for (uint32_t k = 0; f32p_dirty; ++k, f32p_dirty >>= 1)
-            if (f32p_dirty & 1u)
-                for (uint32_t *p = f32p_pages + 64u * k, *const end = p + 64; p != end; p += 4) p[0] = p[1] = p[2] = p[3] = 0;
-        f32p_pages[0] = f32p_pages[F32P_PAGES - 1u] = 1u;
+        if (from && from == f32p_from && f32p_base == base && f32p_user == user) f32p_compare();
+        else {
+            f32p_from = from;
+            f32p_base = base;
+            f32p_user = user;
+            for (uint32_t k = 0; f32p_dirty; ++k, f32p_dirty >>= 1)
+                if (f32p_dirty & 1u)
+                    for (uint32_t *p = f32p_pages + 64u * k, *const end = p + 64; p != end; p += 4) p[0] = p[1] = p[2] = p[3] = 0;
+            f32p_pages[0] = f32p_pages[F32P_PAGES - 1u] = 1u;
+            for (unsigned k = 0; k < 4u; ++k) f32p_pieces[k].size = 0;
+        }
         F32P_CSIZE = 0;
-        for (unsigned k = 0; k < 4u; ++k) f32p_pieces[k].size = 0;
         F16_JIT(f32p_epoch++;)
     }
 #if FAST16_JIT
