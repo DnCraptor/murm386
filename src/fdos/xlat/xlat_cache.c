@@ -536,7 +536,7 @@ uint8_t *jit16_arena(uint32_t *size)
 }
 #if FAST32
 #if defined(XLAT_HOST_TEST)
-void fast32_test_arena(bool in);        /* tools/fast16_test/stub/fast32_arena.h */
+void fast32_test_arena(int which);      /* tools/fast16_test/stub/fast32_arena.h */
 #endif
 bool fast32_loaded;
 #if VGA_LENDS
@@ -611,6 +611,72 @@ void vga_whole(bool for_good)
     if (!jit16_busy) fast32_room_back();        /* (else a trace may be on the stack, and it goes soon) */
 }
 #endif
+static void fast32_traces(uint8_t *l1, uint32_t size, bool paged)
+{
+    jit32_start(l1, xlat_policy == XLAT_POLICY_FASTER ? size : 0u, paged);
+#if VGA_LENDS
+    room_l1 = l1;
+    room_l1_size = size;
+#endif
+}
+/* The traces have what the interpreter leaves of the L1. */
+static void fast32_flat(void)
+{
+#if defined(XLAT_HOST_TEST)
+    static uint8_t *code;
+    if (!code) code = xlat_test_near(JIT32_TEST_ARENA);
+    uint8_t *const l1 = code;
+    const uint32_t l1_size = JIT32_TEST_ARENA;
+    fast32_test_arena(1);
+#else
+    extern uint8_t __fast32_start__[], __fast32_own__[], __fast32f_end__[], __fast32f_source__[];
+    const uint32_t size = (uint32_t)(__fast32f_end__ - __fast32_own__);
+    uint8_t *const l1 = sram_arena + ALIGN8((uint32_t)(__fast32f_end__ - __fast32_start__));
+    const uint32_t l1_size = (uint32_t)(sram_arena + XLAT_SRAM_ARENA_SIZE - l1);
+    xlat_memcpy(__fast32_own__, __fast32f_source__, size);
+    xlat_sync_code(__fast32_own__, size);
+#endif
+    fast32_traces(l1, l1_size, false);
+}
+static bool fast32_paged;
+bool fast32_variant(bool paged)
+{
+    /* Each time costs a copy of the code: not for a few instructions */
+    static uint8_t asked;
+    if (paged == fast32_paged) {
+        asked = 0;
+        return true;
+    }
+    if (jit16_busy || ++asked < 16u) return false;
+    asked = 0;
+    fast32_paged = paged;
+    if (!paged) {
+        fast32_flat();
+        return true;
+    }
+#if VGA_LENDS
+    fast32_room_back();
+#endif
+    jit32_stop();
+#if defined(XLAT_HOST_TEST)
+#ifndef JIT32_TEST_PAGED
+#define JIT32_TEST_PAGED JIT32_TEST_ARENA
+#endif
+    static uint8_t *code;
+    if (!code) code = xlat_test_near(JIT32_TEST_PAGED);
+    fast32_test_arena(2);
+    fast32_traces(code, JIT32_TEST_PAGED, true);
+#else
+    extern uint8_t __fast32_start__[], __fast32_own__[], __fast32p_end__[], __fast32p_source__[], __xlat_arena_end__[];
+    const uint32_t size = (uint32_t)(__fast32p_end__ - __fast32_own__);
+    xlat_memcpy(__fast32_own__, __fast32p_source__, size);
+    xlat_sync_code(__fast32_own__, size);
+    uint8_t *const l1 = sram_arena + ALIGN8((uint32_t)(__fast32p_end__ - __fast32_start__));
+    fast32_traces(l1, (uint32_t)(__xlat_arena_end__ - F32P_TABLE_BYTES - l1), true);    /* (f32p_pages is there) */
+#endif
+    fast32p_start();
+    return true;
+}
 bool fast32_load(uint32_t now)
 {
     /* Real-mode programs that only visit protected mode keep the traces:
@@ -628,28 +694,14 @@ bool fast32_load(uint32_t now)
         return false;
     jit16_lent = true;
     jit16_flush();
-#if defined(XLAT_HOST_TEST)
-    fast32_test_arena(true);
-    {
-        static uint8_t *code;
-        if (!code) code = xlat_test_near(JIT32_TEST_ARENA);
-        jit32_start(code, xlat_policy == XLAT_POLICY_FASTER ? JIT32_TEST_ARENA : 0u);
-#if VGA_LENDS
-        room_l1 = code;
-        room_l1_size = JIT32_TEST_ARENA;
-#endif
-    }
-#else
-    extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
-    const uint32_t size = (uint32_t)(__fast32_end__ - __fast32_start__);
+#if !defined(XLAT_HOST_TEST)
+    extern uint8_t __fast32_start__[], __fast32_own__[], __fast32_source__[];
+    const uint32_t size = (uint32_t)(__fast32_own__ - __fast32_start__);        /* what both have */
     xlat_memcpy(__fast32_start__, __fast32_source__, size);
     xlat_sync_code(__fast32_start__, size);
-    jit32_start(sram_arena + ALIGN8(size), xlat_policy == XLAT_POLICY_FASTER ? XLAT_SRAM_ARENA_SIZE - ALIGN8(size) : 0u);
-#if VGA_LENDS
-    room_l1 = sram_arena + ALIGN8(size);
-    room_l1_size = XLAT_SRAM_ARENA_SIZE - ALIGN8(size);
 #endif
-#endif
+    fast32_paged = false;
+    fast32_flat();
 #if VGA_LENDS
     room_wait = ROOM_WAIT;
     room_next = timer_hw->timerawl + (room_wait >> 2);
@@ -667,7 +719,7 @@ void fast32_unload(void)
     fast32_loaded = false;
     jit32_stop();
 #if defined(XLAT_HOST_TEST)
-    fast32_test_arena(false);
+    fast32_test_arena(0);
 #endif
 #if XLAT_PM32
     if (st && st->rm16_full_size) return;
@@ -1448,6 +1500,15 @@ void xlat_release(void)
     disabled = false;
 }
 
+/* Paging goes on or off. What is translated here counts on physical
+ * addresses, but for the traces of fast32p: those stay (jit32_piece()). */
+void xlat_paging(void)
+{
+#if FAST16_JIT && FAST32
+    if (!st && fast32_loaded && fast32_paged) return;
+#endif
+    xlat_flush();
+}
 void xlat_flush(void)
 {
 #if XLAT_PM32

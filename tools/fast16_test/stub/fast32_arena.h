@@ -1,7 +1,8 @@
 /* On the board the code of fast32 (.fast32) lies over the traces and is there
- * from fast32_load() to fast32_unload() only. Here the same: its sections hold
- * UDF instructions, and tables of bad addresses, whenever it is not loaded,
- * and loading it destroys the traces. */
+ * from fast32_load() to fast32_unload() only, in one of its two variants
+ * (fast32_variant()). Here the same: its sections hold UDF instructions, and
+ * tables of bad addresses, whenever it is not loaded, and loading it destroys
+ * the traces. */
 #pragma once
 #include <signal.h>
 #include <stdio.h>
@@ -10,8 +11,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-extern uint8_t __start_fast32_text[], __stop_fast32_text[];
-extern uint8_t __start_fast32_data[], __stop_fast32_data[];
 #if XLAT
 extern uint8_t *fast32_test_traces;     /* the arena of the traces, if any */
 extern uint32_t fast32_test_traces_size;
@@ -20,40 +19,53 @@ uint32_t fast32_test_traces_size;
 #endif
 unsigned fast32_test_loads;
 
-void fast32_test_arena(bool in)
+#define FAST32_SECTION(name) extern uint8_t __start_##name[], __stop_##name[];
+FAST32_SECTION(fast32_both) FAST32_SECTION(fast32_text) FAST32_SECTION(fast32_data)
+FAST32_SECTION(fast32p_text) FAST32_SECTION(fast32p_data)
+static struct { uint8_t *at, *end, *kept; int which; } fast32_test_parts[] = {
+    { __start_fast32_both, __stop_fast32_both, NULL, 1 | 2 },
+    { __start_fast32_text, __stop_fast32_text, NULL, 1 }, { __start_fast32_data, __stop_fast32_data, NULL, 1 },
+    { __start_fast32p_text, __stop_fast32p_text, NULL, 2 }, { __start_fast32p_data, __stop_fast32p_data, NULL, 2 },
+};
+void fast32_test_arena(int which)       /* 1: flat, 2: with paging, 0: none */
 {
-    static uint8_t *kept;
-    const uint32_t text = __stop_fast32_text - __start_fast32_text, data = __stop_fast32_data - __start_fast32_data;
-    if (!kept) {
-        const uintptr_t from = (uintptr_t)__start_fast32_text & ~4095u;
-        const uintptr_t to = ((uintptr_t)__stop_fast32_text + 4095u) & ~4095u;
-        if (!(kept = malloc(text + data)) || mprotect((void *)from, to - from, PROT_READ | PROT_WRITE | PROT_EXEC)) {
-            perror("fast32_test_arena");
-            exit(2);
+    for (unsigned k = 0; k < sizeof(fast32_test_parts) / sizeof(fast32_test_parts[0]); ++k) {
+        uint8_t *const at = fast32_test_parts[k].at, *const end = fast32_test_parts[k].end;
+        if (!fast32_test_parts[k].kept) {
+            const uintptr_t from = (uintptr_t)at & ~4095u, to = ((uintptr_t)end + 4095u) & ~4095u;
+            if (!(fast32_test_parts[k].kept = malloc(end - at)) || mprotect((void *)from, to - from, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+                perror("fast32_test_arena");
+                exit(2);
+            }
+            memcpy(fast32_test_parts[k].kept, at, end - at);
         }
-        memcpy(kept, __start_fast32_text, text);
-        memcpy(kept + text, __start_fast32_data, data);
+        if (fast32_test_parts[k].which & which) memcpy(at, fast32_test_parts[k].kept, end - at);
+        else memset(at, 0xDE, end - at);
+        __builtin___clear_cache((char *)at, (char *)end);
     }
-    if (in) {
+    if (which) {
         ++fast32_test_loads;
-        memcpy(__start_fast32_text, kept, text);
-        memcpy(__start_fast32_data, kept + text, data);
 #if XLAT
         if (fast32_test_traces) memset(fast32_test_traces, 0xDE, fast32_test_traces_size);
 #endif
-    } else {
-        memset(__start_fast32_text, 0xDE, text);
-        memset(__start_fast32_data, 0xDE, data);
     }
-    __builtin___clear_cache((char *)__start_fast32_text, (char *)__stop_fast32_text);
 }
-static __attribute__((constructor)) void fast32_test_away(void) { fast32_test_arena(false); }
+static __attribute__((constructor)) void fast32_test_away(void) { fast32_test_arena(0); }
 
 #if !XLAT
-static bool fast32_test_loaded;
+static int fast32_test_loaded;
 static bool fast32_test_here(void)
 {
-    if (!fast32_test_loaded) fast32_test_arena(fast32_test_loaded = true);
+    if (!fast32_test_loaded) fast32_test_arena(fast32_test_loaded = 1);
+    return true;
+}
+void fast32p_start(void);
+static bool fast32_variant(bool paged)
+{
+    if (fast32_test_loaded != 1 + paged) {
+        fast32_test_arena(fast32_test_loaded = 1 + paged);
+        if (paged) fast32p_start();
+    }
     return true;
 }
 #endif

@@ -91,6 +91,14 @@ SECTIONS
         *x86_translate.c.obj(.text* .rodata*)
         *x86_translate.c.o(.text* .rodata*)
 
+        /* What fast32 has beside its overlay, and the code for its traces. */
+        *fast32_m33.S.obj(.text* .rodata*)
+        *fast32_m33.S.o(.text* .rodata*)
+        *fast32p_m33.S.obj(.text* .rodata*)
+        *fast32p_m33.S.o(.text* .rodata*)
+        *fast32_jit.c.obj(.text* .rodata*)
+        *fast32_jit.c.o(.text* .rodata*)
+
         /* Diagnostics and XRIP's loop beside fast16 (a fallback then). */
         *hang_dump.c.obj(.text* .rodata*)
         *hang_dump.c.o(.text* .rodata*)
@@ -381,18 +389,38 @@ SECTIONS
     } > RAM_4_EXT
 
     /* fast32 (src/xrip386/fast32_m33.S): fast32_load() copies it over the
-     * arena of the translators while a protected-mode program runs. */
+     * arena of the translators while a protected-mode program runs: what is
+     * for both of its variants, and behind that one of them. That for paging
+     * has a table of 8 KB at the end of the arena. */
     .fast32 __xlat_arena_start__ : {
         __fast32_start__ = .;
-        KEEP(*(.fast32.text .fast32.text.*))
+        KEEP(*(.fast32.both .fast32.both.*))
         . = ALIGN(8);
-        KEEP(*(.fast32.data .fast32.data.*))
-        . = ALIGN(4);
-        __fast32_end__ = .;
+        __fast32_own__ = .;
     } AT > HIGH_FLASH_AREA
     __fast32_source__ = LOADADDR(.fast32);
-    ASSERT(SIZEOF(.fast32) <= __xlat_arena_end__ - __xlat_arena_start__, "fast32 does not fit the SRAM of the translators")
-    __ez_flash_start = ALIGN(MAX(__hfa_end__, LOADADDR(.fast32) + SIZEOF(.fast32)), 4096);
+    OVERLAY __fast32_own__ : NOCROSSREFS AT(LOADADDR(.fast32) + SIZEOF(.fast32)) {
+        .fast32f {
+            KEEP(*(.fast32.text .fast32.text.*))
+            . = ALIGN(8);
+            KEEP(*(.fast32.data .fast32.data.*))
+            . = ALIGN(8);
+            __fast32f_end__ = .;
+        }
+        .fast32p {
+            KEEP(*(.fast32p.text .fast32p.text.*))
+            . = ALIGN(8);
+            KEEP(*(.fast32p.data .fast32p.data.*))
+            . = ALIGN(8);
+            __fast32p_end__ = .;
+        }
+    }
+    __fast32f_source__ = LOADADDR(.fast32f);
+    __fast32p_source__ = LOADADDR(.fast32p);
+    ASSERT(SIZEOF(.fast32) == 0 || (__fast32f_end__ <= __xlat_arena_end__ && __fast32p_end__ + 8192 <= __xlat_arena_end__), "fast32 does not fit the SRAM of the translators")
+    /* (a build without fast32 has empty sections, and that of the overlay may have any address then) */
+    __ez_flash_start = ALIGN(MAX(MAX(__hfa_end__, LOADADDR(.fast32) + SIZEOF(.fast32)),
+                                 SIZEOF(.fast32p) != 0 ? LOADADDR(.fast32p) + SIZEOF(.fast32p) : 0), 4096);
     ASSERT(__ez_flash_start <= __ez_flash_end, "high flash firmware overlaps EZ space")
 
     .tbss (NOLOAD) : {

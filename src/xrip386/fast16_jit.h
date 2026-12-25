@@ -70,8 +70,10 @@ void *jit16_table(void);                /* cpu_state.f16.table */
 #define JIT32_MEMORY 190000u            /* PSRAM: the same as jit16_memory() */
 #endif
 extern jit16_stats_t jit32_stats;
-/* Its code was put in place: the rest of the arena is for traces */
-void jit32_start(uint8_t *arena, uint32_t size);
+/* Its code was put in place: the rest of the arena is for traces, those of
+ * fast32p (paged) or of fast32 */
+void jit32_start(uint8_t *arena, uint32_t size, bool paged);
+extern bool jit32_paged;
 void jit32_stop(void);
 void jit32_move(uint8_t *arena, uint32_t size);
 bool jit32_full(void);
@@ -84,9 +86,22 @@ void jit32_write(uint32_t address, uint32_t value, uint32_t size);
 void jit32_tick(uint32_t count);
 void fast32_room(void);                 /* xlat_cache.c: more SRAM for the traces, or less */
 bool jit32_record_begin(uint32_t eip);
-bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8]);
+bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8], const void *fpu);    /* (NULL: no x87 instructions now) */
 bool jit32_record_next(uint32_t eip);
 bool jit32_record_end(bool stuck);
+void jit32_abandon(void);               /* a page fault ended the recording, if there was one */
+uint32_t jit32_rest(uint32_t ret);      /* of a trace, after the call that returns there */
+/* The traces of fast32p. An EIP is no address of physical memory: the code
+ * is in a piece of memory that is in one piece on the host, too, with EIP 0
+ * at host. All traces have the same: this returns their table, or NULL. An
+ * epoch ends when the page table may be another one. */
+void *jit32_piece(uint32_t host, uint32_t offset, uint32_t size, uint32_t epoch);
+bool jit32_has_code(uint32_t physical, uint32_t size);          /* pages */
+uint32_t f32p_look(uint32_t offset);    /* fast32p.inl */
+uint32_t f32p_plain(uint32_t offset, bool *writable);
+void f32p_used(uint32_t offset, bool store);            /* accessed, dirty */
+bool f32p_there(uint32_t offset, uint32_t size, bool write);
+void f32p_protect(uint32_t physical);
 /* Memory was written: is a trace gone? Only the range that has code needs a call. */
 bool jit32_written(uint32_t address, uint32_t size);
 extern uint32_t jit32_range[2];         /* from where, how much */

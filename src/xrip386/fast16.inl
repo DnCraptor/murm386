@@ -535,10 +535,11 @@ static __time_critical_func() __attribute__((noinline)) bool run_left(CPU *c, ui
 }
 
 #if FAST32
-static uint32_t F32_HOT(f32_run)(uint32_t count, CPU *c, bool traces)
+static uint32_t F32_FLAT(f32_run)(uint32_t count, CPU *c, bool traces)
 {
     const uint32_t ss = F32_SS, sm = F32_SM, base = segment_base[regss], mask = stack32 ? UINT32_MAX : 0xFFFFu;
     if (ss != base || sm != mask) f32_stack(base, mask);
+    f32_x87(fast32_tables, fast32_x87);
     const uint32_t es_prefix = F32_ES_PREFIX;   /* (guest code of a port handler changes it) */
     F32_ES_PREFIX = ES_BASE ? F32_NOT_HERE : F32_DS_PREFIX;
 #if FAST16_JIT
@@ -565,16 +566,16 @@ static uint32_t F32_HOT(f32_run)(uint32_t count, CPU *c, bool traces)
 
 #if FAST16_JIT
 /* As jit16_record() */
-static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
+static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count, bool paged)
 {
     uint32_t done = 0;
     if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u || !jit32_record_begin(XRIP_IP))
         return 0;
     bool stuck = false;
-    while (done < count && !(c->intr && ifl) && !c->native_done && f32_ready(c)) {
-        if (!jit32_record_insn(XRIP_IP, dwordregs))
+    while (done < count && !(c->intr && ifl) && !c->native_done && (paged ? f32p_ready(c) && f32p_seen == paging_changes : f32_ready(c))) {
+        if (!jit32_record_insn(XRIP_IP, dwordregs, cr0 & 0x0Cu ? NULL : c->fpu))
             break;
-        if (!f32_run(1, c, false)) {
+        if (!(paged ? f32p_run(1, c, false) : f32_run(1, c, false))) {
             stuck = !(c->intr && ifl);
             break;
         }
@@ -591,9 +592,14 @@ static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
  * ran; XRIP takes n more. */
 static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
 {
-    const bool flat = f32_ready(c);
-    F16_STAT(f16_far = !flat && !f16_protected_ready(c);)
-    if (!flat && !f16_protected_ready(c)) {
+    const bool flat = f32_ready(c), paged = !flat && f32p_ready(c);
+    if ((flat || paged) && !fast32_variant(paged)) {
+        F16_STAT(f16_far = true;)
+        *n = count < 64u ? count : 64u;
+        return 0;
+    }
+    F16_STAT(f16_far = !flat && !paged && !f16_protected_ready(c);)
+    if (!flat && !paged && !f16_protected_ready(c)) {
         if (f32_step(c)) {
             F16_STAT(fast16_stats.fast32_insns++;)
             *n = 0;
@@ -617,7 +623,21 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
         ran = f32_run(count, c, traces);
         if (traces && F32_CUT && ran < count && !(c->intr && ifl)) {
             F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
-            ran += jit32_record(c, count - ran);
+            ran += jit32_record(c, count - ran, false);
+            F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
+            again = true;
+        }
+#endif
+    } else if (paged) {
+#if !FAST16_JIT
+        ran = f32p_run(count, c, false);
+#else
+        f32p_was_busy = busy;
+        const bool traces = jit32_ready(jit32_extended);
+        ran = f32p_run(count, c, traces);
+        if (traces && F32P_CUT && ran < count && !(c->intr && ifl)) {
+            F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
+            ran += jit32_record(c, count - ran, true);
             F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
             again = true;
         }

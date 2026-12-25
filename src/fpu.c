@@ -1,7 +1,9 @@
 // incomplete x87 emulation, use at your own risk!
 // no exception, no tag word, no float80
 #include "fpu.h"
+#include "fpu_state.h"
 #include "i386.h"
+#include <stddef.h>
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
@@ -125,15 +127,36 @@ static long double fromf80(F80 f80)
 #define sincos sincosl
 #endif
 
+/* A register is in f[] when a float has its value, and then only there: with a
+ * precision of 24 bits (CW), as games have it, that is nearly always so, and
+ * the host's FPU does the arithmetic. Else (wide) it is in st[] or rawst[].
+ * fast32_m33.S does the same with this structure (fpu_state.h). */
 struct FPU {
+	uint32_t mode;		// FPSCR: the rounding of CW
+	u8 wide;		// these are not in f[], by register number
+	u8 precise;		// CW wants more than 24 bits
+	u8 top;
+	u8 rounding;		// as CW has it (a trace compares these four at once)
 	u16 cw, sw; // TODO: tag word
-	unsigned int top;
+	float f[8];
 
 	double st[8];
 	F80 rawst[8];
 	u8 rawtagr;
 	u8 rawtagw;
 };
+_Static_assert(offsetof(struct FPU, mode) == FPU_MODE && offsetof(struct FPU, wide) == FPU_WIDE &&
+	       offsetof(struct FPU, precise) == FPU_WIDE + 1 && offsetof(struct FPU, cw) == FPU_CW &&
+	       offsetof(struct FPU, sw) == FPU_SW && offsetof(struct FPU, top) == FPU_TOP &&
+	       offsetof(struct FPU, f) == FPU_F, "fpu_state.h");
+
+static void setcw(FPU *fpu, u16 cw)
+{
+	fpu->cw = cw;
+	fpu->precise = cw >> 8 & 3;
+	fpu->rounding = cw >> 10 & 3;
+	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;	/* down is 2 there, up is 1 */
+}
 
 static u16 getsw(FPU *fpu)
 {
@@ -150,7 +173,7 @@ FPU *fpu_new()
 {
 	FPU *fpu = malloc(sizeof(FPU));
 	memset(fpu, 0, sizeof(FPU));
-	fpu->cw = 0x40;
+	setcw(fpu, 0x37f);	/* the BIOS runs FNINIT */
 	return fpu;
 }
 
@@ -159,10 +182,37 @@ void fpu_delete(FPU *fpu)
 	free(fpu);
 }
 
+/* Is a float exactly that? */
+static bool as_float(double val, float *res)
+{
+	const union union64 u = { .f = val };
+	const uint32_t lo = (uint32_t)u.i, hi = (uint32_t)(u.i >> 32), e = hi >> 20 & 0x7ff;
+	union union32 r;
+	if (lo & 0x1fffffff)
+		return false;
+	if (e - 897u < 254u)
+		r.i = (hi & 0x80000000u) | (e - 896u) << 23 | (hi << 3 & 0x7fffffu) | lo >> 29;
+	else if (!(lo | hi << 1))
+		r.i = hi;
+	else if (e == 0x7ff)
+		r.i = (hi & 0x80000000u) | 0x7f800000u | (hi << 3 & 0x7fffffu) | lo >> 29;
+	else if (e > 896u || e < 873u)
+		return false;
+	else {					/* a denormal */
+		r.f = (float)val;
+		if (r.f != val)
+			return false;
+	}
+	*res = r.f;
+	return true;
+}
+
 static double fpget(FPU *fpu, int i)
 {
 	unsigned int idx = (fpu->top + i) & 7;
 	unsigned int mask = 1 << idx;
+	if (!(fpu->wide & mask))
+		return fpu->f[idx];
 	if (!(fpu->rawtagr & mask) && !(fpu->rawtagw & mask)) {
 		fpu->st[idx] = fromf80(fpu->rawst[idx]);
 		fpu->rawtagr |= mask;
@@ -174,8 +224,72 @@ static void fpset(FPU *fpu, int i, double val)
 {
 	unsigned int idx = (fpu->top + i) & 7;
 	unsigned int mask = 1 << idx;
+	if (as_float(val, &fpu->f[idx])) {
+		fpu->wide &= ~mask;
+		return;
+	}
+	fpu->wide |= mask;
 	fpu->st[idx] = val;
 	fpu->rawtagw |= mask;
+}
+
+static F80 getraw(FPU *fpu, unsigned int idx)
+{
+	unsigned int mask = 1u << idx;
+	if (!(fpu->wide & mask))
+		return tof80(fpu->f[idx]);
+	return fpu->rawtagw & mask ? tof80(fpu->st[idx]) : fpu->rawst[idx];
+}
+
+/* All 80 bits stay until an arithmetic operation changes the register. */
+static void setraw(FPU *fpu, unsigned int idx, F80 raw)
+{
+	unsigned int mask = 1u << idx;
+	if (!raw.mant0 && !(raw.mant1 & 0xff) && raw.mant1 >> 31 && (raw.high & 0x7fffu) - (BIAS80 - 126u) < 254u) {
+		const union union32 u = { .i = (uint32_t)(raw.high >> 15) << 31 |
+			((raw.high & 0x7fffu) - (BIAS80 - 127u)) << 23 | (raw.mant1 >> 8 & 0x7fffffu) };
+		fpu->f[idx] = u.f;
+		fpu->wide &= ~mask;
+		return;
+	}
+	fpu->rawst[idx] = raw;
+	fpu->rawtagr &= ~mask;
+	fpu->rawtagw &= ~mask;
+	fpu->wide |= mask;
+}
+
+/* ST(to) = ST(from), and FXCH: with all bits */
+static void fpcopy(FPU *fpu, unsigned int to, unsigned int from)
+{
+	from = (fpu->top + from) & 7;
+	to = (fpu->top + to) & 7;
+	const uint32_t bits = (fpu->wide >> from & 1u) | (fpu->rawtagr >> from & 1u) << 1 | (fpu->rawtagw >> from & 1u) << 2;
+	fpu->f[to] = fpu->f[from];
+	fpu->wide = (fpu->wide & ~(1u << to)) | (bits & 1u) << to;
+	if (!(bits & 1u))
+		return;
+	fpu->st[to] = fpu->st[from];
+	fpu->rawst[to] = fpu->rawst[from];
+	fpu->rawtagr = (fpu->rawtagr & ~(1u << to)) | (bits >> 1 & 1u) << to;
+	fpu->rawtagw = (fpu->rawtagw & ~(1u << to)) | (bits >> 2) << to;
+}
+
+static void fpxchg(FPU *fpu, unsigned int i)
+{
+	const unsigned int a = fpu->top & 7, b = (fpu->top + i) & 7;
+	const float f = fpu->f[a];
+	const double st = fpu->st[a];
+	const F80 raw = fpu->rawst[a];
+	const uint32_t bits = (fpu->wide >> a & 1u) | (fpu->rawtagr >> a & 1u) << 1 | (fpu->rawtagw >> a & 1u) << 2;
+	fpcopy(fpu, 0, i);
+	fpu->f[b] = f;
+	fpu->wide = (fpu->wide & ~(1u << b)) | (bits & 1u) << b;
+	if (!(bits & 1u))
+		return;
+	fpu->st[b] = st;
+	fpu->rawst[b] = raw;
+	fpu->rawtagr = (fpu->rawtagr & ~(1u << b)) | (bits >> 1 & 1u) << b;
+	fpu->rawtagw = (fpu->rawtagw & ~(1u << b)) | (bits >> 2) << b;
 }
 
 static void fppush(FPU *fpu, double val)
@@ -187,9 +301,88 @@ static void fppush(FPU *fpu, double val)
 
 static void fppop(FPU *fpu)
 {
+	fpu->wide &= ~(1u << fpu->top);		/* it is empty now */
 	fpu->top = (fpu->top + 1) & 7;
 	// set tw
 }
+
+/* To 24 bits, with the rounding of CW; the exponent stays as wide as it is. */
+static double round24(double val, int rc)
+{
+	union union64 u = { .f = val };
+	const uint32_t rest = (uint32_t)u.i & 0x1fffffff;
+	if (!rest || (u.i >> 52 & 0x7ff) == 0x7ff)
+		return val;
+	if (!rc)
+		u.i += 0x0fffffffu + ((uint32_t)u.i >> 29 & 1u);
+	else if (rc == ((u.i >> 63) ? 1 : 2))
+		u.i += 0x1fffffffu;
+	u.i &= ~(uint64_t)0x1fffffff;
+	return u.f;
+}
+static int rounding(const FPU *fpu) { return fpu->cw >> 10 & 3; }
+
+/* The host's a op b with the rounding of CW. False: another way must do it
+ * (overflow, underflow, division by 0, an invalid operation). */
+#if defined(__ARM_FP)
+static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
+{
+	uint32_t flags;
+	float c;
+#define HOST(op, x, y) \
+	__asm__ volatile("vmsr fpscr, %4\n\t" op ".f32 %0, %2, %3\n\tvmrs %1, fpscr\n\tvmsr fpscr, %5" \
+			 : "=&t"(c), "=&r"(flags) : "t"(x), "t"(y), "r"(fpu->mode), "r"(0) : "cc")
+	switch (group) {
+	case 0: HOST("vadd", a, b); break;
+	case 1: HOST("vmul", a, b); break;
+	case 4: HOST("vsub", a, b); break;
+	case 5: HOST("vsub", b, a); break;
+	case 6: HOST("vdiv", a, b); break;
+	default: HOST("vdiv", b, a); break;
+	}
+#undef HOST
+	*res = c;
+	return !(flags & 15);
+}
+static bool host_sqrt(const FPU *fpu, float a, float *res)
+{
+	uint32_t flags;
+	__asm__ volatile("vmsr fpscr, %3\n\tvsqrt.f32 %0, %2\n\tvmrs %1, fpscr\n\tvmsr fpscr, %4"
+			 : "=&t"(*res), "=&r"(flags) : "t"(a), "r"(fpu->mode), "r"(0) : "cc");
+	return !(flags & 15);
+}
+#else
+#include <fenv.h>
+static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
+{
+	static const int modes[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+	volatile float x = a, y = b, c;
+	feclearexcept(FE_ALL_EXCEPT);
+	fesetround(modes[rounding(fpu)]);
+	switch (group) {
+	case 0: c = x + y; break;
+	case 1: c = x * y; break;
+	case 4: c = x - y; break;
+	case 5: c = y - x; break;
+	case 6: c = x / y; break;
+	default: c = y / x; break;
+	}
+	fesetround(FE_TONEAREST);
+	*res = c;
+	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+}
+static bool host_sqrt(const FPU *fpu, float a, float *res)
+{
+	static const int modes[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+	volatile float x = a, c;
+	feclearexcept(FE_ALL_EXCEPT);
+	fesetround(modes[rounding(fpu)]);
+	c = sqrtf(x);
+	fesetround(FE_TONEAREST);
+	*res = c;
+	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+}
+#endif
 
 bool cpu_load8(void *cpu, int seg, uword addr, u8 *res);
 bool cpu_store8(void *cpu, int seg, uword addr, u8 val);
@@ -298,13 +491,14 @@ static bool fploadbcd(void *cpu, int seg, uword addr, double *res)
 	return true;
 }
 
-static bool fpstoref32(void *cpu, int seg, uword addr, double val)
+static bool fpstoref32(FPU *fpu, void *cpu, int seg, uword addr)
 {
-	union union32 u = { .f = val };
-	u32 v = u.i;
-	if (!cpu_store32(cpu, seg, addr, v))
-		return false;
-	return true;
+	union union32 u;
+	if (fpu->wide >> fpu->top & 1)
+		u.f = round24(fpget(fpu, 0), rounding(fpu));
+	else
+		u.f = fpu->f[fpu->top];
+	return cpu_store32(cpu, seg, addr, u.i);
 }
 
 static bool fpstoref64(void *cpu, int seg, uword addr, double val)
@@ -406,6 +600,14 @@ enum {
 static void fparith(FPU *fpu, int group, unsigned int d, double a, double b)
 {
 	double c;
+	float x, y, z;
+	if (!fpu->precise && (group < 2 || group > 3) && as_float(a, &x) && as_float(b, &y) &&
+	    host_arith(fpu, group, x, y, &z)) {
+		const unsigned int idx = (fpu->top + d) & 7;
+		fpu->f[idx] = z;
+		fpu->wide &= ~(1u << idx);
+		return;
+	}
 	switch (group) {
 	case 0: // FADD
 		c = a + b;
@@ -445,8 +647,15 @@ static void fparith(FPU *fpu, int group, unsigned int d, double a, double b)
 	if (group == 3) {
 		fppop(fpu);
 	} else if (group != 2) {
-		fpset(fpu, d, c);
+		fpset(fpu, d, fpu->precise ? c : round24(c, rounding(fpu)));
 	}
+}
+
+/* fast32_m33.S: group for a and b to register d, where the host's float is not enough */
+void fpu_arith_odd(FPU *fpu, int group, unsigned int d, uint32_t a, uint32_t b)
+{
+	const union union32 x = { .i = a }, y = { .i = b };
+	fparith(fpu, group, d - fpu->top, x.f, y.f);
 }
 
 bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uint32_t addr)
@@ -465,25 +674,26 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 	case 1: {
 		switch (group) {
 		case 0: { // FLD float32
-			if (!fploadf32(cpu, seg, addr, &a)) {
+			union union32 u;
+			if (!cpu_load32(cpu, seg, addr, &u.i)) {
 				return false;
 			}
-			fppush(fpu, a);
+			fpu->top = (fpu->top - 1) & 7;
+			fpu->f[fpu->top] = u.f;
+			fpu->wide &= ~(1u << fpu->top);
 			break;
 		}
 		case 1:
 			cpu_setexc(cpu, 6, 0);
 			return false;
 		case 2: { // FST float32
-			a = fpget(fpu, 0);
-			if (!fpstoref32(cpu, seg, addr, a)) {
+			if (!fpstoref32(fpu, cpu, seg, addr)) {
 				return false;
 			}
 			break;
 		}
 		case 3: { // FSTP float32
-			a = fpget(fpu, 0);
-			if (!fpstoref32(cpu, seg, addr, a)) {
+			if (!fpstoref32(fpu, cpu, seg, addr)) {
 				return false;
 			}
 			fppop(fpu);
@@ -491,25 +701,30 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 		}
 		case 4: // FLDENV
 			if (opsz16) {
-				if(!cpu_load16(cpu, seg, addr, &(fpu->cw)))
+				u16 cw, sw;
+				if(!cpu_load16(cpu, seg, addr, &cw))
 					return false;
-				u16 sw;
 				if(!cpu_load16(cpu, seg, addr + 2, &sw))
 					return false;
+				setcw(fpu, cw);
 				setsw(fpu, sw);
 			} else {
-				if(!cpu_load16(cpu, seg, addr, &(fpu->cw)))
+				u16 cw, sw;
+				if(!cpu_load16(cpu, seg, addr, &cw))
 					return false;
-				u16 sw;
 				if(!cpu_load16(cpu, seg, addr + 4, &sw))
 					return false;
+				setcw(fpu, cw);
 				setsw(fpu, sw);
 			}
 			break;
-		case 5: // FLDCW
-			if(!cpu_load16(cpu, seg, addr, &(fpu->cw)))
+		case 5: { // FLDCW
+			u16 cw;
+			if(!cpu_load16(cpu, seg, addr, &cw))
 				return false;
+			setcw(fpu, cw);
 			break;
+		}
 		case 6: // FNSTENV
 			if (opsz16) {
 				if(!cpu_store16(cpu, seg, addr, fpu->cw))
@@ -578,21 +793,15 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 			if (!fploadf80(cpu, seg, addr, &raw)) {
 				return false;
 			}
-			/* Preserve all 80 bits until an arithmetic operation changes ST. */
 			fpu->top = (fpu->top - 1) & 7;
-			unsigned int mask = 1u << fpu->top;
-			fpu->rawst[fpu->top] = raw;
-			fpu->rawtagr &= ~mask;
-			fpu->rawtagw &= ~mask;
+			setraw(fpu, fpu->top, raw);
 			break;
 		}
 		case 6:
 			cpu_setexc(cpu, 6, 0);
 			return false;
 		case 7: { // FSTP float80
-			unsigned int idx = fpu->top;
-			F80 raw = (fpu->rawtagw & (1u << idx)) ?
-				tof80(fpu->st[idx]) : fpu->rawst[idx];
+			F80 raw = getraw(fpu, fpu->top);
 			if (!fpstoref80(cpu, seg, addr, raw)) {
 				return false;
 			}
@@ -645,35 +854,30 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 		case 4: { // FRSTOR
 			uword start = addr;
 			if (opsz16) {
-				if (!cpu_load16(cpu, seg, addr, &(fpu->cw)))
+				u16 cw, sw;
+				if (!cpu_load16(cpu, seg, addr, &cw))
 					return false;
-				u16 sw;
 				if (!cpu_load16(cpu, seg, addr + 2, &sw))
 					return false;
+				setcw(fpu, cw);
 				setsw(fpu, sw);
 				start += 14;
 			} else {
-				if (!cpu_load16(cpu, seg, addr, &(fpu->cw)))
+				u16 cw, sw;
+				if (!cpu_load16(cpu, seg, addr, &cw))
 					return false;
-				u16 sw;
 				if (!cpu_load16(cpu, seg, addr + 4, &sw))
 					return false;
+				setcw(fpu, cw);
 				setsw(fpu, sw);
 				start += 28;
 			}
 			for (int i = 0; i < 8; i++) {
 				const unsigned int j = (fpu->top + i) & 7;
-				if (!cpu_load32(cpu, seg, start,
-						&fpu->rawst[j].mant0))
+				F80 raw;
+				if (!fploadf80(cpu, seg, start, &raw))
 					return false;
-				if (!cpu_load32(cpu, seg, start + 4,
-						&fpu->rawst[j].mant1))
-					return false;
-				if (!cpu_load16(cpu, seg, start + 8,
-						&fpu->rawst[j].high))
-					return false;
-				fpu->rawtagr &= ~(1 << j);
-				fpu->rawtagw &= ~(1 << j);
+				setraw(fpu, j, raw);
 				start += 10;
 			}
 			break;
@@ -704,24 +908,13 @@ bool fpu_exec2(FPU *fpu, void *cpu, bool opsz16, int op, int group, int seg, uin
 			}
 			for (int i = 0; i < 8; i++) {
 				const unsigned int j = (fpu->top + i) & 7;
-				if (fpu->rawtagw & (1 << j)) {
-					fpu->rawst[j] = tof80(fpu->st[j]);
-					fpu->rawtagw &= ~(1 << j);
-				}
-				if (!cpu_store32(cpu, seg, start,
-						 fpu->rawst[j].mant0))
-					return false;
-				if (!cpu_store32(cpu, seg, start + 4,
-						 fpu->rawst[j].mant1))
-					return false;
-				if (!cpu_store16(cpu, seg, start + 8,
-						 fpu->rawst[j].high))
+				if (!fpstoref80(cpu, seg, start, getraw(fpu, j)))
 					return false;
 				start += 10;
 			}
 			fpu->sw = 0;
 			fpu->top = 0;
-			fpu->cw = 0x37f;
+			setcw(fpu, 0x37f);
 			break;
 		}
 		case 7: // FNSTSW
@@ -851,32 +1044,31 @@ bool fpu_exec1(FPU *fpu, void *cpu, int op, int group, unsigned int i)
 		double temp, temp2;
 		switch (group) {
 		case 0: // FLD
-			temp = fpget(fpu, i);
-			fppush(fpu, temp);
+			fpu->top = (fpu->top - 1) & 7;
+			fpcopy(fpu, 0, i + 1);
 			break;
 		case 1: // FXCH
-			temp = fpget(fpu, i);
-			temp2 = fpget(fpu, 0);
-			fpset(fpu, i, temp2);
-			fpset(fpu, 0, temp);
+			fpxchg(fpu, i);
 			break;
 		case 2: // FNOP
 			break;
 		case 3: // FSTP
-			temp = fpget(fpu, 0);
-			fpset(fpu, i, temp);
+			fpcopy(fpu, i, 0);
 			fppop(fpu);
 			break;
 		case 4:
 			temp = fpget(fpu, 0);
 			switch (i) {
 			case 0: // FCHS
-				fpset(fpu, 0, copysign(temp,
-						       signbit(temp) ? 1.0 : -1.0));
+			case 1: { // FABS
+				union union32 u = { .f = fpu->f[fpu->top] };
+				u.i = i ? u.i & 0x7fffffffu : u.i ^ 0x80000000u;
+				if (fpu->wide >> fpu->top & 1)
+					fpset(fpu, 0, i || signbit(temp) ? fabs(temp) : copysign(temp, -1.0));
+				else
+					fpu->f[fpu->top] = u.f;
 				break;
-			case 1: // FABS
-				fpset(fpu, 0, fabs(temp));
-				break;
+			}
 			case 2:
 			case 3:
 			case 6:
@@ -1002,9 +1194,16 @@ bool fpu_exec1(FPU *fpu, void *cpu, int op, int group, unsigned int i)
 				fpset(fpu, 1, temp2 * log2(1.0 + temp));
 				fppop(fpu);
 				break;
-			case 2: // FSQRT
-				fpset(fpu, 0, sqrt(temp));
+			case 2: { // FSQRT
+				float x, z;
+				if (!fpu->precise && as_float(temp, &x) && host_sqrt(fpu, x, &z)) {
+					fpset(fpu, 0, z);
+					break;
+				}
+				temp = sqrt(temp);
+				fpset(fpu, 0, fpu->precise ? temp : round24(temp, rounding(fpu)));
 				break;
+			}
 			case 3: { // FSINCOS
 				double s, c;
 #ifdef _GNU_SOURCE
@@ -1088,7 +1287,7 @@ bool fpu_exec1(FPU *fpu, void *cpu, int op, int group, unsigned int i)
 			case 3: // FNINIT
 				fpu->sw = 0;
 				fpu->top = 0;
-				fpu->cw = 0x37f;
+				setcw(fpu, 0x37f);
 				break;
 			case 6:
 			case 7:
@@ -1116,24 +1315,18 @@ bool fpu_exec1(FPU *fpu, void *cpu, int op, int group, unsigned int i)
 		break;
 	}
 	case 5: {
-		double temp, temp2;
 		switch (group) {
 		case 0: // FFREE
 			// tw
 			break;
 		case 1: // FXCH
-			temp = fpget(fpu, i);
-			temp2 = fpget(fpu, 0);
-			fpset(fpu, i, temp2);
-			fpset(fpu, 0, temp);
+			fpxchg(fpu, i);
 			break;
 		case 2: // FST
-			temp = fpget(fpu, 0);
-			fpset(fpu, i, temp);
+			fpcopy(fpu, i, 0);
 			break;
 		case 3: // FSTP
-			temp = fpget(fpu, 0);
-			fpset(fpu, i, temp);
+			fpcopy(fpu, i, 0);
 			fppop(fpu);
 			break;
 		case 4: // FUCOM
@@ -1177,17 +1370,12 @@ bool fpu_exec1(FPU *fpu, void *cpu, int op, int group, unsigned int i)
 			fppop(fpu);
 			break;
 		case 1: { // FXCH
-			double temp = fpget(fpu, i);
-			double temp2 = fpget(fpu, 0);
-			fpset(fpu, i, temp2);
-			fpset(fpu, 0, temp);
+			fpxchg(fpu, i);
 			break;
 		}
 		case 2: // FSTP
 		case 3: { // FSTP
-			double temp;
-			temp = fpget(fpu, 0);
-			fpset(fpu, i, temp);
+			fpcopy(fpu, i, 0);
 			fppop(fpu);
 			break;
 		}

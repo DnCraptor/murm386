@@ -12,10 +12,14 @@
  *   t ADDRESS      the microsecond timer, a word this plugin moves
  *   r ADDRESS      retired instructions (the harness), for the report
  *
- * blocks=FILE: the blocks that ran: address, end, runs, clocks of one run.
+ * blocks=FILE: the blocks that ran: address, end, runs, clocks of one run,
+ * clocks of all cache misses.
  * x86=FILE: the clocks by x86 instruction, with all it called: "i address
  * times clocks" when fast16 or fast32 fetched it (LDRB r2, [r4], #1), "t
  * address times clocks" for the blocks of traces.
+ *
+ * skip=1: up to the address of "r" only the clock runs, roughly, which takes a
+ * quarter of the time; the cache is empty there.
  *
  * An instruction takes 1 clock and more for loads, multiple transfers, taken
  * branches and divisions. The cache: 16 KB, 2 ways, lines of 8 bytes. What a
@@ -34,7 +38,7 @@
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
 typedef struct { uint32_t lo, hi; char kind; char name[52]; uint64_t clocks, insns, misses; } range_t;
-typedef struct block { uint32_t at, end, clocks, insns; range_t *range; bool cached, reset; uint64_t runs; struct block *next; } block_t;
+typedef struct block { uint32_t at, end, clocks, insns; range_t *range; bool cached, reset; uint64_t runs, missed; struct block *next; } block_t;
 
 static range_t ranges[4096], other = { .kind = 'h', .name = "(libc)" }, psram_code = { .kind = 'd', .name = "(translated, PSRAM)" },
                sram_code = { .kind = 's', .name = "(translated, SRAM)" };
@@ -49,13 +53,14 @@ static uint64_t clocks, clocks0, next_us, us, host_insns;
 static uint32_t tag[1024][2], last_miss;
 static uint8_t mru[1024], dirty[1024][2];
 static uint64_t hits, data_misses, code_misses, writebacks, data_clocks, code_clocks;
-static block_t *previous, *translated;
+static block_t *previous, *translated, *current;
 static const char *blocks_file;
 static range_t *running = &other;
 #define GUEST 0x11000000u
 #define X86 0x1000000u          /* of guest memory, and of the addresses of traces */
 static const char *x86_file;
 static uint32_t *x86_times, x86_at;
+static bool skipping;
 static uint64_t *x86_clocks, x86_since;
 static inline void x86_goes_on(uint32_t at)
 {
@@ -102,7 +107,7 @@ static void clock_moved(void)
 /* The counts from here on; the clock runs on. */
 static void start_again(void)
 {
-    for (block_t *b = translated; b; b = b->next) b->runs = 0;
+    for (block_t *b = translated; b; b = b->next) b->runs = b->missed = 0;
     for (unsigned k = 0; k < n_ranges; ++k) ranges[k].clocks = ranges[k].insns = ranges[k].misses = 0;
     sram_code.clocks = sram_code.insns = sram_code.misses = psram_code.clocks = psram_code.insns = psram_code.misses = 0;
     hits = data_misses = code_misses = writebacks = data_clocks = code_clocks = 0;
@@ -126,8 +131,12 @@ static void on_block(unsigned cpu, void *data)
     uint32_t n = b->clocks;
     if (previous && b->at != previous->end) n += 2;     /* a taken branch refills the pipeline */
     previous = b;
-    if (b->cached)
+    current = b;
+    if (b->cached) {
+        const uint32_t before = n;
         for (uint32_t at = b->at & ~7u; at < b->end; at += 8) n += touch(at, false, true);
+        b->missed += n - before;
+    }
     clocks += n; r->clocks += n; r->insns += b->insns;
     if (clocks >= next_us && timer_at) clock_moved();
 }
@@ -140,8 +149,31 @@ static void on_memory(unsigned cpu, qemu_plugin_meminfo_t info, uint64_t vaddr, 
         if (at - data_lo[k] < data_hi[k] - data_lo[k]) {
             const uint32_t n = touch(at, qemu_plugin_mem_is_store(info), false);
             clocks += n; running->clocks += n;
+            if (current) current->missed += n;
             return;
         }
+}
+
+static void on_translate(qemu_plugin_id_t id, struct qemu_plugin_tb *tb);
+static void at_exit(qemu_plugin_id_t id, void *data);
+static void skipped(qemu_plugin_id_t id)
+{
+    skipping = false;
+    start_again();
+    qemu_plugin_register_vcpu_tb_trans_cb(id, on_translate);
+    qemu_plugin_register_atexit_cb(id, at_exit, NULL);
+}
+static qemu_plugin_id_t own_id;
+static void on_skipped_block(unsigned cpu, void *data)
+{
+    (void)cpu;
+    clocks += (uintptr_t)data;
+    if (clocks >= next_us && timer_at) clock_moved();
+}
+static void on_skip_ends(unsigned cpu, void *data)
+{
+    (void)cpu; (void)data;
+    if (skipping) qemu_plugin_reset(own_id, skipped);
 }
 
 static range_t *find(uint32_t at)
@@ -185,6 +217,14 @@ static unsigned extra(const uint8_t *p, size_t size, bool *memory)
 static void on_translate(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
 {
     const size_t n = qemu_plugin_tb_n_insns(tb);
+    if (skipping) {
+        const uint32_t at = (uint32_t)qemu_plugin_tb_vaddr(tb);
+        if (reset_at && at == reset_at)
+            qemu_plugin_register_vcpu_tb_exec_cb(tb, on_skip_ends, QEMU_PLUGIN_CB_RW_REGS, NULL);
+        else if (find(at)->kind != 'h')
+            qemu_plugin_register_vcpu_tb_exec_cb(tb, on_skipped_block, QEMU_PLUGIN_CB_RW_REGS, (void *)(uintptr_t)(3u * n));
+        return;
+    }
     block_t *b = g_new0(block_t, 1);
     (void)id;
     b->at = b->end = (uint32_t)qemu_plugin_tb_vaddr(tb);
@@ -226,7 +266,7 @@ static void at_exit(qemu_plugin_id_t id, void *data)
     if (blocks_file) {          /* of translated code: address, end, runs, clocks */
         FILE *f = fopen(blocks_file, "w");
         for (const block_t *b = translated; f && b; b = b->next)
-            if (b->runs) fprintf(f, "%x %x %llu %u\n", b->at, b->end, (unsigned long long)b->runs, b->clocks);
+            if (b->runs) fprintf(f, "%x %x %llu %u %llu\n", b->at, b->end, (unsigned long long)b->runs, b->clocks, (unsigned long long)b->missed);
         if (f) fclose(f);
     }
     if (x86_file) {
@@ -285,6 +325,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
             x86_times = calloc(2u * X86, sizeof(*x86_times));
             x86_clocks = calloc(2u * X86, sizeof(*x86_clocks));
         }
+        else if (!strcmp(argv[k], "skip")) skipping = atoi(v) != 0;
         else if (!strcmp(argv[k], "mhz")) mhz = atof(v);
         else if (!strcmp(argv[k], "psram")) psram = (uint32_t)atoi(v);
         else if (!strcmp(argv[k], "pseq")) pseq = (uint32_t)atoi(v);
@@ -294,6 +335,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
         else return -1;
     }
     memset(tag, 0xFF, sizeof(tag));
+    own_id = id;
     qemu_plugin_register_vcpu_tb_trans_cb(id, on_translate);
     qemu_plugin_register_atexit_cb(id, at_exit, NULL);
     return 0;
