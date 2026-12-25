@@ -26,6 +26,7 @@
 #include "tsr_callback.h"
 #if defined(M2P2_HSTX_AUDIO)
 #include "hstx_video.h"
+#include "hstx_audio.h"
 #endif
 
 #include <stdio.h>
@@ -159,14 +160,15 @@ static inline void __time_critical_func(render_diag_border_vga)(
 
 // Line pattern buffers:
 // 0 = hsync template, 1 = vsync template, 2-3 = active video (2-line ping-pong)
-// In 800x600 only 0-1 are used, as a ping-pong pair for every line.
+// In 800x600 and 720x480 only 0-1 are used, as a ping-pong pair for every line.
 static uint32_t* lines_pattern[4];
 
 /*
  * Scanline memory for both outputs, in SCRATCH_Y (its own SRAM bank, not
- * heap). VGA 640x480: 4 x 800 bytes. VGA 800x600: 2 x up to 1108 bytes.
- * HDMI uses the same block (the outputs are exclusive): 640x480 4 x 400
- * bytes, 800x600 2 x up to 528 bytes.
+ * heap). VGA 640x480: 4 x 800 bytes. VGA 800x600: 2 x up to 1108 bytes,
+ * 720x480: 2 x 900 bytes. HDMI uses the same block (the outputs are
+ * exclusive): 640x480 4 x 400 bytes, 800x600 2 x up to 528 bytes, 720x480
+ * 2 x 400 bytes.
  */
 #define VIDEO_LINES_WORDS   800u
 #define VIDEO_SVGA_BUF_WORDS (MURM_TIMING_800_60_VGA(MURM_TIMING_HTOTAL) / 4u)
@@ -248,6 +250,8 @@ VGAState* __scratch_y("vga_state") vga_state = NULL;
 uint16_t __scratch_y("frame_vram_offset") frame_vram_offset   = 0;
 uint8_t  __scratch_y("frame_pixel_panning") frame_pixel_panning = 0;
 int      __scratch_y("frame_line_compare") frame_line_compare  = -1;
+
+#include "vga_hercules.h"
 
 int text_cols = 80;
 // Stride in *character cells* (uint32_t per cell in gfx_buffer text layout).
@@ -990,9 +994,10 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
         } else if (gfx_submode == 8) {
             // VGA/MCGA mode 11h: 640x480x2
             render_gfx_line_mono640(line, output_buffer);
-        } else if (gfx_submode == 9) {
-            // VBE 102h is shown in physical 800x600 (vga_isr_800); this
-            // only covers the frame before the switch: black
+        } else if (gfx_submode == 9 || gfx_submode == HERC_SUBMODE) {
+            // VBE 102h and Hercules are shown in physical 800x600 and
+            // 720x480 (vga_isr_800); this only covers the frame before the
+            // switch: black
             nf_memset((uint8_t *)output_buffer + SHIFT_PICTURE, TMPL_LINE, 640);
         } else if (gfx_submode == 5) {
             // VGA 256-color planar (Mode X)
@@ -1023,11 +1028,38 @@ static void __not_in_flash_func(render_line)(uint32_t line, uint32_t *output_buf
 }
 
 static inline void vga_hw_set_mode(int mode);
+extern volatile uint8_t video_phys_target;
 
 static int last_vga_mode = -1;
 
+/* 720 dots in text and in graphics. The renderers take the rest from the
+ * 6845. The OSD is drawn in 640x480, and the physical mode comes back here
+ * when it is gone. */
+static void HERCULES_CODE(vga_hw_new_frame_hercules)(void) {
+    int cx, cy, cs, ce;
+    if (vga_hercules_cursor_info(vga_state, &cx, &cy, &cs, &ce)) {
+        vga_hw_set_cursor(cx, cy, cs, ce, 0);
+        cursor_blink_state = vga_get_cursor_blink_phase(vga_state);
+    } else {
+        vga_hw_set_cursor(-1, -1, 0, 0, 0);
+    }
+    vga_text_blink_state = vga_text_attr_state(vga_state->ar[0x10], time_us_32());
+    current_mode = 2;
+    gfx_submode = HERC_SUBMODE;
+    const uint8_t want = osd_is_visible() ? 0 : HERC_PHYS_MODE;
+    if (want == video_phys_target) return;
+#if defined(M2P2_HSTX_AUDIO)
+    if (want) hstx_audio_no_vic();
+#endif
+    video_phys_request(want);
+}
+
 static void vga_hw_new_frame_deferred(void) {
     if (!vga_state) return;
+    if (video_profile_is_hercules()) {
+        vga_hw_new_frame_hercules();
+        return;
+    }
     // Update cursor
     int cx, cy, cs, ce, cv;
     vga_get_cursor_info(vga_state, &cx, &cy, &cs, &ce, &cv);
@@ -1244,12 +1276,14 @@ static void __time_critical_func(render_load_bar)(uint32_t abs_line,
 volatile uint32_t __scratch_y("frame_update_request") frame_update_request = 0;
 
 // ============================================================================
-// Physical 800x600 output for VBE 102h (shared with the HDMI driver)
+// Physical 800x600 output for VBE 102h and 720x480 for Hercules (shared
+// with the HDMI driver)
 // ============================================================================
 /*
  * video_phys_target / video_phys_cur: 0 = 640x480 (every other mode),
  * 1 = 800x600@72 (50.4 MHz pixel clock, an integer divider at 504 MHz),
- * 2 = 800x600@60 (backend/clock-specific timing, +/+ sync).
+ * 2 = 800x600@60 (backend/clock-specific timing, +/+ sync),
+ * 3 = 720x480@60 (Hercules: both text and graphics, -/- sync).
  *
  * The per-frame update asks for a mode with video_phys_request(); the
  * video ISR applies it at its next line without stopping DMA or PIO: it
@@ -1262,9 +1296,10 @@ volatile uint8_t video_phys_cur = 0;
 volatile uint32_t video_phys_div = 0;    // PIO clkdiv register for the target
 static uint8_t video_svga_sel = 1;       // menu: 1 = 72 Hz, 2 = 60 Hz
 
-// Current 800x600 timing, in pixels / lines (set by video_svga_timing())
+// Current 800x600 or 720x480 timing, in pixels / lines (set by video_svga_timing())
 uint16_t svga_line_px, svga_hs_px, svga_active_x;
-uint16_t svga_lines_total, svga_vs_begin, svga_vs_end;
+uint16_t svga_height, svga_lines_total, svga_vs_begin, svga_vs_end;
+bool svga_negative;                      // sync polarity
 
 /* PIO clock divider register for a physical mode: the VGA PIO outputs one
  * pixel per cycle, the HDMI one bit (1/10 pixel) per cycle. */
@@ -1281,6 +1316,9 @@ static uint32_t __attribute__((noinline)) video_phys_div_calc(uint8_t t) {
             hz = MURM_TIMING_800_60_DVI(MURM_TIMING_PCLK);
         else
             hz = MURM_TIMING_800_60_VESA(MURM_TIMING_PCLK);
+    } else if (t == HERC_PHYS_MODE) {
+        hz = SELECT_VGA ? MURM_TIMING_720_VGA(MURM_TIMING_PCLK) :
+                          MURM_TIMING_720_HDMI(MURM_TIMING_PCLK);
     } else {
         hz = SELECT_VGA ? VGA_CLK : MURM_TIMING_640_HSTX(MURM_TIMING_PCLK);
     }
@@ -1314,10 +1352,16 @@ static void video_svga_timing(uint8_t t) {
 #define APPLY_ROW(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) do { \
         svga_line_px = (w) + (fp) + (hs) + (bp); \
         svga_hs_px = (hs); svga_active_x = (hs) + (bp); \
+        svga_height = (h); svga_negative = !(pos); \
         svga_lines_total = (h) + (vf) + (vs) + (vb); \
         svga_vs_begin = (h) + (vf); svga_vs_end = (h) + (vf) + (vs) - 1; \
     } while (0)
-    if (t != 2) {
+    if (t == HERC_PHYS_MODE) {
+        if (SELECT_VGA)
+            MURM_TIMING_720_VGA(APPLY_ROW);
+        else
+            MURM_TIMING_720_HDMI(APPLY_ROW);
+    } else if (t != 2) {
         MURM_TIMING_800_72(APPLY_ROW);
     } else if (SELECT_VGA && clock_get_hz(clk_sys) % MURM_TIMING_800_60_VGA(MURM_TIMING_PCLK) == 0) {
         // Integer VGA PIO divider, using the already allocated video_lines.
@@ -1396,12 +1440,14 @@ static void __not_in_flash_func(vga_lines_640_init)(void) {
 static uint8_t vga_svga_role[2];
 static uint32_t vga_svga_line;
 
-/* +/+ polarity: sync bits idle low. Bit 6 = HSYNC, bit 7 = VSYNC. Active
- * and blank lines share the template; the active part is drawn per line. */
+/* +/+ polarity: sync bits idle low; -/- (720x480): high. Bit 6 = HSYNC,
+ * bit 7 = VSYNC. Active and blank lines share the template; the active part
+ * is drawn per line. */
 static void __not_in_flash_func(vga_svga_template)(uint8_t *buf, uint32_t role) {
     uint8_t base = (role == SVGA_ROLE_VSYNC) ? 0x80 : 0x00;
-    nf_memset(buf, base, svga_line_px);
-    nf_memset(buf, base | 0x40, svga_hs_px);
+    const uint8_t idle = svga_negative ? TMPL_LINE : 0;
+    nf_memset(buf, base ^ idle, svga_line_px);
+    nf_memset(buf, (base | 0x40) ^ idle, svga_hs_px);
 }
 
 /* VBE 102h line, 800 pixels: one gfx_buffer dword = the four plane bytes of
@@ -1429,6 +1475,59 @@ static void __not_in_flash_func(vga_render_vbe4_800)(uint32_t line, uint8_t *buf
     }
 }
 
+/* Hercules line, 720 pixels. A nibble of dots makes a mask of four pixels:
+ * the product puts its bits in bit 0 of the bytes. */
+typedef uint32_t __attribute__((may_alias, aligned(1))) herc_pixels_t;
+
+static inline __attribute__((always_inline)) uint32_t herc_pixels(
+        unsigned dots, uint32_t fg, uint32_t bg) {
+    const uint32_t ones = ((dots & 15u) * 0x00204081u) & 0x01010101u;
+    return bg ^ ((ones * 255u) & (fg ^ bg));
+}
+
+static inline __attribute__((always_inline)) uint32_t herc_vga_color(unsigned color) {
+    return (vga_text_attr_colors[color & 15u] & 0xffu) * 0x01010101u;
+}
+
+static void HERCULES_CODE(vga_render_hercules)(uint32_t line, uint8_t *buf) {
+    uint8_t *out = buf + svga_active_x;
+    herc_line_t at;
+    const bool shown = !osd_is_visible() && herc_line(line, &at);
+    if (!shown || at.width < HERC_WIDTH)
+        nf_memset(out, TMPL_LINE, HERC_WIDTH);
+    if (!shown)
+        return;
+    out += (HERC_WIDTH - at.width) / 2u;
+    if (at.mode == 2) {
+        const uint32_t fg = herc_vga_color(HERC_WHITE), bg = herc_vga_color(HERC_BLACK);
+        const uint32_t bank = herc_graphics_bank(&at);
+        for (unsigned col = 0; col < at.cols; ++col) {
+            unsigned dots = herc_graphics_dots(&at, bank, col);
+            for (unsigned i = 0; i < 4u; ++i, dots >>= 4, out += 4)
+                *(herc_pixels_t *)out = herc_pixels(dots, fg, bg);
+        }
+        return;
+    }
+    const uint8_t *font = herc_text_font(&at);
+    const int cursor = herc_text_cursor(&at);
+    const bool underline = herc_text_underline(&at);
+    unsigned cached = 0x100u;
+    uint32_t fg = 0, bg = 0;
+    for (unsigned col = 0; col < at.cols; ++col, out += 9) {
+        unsigned attr;
+        const unsigned dots = herc_text_dots(&at, font, cursor, underline, col, &attr);
+        if (attr != cached) {
+            const unsigned colors = herc_text_colors(attr);
+            fg = herc_vga_color(colors);
+            bg = herc_vga_color(colors >> 4);
+            cached = attr;
+        }
+        *(herc_pixels_t *)out = herc_pixels(dots, fg, bg);
+        *(herc_pixels_t *)(out + 4) = herc_pixels(dots >> 4, fg, bg);
+        out[8] = (uint8_t)(dots & 0x100u ? fg : bg);
+    }
+}
+
 static void __not_in_flash_func(vga_phys_switch)(uint8_t t) {
     VGA_PIO->sm[vga_sm].clkdiv = video_phys_div;
     if (t) {
@@ -1445,7 +1544,7 @@ static void __not_in_flash_func(vga_phys_switch)(uint8_t t) {
 }
 
 /*
- * 800x600 scanline ISR. Same pipeline as the 640x480 one: at entry line N+1
+ * 800x600 and 720x480 scanline ISR. Same pipeline as the 640x480 one: at entry line N+1
  * is being sent and the control source set here is used for N+2. Every
  * line, blank ones included, goes through two ping-pong buffers (both line
  * totals are even, so the parity holds across the frame wrap); a buffer
@@ -1458,20 +1557,20 @@ static void __not_in_flash_func(vga_isr_800)(void) {
         frame_update_request = 1;
 
     if (vga_state) {
-        if (line >= 600u)
+        if (line >= svga_height)
             vga_state->st01 |= ST01_V_RETRACE;
         else
             vga_state->st01 &= ~ST01_V_RETRACE;
         vga_state->st01 &= ~ST01_DISP_ENABLE;
     }
     if (line + 4u == svga_lines_total)
-        video_latch_frame(600);
+        video_latch_frame(svga_height);
 
     uint32_t prep = line + 2u;
     if (prep >= svga_lines_total)
         prep -= svga_lines_total;
     uint32_t b = prep & 1u;
-    uint32_t role = (prep < 600u) ? SVGA_ROLE_ACTIVE :
+    uint32_t role = (prep < svga_height) ? SVGA_ROLE_ACTIVE :
                     (prep >= svga_vs_begin && prep <= svga_vs_end) ? SVGA_ROLE_VSYNC :
                     SVGA_ROLE_BLANK;
     uint8_t *buf = (uint8_t *)lines_pattern[b];
@@ -1480,8 +1579,12 @@ static void __not_in_flash_func(vga_isr_800)(void) {
         vga_svga_template(buf, role);
         vga_svga_role[b] = (uint8_t)role;
     }
-    if (role == SVGA_ROLE_ACTIVE)
-        vga_render_vbe4_800(prep, buf);
+    if (role == SVGA_ROLE_ACTIVE) {
+        if (video_profile_is_hercules())
+            vga_render_hercules(prep, buf);
+        else
+            vga_render_vbe4_800(prep, buf);
+    }
 
     if (vga_state)
         vga_state->st01 |= ST01_DISP_ENABLE;

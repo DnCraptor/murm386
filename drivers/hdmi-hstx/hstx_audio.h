@@ -10,6 +10,9 @@ enum { HSTX_AUDIO_SAMPLE_RATE = 44100 };
 // Boot-only selection, before multicore_launch_core1(). Default: video only.
 void hstx_audio_set_enabled(bool enabled);
 bool hstx_audio_is_enabled(void);
+// The 720x480 of Hercules has the sync polarity of 640x480, but no CEA VIC.
+// Call on core 1, which has the line IRQ.
+void hstx_audio_no_vic(void);
 // Single producer. Write a sample only when the queue has room.
 bool hstx_audio_has_room(void);
 void hstx_audio_write(int16_t left, int16_t right);

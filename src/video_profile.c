@@ -19,10 +19,26 @@ void video_profile_set(VideoAdapterProfile profile)
 #else
 VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_DEFAULT;
 
+#ifdef RP2350_BUILD
+static void load_hercules_code(void)
+{
+    extern uint8_t __hercules_code_start__[], __hercules_code_end__[];
+    extern const uint8_t __hercules_code_source__[];
+    memcpy(__hercules_code_start__, __hercules_code_source__,
+           (size_t)(__hercules_code_end__ - __hercules_code_start__));
+    /* Core 1 may call it as soon as it sees the profile. */
+    __asm volatile ("dsb\n\tisb" ::: "memory");
+}
+#else
+static void load_hercules_code(void) {}
+#endif
+
 void video_profile_set(VideoAdapterProfile profile)
 {
     if ((unsigned)profile >= VIDEO_ADAPTER_COUNT)
         profile = VIDEO_ADAPTER_DEFAULT;
+    if (profile == VIDEO_ADAPTER_HERCULES && !video_profile_is_hercules())
+        load_hercules_code();
     video_adapter_profile = profile;
     video_vram_mask = video_profile_is_mcga() ? 0x0ffffu :
                       video_profile_has_256k_vram() ? 0x3ffffu : 0x1ffffu;
@@ -47,10 +63,17 @@ uint32_t video_profile_vram_size(void)
     return video_vram_mask + 1u;
 }
 
+uint32_t video_profile_tail_offset(void)
+{
+    return video_profile_vram_size() +
+           (video_profile_is_hercules() ? HERCULES_CODE_BYTES : 0u);
+}
+
 uint32_t video_profile_page_cache_size(void)
 {
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:   return 192u << 10;
+    case VIDEO_ADAPTER_HERCULES: return (128u << 10) - HERCULES_CODE_BYTES;
     case VIDEO_ADAPTER_EGA128:
     case VIDEO_ADAPTER_VGA128: return 128u << 10;
     case VIDEO_ADAPTER_EGA256:
@@ -69,6 +92,7 @@ const char *video_profile_name(void)
     return "SVGA VBE 1.2 512 KB";
 #endif
     switch (video_adapter_profile) {
+    case VIDEO_ADAPTER_HERCULES: return "Hercules 64 KB";
     case VIDEO_ADAPTER_MCGA:   return "MCGA 64 KB";
     case VIDEO_ADAPTER_EGA128: return "EGA 128 KB";
     case VIDEO_ADAPTER_EGA256: return "EGA 256 KB";
@@ -79,6 +103,7 @@ const char *video_profile_name(void)
 }
 
 static const struct { const char *menu, *config; } profile_names[VIDEO_ADAPTER_COUNT] = {
+    [VIDEO_ADAPTER_HERCULES] = { "Hercules", "HERCULES" },
     [VIDEO_ADAPTER_MCGA]   = { "MCGA 64K", "MCGA"   },
     [VIDEO_ADAPTER_EGA128] = { "EGA 128K", "EGA128" },
     [VIDEO_ADAPTER_EGA256] = { "EGA 256K", "EGA256" },
@@ -104,6 +129,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
     if (!value || !profile) return 0;
     if (!strcasecmp(value, "EGA")) value = "EGA128";
     else if (!strcasecmp(value, "VGA")) value = "VGA256";
+    else if (!strcasecmp(value, "HGC") || !strcasecmp(value, "MDA")) value = "HERCULES";
     for (int i = 0; i < VIDEO_ADAPTER_COUNT; ++i) {
         if (!strcasecmp(value, profile_names[i].config)) {
             *profile = (VideoAdapterProfile)i;
@@ -115,6 +141,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
 
 int video_profile_supports_mode(uint8_t mode)
 {
+    if (video_profile_is_hercules()) return mode == 0x07;
     if (mode <= 0x07) return 1;
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:
@@ -135,7 +162,8 @@ int video_profile_for_mode(uint16_t mode)
     if (mode == 0x101u)
         return !video_profile_is_vga512() && video_profile_vga512_available()
             ? VIDEO_ADAPTER_VGA512 : -1;
-    if (mode >= 0x0Du && mode <= 0x13u && !video_profile_supports_mode((uint8_t)mode))
+    if ((mode <= 0x07u || (mode >= 0x0Du && mode <= 0x13u)) &&
+        !video_profile_supports_mode((uint8_t)mode))
         return VIDEO_ADAPTER_VGA256;
 #endif
     (void)mode;
@@ -152,7 +180,7 @@ void video_profile_configure_memory(void)
     if (video_profile_has_256k_vram())
         ram_pages = &__ram_4_ext_region_start__;
     else
-        ram_pages = gfx_buffer + video_profile_vram_size();
+        ram_pages = gfx_buffer + video_profile_tail_offset();
 }
 #else
 void video_profile_configure_memory(void)

@@ -114,7 +114,10 @@ void vga_load_default_palette(VGAState *s, VGADefaultPalette palette);
 const uint8_t *vga_get_palette(VGAState *s);  // 768-byte RGB palette (256 x 3)
 int vga_is_palette_dirty(VGAState *s);        // Check and clear palette dirty flag
 void vga_get_palette16(VGAState *s, uint8_t *palette16);  // 48-byte EGA palette (16 x 3)
-int vga_get_graphics_mode(VGAState *s, int *width, int *height);  // 0=text,1=CGA4,2=EGA,3=VGA256,4=CGA2,5=ModeX,7=VBE packed8,9=VBE planar4
+int vga_get_graphics_mode(VGAState *s, int *width, int *height);  // 0=text,1=CGA4,2=EGA,3=VGA256,4=CGA2,5=ModeX,7=VBE packed8,9=VBE planar4,11=Hercules
+/* Hercules, machine reset. The character generator ROM has 256 characters of 14 lines,
+ * bit 7 leftmost. */
+void vga_hercules_reset(VGAState *s, const uint8_t *font);
 int vga_get_line_offset(VGAState *s);    // Line offset in words
 int vga_get_line_compare(VGAState *s);   // Scanline where address resets to 0
 bool vga_in_retrace(VGAState *s);        // Check if in vertical retrace
@@ -242,10 +245,28 @@ struct VGAState {
     /* Raw 6845 geometry is independent of VGA CRTC write protection. */
     uint8_t cga_cr1, cga_cr6;
     uint8_t cga_text_cols, cga_text_rows; /* zero cols = VGA/EGA path */
-    uint8_t cga_mode_control; /* legacy 3D8h color-burst selection */
+    uint8_t cga_mode_control; /* 3D8h: legacy color-burst selection; 3B8h of Hercules */
     uint8_t cga_color_select; /* last explicit 3D9h write */
     uint8_t cga_color_select_valid;
+    uint8_t hercules_config; /* 3BFh: 1 = allow graphics, 2 = allow page 1 (B8000) */
 };
+
+/* Hercules only. Characters or 16-dot words of a row, which is also the
+ * distance between rows, and the first cell of the graphics page shown. */
+#define HERC_MODE_PAGE1 0x80    /* 3B8h */
+
+static inline int vga_hercules_columns(const VGAState *s)
+{
+    return s->cr[0x01];
+}
+
+static inline uint32_t vga_hercules_page(const VGAState *s)
+{
+    return s->cga_mode_control & HERC_MODE_PAGE1 ? 0x4000u : 0u;
+}
+
+/* False for a hidden cursor. */
+bool vga_hercules_cursor_info(const VGAState *s, int *x, int *y, int *start, int *end);
 
 uint32_t get_uticks();
 

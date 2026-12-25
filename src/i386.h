@@ -461,11 +461,12 @@ static inline void cmos_write(CPU* cpu, uint8_t reg, uint8_t val)
 }
 
 #include "mem.h"
+#include "video_profile.h"
 
 
 inline static void print_line2(const char* s, int row, int col) {
 	u16 c;
-	u32 base = 0xB8000 + row * 160;
+	u32 base = (video_profile_is_hercules() ? 0xB0000 : 0xB8000) + row * 160;
 	col <<= 1;
     while ((c = *s) && col < 160) {
         pstore16(base + col, 0x0F00 | c);

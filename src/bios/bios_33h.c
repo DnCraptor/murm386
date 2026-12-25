@@ -106,7 +106,7 @@ static int text_mode_base(uint32_t *base, int *cols, int *rows)
     *cols = pload16(BDA_VIDEO_COLS);
     if (*cols <= 0 || *cols > 132) *cols = 80;
     *rows = pload8(BDA_VIDEO_ROWS) + 1;
-    if (*rows <= 0 || *rows > 60) *rows = 25;
+    if (*rows <= 1 || *rows > 60) *rows = 25;    /* 0: no EGA BIOS (Hercules) */
 
     uint16_t pgsize = pload16(BDA_VIDEO_PGSIZE);
     uint8_t  page   = pload8(BDA_VIDEO_PAGE);
@@ -486,7 +486,7 @@ static int virt_h_for_mode(void)
     if (mode == 0x11 || mode == 0x12) return 480;   /* VGA 640x480 */
     if (mode <= 0x03 || mode == 0x07) {             /* текст: 8 точек на строку */
         int rows = pload8(BDA_VIDEO_ROWS) + 1;
-        if (rows <= 0 || rows > 60) rows = 25;
+        if (rows <= 1 || rows > 60) rows = 25;
         return rows * 8;
     }
     return VIRT_H;                                   /* CGA, 13h и прочие */

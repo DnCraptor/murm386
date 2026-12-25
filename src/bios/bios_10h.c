@@ -651,11 +651,18 @@ static void bios10_mode_refused(uint16_t mode)
     bios10_refused_last_us = now;
 }
 
+extern PC *pc;
 uint16_t bios_10h_take_refused_mode(void)
 {
     if (!bios10_refused_mode || bios10_refused_taken ||
         get_uticks() - bios10_refused_first_us < 1000000u)
         return 0;
+    /* Hercules graphics is set in the registers. FRACTINT asks the BIOS for
+     * mode 08h just before that. */
+    if (video_profile_is_hercules() && vga_get_mode(pc->vga) == 2) {
+        bios10_refused_mode = 0;
+        return 0;
+    }
     bios10_refused_taken = true;
     return bios10_refused_mode;
 }
@@ -1446,6 +1453,57 @@ static void bios10_set_int43_rom_font(uint8_t height)
     writew86(0x43 * 4 + 2, BIOS_FONT_SEG);
 }
 
+/* Mode 07h of the monochrome adapter, the only one. The colour text modes
+ * give it as well: like the PC BIOS with the monochrome adapter in the
+ * equipment word. A graphics mode is refused; Hercules graphics is set by
+ * the programs themselves. */
+static bool bios10_hercules_set_mode(CPU *cpu, uint8_t raw_mode)
+{
+    static const uint8_t text_6845[16] = {
+        0x61, 0x50, 0x52, 0x0F, 0x19, 0x06, 0x19, 0x19,
+        0x02, 0x0D, 0x0B, 0x0C, 0x00, 0x00, 0x00, 0x00
+    };
+    const uint8_t mode = raw_mode & 0x7F;
+
+    if (mode > 0x03 && mode != 0x07) {
+        bios10_mode_refused(mode);
+        cf = 1;
+        return true;
+    }
+
+    frank_overlay_reset();
+    /* 3BFh is left alone, as the PC BIOS does not know it. */
+    cpu_portout8(0x3B8, 0x01);                  /* video off */
+    for (unsigned i = 0; i < sizeof(text_6845); ++i) {
+        cpu_portout8(0x3B4, (uint8_t)i);
+        cpu_portout8(0x3B5, text_6845[i]);
+    }
+
+    write86 (0x449, 0x07);
+    writew86(0x44A, 80);
+    writew86(0x44C, 0x1000);
+    writew86(0x44E, 0x0000);
+    for (uint8_t page = 0; page < 8; page++)
+        writew86(0x450 + page * 2, 0x0000);
+    writew86(0x460, 0x0B0C);
+    write86 (0x462, 0x00);
+    writew86(0x463, 0x3B4);
+    write86 (BIOS10_BDA_VIDEO_MSR, 0x29);
+    write86 (0x466, 0x30);
+
+    if (!(raw_mode & 0x80)) {
+        for (uint32_t off = 0; off < 0x8000u; off += 2) {
+            write86(0xB0000u + off + 0, ' ');
+            write86(0xB0000u + off + 1, 0x07);
+        }
+    }
+    cpu_portout8(0x3B8, 0x29);                  /* 80x25, video, blinking */
+
+    CPU_AL = 0x30;
+    cf = 0;
+    return true;
+}
+
 /*
 VIDEO - SET VIDEO MODE
 AH = 00h
@@ -1465,6 +1523,9 @@ static bool bios_10h_00h(CPU* cpu)
     uint8_t raw_mode = CPU_AL;
     uint8_t mode = raw_mode & 0x7F;
     bool no_clear = (raw_mode & 0x80) != 0;
+
+    if (video_profile_is_hercules())
+        return bios10_hercules_set_mode(cpu, raw_mode);
 
     const VgaMode *m = vga_find_mode(mode);
     if (!m) {
@@ -4380,6 +4441,9 @@ static bool bios_10h_1130h(CPU* cpu) {
 
 bool bios_10h(CPU* cpu) {
     uint16_t flags_on_stack = readw86((CPU_SS << 4) + CPU_SP + 4);
+    /* The functions of the EGA BIOS and later. AH=13h is in the AT BIOS. */
+    if (video_profile_is_hercules() && CPU_AH >= 0x10 && CPU_AH != 0x13)
+        goto err;
     switch(CPU_AH) {
         case 0x00:
             bios_10h_00h(cpu); // SET VIDEO MODE
@@ -4623,6 +4687,11 @@ void bios_10h_install_rom_fonts(CPU* cpu) // calling from load_bios_and_reset
     writew86(0x1F * 4 + 0, BIOS_FONT8X8_OFF + 128u * 8u);
     writew86(0x1F * 4 + 2, BIOS_FONT_SEG);
     bios10_set_int43_rom_font(16);
+
+    if (video_profile_is_hercules()) {
+        write86(BIOS10_BDA_MODESET_CTL, 0);
+        write86(0x48A, 0);
+    }
 }
 
 void vga_bios_baner(CPU* cpu)
@@ -4642,7 +4711,8 @@ void vga_bios_baner(CPU* cpu)
         snprintf(banner, sizeof(banner), "RP2350%c %u MHz %s",
                  get_rp2350_package_letter(), mhz, core);
 
-    const uint8_t attr = 0x61; // bg=yellow(6), fg=blue(1)
+    // bg=yellow(6), fg=blue(1); reversed on a monochrome adapter
+    const uint8_t attr = video_profile_is_hercules() ? 0x70 : 0x61;
     const uint8_t row  = 0;
     const uint8_t cols = 80;
     uint8_t len = (uint8_t)strlen(banner);
@@ -4698,7 +4768,8 @@ void vga_bios_baner(CPU* cpu)
     bios_10h(cpu);
 
     // Restore normal 80x25 cursor shape.
-    CPU_AH = 0x01; CPU_CH = 0x0E; CPU_CL = 0x0F;
+    CPU_AH = 0x01;
+    CPU_CX = video_profile_is_hercules() ? 0x0B0C : 0x0E0F;
     bios_10h(cpu);
 }
 
@@ -4768,7 +4839,7 @@ void frank_bios_text_shape(uint16_t shape)
 
 bool frank_bios_text_color(unsigned index, unsigned rgb, uint32_t *saved)
 {
-    if (!pc || !pc->cpu || index >= 16 || !saved) return false;
+    if (!pc || !pc->cpu || index >= 16 || !saved || video_profile_is_hercules()) return false;
     CPU *cpu = pc->cpu;
     /* Resolve the logical color just like the VGA renderer (including
      * Attribute Controller color-select and PEL mask). */
@@ -4846,7 +4917,7 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
         *capacity = 500u * 1024u; /* all supported modes fit in SLAVE SRAM */
     return NULL;
 #else
-    if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
+    if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem || video_profile_is_hercules() ||
         video_profile_is_ega() || video_profile_is_mcga() ||
         pc->vga_mem_size < FRANK_GFX_BYTES) return NULL;
     vga_whole(false);

@@ -1680,9 +1680,80 @@ static const uint8_t gr_mask[16] __not_in_flash("gr_mask") = {
     (uint8_t)~0xff, /* 0x0f */
 };
 
+/*
+ * Hercules Graphics Card (and MDA): a 6845, the mode register 3B8h, the
+ * status 3BAh and the configuration switch 3BFh. The memory is the odd/even
+ * text mapping of the VGA core, so byte A of the 64 KiB at B0000 is byte
+ * A & 1 of cell A / 2. The upper 32 KiB at B8000 answer only when 3BFh
+ * allows them: a CGA in the same machine has its memory there. The attribute
+ * controller, sequencer and graphics controller registers are set up once
+ * for this mapping and are out of the reach of the guest.
+ */
+#define HERC_MODE_GRAPHICS  0x02
+#define HERC_MODE_VIDEO     0x08
+#define HERC_MODE_BLINK     0x20
+#define HERC_CONFIG_GRAPHICS 0x01
+#define HERC_CONFIG_PAGE1    0x02
+
+/* The 6845 has 18 registers; the rest of cr[] keeps its setting. */
+static const uint8_t herc_crtc_mask[16] = {
+    0xff, 0xff, 0xff, 0xff, 0x7f, 0x1f, 0x7f, 0x7f,
+    0x03, 0x1f, 0x7f, 0x1f, 0x3f, 0xff, 0x3f, 0xff,
+};
+
+static uint32_t HERCULES_CODE(vga_hercules_read)(VGAState *s, uint32_t addr)
+{
+    if (addr >= 0x3c0)
+        return 0xff;
+    if (addr <= 0x3b7) {
+        if (!(addr & 1))
+            return s->cr_index;
+        /* Start address and cursor; the others are write-only. */
+        return s->cr_index >= 0x0c && s->cr_index <= 0x0f ? s->cr[s->cr_index] : 0;
+    }
+    if (addr != 0x3ba)
+        return 0xff;
+#ifdef RP2350_BUILD
+    /* The card is told from an MDA by a change of bit 7 within 32768 reads.
+     * On an ISA bus they last for several frames. */
+    busy_wait_us_32(1);
+#endif
+    /* Bit 0: horizontal sync, bit 3: dots, bit 7: no vertical sync. */
+    const uint8_t st01 = vga_read_status1(s);
+    uint32_t val = 0x72;
+    if (st01 & ST01_DISP_ENABLE) val |= 0x01;
+    if (!(st01 & ST01_V_RETRACE)) val |= 0x80;
+    if ((val & 0x81) == 0x80) val |= 0x08;
+    return val;
+}
+
+static void HERCULES_CODE(vga_hercules_write)(VGAState *s, uint32_t addr, uint32_t val)
+{
+    if (addr <= 0x3b7) {
+        if (!(addr & 1))
+            s->cr_index = val & 0x1f;
+        else if (s->cr_index < sizeof(herc_crtc_mask))
+            s->cr[s->cr_index] = val & herc_crtc_mask[s->cr_index];
+    } else if (addr == 0x3b8) {
+        /* 3BFh guards setting these two bits, not clearing them. */
+        unsigned allowed = s->cga_mode_control & (HERC_MODE_GRAPHICS | HERC_MODE_PAGE1);
+        if (s->hercules_config & HERC_CONFIG_GRAPHICS) allowed |= HERC_MODE_GRAPHICS;
+        if (s->hercules_config & HERC_CONFIG_PAGE1) allowed |= HERC_MODE_PAGE1;
+        s->cga_mode_control = val & (allowed | (uint8_t)~(HERC_MODE_GRAPHICS | HERC_MODE_PAGE1));
+        s->ar[0x10] = (s->ar[0x10] & ~8u) | (val & HERC_MODE_BLINK ? 8u : 0u);
+    } else if (addr == 0x3bf) {
+        s->hercules_config = val & (HERC_CONFIG_GRAPHICS | HERC_CONFIG_PAGE1);
+        /* Memory map: B0000-B7FFF, or from A0000 on (less A0000-AFFFF). */
+        s->gr[VGA_GFX_MISC] = val & HERC_CONFIG_PAGE1 ? 0x02 : 0x0a;
+    }
+}
+
 uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
 {
     int val, index;
+
+    if (video_profile_is_hercules())
+        return vga_hercules_read(s, addr);
 
     /* Always handle status registers 0x3BA and 0x3DA regardless of color mode.
      * Some games (like Goblins) poll 0x3BA for vertical retrace even in color mode.
@@ -1799,6 +1870,11 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
     if ((addr >= 0x3b0 && addr <= 0x3bf && (s->msr & MSR_COLOR_EMULATION)) ||
         (addr >= 0x3d0 && addr <= 0x3df && !(s->msr & MSR_COLOR_EMULATION)))
         return;
+
+    if (video_profile_is_hercules()) {
+        vga_hercules_write(s, addr, val);
+        return;
+    }
 
 #ifdef DEBUG_VGA
     printf("VGA: write addr=0x%04x data=0x%02x\n", addr, val);
@@ -2472,6 +2548,9 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
     addr &= 0x1ffff;
     switch(memory_map_mode) {
     case 0:
+        /* Page 1 of Hercules is mapped: still nothing at A0000. */
+        if (addr < 0x10000 && video_profile_is_hercules())
+            return;
         break;
     case 1:
         if (addr >= 0x10000)
@@ -2629,6 +2708,8 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
     addr &= 0x1ffff;
     switch(memory_map_mode) {
     case 0:
+        if (addr < 0x10000 && video_profile_is_hercules())
+            return 0xff;
         break;
     case 1:
         if (addr >= 0x10000)
@@ -3171,9 +3252,42 @@ static void vga_initmode(VGAState *s)
     s->ar_index = 0x20;
 }
 
+void vga_hercules_reset(VGAState *s, const uint8_t *font)
+{
+    s->hercules_config = 0;
+    s->cga_mode_control = 0;        /* no video until the BIOS sets the mode */
+    s->msr = 0;                     /* no colour ports, now and later */
+    s->sr[VGA_SEQ_PLANE_WRITE] = 0x03;
+    s->sr[VGA_SEQ_CHARACTER_MAP] = 0;
+    s->sr[VGA_SEQ_MEMORY_MODE] = VGA_SR04_EXT_MEM;
+    memset(s->gr, 0, sizeof(s->gr));
+    s->gr[VGA_GFX_MODE] = 0x10;     /* odd/even */
+    s->gr[VGA_GFX_MISC] = 0x0a;     /* B0000-B7FFF */
+    s->gr[VGA_GFX_BIT_MASK] = 0xff;
+    s->ar[0x10] = 0x0a;             /* monochrome text, blinking */
+    s->cr[0x14] = 0x0d;             /* underline in the last line */
+    for (unsigned ch = 0; ch < 256; ++ch)
+        for (unsigned y = 0; y < 14; ++y)
+            s->vga_ram[(ch * 32u + y) * 4u + 2u] = font[ch * 14u + y];
+}
+
 //=============================================================================
 // Accessor functions for hardware VGA driver integration
 //=============================================================================
+
+static int HERCULES_CODE(vga_hercules_mode)(const VGAState *s)
+{
+    return !(s->cga_mode_control & HERC_MODE_VIDEO) ? 0 :
+           s->cga_mode_control & HERC_MODE_GRAPHICS ? 2 : 1;
+}
+
+static int HERCULES_CODE(vga_hercules_graphics_mode)(const VGAState *s, int *width, int *height)
+{
+    if (vga_hercules_mode(s) != 2) return 0;
+    if (width)  *width  = vga_hercules_columns(s) * 16;
+    if (height) *height = s->cr[0x06] * ((s->cr[0x09] & 0x1f) + 1);
+    return 11;
+}
 
 // Visible columns are derived from CRTC Horizontal Display End (index 0x01).
 // In text modes this is 39 (40 cols) or 79 (80 cols).
@@ -3190,6 +3304,7 @@ int __time_critical_func(vga_get_text_cols)(VGAState *s) {
 int __not_in_flash("vga_get_mode") vga_get_mode(VGAState *s)
 {
     if (s->cga_text_cols) return 1;
+    if (video_profile_is_hercules()) return vga_hercules_mode(s);
     if (!(s->ar_index & 0x20)) {
         return 0;  // blank
     } else if (s->gr[0x06] & 1) {
@@ -3239,6 +3354,18 @@ void __time_critical_func(vga_get_cursor_info)(VGAState *s, int *x, int *y, int 
 
     // Cursor is hidden if start > end or if cursor disable bit is set
     if (visible) *visible = !((s->cr[0x0a] & 0x20) || ((s->cr[0x0a] & 0x1f) > (s->cr[0x0b] & 0x1f)));
+}
+
+bool HERCULES_CODE(vga_hercules_cursor_info)(const VGAState *s, int *x, int *y, int *start, int *end)
+{
+    const int offset = (s->cr[0x0e] << 8 | s->cr[0x0f]) - (s->cr[0x0c] << 8 | s->cr[0x0d]);
+    const int width = vga_hercules_columns(s) ? vga_hercules_columns(s) : 80;
+    *x = offset % width;
+    *y = offset / width;
+    *start = s->cr[0x0a] & 0x1f;
+    *end = s->cr[0x0b] & 0x1f;
+    /* Bits 5-6 of register 10: 1 is a hidden cursor, 3 a blinking one. */
+    return (s->cr[0x0a] & 0x60) != 0x20 && *start <= *end;
 }
 
 /* Legacy cursor function (for compatibility) */
@@ -3302,11 +3429,15 @@ static __attribute__((noinline)) int vga_unblanked_lines(const VGAState *s, int 
  * Returns: 0=text, 1=CGA 4-color, 2=EGA 16-color, 3=VGA 256-color (mode 13h),
  *          4=CGA 2-color, 5=Mode X (VGA 256-color planar unchained),
  *          7=VBE packed 8bpp, 8=VGA/MCGA 640x480x2, 9=VBE 800x600x4 planar,
- *          10=VBE 320x200 packed direct colour (15/16/24bpp)
+ *          10=VBE 320x200 packed direct colour (15/16/24bpp),
+ *          11=Hercules 720x348x2
  * Also fills in width, height if pointers are non-NULL
  */
 int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *height)
 {
+    if (video_profile_is_hercules())
+        return vga_hercules_graphics_mode(s, width, height);
+
     // Check if display is enabled
     if (!(s->ar_index & 0x20)) {
         return 0;  // blank/text
