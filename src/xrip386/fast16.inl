@@ -257,6 +257,9 @@ static uint16_t f16_left[256];      /* halved together when one is full */
 
 static __attribute__((noinline)) void f16_note_left(uint32_t linear)
 {
+    static uint32_t notes;              /* halved n times: every 2^n-th counts */
+    if (notes++ & ((1u << fast16_stats.left_shift) - 1u))
+        return;
     uint8_t opcode = mem_read8(linear);
     for (unsigned k = 0; k < 3u && (opcode & 0xE7u) == 0x26u; ++k)
         opcode = mem_read8(++linear);
