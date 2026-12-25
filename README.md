@@ -78,3 +78,5 @@ firmware/m2p2p-386-HSTX-504-P66-964ddeb-paging-stats.uf2: the user's main (5c53b
 firmware/m2p2p-386-HSTX-504-P66-964ddeb-paging-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-41aa2b5-pagingtraces-stats.uf2: 964ddeb-paging-stats plus the translator (traces) for protected mode with paging, x87 instructions inside traces, and a fix for SHL/SHR/SAR/ROL/ROR of CX by CL in real-mode traces.
 firmware/m2p2p-386-HSTX-504-P66-41aa2b5-pagingtraces-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-37e4541-quakespeed-stats.uf2: 41aa2b5-pagingtraces-stats plus speed for Quake: 156 KiB of display memory for traces in mode 13h, slow x87 instructions in assembly, BT in traces, page tables compared instead of forgotten at each interrupt.
+firmware/m2p2p-386-HSTX-504-P66-37e4541-quakespeed-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
