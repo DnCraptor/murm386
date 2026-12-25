@@ -816,6 +816,9 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
     int cols = text_cols;
     int double_h = (cols == 40);  // 40 columns => 2x horizontal scaling
     const unsigned blink = vga_text_blink_state;
+    const unsigned underline = vga_text_underline_key(vga_state ? vga_state->cr[0x14] : 0x1fu,
+                                                      glyph_line);
+    const bool mono = vga_state && vga_text_is_mono(vga_state->ar[0x10]);
 
     if (char_row < text_rows) {
         // Use snapped start address for the frame (prevents mid-frame tearing).
@@ -841,6 +844,8 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
             uint8_t glyph;
             if (vga_text_glyph_hidden(attr, blink)) {
                 glyph = 0;
+            } else if (vga_text_underlined(attr, underline)) {
+                glyph = 0xFF;
             } else if (frank_overlay_row((frame_vram_offset + char_row *
                            (unsigned)text_stride_cells + (unsigned)col) & 0x3fffu,
                            ch, glyph_line, (unsigned)char_height, &glyph)) {
@@ -855,8 +860,9 @@ static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *outp
                     glyph = glyph_line < 16 ? font_8x16[ch * 16 + glyph_line] : 0;
                 }
             }
-            uint16_t colors = vga_text_color_pair(vga_text_attr_colors,
-                                vga_text_effective_attr(attr, blink));
+            uint8_t effective = vga_text_effective_attr(attr, blink);
+            if (mono) effective = vga_text_mono_attr(effective);
+            uint16_t colors = vga_text_color_pair(vga_text_attr_colors, effective);
 
             if (cursor_blink_state && col == cursor_x &&
                 char_row == (uint32_t)cursor_y &&

@@ -32,6 +32,20 @@ int main(void)
             }
         }
     }
+    /* Mode 07h: the underline in the line of CR14h only, for foreground 1 on
+     * background 0 whatever the intensity and blink bits; four levels. */
+    for (unsigned a = 0; a < 256; ++a) {
+        for (unsigned line = 0; line < 32; ++line)
+            for (unsigned cr14 = 0; cr14 < 256; ++cr14, ++cases)
+                assert(vga_text_underlined(a, vga_text_underline_key(cr14, line)) ==
+                       (line == (cr14 & 31u) && (a & 7u) == 1 && !(a & 0x70u)));
+        const unsigned mono = vga_text_mono_attr(a);
+        const unsigned in[2] = {a & 15u, a >> 4}, out[2] = {mono & 15u, mono >> 4};
+        for (unsigned i = 0; i < 2; ++i)
+            assert(out[i] == (in[i] == 0 ? 0u : in[i] < 8 ? 7u : in[i] == 8 ? 8u : 15u));
+    }
+    for (unsigned ac = 0; ac < 256; ++ac)
+        assert(vga_text_is_mono(ac) == ((ac & 2u) != 0));
     printf("%u text attribute cases passed\n", cases);
     return 0;
 }

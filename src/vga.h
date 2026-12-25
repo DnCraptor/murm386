@@ -101,6 +101,7 @@ void vga_get_cursor_info(VGAState *s, int *x, int *y, int *start, int *end, int 
 typedef enum {
     VGA_DEFAULT_PALETTE_EGA,
     VGA_DEFAULT_PALETTE_CGA,
+    VGA_DEFAULT_PALETTE_MONO,
     VGA_DEFAULT_PALETTE_256,
 } VGADefaultPalette;
 

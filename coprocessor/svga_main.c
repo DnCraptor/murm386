@@ -552,7 +552,7 @@ static bool prepare_text_scanout(void) {
     unsigned rows = vga_state->cga_text_cols ? vga_state->cga_text_rows :
                     ch ? (height + 1u) / ch : 0;
     return ch && svga_scanout_text(__svga_vram_start, vga_get_text_cols(vga_state),
-        rows, ch, vga_get_line_offset(vga_state) * 2u,
+        rows, ch, vga_state->cr[0x14] & 0x1fu, vga_get_line_offset(vga_state) * 2u,
         vga_get_start_addr(vga_state), font_a, font_b,
         (vga_state->ar[0x10] & 8u) != 0, cx, cy, cs, ce, cv != 0);
 }
@@ -809,7 +809,7 @@ static void prepare_osd_scanout(uint8_t mode) {
     scan_request |= SCAN_UPDATING;
     __dmb();
     if (!svga_scanout_text(__svga_vram_start, EXT_OSD_COLS, EXT_OSD_ROWS,
-            EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
+            EXT_OSD_CHAR_HEIGHT, EXT_OSD_CHAR_HEIGHT, EXT_OSD_COLS,
             EXT_OSD_CELLS_OFFSET / EXT_OSD_CELL_BYTES, 0, 0,
             false, -1, -1, 0, 0, false)) {
         request_scan_mode(SCAN_BLANK);
