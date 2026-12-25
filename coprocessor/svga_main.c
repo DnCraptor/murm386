@@ -456,7 +456,7 @@ static void setup_palette(bool text) {
     for (unsigned i = 0; i < (text ? 16u : 256u); ++i) {
         unsigned idx = i;
         if (text) {
-            idx = vga_state->ar[i];
+            idx = vga_state->ar[i & vga_state->ar[0x12]];
             if (vga_state->ar[0x10] & 0x80)
                 idx = ((vga_state->ar[0x14] & 15u) << 4) | (idx & 15u);
             else
