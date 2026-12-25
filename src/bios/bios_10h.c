@@ -14,6 +14,14 @@
 #include "svga_rpc.h"
 #endif
 #include "board_config.h"
+#ifdef VGA_VBE101_BANDED
+#include "vbe_indexed.h"
+#include "fdos/psram_alloc.h"
+#include "fdos/psram_layout.h"
+#if !defined(NO_PAGING)
+#include "ega128_paging.h"
+#endif
+#endif
 #include "hardware/clocks.h"
 
 #define BIOS_FONT_SEG       0xF000
@@ -1554,8 +1562,9 @@ static bool bios_10h_00h(CPU* cpu)
  * Minimal VBE 1.2 services.
  *
  * Standard banked modes supported by the selected scanout backend.
- * Legacy standalone modes retain their 256 KiB VRAM capacity; the
- * EXT HOST uses the remote 512 KiB DISPI address space.
+ * Legacy standalone modes retain their 256 KiB VRAM capacity, and 101h
+ * takes the missing rows from PSRAM (vbe_indexed.h); the EXT HOST uses the
+ * remote 512 KiB DISPI address space.
  * ---------------------------------------------------------------------- */
 
 typedef struct {
@@ -1576,7 +1585,7 @@ typedef struct {
 static const Bios10VbeMode bios10_vbe_modes[] = {
     { BIOS10_VBE_MODE_640x400x8,  640, 400, 640, 8,  1, 4, 4,
       0, 0, 0, 0, 0, 0, 0, 0 },
-#ifdef MURM_EXT_HOST
+#if defined(MURM_EXT_HOST) || defined(VGA_VBE101_BANDED)
     { BIOS10_VBE_MODE_640x480x8,  640, 480, 640, 8,  1, 5, 4,
       0, 0, 0, 0, 0, 0, 0, 0 },
 #endif
@@ -1599,12 +1608,46 @@ _Static_assert((sizeof(bios10_vbe_modes) / sizeof(bios10_vbe_modes[0]) + 1u) * 2
                <= BIOS10_VBE_OEM_OFF - BIOS10_VBE_MODELIST_OFF,
                "VBE mode list overlaps OEM string");
 
+#ifdef VGA_VBE101_BANDED
+/* Not a DOS segment. 0xffff..0xfffc: JIT, audio, stream trace, workload. */
+#define BIOS10_VBE101_OWNER 0xfffbu
+
+static bool bios10_vbe101_available(void)
+{
+#if !defined(NO_PAGING)
+    if (ega128_paging_active()) return false;
+#endif
+    /* A native indexed surface owns the same scanout. */
+    return video_profile_is_vga256() && !frank_gfx_active() &&
+           (fdos_native_span_next(BIOS10_VBE101_OWNER, NULL) ||
+            fdos_native_span_largest() >= VBE_BANDED101_PSRAM);
+}
+
+static uint8_t *bios10_vbe101_reserve(void)
+{
+    const fdos_psram_span *span = fdos_native_span_next(BIOS10_VBE101_OWNER, NULL);
+    if (!span)
+        span = fdos_native_span_reserve(BIOS10_VBE101_OWNER, VBE_BANDED101_PSRAM);
+    return span ? (uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + FDOS_XMS_EMB_BASE_PHYS + span->base)
+                : NULL;
+}
+
+/* After a mode set. A refused mode set leaves 101h, and its PSRAM, in use. */
+static void bios10_vbe101_release(void)
+{
+    if (!vga_vbe101_attached())
+        fdos_native_span_release_owner(BIOS10_VBE101_OWNER);
+}
+#endif
+
 static bool bios10_vbe_mode_available(uint16_t mode)
 {
 #if defined(MURM_EXT_HOST)
     if (mode == BIOS10_VBE_MODE_800x600x4 || mode == BIOS10_VBE_MODE_800x600x8)
         return (ext_host_video_capabilities() & EXT_CAP_800X600) != 0;
     return true;
+#elif defined(VGA_VBE101_BANDED)
+    return mode != BIOS10_VBE_MODE_640x480x8 || bios10_vbe101_available();
 #else
     (void)mode;
     return true;
@@ -1698,7 +1741,12 @@ static bool bios_10h_4F00h(CPU *cpu)
     bios10_write_far_ptr(dst + 6, BIOS10_VBE_ROM_SEG, BIOS10_VBE_OEM_OFF);
     writedw86(dst + 10, 0x00000000u); /* capabilities */
     bios10_write_far_ptr(dst + 14, BIOS10_VBE_ROM_SEG, BIOS10_VBE_MODELIST_OFF);
+#ifdef VGA_VBE101_BANDED
+    writew86(dst + 18, bios10_vbe101_available() ? VBE_BANDED101_BANKS
+                                                 : BIOS10_VBE_TOTAL_64K_BLOCKS);
+#else
     writew86(dst + 18, BIOS10_VBE_TOTAL_64K_BLOCKS);
+#endif
 
     bios10_vbe_ok(cpu);
     return true;
@@ -1781,6 +1829,14 @@ static bool bios_10h_4F02h(CPU *cpu)
         return true;
     }
 
+#ifdef VGA_VBE101_BANDED
+    uint8_t *psram = NULL;
+    if (mode == BIOS10_VBE_MODE_640x480x8 && !(psram = bios10_vbe101_reserve())) {
+        bios10_vbe_fail(cpu);
+        return true;
+    }
+#endif
+
     /* Establish a known VGA/DAC baseline before enabling DISPI. */
     {
         uint16_t saved_ax = CPU_AX;
@@ -1792,6 +1848,12 @@ static bool bios_10h_4F02h(CPU *cpu)
 
     bios10_vbe_reg_write(cpu, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
     bios10_vbe_program_mode(cpu, m->xres, m->yres, m->bpp, no_clear);
+#ifdef VGA_VBE101_BANDED
+    if (psram)
+        vga_vbe101_attach(psram);
+    else
+        bios10_vbe101_release();
+#endif
 
     bios10_vbe_ok(cpu);
     return true;
@@ -4303,6 +4365,9 @@ bool bios_10h(CPU* cpu) {
     switch(CPU_AH) {
         case 0x00:
             bios_10h_00h(cpu); // SET VIDEO MODE
+#ifdef VGA_VBE101_BANDED
+            bios10_vbe101_release();
+#endif
             break;
         case 0x01:
             bios_10h_01h(cpu); // SET CURSOR SHAPE

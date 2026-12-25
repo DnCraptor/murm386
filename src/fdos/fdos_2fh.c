@@ -8,6 +8,11 @@
 #include "psram_alloc.h"
 #include "psram_init.h"
 #include "../mem.h"
+#include "../vga.h"
+#include "../video_profile.h"
+#ifdef VGA_VBE101_BANDED
+#include "../vbe_indexed.h"
+#endif
 #include "../audio_trace.h"
 #include "../audio_stats.h"
 #include "xlat/stream_trace.h"
@@ -73,6 +78,14 @@ static uint32_t emb_pool_size(void) {
 #endif
     if (psram_usable_size() >= (1u << 20)) {
         uint32_t native_limit = native_pool_size();
+#ifdef VGA_VBE101_BANDED
+        /* DOS extenders lock every free EMB before they set a video mode.
+         * Leave the PSRAM rows of VBE 101h out of XMS, or the mode set
+         * fails (DOS/4GW: Heroes of Might and Magic). */
+        if (video_profile_is_vga256())
+            native_limit -= native_limit < VBE_BANDED101_PSRAM ? native_limit
+                                                               : VBE_BANDED101_PSRAM;
+#endif
         if (pool > native_limit)
             pool = native_limit;
     }

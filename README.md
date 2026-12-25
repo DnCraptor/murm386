@@ -36,6 +36,8 @@ The normal firmware is built as `VIDEO_MODE=RUNTIME`. Win+F11 selects the guest-
 | `VGA128` | 128 KiB | VGA, 128 KiB |
 | `VGA256` | 256 KiB | VGA/VBE 1.2, 256 KiB |
 
+`VGA256` also offers VBE 101h (640×480, 256 colors) on a single board with direct QSPI PSRAM. The rows that do not fit into 256 KiB are kept in 110 KiB of PSRAM, taken from the shared native/XMS pool while the mode is set. XMS always reports 110 KiB less, so that a DOS extender which locks all of XMS at startup cannot block the mode. PIO HDMI shows every second pixel, as for VBE 100h.
+
 Physical output is VGA or HDMI depending on the board and runtime/forced output selection. `--vga` and `--hdmi` in the build scripts force one path where the board supports it.
 
 ### Guest RAM backends

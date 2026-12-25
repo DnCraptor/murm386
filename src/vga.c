@@ -35,6 +35,10 @@
 
 #include "vga.h"
 #include "video_profile.h"
+#ifdef VGA_VBE101_BANDED
+#include "vbe_indexed.h"
+#include "compat/frank/scanout.h"
+#endif
 #include "compat/frank/text_overlay.h"
 #include "codeprofile.h"
 #ifdef MURM_EXT_SLAVE
@@ -555,9 +559,99 @@ static inline void vga_backing_write_word(VGAState *s, uint32_t word, uint32_t v
 #endif
 }
 
+#ifdef VGA_VBE101_BANDED
+/* PSRAM part of VBE 101h; NULL in every other mode. Core 0 only. */
+static uint8_t *vbe101_psram;
+
+static uint8_t *__not_in_flash_func(vbe101_span)(const VGAState *s, uint32_t off, uint32_t *len)
+{
+    return vbe_banded101_span(s->vga_ram, vbe101_psram, off, len);
+}
+
+/* Any length: a write may cross the end of a band. */
+static void __not_in_flash_func(vbe101_write)(const VGAState *s, uint32_t off,
+                                              const void *data, size_t len)
+{
+    const uint8_t *src = data;
+    while (len) {
+        uint32_t n = (uint32_t)len;
+        uint8_t *dst = vbe101_span(s, off, &n);
+        if (!dst) return;
+        dos_api_memcpy(dst, src, n);
+        off += n;
+        src += n;
+        len -= n;
+    }
+}
+
+bool vga_vbe101_attached(void)
+{
+    return vbe101_psram != NULL;
+}
+
+void vga_vbe101_attach(uint8_t *psram)
+{
+    nf_memset(psram, 0, VBE_BANDED101_PSRAM);
+    frank_bios_gfx_set_bands(psram);
+    vbe101_psram = psram;
+    __atomic_store_n(&frank_scanout_format, 8u, __ATOMIC_RELEASE);
+}
+
+/* After a DISPI register write: drop the bands once the mode is not 101h. */
+static void vbe101_check_mode(VGAState *s)
+{
+    const uint16_t *r = s->vbe_regs;
+    if (!vbe101_psram ||
+        ((r[VBE_DISPI_INDEX_ENABLE] & VBE_DISPI_ENABLED) &&
+         r[VBE_DISPI_INDEX_XRES] == 640u && r[VBE_DISPI_INDEX_YRES] == 480u &&
+         r[VBE_DISPI_INDEX_BPP] == 8u && r[VBE_DISPI_INDEX_VIRT_WIDTH] == 640u))
+        return;
+    __atomic_store_n(&frank_scanout_format, 0u, __ATOMIC_RELEASE);
+    frank_bios_gfx_set_bands(NULL); /* waits for core 1 to leave the PSRAM */
+    vbe101_psram = NULL;
+}
+#endif
+
+/* One byte of a chain-4 access. */
+static inline uint8_t __attribute__((always_inline))
+vga_chain4_read8(VGAState *s, uint32_t addr)
+{
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        uint32_t n = 1;
+        const uint8_t *p = vbe101_span(s, addr, &n);
+        return p ? *p : 0xff;
+    }
+#endif
+    return vga_backing_read8(s, vga_phys_offset(s, addr));
+}
+
+static inline void __attribute__((always_inline))
+vga_chain4_write8(VGAState *s, uint32_t addr, uint8_t val)
+{
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        uint32_t n = 1;
+        uint8_t *p = vbe101_span(s, addr, &n);
+        if (p) *p = val;
+        return;
+    }
+#endif
+    vga_backing_write8(s, vga_phys_offset(s, addr), val);
+}
+
 static inline void __attribute__((always_inline))
 vga_phys_write16(VGAState *s, uint32_t addr, uint16_t val)
 {
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        uint32_t n = sizeof val;
+        uint8_t *p = vbe101_span(s, addr, &n);
+        if (p && n == sizeof val) *(uint16_t *)p = val;
+        else vbe101_write(s, addr, &val, sizeof val);
+        return;
+    }
+#endif
     addr = vga_phys_offset(s, addr);
     uint32_t phys_mask = vga_phys_addr_mask(s);
     if (addr != phys_mask) {
@@ -578,6 +672,15 @@ vga_phys_write16(VGAState *s, uint32_t addr, uint16_t val)
 static inline void __attribute__((always_inline))
 vga_phys_write32(VGAState *s, uint32_t addr, uint32_t val)
 {
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        uint32_t n = sizeof val;
+        uint8_t *p = vbe101_span(s, addr, &n);
+        if (p && n == sizeof val) *(uint32_t *)p = val;
+        else vbe101_write(s, addr, &val, sizeof val);
+        return;
+    }
+#endif
     addr = vga_phys_offset(s, addr);
     uint32_t phys_mask = vga_phys_addr_mask(s);
     if (addr <= phys_mask - 3u) {
@@ -600,6 +703,12 @@ vga_phys_write32(VGAState *s, uint32_t addr, uint32_t val)
 static inline void vga_phys_memcpy(VGAState *s, uint32_t addr,
                                    const uint8_t *src, size_t len)
 {
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        vbe101_write(s, addr, src, len);
+        return;
+    }
+#endif
     while (len) {
         addr = vga_phys_offset(s, addr);
         size_t chunk = (size_t)vga_phys_addr_mask(s) + 1u - addr;
@@ -1797,6 +1906,9 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
+#ifdef VGA_VBE101_BANDED
+            vbe101_check_mode(s);
+#endif
             /* Only a mode enable may clear display memory. A disable must
              * preserve the guest bytes, including the native mode backup. */
             if ((val & VBE_DISPI_ENABLED) && !(val & VBE_DISPI_NOCLEARMEM)) {
@@ -1811,6 +1923,10 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
                 (void)bytes; (void)vram_size;
 #else
                 nf_memset(s->vga_ram, 0, bytes < vram_size ? (size_t)bytes : vram_size);
+#ifdef VGA_VBE101_BANDED
+                if (vbe101_psram)
+                    nf_memset(vbe101_psram, 0, VBE_BANDED101_PSRAM);
+#endif
 #endif
             }
             break;
@@ -1824,8 +1940,16 @@ void vbe_write(VGAState *s, uint32_t offset, uint32_t val)
             s->vbe_regs[s->vbe_index] = val;
             vbe_fixup_regs(s);
             vbe_update_vgaregs(s);
+#ifdef VGA_VBE101_BANDED
+            vbe101_check_mode(s);
+#endif
             break;
         case VBE_DISPI_INDEX_BANK:
+#ifdef VGA_VBE101_BANDED
+            /* Banks past the fifth read FFh and ignore writes. */
+            if (vbe101_psram) val &= 7;
+            else
+#endif
             val &= (s->vga_ram_size >> 16) - 1;
             s->vbe_regs[s->vbe_index] = val;
             s->bank_offset = (val << 16);
@@ -2073,6 +2197,13 @@ uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
         return NULL;
     return svga_vram_span(addr, len);
 #else
+#ifdef VGA_VBE101_BANDED
+    if (vbe101_psram) {
+        uint32_t n = len;
+        uint8_t *p = vbe101_span(s, addr + (uint32_t)s->bank_offset, &n);
+        return n == len ? p : NULL;
+    }
+#endif
     if (s->bank_offset) return NULL;
     return (uint8_t *)s->vga_ram + addr;
 #endif
@@ -2215,7 +2346,7 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
         plane = addr & 3;
         mask = (1 << plane);
         if (s->sr[VGA_SEQ_PLANE_WRITE] & mask) {
-            vga_backing_write8(s, vga_phys_offset(s, addr), val);
+            vga_chain4_write8(s, addr, (uint8_t)val);
 #ifdef DEBUG_VGA_MEM
             printf("vga: chain4: [0x" TARGET_FMT_plx "]\n", addr);
 #endif
@@ -2356,7 +2487,7 @@ uint8_t __not_in_flash_func(vga_mem_read)(VGAState *s, uint32_t addr)
     if (s->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         /* chain 4 mode : simplest access */
 //        assert(addr < s->vram_size);
-        ret = vga_backing_read8(s, vga_phys_offset(s, addr));
+        ret = vga_chain4_read8(s, addr);
     } else if (s->gr[VGA_GFX_MODE] & 0x10) {
         /* odd/even mode (aka text mode mapping) */
         plane = (s->gr[VGA_GFX_PLANE_READ] & 2) | (addr & 1);
