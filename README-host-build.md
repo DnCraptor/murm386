@@ -183,14 +183,14 @@ The active adapter is selected at runtime with Win+F11 and persisted in `[murm-2
 
 | Runtime profile | VRAM | Paging cache placement |
 |---|---:|---|
-| `HERCULES` | 64 KiB | `gfx_buffer + 128K`, 128 KiB / 64 pages |
+| `HERCULES` | 64 KiB | `gfx_buffer + 136K`, 120 KiB / 60 pages |
 | `MCGA` | 64 KiB | `gfx_buffer + 64K`, 192 KiB / 96 pages |
 | `EGA128` | 128 KiB | `gfx_buffer + 128K`, 128 KiB / 64 pages |
 | `EGA256` | 256 KiB | `RAM_4_EXT`, 40 KiB / 20 pages |
 | `VGA128` | 128 KiB | `gfx_buffer + 128K`, 128 KiB / 64 pages |
 | `VGA256` | 256 KiB | `RAM_4_EXT`, 40 KiB / 20 pages |
 
-`HERCULES` takes 128 KiB of SRAM: its 64 KiB are planes 0 and 1, and the character generator is in plane 2.
+`HERCULES` takes 128 KiB of SRAM: its 64 KiB are planes 0 and 1, and the character generator is in plane 2. The 8 KiB behind them hold the code that only this profile runs (`HERCULES_CODE` in `src/video_profile.h`, section `.hercules_code`): it is linked for that address, stays in flash and is copied when the profile is selected, so the other profiles and the heap do not pay for it.
 
 `EGA256` uses the same 256 KiB physical SRAM layout as `VGA256`, but exposes EGA BIOS/INT 10h/BDA capabilities rather than VGA/VBE capabilities. `VGA512` is `VGA256` plus 262 KiB of PSRAM for VBE 101h and is not available while paging is active.
 

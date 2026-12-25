@@ -19,10 +19,26 @@ void video_profile_set(VideoAdapterProfile profile)
 #else
 VideoAdapterProfile video_adapter_profile = VIDEO_ADAPTER_DEFAULT;
 
+#ifdef RP2350_BUILD
+static void load_hercules_code(void)
+{
+    extern uint8_t __hercules_code_start__[], __hercules_code_end__[];
+    extern const uint8_t __hercules_code_source__[];
+    memcpy(__hercules_code_start__, __hercules_code_source__,
+           (size_t)(__hercules_code_end__ - __hercules_code_start__));
+    /* Core 1 may call it as soon as it sees the profile. */
+    __asm volatile ("dsb\n\tisb" ::: "memory");
+}
+#else
+static void load_hercules_code(void) {}
+#endif
+
 void video_profile_set(VideoAdapterProfile profile)
 {
     if ((unsigned)profile >= VIDEO_ADAPTER_COUNT)
         profile = VIDEO_ADAPTER_DEFAULT;
+    if (profile == VIDEO_ADAPTER_HERCULES && !video_profile_is_hercules())
+        load_hercules_code();
     video_adapter_profile = profile;
     video_vram_mask = video_profile_is_mcga() ? 0x0ffffu :
                       video_profile_has_256k_vram() ? 0x3ffffu : 0x1ffffu;
@@ -47,11 +63,17 @@ uint32_t video_profile_vram_size(void)
     return video_vram_mask + 1u;
 }
 
+uint32_t video_profile_tail_offset(void)
+{
+    return video_profile_vram_size() +
+           (video_profile_is_hercules() ? HERCULES_CODE_BYTES : 0u);
+}
+
 uint32_t video_profile_page_cache_size(void)
 {
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:   return 192u << 10;
-    case VIDEO_ADAPTER_HERCULES:
+    case VIDEO_ADAPTER_HERCULES: return (128u << 10) - HERCULES_CODE_BYTES;
     case VIDEO_ADAPTER_EGA128:
     case VIDEO_ADAPTER_VGA128: return 128u << 10;
     case VIDEO_ADAPTER_EGA256:
@@ -158,7 +180,7 @@ void video_profile_configure_memory(void)
     if (video_profile_has_256k_vram())
         ram_pages = &__ram_4_ext_region_start__;
     else
-        ram_pages = gfx_buffer + video_profile_vram_size();
+        ram_pages = gfx_buffer + video_profile_tail_offset();
 }
 #else
 void video_profile_configure_memory(void)
