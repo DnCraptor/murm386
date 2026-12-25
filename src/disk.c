@@ -85,8 +85,10 @@ struct struct_fdd {
     uint8_t readonly;
     uint8_t drive_type;  /* BIOS/CMOS type: 1=360K 2=1.2M 3=720K 4=1.44M 5=2.88M */
 } fdd[2] = {
-    [0] = { .drive_type = 4 },  // A: floppy, default 1.44M
-    [1] = { .drive_type = 4 },  // B: floppy, default 1.44M
+    /* An empty drive has the geometry of its type, as after ejectdisk():
+     * INT 13h AH=08h describes the drive, not a diskette in it. */
+    [0] = { .drive_type = 4, .cyls = 80, .heads = 2, .sects = 18 },  // A: 1.44M
+    [1] = { .drive_type = 4, .cyls = 80, .heads = 2, .sects = 18 },  // B: 1.44M
 };  // 0-1: floppy, 2-3: HDD, 4: CD-ROM
 
 struct struct_ata {

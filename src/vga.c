@@ -2240,6 +2240,21 @@ void __not_in_flash("vga_mem_write") vga_mem_write(VGAState *s, uint32_t addr, u
     } else {
         /* standard VGA latched access */
         write_mode = s->gr[VGA_GFX_MODE] & 3;
+        if (!write_mode && s->gr[VGA_GFX_BIT_MASK] == 0xff &&
+            !(s->gr[VGA_GFX_DATA_ROTATE] | s->gr[VGA_GFX_SR_ENABLE])) {
+            /* the byte itself into the planes (mode Y): no latch, one
+             * plane or all of them without reading the others */
+            mask = s->sr[VGA_SEQ_PLANE_WRITE] & 15;
+            if (mask && !(mask & (mask - 1))) {
+                vga_backing_write8(s, vga_plane_word_offset(s, addr) * 4u +
+                                   (uint32_t)__builtin_ctz(mask), val8);
+                return;
+            }
+            if (mask == 15) {
+                vga_backing_write_word(s, vga_plane_word_offset(s, addr), val * 0x01010101u);
+                return;
+            }
+        }
         switch(write_mode) {
         default:
         case 0:

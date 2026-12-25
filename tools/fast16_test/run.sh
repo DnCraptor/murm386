@@ -3,6 +3,7 @@
 # random real-mode programs, on ARM code under qemu-user.
 #   tools/fast16_test/run.sh [programs per CPU] [seed]
 #   tools/fast16_test/run.sh --jit [programs per CPU] [seed]     with its traces (fast16_jit.c)
+#   tools/fast16_test/run.sh --32 [programs per CPU] [seed]      fast32 (fast32_m33.S), flat protected mode
 #   tools/fast16_test/run.sh --bench     ARM instructions per x86 instruction
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -10,6 +11,16 @@ out="${TMPDIR:-/tmp}/fast16_test"
 flags=(-g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie -fno-stack-protector -w
     -DNO_PAGING -DFAST16=1 -DFAST16_COUNT -Istub -I../../src)
 sources=(fast16_test.c ../../src/xrip386/fast16_m33.S)
+if [[ "${1:-}" == --32 ]]; then
+    arm-linux-gnueabihf-gcc "${flags[@]}" -DFAST32=1 fast32_test.c ../../src/xrip386/fast16_m33.S \
+        ../../src/xrip386/fast32_m33.S -Wl,-z,noexecstack -o "$out-32"
+    pids=()
+    for k in $(seq "$(nproc)"); do
+        qemu-arm "$out-32" "${2:-12000}" $((${3:-1} + k * 10000000)) & pids+=($!)
+    done
+    for p in "${pids[@]}"; do wait "$p"; done
+    exit
+fi
 if [[ "${1:-}" == --jit ]]; then
     shift
     flags+=(-DFAST16_JIT=1 -DJIT16_EXACT=1 -DJIT16_HOT=1u -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u

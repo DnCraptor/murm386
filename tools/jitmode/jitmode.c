@@ -73,9 +73,12 @@ int main(int argc, char **argv)
     }
     {
         const unsigned long all = number(0), fast = number(1), jit = number(3), xrip = number(5);
-        const unsigned long record = traces ? number(13) : 0, sum = fast + jit + xrip + record;
+        const unsigned long record = traces ? number(13) : 0;
+        const unsigned long fast32 = traces ? number(51) : 0, sum = fast + fast32 + jit + xrip + record;
         unsigned i;
         line("fast16", fast, number(2), all);
+        if (fast32)
+            line("fast32", fast32, number(52), all);    /* protected mode */
         line("JIT", jit, number(4), all);
         line("XRIP", xrip, number(6), all);
         if (traces)

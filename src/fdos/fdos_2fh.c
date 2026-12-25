@@ -1111,7 +1111,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
  *             CF=1 for another BX.
  *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
- *             BX=0..15 or 48..50 a number in DX:AX (jit_2fh), or
+ *             BX=0..15 or 48..52 a number in DX:AX (jit_2fh), or
  *             BX=16.. the opcode in BX and the count in DX:AX of what
  *             fast16 left to XRIP most, in order; BX=FFFFh starts anew.
  *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
@@ -1234,6 +1234,8 @@ static void jit_2fh(CPU *cpu)
             case 12: v = xlat_stats.cold; break;
 #if FAST16_JIT
             case 13: v = s->record_us / 1000u; break;
+            case 51: v = (uint32_t)(s->fast32_us / 1000u); break;
+            case 52: v = (uint32_t)(s->fast32_insns / 1000u); break;
             case 14: v = jit16_stats.traces; break;
             case 15: v = jit16_stats.live; break;
             case 48: v = jit16_stats.evicted; break;
@@ -1264,6 +1266,7 @@ static void jit_2fh(CPU *cpu)
         if (CPU_BX < XLAT_POLICIES) {
             if (xlat_policy != CPU_BX) {
                 xlat_policy = (uint8_t)CPU_BX;
+                fast32_unload();
                 xlat_flush();       /* judge every region again */
             }
         } else if (CPU_BX != 0xFFFFu) {

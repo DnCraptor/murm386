@@ -1307,6 +1307,7 @@ static __time_critical_func() uint32_t xlat_enter(CPU *cpu, uint32_t count, uint
     if (protected_mode && !xlat_busy) {
         xlat_armed = false;
         xlat_fn_key = UINT32_MAX;
+        if (F32_ON) return 0;       /* fast32.inl */
 #if XLAT_LOG
         const uint32_t pm32_start = timer_hw->timerawl;
         ++pm32_stats.ctx_calls;
@@ -1580,7 +1581,7 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
 #endif
 #if FAST16_JIT
             /* (fast16 looks at the IRQs itself) */
-            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && !protected_mode ? 1024u : XLAT_XRIP_CHECK;
+            const uint32_t check = xlat_policy != XLAT_POLICY_ALWAYS && (!protected_mode || F32_ON) ? 1024u : XLAT_XRIP_CHECK;
 #else
             const uint32_t check = XLAT_XRIP_CHECK;
 #endif
@@ -1591,7 +1592,7 @@ void __time_critical_func(xrip_step_cpu)(CPU *cpu, int count)
              * discovery, fall-through and collisions in the hint table. */
             if (pm32_resume)
                 chunk = 1;
-            const bool pm32_credit = protected_mode && code32 && !xlat_busy;
+            const bool pm32_credit = protected_mode && code32 && !xlat_busy && !F32_ON;
             pm32_cut_armed = pm32_credit && pm32_mode_ok(cpu) &&
                 xlat_cut_misses < XLAT_CUT_MISSES;
             const uint32_t pm32_t = pm32_credit ? timer_hw->timerawl : 0;

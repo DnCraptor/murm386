@@ -65,6 +65,8 @@ static void dump(void)
     line("BDA mode=%02X ticks=%08lX kbd=%04X/%04X\r\n", pload8(0x449), (unsigned long)pload32(0x46C),
          pload16(0x41A), pload16(0x41C));
 #if FAST16_STATS
+    line("fast32 %lu ms %lu Kinsn\r\n", (unsigned long)(fast16_stats.fast32_us / 1000u),
+         (unsigned long)(fast16_stats.fast32_insns / 1000u));
     line("fast16 %lu ms %lu Kinsn, xrip %lu ms %lu Kinsn, jit %lu ms %lu Kinsn, irqs %lu\r\n",
          (unsigned long)(fast16_stats.fast_us / 1000u), (unsigned long)(fast16_stats.fast_insns / 1000u),
          (unsigned long)(fast16_stats.xrip_us / 1000u), (unsigned long)(fast16_stats.xrip_insns / 1000u),

@@ -14,6 +14,7 @@
  *               goes from M to N, then stop
  *     -H FILE   with -x: executions of every linear address (uint32_t each),
  *               then the first megabyte of memory at the end
+ *     -r FILE   all of memory at the end
  *     -E -M     no EMS, no XMS (default: a 64 KB EMS frame at E000, XMS)
  *     -K N      the end of conventional memory, KB (640)
  *     -b N      instructions between device services (4096, as pc_step());
@@ -29,25 +30,33 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <strings.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <signal.h>
 #include <time.h>
 #include <sys/time.h>
+/* What fast32 leaves to XRIP: by mode and opcode, with -DF32_PROFILE */
+#ifdef F32_PROFILE
+#include <stdint.h>
+static void left_note(void *cpu, uint32_t *n);
+static void report_opcodes(void);
+#define F32_LEFT(c, n) left_note(c, n)
+#endif
 #include "../../src/xrip386/cpu.c"
 
-#define RAM_SIZE 0x200000u
+#define RAM_SIZE 0x800000u
 unsigned long phys_mem_size = RAM_SIZE;
 static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s\n", format); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n);
-bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
 #if XLAT
 timer_hw_t stub_timer;
 int config_mips_limit_milli;
 bool bios_xlat_can_dispatch(CPU *c, uint8_t id) { (void)c; (void)id; return false; }
 bool pc_xlat_safe_out(void *o, uint16_t port, bool word) { (void)o; (void)port; (void)word; return false; }
+bool pc_xlat_safe_out32(uint16_t port) { (void)port; return false; }
 void *xlat_test_calloc(size_t size)
 {
     /* first the arena (PSRAM), then L1 (SRAM): known addresses for the clock model */
@@ -70,17 +79,34 @@ bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (v
 bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void)f; (void)c; (void)z; (void)o; (void)g; (void)s; (void)a; return true; }
 #endif
 
-static uint8_t *ram, vga[0x20000], dac[768];
+static uint8_t *ram, dac[768];
+static uint8_t vga[0x40000];                        /* 64 KB planes, one after the other; mode 13h uses the first */
+static uint8_t seq[8] = { 0, 0, 15, 0, 0x0E }, seq_at, gc[16], gc_at, crtc[32], crtc_at, latches[4];
+#define UNCHAINED (!(seq[4] & 8))
 static unsigned dac_at;
 static CPU *cpu;
 static bool only_xrip, tracing, no_ems, no_xms;
 static double mips = 10;
 
-uint8_t iomem_read8(void *o, uint32_t a) { (void)o; return a - 0xA0000u < sizeof(vga) ? vga[a - 0xA0000u] : 0xFF; }
-void iomem_write8(void *o, uint32_t a, uint8_t v) { (void)o; if (a - 0xA0000u < sizeof(vga)) vga[a - 0xA0000u] = v; }
+/* Mode 13h, and its unchained form (mode Y) with write modes 0 (no logic) and 1. */
+uint8_t iomem_read8(void *o, uint32_t a)
+{
+    (void)o;
+    if ((a -= 0xA0000u) >= 0x10000u) return 0xFF;
+    if (!UNCHAINED) return vga[a];
+    for (unsigned k = 0; k < 4; ++k) latches[k] = vga[k << 16 | a];
+    return latches[gc[4] & 3];
+}
+void iomem_write8(void *o, uint32_t a, uint8_t v)
+{
+    (void)o;
+    if ((a -= 0xA0000u) >= 0x10000u) return;
+    if (!UNCHAINED) { vga[a] = v; return; }
+    for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) vga[k << 16 | a] = gc[5] & 1 ? latches[k] : v;
+}
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
 {
-    if (s + n > 0xA0000u || d < 0xA0000u || d + n > 0xB0000u) return 0;
+    if (s + n > 0xA0000u || d < 0xA0000u || d + n > 0xB0000u || UNCHAINED) return 0;
     memcpy(vga + d - 0xA0000u, ram + s, n);
     return n;
 }
@@ -106,14 +132,16 @@ static uint32_t pit_count = 65536, pit_latch;
 static unsigned pit_write;
 static double pit_next = 54925;
 static uint8_t pic_irr, pic_isr, pic_imr, port61;
+static uint8_t pic_base[2] = { 8, 0x70 }, pic_icw[2], pic_icw1[2], slave_imr = 0xFF;
+static bool pic_read_isr;
 static unsigned long irq_raised, irq_lost, irq_taken;
 static void pic_update(void) { cpu->intr = (pic_irr & ~pic_imr & 1) && !(pic_isr & 1); }
 static int read_irq(void *o)
 {
     (void)o;
-    int vector = 15;
+    int vector = pic_base[0] + 7;
     quiet(true);
-    if (pic_irr & ~pic_imr & 1) { pic_irr &= ~1; pic_isr |= 1; irq_taken++; vector = 8; }
+    if (pic_irr & ~pic_imr & 1) { pic_irr &= ~1; pic_isr |= 1; irq_taken++; vector = pic_base[0]; }
     quiet(false);
     return vector;
 }
@@ -145,10 +173,16 @@ static u8 in8(void *o, int p)
 {
     (void)o;
     switch (p) {
-        case 0x20: return pic_isr;
+        case 0x20: return pic_read_isr ? pic_isr : pic_irr;
         case 0x21: return pic_imr;
+        case 0xA0: return 0;
+        case 0xA1: return slave_imr;
+        case 0x92: return 2;
         case 0x40: return (u8)((pit_count - (uint32_t)((pit_next - guest_us()) * 1.193182)) >> (pit_latch++ & 1 ? 8 : 0));
         case 0x61: return port61 ^= 0x10;
+        case 0x3C5: return seq[seq_at];
+        case 0x3CF: return gc[gc_at];
+        case 0x3D5: return crtc[crtc_at];
         case 0x3DA: return ((unsigned long)guest_us() % 14286) < 1200 ? 0x09 : 0x00;
         case 0x3C9: { const u8 v = dac[dac_at % 768]; dac_at++; return v; }
         default: return p >= 0x60 && p <= 0x64 ? 0 : 0xFF;
@@ -159,8 +193,23 @@ static void out8(void *o, int p, u8 v)
     (void)o;
     quiet(true);
     switch (p) {
-        case 0x20: if (v == 0x20 || v == 0x60) { pic_isr &= ~1; pic_update(); } break;
-        case 0x21: pic_imr = v; pic_update(); break;
+        case 0x20: case 0xA0:
+            if (v & 0x10) { pic_icw[p >> 7] = 2; pic_icw1[p >> 7] = v; if (p == 0x20) { pic_isr = pic_irr = pic_imr = 0; pic_update(); } }
+            else if (p == 0xA0) break;
+            else if (v & 8) { if (v & 2) pic_read_isr = v & 1; }
+            else if (v == 0x20 || v == 0x60) { pic_isr &= ~1; pic_update(); }
+            break;
+        case 0x21: case 0xA1: {
+            uint8_t *const icw = &pic_icw[p >> 7];      /* the ICW that comes next */
+            const uint8_t icw1 = pic_icw1[p >> 7];
+            if (*icw) {
+                if (*icw == 2) pic_base[p >> 7] = v & 0xF8;
+                *icw = *icw == 2 && !(icw1 & 2) ? 3 : *icw < 4 && icw1 & 1 ? 4 : 0;
+            }
+            else if (p == 0xA1) slave_imr = v;
+            else { pic_imr = v; pic_update(); }
+            break;
+        }
         case 0x43: if (!(v & 0xC0)) pit_write = 0; break;
         case 0x40:
             if (!(pit_write++ & 1)) pit_latch = v;
@@ -172,6 +221,12 @@ static void out8(void *o, int p, u8 v)
             }
             break;
         case 0x61: port61 = v; break;
+        case 0x3C4: seq_at = v & 7; break;
+        case 0x3C5: seq[seq_at] = v; break;
+        case 0x3CE: gc_at = v & 15; break;
+        case 0x3CF: gc[gc_at] = v; break;
+        case 0x3D4: crtc_at = v & 31; break;
+        case 0x3D5: crtc[crtc_at] = v; break;
         case 0x3C8: dac_at = v * 3u; break;
         case 0x3C9: dac[dac_at++ % 768] = v; break;
     }
@@ -192,6 +247,16 @@ static void out32(void *o, int p, u32 v) { out16(o, p, (u16)v); out16(o, p + 2, 
 #define AL cpu->gprx[0].r8[0]
 #define AH cpu->gprx[0].r8[1]
 static bool finished;
+static cpu_int_hook_t services[256];
+/* A ROM stub (0F FF id), then IRET: CF and ZF go to the flags on the stack. */
+bool rp2350_bios_handler(CPU *c, uint8_t id)
+{
+    if (!services[id].handler) return true;
+    services[id].handler(c, services[id].opaque);
+    const uint32_t at = SS_BASE + (uint16_t)(cpu->gprx[4].r16 + 4u);
+    ram[at] = (uint8_t)((ram[at] & ~0x41u) | (flags_now()->value & 0x41u));
+    return true;
+}
 static int exit_code;
 static const char *directory = ".";
 static int files[20];
@@ -321,7 +386,10 @@ static void screen(const char *name)
 {
     FILE *f = fopen(name, "wb");
     fprintf(f, "P6 320 200 255\n");
-    for (int k = 0; k < 64000; ++k) for (int j = 0; j < 3; ++j) fputc(dac[vga[k] * 3 + j] * 4, f);
+    const unsigned start = crtc[12] << 8 | crtc[13];
+    for (unsigned k = 0; k < 64000; ++k)
+        for (int j = 0; j < 3; ++j)
+            fputc(dac[vga[UNCHAINED ? (k & 3) << 16 | ((start + k / 4) & 0xFFFF) : k] * 3 + j] * 4, f);
     fclose(f);
 }
 
@@ -331,34 +399,60 @@ static bool int10(CPU *c, void *o)
     if (tracing) fprintf(stderr, "[%lu] INT10 AX=%04X\n", retired, AX);
     if (AH == 0) {
         if (shot && ram[0x449] == 0x13) { screen(shot); shot_taken = true; }
-        ram[0x449] = AL & 0x7F; memset(vga, 0, 65536);
+        ram[0x449] = AL & 0x7F; memset(vga, 0, sizeof(vga));
+        seq[2] = 15; seq[4] = 0x0E; memset(gc, 0, sizeof(gc)); memset(crtc, 0, sizeof(crtc));
     }
     else if (AH == 0x0F) { AX = 80 << 8 | ram[0x449]; BX &= 0xFF; }
     else if (AX == 0x1A00) { AL = 0x1A; BX = 8; }
     else if (AH == 0x0E) putchar(AL);
     return true;
 }
-/* XMS: one block, moves by the driver entry (INT F1h; RETF at F000:1100) */
-static uint8_t *xms_memory;
-static uint32_t xms_size;
+/* XMS: blocks above the HMA, moves by the driver entry (INT F1h; RETF at F000:1100) */
+#define XMS_LOW 0x110000u
+static struct { uint32_t at, size; uint8_t locks; bool used; } xms_blocks[32];     /* handle - 1 */
+static uint32_t xms_hole(uint32_t size, uint32_t *largest)
+{
+    uint32_t best = 0;
+    *largest = 0;
+    for (unsigned k = 0; k <= 32; ++k) {        /* from the bottom or after a block, up to the next one */
+        const uint32_t from = k ? xms_blocks[k - 1].at + xms_blocks[k - 1].size : XMS_LOW;
+        uint32_t to = RAM_SIZE;
+        if (k && !xms_blocks[k - 1].used) continue;
+        for (unsigned j = 0; j < 32; ++j)
+            if (xms_blocks[j].used && xms_blocks[j].size && xms_blocks[j].at >= from && xms_blocks[j].at < to) to = xms_blocks[j].at;
+        if (to - from > *largest) *largest = to - from;
+        if (to - from >= size && (!best || from < best)) best = from;
+    }
+    return best;
+}
 static uint8_t *xms_place(uint16_t handle, uint32_t offset, uint32_t length)
 {
-    if (handle) return handle == 1 && offset + length <= xms_size ? xms_memory + offset : NULL;
+    if (handle) return handle <= 32 && xms_blocks[handle - 1].used && offset + length <= xms_blocks[handle - 1].size
+                       ? ram + xms_blocks[handle - 1].at + offset : NULL;
     const uint32_t a = (offset >> 16) * 16u + (offset & 0xFFFFu);
     return a + length <= RAM_SIZE ? ram + a : NULL;
 }
 static bool int_xms(CPU *c, void *o)
 {
+    uint32_t largest;
     (void)c; (void)o;
-    if (tracing) fprintf(stderr, "[%lu] XMS AX=%04X DX=%04X\n", retired, AX, DX);
+    if (tracing) fprintf(stderr, "[%lu] XMS AX=%04X BX=%04X DX=%04X\n", retired, AX, BX, DX);
+    const unsigned h = DX - 1u;
+    if (((AH >= 0x0A && AH <= 0x0F) && AH != 0x0B) && (h >= 32 || !xms_blocks[h].used)) { AX = 0; BX = 0xA2; return true; }
     switch (AH) {
         case 0x00: AX = 0x0300; BX = 0x0300; DX = 1; break;
-        case 0x08: AX = DX = xms_memory ? 0 : 4096; BX &= 0xFF00; break;
-        case 0x09:
-            if (xms_memory) { AX = 0; BX = 0xA0; break; }
-            xms_size = DX * 1024u; xms_memory = calloc(1, xms_size + 1u); AX = 1; DX = 1;
+        case 0x03: case 0x04: case 0x05: case 0x06: case 0x07: AX = 1; BX &= 0xFF00; break;
+        case 0x08: xms_hole(1, &largest); AX = DX = (uint16_t)(largest >> 10); BX &= 0xFF00; break;
+        case 0x09: {
+            const uint32_t size = DX * 1024u, at = xms_hole(size, &largest);
+            unsigned k = 0;
+            while (k < 32 && xms_blocks[k].used) ++k;
+            if (!at || k == 32) { AX = 0; BX = 0xA0; break; }
+            xms_blocks[k].used = true; xms_blocks[k].at = at; xms_blocks[k].size = size; xms_blocks[k].locks = 0;
+            AX = 1; DX = (uint16_t)(k + 1u);
             break;
-        case 0x0A: free(xms_memory); xms_memory = NULL; AX = 1; break;
+        }
+        case 0x0A: xms_blocks[h].used = false; AX = 1; break;
         case 0x0B: {
             struct __attribute__((packed)) { uint32_t length; uint16_t from; uint32_t from_at; uint16_t to; uint32_t to_at; } m;
             memcpy(&m, ram + DS_BASE + SI, sizeof(m));
@@ -366,6 +460,9 @@ static bool int_xms(CPU *c, void *o)
             if (f && t) { memmove(t, f, m.length); if (!m.to) HOST_WRITE((uint32_t)(t - ram), m.length); AX = 1; } else { AX = 0; BX = 0xA7; }
             break;
         }
+        case 0x0C: xms_blocks[h].locks++; AX = 1; DX = xms_blocks[h].at >> 16; BX = (uint16_t)xms_blocks[h].at; break;
+        case 0x0D: xms_blocks[h].locks--; AX = 1; break;
+        case 0x0E: AX = 1; BX = xms_blocks[h].locks << 8 | 16; DX = (uint16_t)(xms_blocks[h].size >> 10); break;
         default: fprintf(stderr, "XMS AX=%04X\n", AX); AX = 0; BX = 0x80; break;
     }
     return true;
@@ -418,6 +515,9 @@ static void state(void)
 #if XLAT
 static void report(void)
 {
+#ifdef F32_PROFILE
+    report_opcodes();
+#endif
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
                     "  %u translations, %.1f ms; %u evictions, %u cold, %u rejects\n",
@@ -429,8 +529,55 @@ static void report(void)
             j->attempts, j->traces, j->insns, j->bytes, j->live, j->cold, j->evicted, j->flushes, j->killed, j->links);
     if (getenv("TRACES")) jit16_dump(getenv("TRACES"));
 #endif
+#if XLAT_PM32
+    const pm32_stats_t *p = &pm32_stats;
+    fprintf(stderr, "PM32: %.1f M insns, %.1f ms; %u translations, %.1f ms, %u rejected, %u evicted, %u invalid; %.2f M entries, %.2f M of %.2f M calls ran\n"
+                    "  %.2f M checks, %.1f MB; %u SRAM copies, %.2f M SRAM hits\n",
+            p->insns / 1e6, p->us / 1e3, p->translations, p->compile_us / 1e3, p->rejected, p->evicted, p->invalid, p->entries / 1e6,
+            p->ctx_runs / 1e6, p->ctx_calls / 1e6, p->checks / 1e6, p->checked_bytes / 1e6, p->sram_promotions, p->sram_hits / 1e6);
+#endif
 }
 #endif
+
+/* -H: what ran, by mode (real, 16-bit and 32-bit protected) and opcode; 0F xx
+ * at 256, after a 66h at 512 */
+static unsigned long modes[3], opcodes[3][1024];
+static void note_opcode(uint32_t at)
+{
+    const unsigned m = !protected_mode ? 0 : code32 ? 2 : 1;
+    unsigned bank = 0;
+    modes[m]++;
+    for (;; ++at) {
+        const uint8_t b = ram[at & (RAM_SIZE - 1u)];
+        if (b == 0x66) bank |= 512;
+        else if (b == 0x0F) bank |= 256;
+        else if (b != 0xF2 && b != 0xF3 && (b & 0xE7) != 0x26 && b != 0x64 && b != 0x65 && b != 0x67) { opcodes[m][bank | b]++; return; }
+        else if (b == 0x67 || b == 0x64 || b == 0x65) opcodes[m][b]++;
+    }
+}
+#ifdef F32_PROFILE
+static void left_note(void *c, uint32_t *n)
+{
+    (void)c;
+    *n = 1;
+    note_opcode(CS_BASE + XRIP_IP);
+}
+#endif
+static void report_opcodes(void)
+{
+    static const char *const names[] = { "real mode", "16-bit protected", "32-bit protected" };
+    for (unsigned m = 0; m < 3; ++m) {
+        fprintf(stderr, "%s: %.2f M", names[m], modes[m] / 1e6);
+        for (unsigned n = 0; n < 60 && modes[m]; ++n) {
+            unsigned best = 0;
+            for (unsigned k = 1; k < 1024; ++k) if (opcodes[m][k] > opcodes[m][best]) best = k;
+            if (opcodes[m][best] * 2000 < modes[m]) break;
+            fprintf(stderr, "%s%s%s%02X %.1f%%", n % 10 ? ", " : "\n  ", best & 512 ? "66 " : "", best & 256 ? "0F " : "", best & 255, 100.0 * opcodes[m][best] / modes[m]);
+            opcodes[m][best] = 0;
+        }
+        fprintf(stderr, "\n");
+    }
+}
 
 /* tools/cycle_model counts from here on */
 #if FAST16_JIT
@@ -451,7 +598,7 @@ int main(int argc, char **argv)
 {
     unsigned long limit = ~0ul, every = 0, next_shot = 0;
     int burst = 4096;
-    const char *histogram = NULL;
+    const char *histogram = NULL, *image_file = NULL;
     unsigned counter = 0, count_from = 0, count_to = 0;
     double count_start = 0;
     static uint32_t executed[0x110000];
@@ -474,6 +621,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[a], "-K")) top_paragraph = strtoul(argv[++a], NULL, 0) * 64u - 1u;
         else if (!strcmp(argv[a], "-G")) sscanf(argv[++a], "%x,%u,%u", &counter, &count_from, &count_to);
         else if (!strcmp(argv[a], "-H")) histogram = argv[++a];
+        else if (!strcmp(argv[a], "-r")) image_file = argv[++a];
         else if (!strcmp(argv[a], "-E")) no_ems = true;
         else if (!strcmp(argv[a], "-M")) no_xms = true;
         else if (!strcmp(argv[a], "-b")) burst = atoi(argv[++a]);
@@ -503,27 +651,29 @@ int main(int argc, char **argv)
     memset(ram + 0xF0000, 0xCF, 0x10000);
     memcpy(ram + 0xF1000, int8, sizeof(int8));
     memcpy(ram + 0xF1100, "\xCD\xF1\xCB", 3);
+    for (unsigned v = 0; v < 256; ++v) { const uint8_t stub[] = { 0x0F, 0xFF, (uint8_t)v }; memcpy(ram + NATIVE_BIOS_STUB_PHYS + 3 * v, stub, 3); }
     if (!no_ems) memcpy(ram + 0xF000A, "EMMXXXX0", 8);
     memset(ram + 0xC0000, 0xFF, 0x20000);
-    for (unsigned v = 0; v < 256; ++v) { const uint32_t e = 0xF0000000u | (v == 8 ? 0x1000 : v * 4); memcpy(ram + 4 * v, &e, 4); }
+    for (unsigned v = 0; v < 256; ++v) { const uint32_t e = 0xF0000000u | (v == 8 ? 0x1000 : v >= 0x10 && v < 0x78 && v != 0x67 && v != 0x70 ? NATIVE_BIOS_STUB_OFF_FOR(v) : 0x0400); memcpy(ram + 4 * v, &e, 4); }
     ram[0x413] = 0x80; ram[0x414] = 2; ram[0x449] = 3; ram[0x44A] = 80; ram[0x463] = 0xD4; ram[0x464] = 3;
-    static cpu_int_hook_t hooks[256];
     for (unsigned v = 0x10; v < 0x70; ++v) {
-        hooks[v].handler = v == 0x21 ? int21 : v == 0x10 ? int10 : int_none;
-        hooks[v].opaque = (void *)(uintptr_t)v;
-        cpu->int_hooks[v] = &hooks[v];
+        services[v].handler = v == 0x21 ? int21 : v == 0x10 ? int10 : int_none;
+        services[v].opaque = (void *)(uintptr_t)v;
     }
-    hooks[0xF1].handler = int_xms; cpu->int_hooks[0xF1] = &hooks[0xF1];
+    static cpu_int_hook_t xms = { .handler = int_xms };
+    cpu->int_hooks[0xF1] = &xms;
     if (!no_ems) {
-        static const uint32_t vector = 0xF0000200u;
+        /* the device's name is looked for at offset 10 of the vector's segment */
+        const uint32_t vector = 0xF0000000u | NATIVE_BIOS_STUB_OFF_FOR(0x67);
         memcpy(ram + 4 * 0x67, &vector, 4);
-        hooks[0x67].handler = int_ems;
+        services[0x67].handler = int_ems;
     }
 
     /* PSP, environment, EXE */
     uint16_t largest;
     const uint16_t env = 0x0F00;
-    memcpy(ram + env * 16, "PATH=C:\\\0\0\1\0C:\\PROGRAM.EXE", 28);
+    memcpy(ram + env * 16, "PATH=C:\\\0\0\1\0C:\\", 15);
+    for (unsigned k = 0; k < 13 && argv[a][k]; ++k) ram[env * 16 + 15 + k] = (uint8_t)toupper(argv[a][k]);
     allocate(top_paragraph - PSP, &largest);
     uint8_t *psp = ram + PSP * 16;
     psp[0] = 0xCD; psp[1] = 0x20; psp[2] = (uint8_t)top_paragraph; psp[3] = (uint8_t)(top_paragraph >> 8); memcpy(psp + 0x2C, &env, 2);
@@ -577,7 +727,9 @@ int main(int argc, char **argv)
 #endif
         if (histogram)
             for (int k = 0; k < n && !cpu->native_done && !halted; ++k) {
-                executed[CS_BASE + XRIP_IP]++;
+                const uint32_t at = CS_BASE + XRIP_IP;
+                if (at < sizeof(executed) / 4) executed[at]++;
+                if (!counter || count_start) note_opcode(at);
                 run_instructions(1);
             }
         else run_instructions(n);
@@ -614,7 +766,13 @@ int main(int argc, char **argv)
     if (!only_xrip) report();
 #endif
     if (shot && !shot_taken) screen(shot);
+    if (image_file) {
+        FILE *f = fopen(image_file, "wb");
+        fwrite(ram, 1, RAM_SIZE, f);
+        fclose(f);
+    }
     if (histogram) {
+        if (modes[0] + modes[1] + modes[2]) report_opcodes();
 #ifdef F16_PROFILE
         memcpy(executed, (void *)0x44000000, sizeof(executed));     /* by fast16, without the traces */
 #endif

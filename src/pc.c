@@ -1865,8 +1865,8 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	disk_set_raw_sd_hdd(conf->raw_sd_hdd);
 	ide_fill_cmos(pc->ide, pc->cmos, cmos_set);
 
-	/* CMOS 0x10 — типы FDD (4 = 1.44M 3.5") */
-	cmos_set(pc->cmos, 0x10, (uint8_t)fdds_types());
+	/* CMOS 0x10 — типы FDD (4 = 1.44M 3.5"): A: в старшем полубайте */
+	cmos_set(pc->cmos, 0x10, (uint8_t)((fdds_types() & 0x0F) << 4 | fdds_types() >> 4));
 
 	/* CMOS 0x14 — equipment byte:
 	 *   bit 0     : floppy installed

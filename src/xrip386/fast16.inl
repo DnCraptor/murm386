@@ -279,12 +279,12 @@ uint32_t fast16_stats_top(unsigned rank, unsigned *opcode)
 
 static uint64_t f16_noted_us(void)
 {
-    return fast16_stats.fast_us + fast16_stats.xrip_us + fast16_stats.jit_us + fast16_stats.record_us;
+    return fast16_stats.fast_us + fast16_stats.fast32_us + fast16_stats.xrip_us + fast16_stats.jit_us + fast16_stats.record_us;
 }
 
 static uint64_t f16_noted_insns(void)
 {
-    return fast16_stats.fast_insns + fast16_stats.xrip_insns + fast16_stats.jit_insns;
+    return fast16_stats.fast_insns + fast16_stats.fast32_insns + fast16_stats.xrip_insns + fast16_stats.jit_insns;
 }
 
 void fast16_stats_reset(void)
@@ -341,6 +341,56 @@ static __attribute__((noinline)) uint32_t jit16_record(CPU *c, uint32_t count)
 
 #endif
 
+#if FAST32
+#include "fast32.inl"
+#else
+#define F32_ON 0
+#endif
+#if FAST32
+
+/* Protected mode: fast32 where it can. XRIP looks for the way back to it
+ * every 64 instructions. False: the burst ends here. */
+static __time_critical_func() bool run_protected(CPU *c, uint32_t *left, uint32_t *dense)
+{
+    uint32_t count = *left, n = count < 64u ? count : 64u;
+    if (f32_ready(c) && f32_here()) {
+        F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
+        const uint32_t ran = fast32_run(count, c, extended_memory_size, cpl <= iopl);
+        retired += ran;
+        F16_STAT(fast16_stats.fast32_us += timer_hw->timerawl - t0;
+                 fast16_stats.fast32_insns += ran;)
+#ifdef FAST16_COUNT
+        fast16_retired += ran;
+#endif
+        count = ran < count ? count - ran : 0;
+        if (!count) {
+            *left = 0;
+            return false;
+        }
+        *dense = ran > 4u ? 1u : *dense < 32u ? *dense * 2u : 32u;
+        n = *dense < count ? *dense : count;
+        F16_STAT(if (!(c->intr && ifl) && f32_ready(c)) f16_note_left(XRIP_IP);)
+    } else if (c->i286_irq_shadow) {
+        n = 1;
+    }
+    const unsigned long before = retired;
+    F16_STAT(const uint32_t t1 = timer_hw->timerawl;
+             const uint64_t us0 = f16_noted_us();
+             const uint64_t insns0 = f16_noted_insns();)
+#ifdef F32_LEFT                 /* tools/fast16_test */
+    F32_LEFT(c, &n);
+#endif
+    run_instructions(n);
+    const uint32_t done = (uint32_t)(retired - before);
+    F16_STAT(const uint32_t all_us = timer_hw->timerawl - t1;
+             const uint64_t inner_us = f16_noted_us() - us0;
+             fast16_stats.xrip_us += all_us > inner_us ? all_us - inner_us : 0;
+             fast16_stats.xrip_insns += done - (uint32_t)(f16_noted_insns() - insns0);)
+    *left = done < count ? count - done : 0;
+    return !(c->native_done || halted || XLAT_CUT_PENDING() || !done);
+}
+#endif
+
 /* Up to count instructions of the guest: fast16 where it can, XRIP for the
  * rest. While what fast16 cannot run comes dense, XRIP takes more at a
  * time. */
@@ -364,6 +414,12 @@ static __time_critical_func() void run_guest(uint32_t count)
     if (c->native_done || XLAT_CUT_PENDING())
         return;
     while (count) {
+#if FAST32
+        if (protected_mode && F32_ON) {
+            if (!run_protected(c, &count, &dense)) return;
+            continue;
+        }
+#endif
         if (!f16_ready(c)) {
             if (!c->i286_irq_shadow || protected_mode || count == 1u) {
                 run_instructions(count);

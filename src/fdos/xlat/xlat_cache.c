@@ -494,6 +494,33 @@ uint8_t *jit16_arena(uint32_t *size)
     return NULL;
 #endif
 }
+#if FAST32 && !defined(XLAT_HOST_TEST)
+bool fast32_loaded;
+bool fast32_load(void)
+{
+    extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
+    if (gap_rt || jit16_busy)           /* code there is still on the stack */
+        return false;
+    jit16_lent = true;
+    jit16_flush();
+    const uint32_t size = (uint32_t)(__fast32_end__ - __fast32_start__);
+    xlat_memcpy(__fast32_start__, __fast32_source__, size);
+    xlat_sync_code(__fast32_start__, size);
+    return fast32_loaded = true;
+}
+/* The traces come back. The arena of PM32 (JITMODE 0) keeps them out. */
+void fast32_unload(void)
+{
+    if (!fast32_loaded)
+        return;
+    fast32_loaded = false;
+#if XLAT_PM32
+    if (st && st->rm16_full_size) return;
+#endif
+    jit16_lent = false;
+    jit16_flush();
+}
+#endif
 /* and what it need not have in SRAM */
 #if defined(XLAT_HOST_TEST)
 uint8_t jit16_psram[1u << 20] __attribute__((aligned(8)));
@@ -1203,6 +1230,7 @@ static __attribute__((noinline)) bool ready(bool optional)
 
 void xlat_release(void)
 {
+    fast32_unload();
 #if XLAT_PM32
     pm32_cache_release();
 #endif
@@ -1355,6 +1383,7 @@ void xlat_get_arenas(xlat_arena_info_t *out)
 
 void xlat_process_exit(void)
 {
+    fast32_unload();
     if (release_pending && !gap_rt) {
         free_block();
         return;

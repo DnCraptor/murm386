@@ -369,15 +369,31 @@ SECTIONS
     __ram_4_ext_code_source__ = LOADADDR(.ram_4_ext_code);
     /* The boot copy is now stored after the high-flash XIP code.
      * Do not let the EZ allocator erase its load image. */
-    __ez_flash_start = ALIGN(MAX(__hfa_end__, LOADADDR(.ram_4_ext_code) + SIZEOF(.ram_4_ext_code)), 4096);
-    ASSERT(__ez_flash_start <= __ez_flash_end, "high flash firmware overlaps EZ space")
-
     .ram_4_ext (NOLOAD) : {
         __ram_4_ext_start__ = .;
+        . = ALIGN(8);
+        __xlat_arena_start__ = .;
+        KEEP(*(.bss.ram_4_ext.xlat_arena))
+        __xlat_arena_end__ = .;
         KEEP(*(.bss.ram_4_ext))
         KEEP(*(.bss.ram_4_ext.*))
         __ram_4_ext_end__ = .;
     } > RAM_4_EXT
+
+    /* fast32 (src/xrip386/fast32_m33.S): fast32_load() copies it over the
+     * arena of the translators while a protected-mode program runs. */
+    .fast32 __xlat_arena_start__ : {
+        __fast32_start__ = .;
+        KEEP(*(.fast32.text .fast32.text.*))
+        . = ALIGN(8);
+        KEEP(*(.fast32.data .fast32.data.*))
+        . = ALIGN(4);
+        __fast32_end__ = .;
+    } AT > HIGH_FLASH_AREA
+    __fast32_source__ = LOADADDR(.fast32);
+    ASSERT(SIZEOF(.fast32) <= __xlat_arena_end__ - __xlat_arena_start__, "fast32 does not fit the SRAM of the translators")
+    __ez_flash_start = ALIGN(MAX(__hfa_end__, LOADADDR(.fast32) + SIZEOF(.fast32)), 4096);
+    ASSERT(__ez_flash_start <= __ez_flash_end, "high flash firmware overlaps EZ space")
 
     .tbss (NOLOAD) : {
         . = ALIGN(4);

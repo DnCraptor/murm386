@@ -1,0 +1,393 @@
+/*
+ * fast32 against run_instructions(): random programs in flat 32-bit
+ * protected mode, as fast16_test.c does it for real mode. See run.sh.
+ *
+ *   fast32_test [programs] [seed]
+ */
+#include <sys/mman.h>
+#include <string.h>
+#include "../../src/xrip386/cpu.c"
+
+#define RAM_SIZE 0x140000u
+#define LOW 0x40000u            /* conventional memory in use, below the tables */
+#define TABLES 0x90000u         /* GDT, IDT, the handler */
+unsigned long phys_mem_size = RAM_SIZE;
+static uint64_t pc_block[0x20000 / 8];
+void *g_pc = pc_block;
+static unsigned now;
+void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
+void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
+bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
+FPU *fpu_new(void) { return NULL; }
+void fpu_delete(FPU *f) { (void)f; }
+bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (void)o; (void)g; (void)i; return true; }
+bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void)f; (void)c; (void)z; (void)o; (void)g; (void)s; (void)a; return true; }
+
+/* VGA memory and ports: a hash of every access in order; a read of VGA
+ * memory counts at the next write, as in fast16_test.c */
+static uint32_t bus_hash, last_read;
+static void bus_note(uint32_t v) { bus_hash = (bus_hash ^ v) * 0x01000193u + 0x9e3779b9u; }
+#define IOMEM(bits, type) \
+    type iomem_read##bits(void *o, uint32_t a) { (void)o; last_read = a ^ (bits) << 24; return (type)(a * 0x9e3779b1u >> 7); } \
+    void iomem_write##bits(void *o, uint32_t a, type v) { (void)o; bus_note(last_read); bus_note(a ^ (bits) << 26); bus_note(v); }
+IOMEM(8, uint8_t) IOMEM(16, uint16_t) IOMEM(32, uint32_t)
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
+static u8 io_r8(void *o, int p) { (void)o; bus_note(p); return (u8)(p * 37 + 5); }
+static u16 io_r16(void *o, int p) { (void)o; bus_note(p + 1); return (u16)(p * 1237 + 5); }
+static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
+static void io_w8(void *o, int p, u8 v) { (void)o; bus_note(p); bus_note(v); }
+static void io_w16(void *o, int p, u16 v) { (void)o; bus_note(p); bus_note(v); }
+static void io_w32(void *o, int p, u32 v) { (void)o; bus_note(p); bus_note(v); }
+static int read_irq(void *o) { (void)o; return 0x60; }
+
+static uint32_t rng;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
+static uint32_t below(uint32_t n) { return rnd() % n; }
+
+static uint8_t code[1024];
+static unsigned code_len;
+static void put(uint8_t b) { code[code_len++] = b; }
+static void put16(uint32_t v) { put((uint8_t)v); put((uint8_t)(v >> 8)); }
+static void put32(uint32_t v) { put16(v); put16(v >> 16); }
+static uint32_t value32(void)
+{
+    static const uint32_t edge[] = { 0, 1, 2, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFE, 0xFFFFFFFF };
+    return rnd() & 3 ? rnd() >> (rnd() & 1 ? 0 : below(32)) : edge[below(15)];
+}
+static uint32_t place(void)      /* an address, mostly of RAM */
+{
+    switch (below(16)) {
+        case 0: return below(LOW - 0x2000u) + 0x1000u;
+        case 1: return below(8) ? below(LOW) : 0xA0000u + below(0x10000u);
+        case 2: return 0x13C000u + below(0x4010u);      /* the end of memory */
+        case 3: return below(4) ? 0x100000u + below(0x100u) : 0xFFF00u + below(0x200u);
+        default: return 0x101000u + below(0x3A000u);
+    }
+}
+/* bases: what t0's registers and MOV r32, imm32 give */
+static void modrm(int field, bool memory_only)
+{
+    uint8_t m = (uint8_t)rnd();
+    if (field >= 0) m = (uint8_t)((m & 0xC7) | field << 3);
+    if (memory_only && m >= 0xC0) m -= 0x40;
+    put(m);
+    if (m >= 0xC0) return;
+    bool absolute = (m & 0xC7) == 5;
+    if ((m & 7) == 4) {
+        const uint8_t s = (uint8_t)(rnd() & (below(3) ? 0x3F : 0xFF));
+        put(s);
+        absolute = m < 0x40 && (s & 7) == 5;
+    }
+    if (m >> 6 == 1) put((uint8_t)rnd());
+    else if (absolute) put32(place());
+    else if (m >> 6 == 2) put32(below(4) ? (uint32_t)((int32_t)rnd() >> 18) : place());
+}
+
+struct jump { unsigned at, size, insn; };
+static struct jump jumps[128];
+static unsigned n_jumps, starts[64], n_insns;
+static bool shifts;             /* AF is not compared: nothing may store it */
+static void jump_field(unsigned size)
+{
+    jumps[n_jumps++] = (struct jump){ code_len, size, n_insns };
+    for (unsigned k = 0; k < (size == 1 ? 1u : 4u); ++k) put(0);
+}
+static void target(void) { jump_field(5); }     /* the address of a later instruction */
+
+static uint8_t any(const uint8_t *list, unsigned n) { return list[below(n)]; }
+#define ANY(...) any((const uint8_t[]){ __VA_ARGS__ }, sizeof((const uint8_t[]){ __VA_ARGS__ }))
+
+static void instruction(void)
+{
+    if (!below(14)) {                           /* transfers through a register or memory */
+        const unsigned r = ANY(0, 1, 2, 3, 5, 6, 7);
+        const uint32_t at = 0x101000u + below(0x3A000u);
+        switch (below(6)) {
+            case 0: put((uint8_t)(0xB8 | r)); target(); put(0xFF); put((uint8_t)(0xD0 | r)); return;
+            case 1: put((uint8_t)(0xB8 | r)); target(); put(0xFF); put((uint8_t)(0xE0 | r)); return;
+            case 2: case 3: put(0xC7); put(0x05); put32(at); target();
+                put(0xFF); put(rnd() & 1 ? 0x15 : 0x25); put32(at); return;
+            case 4: put(0x68); target(); put(0xC2); put16(below(100) * 4); return;
+            default: put(0x68); target(); put(0xC3); return;
+        }
+    }
+    if (!below(3)) {                            /* a good pointer again */
+        put((uint8_t)(0xB8 | ANY(0, 1, 2, 3, 5, 6, 7))); put32(below(4) ? place() : below(0x400)); return;
+    }
+    if (!below(9)) put(ANY(0x26, 0x2E, 0x36, 0x3E));
+    if (!below(80)) put(ANY(0x64, 0x65, 0xF0));
+    const bool w = !below(5);
+    if (w) put(0x66);
+    for (;;) {
+        const uint8_t op = (uint8_t)rnd();
+        switch (op) {
+            case 0x00: case 0x01: case 0x02: case 0x03: case 0x08: case 0x09: case 0x0A: case 0x0B:
+            case 0x10: case 0x11: case 0x12: case 0x13: case 0x18: case 0x19: case 0x1A: case 0x1B:
+            case 0x20: case 0x21: case 0x22: case 0x23: case 0x28: case 0x29: case 0x2A: case 0x2B:
+            case 0x30: case 0x31: case 0x32: case 0x33: case 0x38: case 0x39: case 0x3A: case 0x3B:
+            case 0x84: case 0x85: case 0x86: case 0x87: case 0x88: case 0x89: case 0x8A: case 0x8B:
+                put(op); modrm(-1, false); return;
+            case 0x04: case 0x0C: case 0x14: case 0x1C: case 0x24: case 0x2C: case 0x34: case 0x3C: case 0xA8:
+            case 0x6A: case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
+                put(op); put((uint8_t)rnd()); return;
+            case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D: case 0xA9:
+            case 0x68: case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBD: case 0xBE: case 0xBF:
+                put(op); if (w) put16(value32()); else put32(value32()); return;
+            case 0xA0: case 0xA1: case 0xA2: case 0xA3: put(op); put32(place()); return;
+            case 0x06: case 0x0E: case 0x16: case 0x1E:
+            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
+            case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C: case 0x4D: case 0x4E: case 0x4F:
+            case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
+            case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5D: case 0x5E: case 0x5F:
+            case 0x60: case 0x61: case 0x90: case 0x91: case 0x92: case 0x93: case 0x95:
+            case 0x96: case 0x97: case 0x98: case 0x99: case 0xD7: case 0xF5: case 0xF8:
+            case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xEC: case 0xED: case 0xEE: case 0xEF:
+                put(op); return;
+            case 0x1F: case 0x07: case 0x17:    /* POP sreg */
+                if (w) continue;
+                put(0x6A); put(0x10); put(op); return;
+            case 0x9C: if (shifts || w) continue; put(op); return;
+            case 0x9D: if (shifts || w) continue; put(0x68); put32(rnd() & 0x0ED5u); put(op); return;
+            case 0x9E: case 0x9F: if (shifts) continue; put(op); return;
+            case 0x69: put(op); modrm(-1, false); if (w) put16(value32()); else put32(value32()); return;
+            case 0x6B: case 0x80: case 0x83: put(op); modrm(-1, false); put((uint8_t)rnd()); return;
+            case 0x81: put(op); modrm(-1, false); if (w) put16(value32()); else put32(value32()); return;
+            case 0x8C: put(op); modrm((int)below(4), false); return;
+            case 0x8D: put(op); modrm(-1, true); return;
+            case 0x8F: put(op); modrm(0, false); return;
+            case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF:
+                if (w) { code_len--; }
+                if (below(4)) {
+                    const uint32_t to = place();
+                    put(0xBF); put32(to);
+                    put(0xBE); put32(below(3) ? place() : to + below(17) - 8u);
+                }
+                if (below(2)) {
+                    put(0xB9); put32(below(3) ? below(24) : below(1500));
+                    if (w && rnd() & 1) { put(0x66); put(rnd() & 1 ? 0xF2 : 0xF3); }
+                    else { put(rnd() & 1 ? 0xF2 : 0xF3); if (w) put(0x66); }
+                } else if (w) {
+                    put(0x66);
+                }
+                put(op); return;
+            case 0xC0: case 0xC1:
+                if (!shifts) continue;
+                put(op); modrm(-1, false); put((uint8_t)(rnd() & 0x3F)); return;
+            case 0xD0: case 0xD1: case 0xD2: case 0xD3:
+                if (!shifts) continue;
+                put(op); modrm(-1, false); return;
+            case 0xC6: put(op); modrm(0, false); put((uint8_t)rnd()); return;
+            case 0xC7: put(op); modrm(0, false); if (w) put16(value32()); else put32(value32()); return;
+            case 0xC8: if (w) continue; put(op); put16(below(200)); put((uint8_t)(below(3) ? 0 : below(4))); return;
+            case 0xC9: if (w) continue; put(0x89); put(0xE5); put(op); return;
+            case 0xF6: case 0xF7: {
+                const int f = (int)below(8);
+                if (f >= 6 && shifts) continue;     /* #DE stores the flags */
+                if (f == 4 && !shifts) continue;    /* MUL: AF too */
+                if (f >= 6 && op == 0xF7 && !w && below(3)) {     /* a quotient that fits */
+                    if (f == 7 && rnd() & 1) put(0x99);
+                    else { put(0xBA); put32(value32() >> below(32)); }
+                }
+                put(op); modrm(f, false);
+                if (f < 2) { put((uint8_t)rnd()); if (op & 1) { put((uint8_t)rnd()); if (!w) put16(rnd()); } }
+                return;
+            }
+            case 0xFE: put(op); modrm((int)below(2), false); return;
+            case 0xFF: put(op); modrm(ANY(0, 1, 6), false); return;
+            case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
+            case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F:
+            case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xEB:
+                if (w) continue;
+                put(op); jump_field(1); return;
+            case 0xE8: case 0xE9: if (w) continue; put(op); jump_field(4); return;
+            case 0x0F: {
+                const uint8_t second = (uint8_t)(0x80 | (rnd() & 0x3F));
+                if (second < 0x90) {
+                    if (w) continue;
+                    put(op); put(second); jump_field(4); return;
+                }
+                if (second < 0xA0) { put(op); put(second); modrm(0, false); return; }
+                switch (second) {
+                    case 0xA4: case 0xAC: if (!shifts) continue; put(op); put(second); modrm(-1, false); put((uint8_t)rnd()); return;
+                    case 0xA5: case 0xAD: if (!shifts) continue;
+                    case 0xAF: case 0xB6: case 0xB7: case 0xBE: case 0xBF: case 0xA3: case 0xAB: case 0xB3: case 0xBB: case 0xBC: case 0xBD:
+                        put(op); put(second); modrm(-1, false); return;
+                    case 0xBA: put(op); put(second); modrm((int)(4 + below(4)), false); put((uint8_t)rnd()); return;
+                    case 0xA0: case 0xA8: if (w) continue; put(op); put(second); return;
+                    default: continue;
+                }
+            }
+            case 0xE4: case 0xE5: case 0xE6: case 0xE7: put(op); put((uint8_t)rnd()); return;
+            case 0xCD: if (shifts || w) continue; put(op); put((uint8_t)rnd()); return;
+            case 0xF4: if (below(20)) continue; put(op); return;
+            default: continue;
+        }
+    }
+}
+
+static unsigned long fast_ran, slow_ran;
+struct state { uint32_t gpr[8]; uint32_t flags, ip; uint16_t seg[6]; uint32_t base[6]; uint32_t hash; };
+static CPU *cpu;
+static uint8_t *ram, *before, *after;
+
+static void set(const struct state *t)
+{
+    memcpy(cpu->gprx, t->gpr, sizeof(t->gpr));
+    x86_flags.value = t->flags;
+    flags_op = 0;
+    XRIP_IP = t->ip;
+    cpl = 0;
+    segregs[regcs] = 8;
+    segment_base[regcs] = 0;
+    set_code32(1);
+    for (int k = 0; k < 6; ++k)
+        if (k != regcs) load_segment_protected((uint8_t)k, t->seg[k]);
+    cpu->i286_irq_shadow = cpu->native_done = false;
+    pending_trap = halted = false;
+    bus_hash = last_read = 0;
+}
+static void get(struct state *t)
+{
+    memcpy(t->gpr, cpu->gprx, sizeof(t->gpr));
+    t->flags = flags_now()->value;
+    t->ip = XRIP_IP;
+    memcpy(t->seg, segregs, sizeof(segregs));
+    memcpy(t->base, segment_base, sizeof(t->base));
+    t->hash = bus_hash;
+}
+static void show(const char *name, const struct state *t)
+{
+    printf("%s:", name);
+    for (int k = 0; k < 8; ++k) printf(" %08x", t->gpr[k]);
+    printf(" fl %05x ip %08x bus %08x\n", t->flags, t->ip, t->hash);
+}
+static void show_code(uint32_t ip)
+{
+    for (unsigned k = 0; k <= n_insns; ++k) {
+        printf("  %06x:", ip + starts[k]);
+        for (unsigned i = starts[k]; i < (k < n_insns ? starts[k + 1] : code_len); ++i) printf(" %02x", code[i]);
+        printf("\n");
+    }
+}
+static bool stray;              /* it left its code: not compared */
+static void run(bool fast, unsigned steps, uint32_t from)
+{
+    void *context[5];
+    fault_point = context;
+    if (__builtin_setjmp(context)) deliver_fault();
+    while (!halted && steps--) {
+        if (fast) run_guest(1 + below(200));
+        else {
+            run_instructions(1);
+            if (XRIP_IP - from > code_len && XRIP_IP - (TABLES + 0x1000) > 1) { stray = true; return; }
+        }
+    }
+}
+
+static int program(uint32_t seed)
+{
+    now = seed;
+    rng = seed * 2654435761u + 1u;
+    for (int k = 0; k < 4; ++k) rnd();
+    shifts = rnd() & 1;
+    struct state t = {0}, x, f;
+    for (int k = 0; k < 8; ++k) t.gpr[k] = below(4) ? place() : value32();
+    t.gpr[4] = below(8) ? 0x120000u + (rnd() & 0xFFFC) : 0x20000u + below(0x10000u);
+    t.flags = (rnd() & 0x0CD5u) | 0x0202u;
+    for (int k = 0; k < 6; ++k) t.seg[k] = k == regcs ? 8 : 0x10;
+    t.ip = below(8) ? 0x102000u + below(0x30000u) : 0x2000u + below(0x30000u);
+
+    code_len = n_jumps = n_insns = 0;
+    const unsigned count = 1 + below(24);
+    while (n_insns < count) {
+        starts[n_insns] = code_len;
+        instruction();
+        n_insns++;
+    }
+    starts[n_insns] = code_len;
+    put(0xF4);
+    for (unsigned k = 0; k < n_jumps; ++k) {        /* forward, to an instruction */
+        const struct jump *j = &jumps[k];
+        const unsigned to = starts[j->insn + 1 + below(n_insns - j->insn)];
+        uint32_t d = to - (j->at + (j->size == 1 ? 1 : 4));
+        if (j->size == 5) d = t.ip + to;
+        if (j->size == 1) code[j->at] = d > 127 ? 0 : (uint8_t)d;
+        else memcpy(code + j->at, &d, 4);
+    }
+    uint8_t keep[sizeof(code)];
+    memcpy(keep, ram + t.ip, code_len);
+    memcpy(ram + t.ip, code, code_len);
+    memcpy(before, ram, RAM_SIZE);
+    if (getenv("SHOW")) { show("start ", &t); show_code(t.ip); }
+
+    set(&t);
+    stray = false;
+    run(false, 20000, t.ip);
+    /* A program that changed its own code is not compared (fast16_test.c). */
+    const bool ended = halted && !stray && !memcmp(ram + t.ip, code, code_len);
+    int bad = 0;
+    get(&x);
+    memcpy(after, ram, RAM_SIZE);
+    memcpy(ram, before, RAM_SIZE);
+    if (ended) {
+        set(&t);
+        const unsigned long r0 = retired, f0 = fast16_retired;
+        run(true, 5000, t.ip);
+        fast_ran += fast16_retired - f0;
+        slow_ran += retired - r0 - (fast16_retired - f0);
+        get(&f);
+        const uint32_t mask = shifts ? ~0x10u : ~0u;
+        x.flags &= mask; f.flags &= mask;
+        const bool memory = memcmp(after, ram, RAM_SIZE) != 0;
+        if (memcmp(&x, &f, sizeof(x)) || memory || !halted) {
+            bad = 1;
+            printf("program %u differs%s%s\n", seed, memory ? " (memory)" : "", halted ? "" : " (no end)");
+            show("start ", &t); show("xrip  ", &x); show("fast32", &f);
+            show_code(t.ip);
+            if (memory)
+                for (uint32_t i = 0, n = 0; i < RAM_SIZE && n < 8; ++i)
+                    if (after[i] != ram[i]) { printf("  [%06x] xrip %02x fast32 %02x\n", i, after[i], ram[i]); ++n; }
+        }
+        memcpy(ram, before, RAM_SIZE);
+    }
+    memcpy(ram + t.ip, keep, code_len);
+    return bad ? -1 : ended;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    ram = mmap((void *)0x11000000, RAM_SIZE + 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (ram != (uint8_t *)0x11000000) { perror("mmap"); return 2; }
+    before = malloc(RAM_SIZE); after = malloc(RAM_SIZE);
+    CPU_CB *cb;
+    cpu = cpu_new(3, &cb);
+    cpu->cb.io_read8 = io_r8; cpu->cb.io_read16 = io_r16; cpu->cb.io_read32 = io_r32;
+    cpu->cb.io_write8 = io_w8; cpu->cb.io_write16 = io_w16; cpu->cb.io_write32 = io_w32;
+    cpu->cb.pic_read_irq = read_irq;
+    active_cpu = cpu;
+    xrip_bind_memory();
+    a20_enabled = 1;
+    const unsigned n = argc > 1 ? (unsigned)atoi(argv[1]) : 20000, seed = argc > 2 ? (unsigned)atoi(argv[2]) : 1;
+    rng = 12345;
+    for (uint32_t i = 0; i < RAM_SIZE; i += 4) { const uint32_t v = rnd(); memcpy(ram + i, &v, 4); }
+    /* GDT: 8 code, 10h data, flat; every vector: HLT */
+    static const uint32_t gdt[] = { 0, 0, 0x0000FFFF, 0x00CF9B00, 0x0000FFFF, 0x00CF9300 };
+    memcpy(ram + TABLES, gdt, sizeof(gdt));
+    for (unsigned v = 0; v < 256; ++v) {
+        const uint32_t gate[2] = { 0x00080000u | (TABLES + 0x1000), (TABLES & 0xFFFF0000u) | 0x8E00u };
+        memcpy(ram + TABLES + 0x800 + 8 * v, gate, 8);
+    }
+    ram[TABLES + 0x1000] = 0xF4;
+    gdtr.base = TABLES; gdtr.limit = sizeof(gdt) - 1;
+    idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
+    set_cr0(cr0 | CR0_PE);
+    unsigned ran = 0, failed = 0;
+    for (unsigned k = 0; k < n && failed < 5; ++k) {
+        const int r = program(seed + k);
+        ran += r > 0; failed += r < 0;
+    }
+    printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
+           n, ran, failed, fast_ran, slow_ran);
+    return failed != 0;
+}

@@ -32,14 +32,15 @@ for at, size, name in functions(program):
     b = base(name)
     if not size:
         continue
-    kind = 'h' if b in own else where.get(b) or ('f' if b in sources else None)
+    kind = 'h' if b in own else where.get(b) or ('s' if re.match(r'fast32_run|f32_|run_protected', b) else
+                                                 'f' if b in sources else None)
     if kind:
         print(kind, '%x %x' % (at, at + size), name)
 symbols = dict((l.split()[-1], l.split()[0]) for l in
                subprocess.run([NM, program], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3)
 print('t', symbols['stub_timer'])
 if 'profile_starts' in symbols: print('r', symbols['profile_starts'])
-print('d 11000000 11200000')       # guest memory
+print('d 11000000 11800000')       # guest memory
 print('d 12000000 13000000')       # the translator's state and L2
 for l in subprocess.run([NM, '-S', program], capture_output=True, text=True).stdout.splitlines():
     f = l.split()

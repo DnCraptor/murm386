@@ -446,12 +446,24 @@ typedef struct {
     uint64_t fast_us, fast_insns;       /* fast16 */
     uint64_t xrip_us, xrip_insns;       /* what it left: with the native DOS and BIOS calls */
     uint64_t jit_us, jit_insns;         /* xlat_run(), with the compiler's slices */
+    uint64_t fast32_us, fast32_insns;   /* FAST32: flat protected-mode code */
     uint32_t record_us;                 /* FAST16_JIT: recording and translating traces */
     uint32_t jit_enters, jit_misses, irqs, left_shift;
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;
 uint32_t fast16_stats_top(unsigned rank, unsigned *opcode);
 void fast16_stats_reset(void);
+#endif
+
+#if FAST32 && !defined(XLAT_HOST_TEST)
+/* The interpreter of flat protected-mode code (fast32_m33.S) shares SRAM with
+ * the traces of fast16 and the L1 of the older translator: fast32_load()
+ * puts it there; it stays until the DOS program ends or JITMODE 0 comes. */
+extern bool fast32_loaded;
+bool fast32_load(void);
+void fast32_unload(void);
+#else
+#define fast32_unload() ((void)0)
 #endif
 
 /* Drop every translation; defer recycling while a trampoline is active. */
