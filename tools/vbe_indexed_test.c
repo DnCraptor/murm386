@@ -5,8 +5,8 @@
 
 static uint8_t vram[256u * 1024u], psram[VBE_BANDED101_PSRAM];
 
-/* 101h: every linear byte has its own cell, the rows shown from SRAM are
- * linear in VRAM, and the others are where the scanout prefetch reads them. */
+/* 101h: every linear byte has its own cell, the scanout ring overlaps none of
+ * them, and each row is where the scanout or its prefetch looks for it. */
 static void banded101(void)
 {
     uint32_t off, len;
@@ -20,14 +20,10 @@ static void banded101(void)
     assert(!vbe_banded101_span(vram, psram, off, &len));
     for (off = 0; off < VBE_BANDED101_PSRAM; ++off)
         assert(psram[off]);
-    for (off = 0; off < sizeof vram; ++off) /* the scanout's own band copy */
-        assert(vram[off] == (off < VBE_BANDED101_BAND1 && !(off / 640u < 240u &&
-                             frank_indexed_cached(off / 640u))));
+    for (off = 0; off < sizeof vram; ++off)
+        assert(vram[off] == (off < FRANK_GFX_SRAM_ROWS * 640u));
     for (unsigned y = 0; y < 480; ++y) {
-        const unsigned half = y / FRANK_GFX_HALF_ROWS;
-        const uint8_t *row = !frank_indexed_cached(y) ? vram + y * 640u :
-            psram + half * FRANK_GFX_BAND_BYTES +
-            (y - half * FRANK_GFX_HALF_ROWS - FRANK_GFX_BAND_START) * 640u;
+        const uint8_t *row = (frank_indexed_far(y) ? psram : vram) + frank_indexed_offset(y);
         len = 640;
         assert(vbe_banded101_span(vram, psram, y * 640u, &len) == row && len == 640);
     }

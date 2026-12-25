@@ -9,10 +9,10 @@ supporting 800x600, all nine modes should open.
 * 320x240x16: red, green, blue bars (in that order), gradient, 16-bit
   blit and affine. The app's buffer is BGR555, with red in bits 0..4.
 * 640x480x8: indexed pattern and red/green/blue stripes on rows
-  398..403; the final pixel is white. Local SRAM contains rows 0..343,
-  with 64 cached rows at the end of VRAM. Core 1 prefetches remaining
-  rows in bounded batches from the published PSRAM image outside the DMA IRQ. Cache misses
-  are black, not stale rows or an IRQ-side PSRAM read.
+  398..403; the final pixel is white. Every sixth row stays in PSRAM,
+  the other 400 are in SRAM. Core 1 copies the PSRAM rows in bounded
+  batches, outside the DMA IRQ, into a ring of nine rows after them. A
+  row that comes too late is shown as the row above it.
 * Existing 320x240x8 and six planar modes must remain functional.
 
 Physical output limits: PIO HDMI uses RGB332 with the existing four
@@ -31,5 +31,5 @@ uses VBE 4bpp. All supported physical surfaces fit in SLAVE SRAM.
 Host tests (a Pico host stub defining time_us_32 and the built-in font
 extern is needed for the gfx tests): gfx_host_test.c,
 gfx_ext_host_test.c (compile with MURM_EXT_HOST), scanout_host_test.c.
-The latter checks the actual SRAM cache helpers and all 32768 colour
+The latter checks the actual SRAM ring helpers at several PSRAM speeds and all 32768 colour
 conversions. These are not tests of video timing or an ARM firmware link.

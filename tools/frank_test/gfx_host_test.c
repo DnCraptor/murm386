@@ -5,8 +5,8 @@
 #include "../../src/compat/frank/unicode.c"
 #include "../../src/compat/frank/gfx.c"
 static uint8_t ram[256*1024+32], original[sizeof ram];
-static const uint8_t *tail;
-void frank_bios_gfx_set_tail(const uint8_t *p){tail=p;}
+static const uint8_t *bands;
+void frank_bios_gfx_set_bands(const uint8_t *p){bands=p;}
 static unsigned pal[256], page, allocs, frees, fail_alloc, entered, left;
 static size_t capacity=2*FRANK_GFX_BYTES;
 static bool stopped, allow_enter=true, stuck;
@@ -184,10 +184,10 @@ static int full_body(void *opaque){
     fk_gfx_blit(2,10,3,1,pixels,6,0x1f);assert(fk_gfx_get(2,10)==0x1f);
     int m[]={65536,0,0,0,65536,0};fk_gfx_affine(pixels,3,1,6,m,-1,0);assert(fk_gfx_get(1,0)==0x03e0);
     assert(!fk_gfx_double());fk_gfx_close();assert(!memcmp(ram,original,sizeof ram));
-    a=fk_gfx_open(640,480,8);assert(a && fk_gfx_info(&i)&&i.psram&&i.pitch==640&&tail);
-    a[0]=42;a[FRANK_GFX_INDEXED_ROWS*640-1]=43;a[FRANK_GFX_INDEXED_ROWS*640]=44;a[479*640+639]=45;
-    fk_gfx_vsync();assert(ram[16]==42&&ram[16+FRANK_GFX_INDEXED_ROWS*640-1]==43&&tail[0]==44&&tail[(480-FRANK_GFX_INDEXED_ROWS)*640-1]==45);
-    assert(!fk_gfx_double());fk_gfx_close();assert(!tail && !memcmp(ram,original,sizeof ram));
+    a=fk_gfx_open(640,480,8);assert(a && fk_gfx_info(&i)&&i.psram&&i.pitch==640&&bands);
+    a[0]=42;a[5*640-1]=43;a[5*640]=44;a[6*640]=46;a[479*640+639]=45;
+    fk_gfx_vsync();assert(ram[16]==42&&ram[16+5*640-1]==43&&bands[0]==44&&ram[16+5*640]==46&&bands[FRANK_GFX_FAR_BYTES-1]==45);
+    assert(!fk_gfx_double());fk_gfx_close();assert(!bands && !memcmp(ram,original,sizeof ram));
     return 42;
 }
 int main(void){

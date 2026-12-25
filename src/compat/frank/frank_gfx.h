@@ -12,16 +12,26 @@ bool frank_gfx_active(void);
  * pixels in each physical VRAM word. These are not VGA aperture addresses. */
 #define FRANK_GFX_W 320
 #define FRANK_GFX_H 240
-/* Each half-frame ends in a band sharing the same 72 SRAM rows. */
-#define FRANK_GFX_HALF_ROWS 240u
-#define FRANK_GFX_BAND_ROWS 72u
-#define FRANK_GFX_BAND_START (FRANK_GFX_HALF_ROWS - FRANK_GFX_BAND_ROWS)
-#define FRANK_GFX_BAND_BYTES (FRANK_GFX_BAND_ROWS * 640u)
-#define FRANK_GFX_INDEXED_SRAM ((480u - FRANK_GFX_BAND_ROWS) * 640u)
-static inline bool frank_indexed_cached(unsigned y)
+/* 640x480x8 takes 300 KiB, more than the SRAM VRAM. The last row of every band
+ * of six lives in PSRAM. The other five are packed at the start of VRAM,
+ * followed by a ring into which core 1 copies the PSRAM rows ahead of the
+ * scanout. That is 80 PSRAM rows per frame, spread evenly over it. */
+#define FRANK_GFX_BAND_ROWS 6u
+#define FRANK_GFX_BANDS (480u / FRANK_GFX_BAND_ROWS)
+#define FRANK_GFX_SRAM_ROWS (480u - FRANK_GFX_BANDS)
+#define FRANK_GFX_RING_ROWS 9u
+#define FRANK_GFX_FAR_BYTES (FRANK_GFX_BANDS * 640u)
+#define FRANK_GFX_INDEXED_SRAM ((FRANK_GFX_SRAM_ROWS + FRANK_GFX_RING_ROWS) * 640u)
+/* Row y is stored in PSRAM. */
+static inline __attribute__((always_inline)) bool frank_indexed_far(unsigned y)
 {
-    return y - FRANK_GFX_BAND_START < FRANK_GFX_BAND_ROWS ||
-           y >= FRANK_GFX_HALF_ROWS + FRANK_GFX_BAND_START;
+    return y % FRANK_GFX_BAND_ROWS == FRANK_GFX_BAND_ROWS - 1u;
+}
+/* Offset of row y in the memory that holds it. */
+static inline __attribute__((always_inline)) uint32_t frank_indexed_offset(unsigned y)
+{
+    const unsigned band = y / FRANK_GFX_BAND_ROWS;
+    return (frank_indexed_far(y) ? band : y - band) * 640u;
 }
 #define FRANK_GFX_BYTES (FRANK_GFX_W * FRANK_GFX_H)
 typedef struct {

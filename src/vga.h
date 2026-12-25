@@ -48,6 +48,9 @@ bool vga_vbe101_attached(void);
 /* Linear 512 KiB VRAM of the attached mode; off + len within it. */
 void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len);
 void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len);
+/* vga_chain4_write_span() for a block that is not contiguous in 101h: cuts
+ * *len to the part that is. NULL if 101h is not attached. */
+uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
 #endif
 
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);

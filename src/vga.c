@@ -2216,6 +2216,18 @@ uint8_t *vga_chain4_write_span(VGAState *s, uint32_t addr, uint32_t len)
 #endif
 }
 
+#ifdef VGA_VBE101_BANDED
+uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len)
+{
+    uint32_t n = *len;
+    if (!vbe101_psram || !vbe101_span(s, addr + (uint32_t)s->bank_offset, &n))
+        return NULL;
+    uint8_t *p = vga_chain4_write_span(s, addr, n);
+    if (p) *len = n;
+    return p;
+}
+#endif
+
 /* Like vga_mem_read(), chain4 reads neither use the plane-write mask
  * nor load the VGA latch. Restrict the fast path to an unwrapped,
  * contiguous A000 bank backed by a single physical region. */

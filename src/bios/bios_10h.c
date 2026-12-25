@@ -4769,17 +4769,20 @@ const uint8_t *frank_scanout_bands;
 uint32_t frank_scanout_reader;
 uint32_t frank_scanout_next;
 uint32_t frank_scanout_ready;
+uint32_t frank_scanout_tags[FRANK_GFX_RING_ROWS];
 void frank_bios_gfx_set_bands(const uint8_t *bands)
 {
     __atomic_store_n(&frank_scanout_bands, NULL, __ATOMIC_SEQ_CST);
     /* Producer is ordinary core 1 code; wait only from core 0. */
     while (__atomic_load_n(&frank_scanout_reader, __ATOMIC_SEQ_CST))
         tight_loop_contents();
+    for (unsigned i = 0; i < FRANK_GFX_RING_ROWS; ++i)
+        __atomic_store_n(&frank_scanout_tags[i], 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&frank_scanout_ready,0u,__ATOMIC_RELEASE);
     __atomic_store_n(&frank_scanout_bands, bands, __ATOMIC_SEQ_CST);
 }
 /* Bounded batch of up to eight line copies per core1 iteration. IRQ never waits
- * for PSRAM or a cache miss. A miss displays a black line, not stale data. */
+ * for PSRAM or a cache miss. A late row is replaced by the row above it. */
 void frank_bios_gfx_prefetch(void)
 {
     if (frank_scanout_mode()!=8u) return;

@@ -1653,6 +1653,10 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
         return 0;
 #else
     uint8_t *vram = vga_chain4_write_span(pc->vga, dst - 0xa0000u, len);
+#ifdef VGA_VBE101_BANDED
+    if (!vram)
+        vram = vga_vbe101_write_span(pc->vga, dst - 0xa0000u, &len);
+#endif
     if (!vram)
         return 0;
 #endif
