@@ -147,7 +147,7 @@ RTC's time and date); nothing is set. So are DOS's others up to 33h
 enhanced mode, 1600h and 160Ah; the idle calls; no XMS, no MSCDEX), DPMI
 0.9's INT 31h as Windows gives it to a program (descriptors: allocate,
 free, a real mode segment's, base, limit, access rights, an alias, get and
-set the descriptor; DOS memory; the version, the free memory, the virtual
+set the descriptor, 16- or 32-bit; DOS memory; linear memory; the version, the free memory, the virtual
 interrupt flag, locking; the vectors taken and kept by nobody; real mode
 calls and callbacks fail with DPMI's error), the mouse's INT 33h (no DOS
 driver: the program has its messages). INT 21h 66h gives or sets DOS's
@@ -561,7 +561,8 @@ memory, KEYBOARD, OLECLI, OpenFile's OFSTRUCT: what WRITE.EXE needed),
 `OWSND` (SOUND, OLESVR),
 `OW31` (the rest of 3.1's USER, GDI, KERNEL), `OWMORE` with `OWDRV.DLL`
 (an installable driver, keybd_event and mouse_event, SystemParametersInfo,
-the registry enumerated, the environment, a wallpaper), `OW95` (the stack
+the registry enumerated, the environment, a wallpaper), `OWVFW` with
+`OWVIDC.DRV` (movies of an installed codec), `OW95` (the stack
 switched, the visible area, Windows 95's KERNEL and USER for Win16),
 `OW95X` (old ordinals, priority queues and the spooler, Windows 95's
 structures, DrawEdge, DrawFrameControl, DrawState, Bézier curves),
@@ -581,7 +582,7 @@ in its `HOSTWIN/` (`scripts/owwin.txt`, `scripts/owmenu.txt`,
 `scripts/owdemo.txt`, `scripts/owfile.txt`, `scripts/owres.txt`,
 `scripts/owkern.txt`, `scripts/owdll.txt`, `scripts/owfpu.txt`, `scripts/owapi.txt`, `scripts/owgdi.txt`,
 `scripts/owapi2.txt`, `scripts/owmeta.txt`, `scripts/owsys.txt`, `scripts/owfont.txt`,
-`scripts/owtt.txt`, `scripts/owmore.txt`, `scripts/ow95.txt`).
+`scripts/owtt.txt`, `scripts/owmore.txt`, `scripts/owvfw.txt`, `scripts/ow95.txt`).
 
 Win32 programs (PE, the 386's: Win32s', Windows 95's) run on the same core
 (`core/pe.c`, `core/pe_api.c`, `core/pe_user.c`, the executor in
@@ -876,9 +877,30 @@ MCI's AVIVideo (`mci_avi.c` in MMSYSTEM; SYSTEM.INI [mci] AVIVideo=,
 [mci extensions] avi=) plays AVI files of the codecs Windows 3.1 came with:
 uncompressed DIBs (8, 16, 24, 32 bits), RLE8 and Microsoft Video 1 (CRAM, 8
 and 16 bits), and Cinepak (`video.c`), their sound (PCM or one of the
-formats below) on the wave driver as MCI's waveaudio's. A file of another
-codec (Indeo) plays its sound, the picture
-black, after Windows' warning ("cannot find 'vids:iv32' decompressor").
+formats below) on the wave driver as MCI's waveaudio's.
+
+A file of another codec (Indeo) is decoded by Windows' own, if it is
+installed there (`vfw.c`): the Win16 driver SYSTEM.INI's [drivers] names
+(`VIDC.IV31=IR32.DLL`, after it the driver's parameters; or [Installable
+Compressors], Video for Windows 1.0's), looked for in the Windows and the
+SYSTEM directory; with no such key (WINN's SYSTEM.INI copied over Windows'),
+or no such file, the file the codec is known by: Indeo 3 (IV31, IV32)
+IR32.DLL, IR30.DLL or INDEOV.DRV, Indeo 2 (YVU9, RT21) IR21_R.DLL or
+INDEOV.DRV. The driver runs on the emulated 386, in ring 3, in a guest of
+its own: a program that plays the file may be a Win16, a Win32 or a native
+one, and a driver that faults ends without it (a message, the movie's last
+picture stays). It gets DRV_LOAD, DRV_ENABLE and DRV_OPEN with an ICOPEN,
+then ICM_DECOMPRESS_QUERY, _GET_PALETTE, _BEGIN, ICM_DECOMPRESS for each
+frame and _END; its picture is asked for in 16 bits, then 24, 32, or 8 with
+its own colours (a movie of 8 bits: these first). Its 386 code works in
+segments made 32-bit through DPMI (0009h, 000Ch) or SelectorAccessRights. A
+codec slower than the movie falls behind and catches up at the next key
+frame; the sound goes on. Only decoding, only 16-bit drivers (not
+IR32_32.DLL). Without the codec the sound plays, the picture black, after
+Windows' warning ("cannot find 'vids:iv32' decompressor").
+Intel's drivers are not in this repository and have not been tried yet: the
+tests' codec is `OWVIDC.DRV`.
+
 Pictures of more than 8 bits are dithered into a 6x6x6 colour cube
 (Cinepak's as its codebooks come, not pixel by pixel). The frames go
 into the default window (below the program's, shown when it plays, not
@@ -1235,6 +1257,7 @@ list the links.
     ./winhost scripts/ow31.txt PROGMAN       # clipboard viewers, ClipCursor, bounds, EnumObjects...
     ./winhost scripts/owtt.txt PROGMAN       # TrueType: WINNTEST.FOT/.TTF (mkttf.py), outlines, metrics
     ./winhost scripts/owmore.txt PROGMAN     # a driver (OWDRV.DLL), keybd/mouse_event, SPI, wallpaper
+    ./winhost scripts/owvfw.txt PROGMAN      # AVI files of an installed codec (OWVIDC.DRV), one that faults
     ./winhost scripts/ow95.txt PROGMAN       # SwitchStackTo, the visible area, Win95's KERNEL/USER
     ./winhost scripts/ow95x.txt PROGMAN      # old ordinals, the spooler, Win95's structures and 3D drawing
     ./winhost scripts/owmidi.txt PROGMAN     # MIDI streams on HOSTMIDI.DLL (host_midi.c, notes on stderr)
@@ -1319,8 +1342,8 @@ Win32: threads (CreateThread fails), access violations (no paging: a bad
 pointer reads what is there), the FPU's exceptions' own codes, Unicode
 windows (Win32s has none either), ADVAPI32 but the registry, WINMM's
 CALLBACK_EVENT and wave input, COMCTL32, OLE32, OLEAUT32, WSOCK32, MPR,
-DDEML's Unicode functions, WM_NCCALCSIZE (never sent); VxDs. The Indeo
-codecs, and Windows' own codec drivers (MSVIDEO.DLL, MSACM.DLL as DLLs).
+DDEML's Unicode functions, WM_NCCALCSIZE (never sent); VxDs. Of
+its own, the Indeo codecs (Windows' are used), MSVIDEO.DLL and MSACM.DLL.
 Print Manager's own view of the queue (PRINTMAN.EXE's undocumented
 GetSpoolJob), printer drivers of Windows' own (.DRV files: WINN's are native DLLs), a
 driver's private DEVMODE data, the mixer's inputs, `.GRP` files (`PROGMAN.INI` holds the groups as text), DLLs (`LoadLibrary`) of native applications;

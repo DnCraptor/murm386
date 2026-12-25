@@ -906,6 +906,11 @@ static uint32_t cmd_string(const char *cmd, char *result, unsigned cap, HWND h) 
     return MCIERR_UNRECOGNIZED_COMMAND;
 }
 
+/* a native or a Win32 program's mciSendString */
+uint32_t winn_mci_string(const char *cmd, char *result, unsigned cap, HWND h) {
+    return cmd ? cmd_string(cmd, result, cap, h) : MCIERR_MISSING_PARAMETER;
+}
+
 int winn_mci_ne_call(win_dll_call *c, uint16_t ordinal, uint32_t *value) {
     if (ordinal == 701) {
         *value = cmd_other(c, NE->arg16(c, 14), NE->arg16(c, 12),

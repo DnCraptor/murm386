@@ -86,6 +86,23 @@ typedef struct win_dll_ne {
     int (*task_starting)(uint16_t task);
     /* Resize a Win16 global block without changing its handle. */
     int (*task_global_resize)(uint16_t task, uint16_t handle, uint32_t bytes);
+    /* Windows' own installable drivers (Win16 DLLs with a DriverProc: Video
+     * for Windows' codecs) for the DLL's native code, whatever program it
+     * runs for: a guest of its own for each, one that ends with it.
+     * driver_open: as OpenDriver (name a key of SYSTEM.INI's section, NULL
+     * [drivers], or the file), DRV_OPEN's lParam2 a copy of the n bytes at
+     * params, what the driver left there copied back; NULL if there is no
+     * such driver or it would not open. driver_send: DriverProc's answer
+     * to a message in *result (far pointers of driver_alloc's memory in
+     * its parameters); 0 when the driver is no more: it faulted, or called
+     * what WINN has not (the user has been told), or a message is in it
+     * already. driver_alloc: a block of its global memory (zeroed, a huge
+     * one past 64K), its far pointer, and where the DLL has it; it goes
+     * with the driver (size covers them) */
+    void *(*driver_open)(const char *name, const char *section, void *params, uint32_t n);
+    void (*driver_close)(void *driver);
+    int (*driver_send)(void *driver, uint16_t msg, uint32_t l1, uint32_t l2, uint32_t *result);
+    uint32_t (*driver_alloc)(void *driver, uint32_t n, void **at);
 } win_dll_ne;
 
 /* Size of the original interface through task_free. */
@@ -93,6 +110,7 @@ typedef struct win_dll_ne {
 #define WIN_DLL_NE_PROC_SIZE offsetof(win_dll_ne, task_global_size)
 #define WIN_DLL_NE_GLOBAL_SIZE offsetof(win_dll_ne, task_starting)
 #define WIN_DLL_NE_STARTING_SIZE offsetof(win_dll_ne, task_global_resize)
+#define WIN_DLL_NE_DRIVER_SIZE (offsetof(win_dll_ne, driver_alloc) + sizeof(void *))
 
 typedef struct win_dll_export {
     uint16_t ordinal;               /* Win16's */

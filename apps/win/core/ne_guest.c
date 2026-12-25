@@ -1437,6 +1437,28 @@ int win_ne_guest_module(const char *name)
     return -1;
 }
 
+/* A guest without a program: its DGROUP, the stack in it (a codec's own
+ * needs, and those of the calls it makes) */
+#define HOST_STACK 24576u
+#define HOST_HEAP  1024u
+
+static int host_image(win_ne_image *image, const win_ne_info *info, load_ctx *lc)
+{
+    memset(image, 0, sizeof(*image));
+    image->info = *info;
+    image->segments = (win_ne_segment_image *)calloc(2, sizeof(*image->segments));
+    if (!image->segments)
+        return WIN_NE_NO_MEMORY;
+    win_ne_segment_image *s = &image->segments[1];
+    s->size = 16u + HOST_STACK + HOST_HEAP;
+    s->flags = 1u | WIN_NE_SEG_PRELOAD;
+    s->data = (uint8_t *)calloc(s->size, 1);
+    if (s->data && assign_selector(lc, 1, s->flags, s->size, &s->selector))
+        return WIN_NE_OK;
+    win_ne_free_image(image);
+    return WIN_NE_NO_MEMORY;
+}
+
 int win_ne_guest_load(const char *path, win_ne_guest_image *out,
                       const win_ne_guest_io *io, void *opaque)
 {
@@ -1444,10 +1466,17 @@ int win_ne_guest_load(const char *path, win_ne_guest_image *out,
         return WIN_NE_BAD_IMAGE;
     memset(out, 0, sizeof(*out));
     win_ne_info info;
-    int rc = win_ne_scan(path, &info, NULL, NULL);
+    memset(&info, 0, sizeof(info));
+    int rc = path ? win_ne_scan(path, &info, NULL, NULL) : WIN_NE_OK;
     if (rc)
         return rc;
-    if (!info.cs_index || info.segment_count > WIN_NE_GUEST_MAX_SEGMENTS ||
+    if (!path) {
+        info.segment_count = info.ss_index = info.auto_data = 1;
+        info.stack_size = HOST_STACK;
+        info.heap_size = HOST_HEAP;
+        info.target_os = 2;
+    }
+    if ((path && !info.cs_index) || info.segment_count > WIN_NE_GUEST_MAX_SEGMENTS ||
         info.target_os != 2u)
         return WIN_NE_UNSUPPORTED;
 
@@ -1497,10 +1526,11 @@ int win_ne_guest_load(const char *path, win_ne_guest_image *out,
     out->psp.flags = 1;                 /* data */
     descriptor(out->gdt + (out->psp.selector & ~7u), out->psp.linear, WIN_NE_GUEST_PSP_BYTES, 0);
 
-    lstrcpy_n(out->path, path, sizeof(out->path));
+    lstrcpy_n(out->path, path ? path : "", sizeof(out->path));
     win_ne_image image;
     load_ctx lc = { out, -1, 0, 0 };
-    rc = win_ne_load_image(path, &image, assign_selector, resolve_import, &lc);
+    rc = path ? win_ne_load_image(path, &image, assign_selector, resolve_import, &lc)
+              : host_image(&image, &info, &lc);
     if (rc)
         goto fail;
 
@@ -2071,21 +2101,33 @@ int win_ne_guest_selector_get(const win_ne_guest_image *g, uint16_t sel, uint32_
         return 0;                       /* not present, a system one, not ring 3 */
     *base = p[2] | (uint32_t)p[3] << 8 | (uint32_t)p[4] << 16 | (uint32_t)p[7] << 24;
     *limit = p[0] | (uint32_t)p[1] << 8 | (uint32_t)(p[6] & 0x0fu) << 16;
-    *code = !!(p[5] & 0x08u);
+    if (p[6] & 0x80u)                   /* in pages */
+        *limit = *limit << 12 | 0xfffu;
+    *code = (p[5] & 0x08u ? WIN_NE_SEL_CODE : 0) | (p[6] & 0x40u ? WIN_NE_SEL_32BIT : 0);
+    return 1;
+}
+
+static int kind_write(win_ne_guest_image *g, uint16_t sel, uint32_t base, uint32_t limit,
+                      int kind)
+{
+    uint8_t desc[GDT_ENTRY_BYTES];
+    const int pages = limit > 0xfffffu;
+    descriptor(desc, base, (pages ? limit >> 12 : limit) + 1u, kind & WIN_NE_SEL_CODE);
+    desc[6] |= (uint8_t)((pages ? 0x80u : 0u) | (kind & WIN_NE_SEL_32BIT ? 0x40u : 0u));
+    if (!g->io.write(g->opaque, g->gdt_linear + (sel & ~7u), desc, sizeof(desc)))
+        return 0;
+    memcpy(g->gdt + (sel & ~7u), desc, sizeof(desc));
     return 1;
 }
 
 static int alias_write(win_ne_guest_image *g, win_ne_guest_segment *s, uint32_t base,
-                       uint32_t size, int code)
+                       uint32_t limit, int kind)
 {
-    uint8_t desc[GDT_ENTRY_BYTES];
-    descriptor(desc, base, size, code);
-    if (!g->io.write(g->opaque, g->gdt_linear + (s->selector & ~7u), desc, sizeof(desc)))
+    if (!kind_write(g, s->selector, base, limit, kind))
         return 0;
-    memcpy(g->gdt + (s->selector & ~7u), desc, sizeof(desc));
     s->linear = base;
-    s->size = size;
-    s->flags = (uint16_t)(WIN_NE_GUEST_ALIAS | (code ? 0u : 1u));
+    s->size = limit < 0xffffffffu ? limit + 1u : limit;
+    s->flags = (uint16_t)(WIN_NE_GUEST_ALIAS | (kind & WIN_NE_SEL_CODE ? 0u : 1u));
     return 1;
 }
 
@@ -2095,14 +2137,13 @@ uint16_t win_ne_guest_selector_alloc(win_ne_guest_image *g, uint16_t like, int c
     int was_code = 0;
     if (like && !win_ne_guest_selector_get(g, like, &base, &limit, &was_code))
         return 0;
-    if (code < 0)
-        code = was_code;
+    code = code < 0 ? was_code : (code ? WIN_NE_SEL_CODE : 0) | (was_code & WIN_NE_SEL_32BIT);
     for (unsigned i = 0; i < WIN_NE_GUEST_GLOBALS; i++) {
         win_ne_guest_segment *s = &g->globals[i];
         if (s->selector)
             continue;
         s->selector = global_selector(g, i);
-        if (!alias_write(g, s, base, limit + 1u, code)) {
+        if (!alias_write(g, s, base, limit, code)) {
             memset(s, 0, sizeof(*s));
             return 0;
         }
@@ -2122,7 +2163,7 @@ uint16_t win_ne_guest_selector_array(win_ne_guest_image *g, unsigned n)
         for (k = 0; k < n; k++) {
             win_ne_guest_segment *s = &g->globals[i + k];
             s->selector = global_selector(g, i + k);
-            if (!alias_write(g, s, 0, 1, 0)) {
+            if (!alias_write(g, s, 0, 0, 0)) {
                 while (k--)
                     win_ne_guest_global_free(g, g->globals[i + k].selector);
                 memset(s, 0, sizeof(*s));
@@ -2138,9 +2179,18 @@ int win_ne_guest_selector_set(win_ne_guest_image *g, uint16_t sel, uint32_t base
                               uint32_t limit, int code)
 {
     win_ne_guest_segment *s = win_ne_guest_global(g, sel);
-    if (!s || !(s->flags & WIN_NE_GUEST_ALIAS) || limit > 0xffffu)
+    if (s && (s->flags & WIN_NE_GUEST_ALIAS))
+        return alias_write(g, s, base, limit, code);
+    /* a module's segment, a block: its kind alone (a 16-bit DLL makes its
+     * 386 code segment 32-bit, as it is loaded), in memory from then on */
+    uint32_t was_base, was_limit;
+    int was;
+    if (!win_ne_guest_selector_get(g, sel, &was_base, &was_limit, &was) ||
+        base != was_base || limit != was_limit || !(s = win_ne_guest_segment_of(g, sel)) ||
+        !kind_write(g, sel, base, limit, code))
         return 0;
-    return alias_write(g, s, base, limit + 1u, code);
+    s->vm &= (uint8_t)~WIN_NE_VM_DEMAND;
+    return 1;
 }
 
 /* ---------------------------------------------------------------- DLLs */
@@ -2179,6 +2229,13 @@ static int file_exists(const char *path)
     return f != NULL;
 }
 
+static int path_given(const char *name)
+{
+    while (*name && *name != '\\' && *name != '/' && *name != ':')
+        name++;
+    return *name != 0;
+}
+
 static int locate_dll(const char *program, const char *module, char *out, size_t cap)
 {
     char base[16], name[24];
@@ -2194,6 +2251,14 @@ static int locate_dll(const char *program, const char *module, char *out, size_t
         return 0;
     strcpy(name, base);
     strcat(name, ext);
+    /* one whose directory is given: there first, as Windows' LoadLibrary */
+    if (path_given(module) && strlen(module) + (dot ? 0 : strlen(ext)) < cap) {
+        strcpy(out, module);
+        if (!dot)
+            strcat(out, ext);
+        if (file_exists(out))
+            return 1;
+    }
     const char *dirs[3] = { program, win_ne_dll_dir(), win_ne_dll_system_dir() };
     for (int i = 0; i < 3; i++) {
         if (!dirs[i])
@@ -2322,6 +2387,11 @@ static int load_dll(win_ne_guest_image *g, const char *module, int depth)
     }
     d->order = ++g->dll_order;
     return i;
+}
+
+int win_ne_guest_find_library(const char *name, char *path, size_t cap)
+{
+    return locate_dll(NULL, name, path, cap);
 }
 
 int win_ne_guest_load_library(win_ne_guest_image *g, const char *name)

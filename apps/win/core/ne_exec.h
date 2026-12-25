@@ -12,8 +12,8 @@ enum {
 };
 
 /* Where a guest faulted: the exception vector and CS:IP; segment is CS's
- * NE segment number, 0 when CS is none of the program's (a thunk, or a
- * frame that cannot be read). */
+ * NE segment number (in the DLL module names, "": in the program), 0 when
+ * CS is none of the program's (a thunk, or a frame that cannot be read). */
 typedef struct {
     int vector;
     uint16_t cs, ip, segment;
@@ -46,6 +46,10 @@ typedef struct {
     int flat;               /* a Win32 program's: unsupported its service
                              * (win_pe_service_name) */
 } win_ne_result;
+
+/* what WINN says of a program that ended other than by itself (rc, r: as
+ * win_ne_execute's; name the task's, path the file's): core/task.c */
+int win_ne_report(const char *name, const char *path, int rc, const win_ne_result *r);
 
 #if defined(__arm__) || defined(__thumb__) || defined(WINN_NE_HOST)
 /* Run a Win16 program: its command line (after the program name) in its

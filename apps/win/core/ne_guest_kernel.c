@@ -1347,6 +1347,7 @@ static int good_ptr(args *a, uint32_t far, uint32_t n, int write, int code)
     int is_code;
     if (!win_ne_guest_selector_get(g, (uint16_t)(far >> 16), &base, &limit, &is_code))
         return 0;
+    is_code &= WIN_NE_SEL_CODE;
     if ((write && is_code) || (code && !is_code))
         return 0;
     return !n || (off <= limit && n - 1u <= limit - off);
@@ -1362,7 +1363,7 @@ static int good_string(args *a, uint32_t far, uint32_t n)
         return 0;
     while (n) {
         uint8_t buf[32];
-        uint32_t k = limit - off + 1u < sizeof(buf) ? limit - off + 1u : (uint32_t)sizeof(buf);
+        uint32_t k = limit - off < sizeof(buf) ? limit - off + 1u : (uint32_t)sizeof(buf);
         if (k > n)
             k = n;
         if (!k || !win_ne_read(a->ctx, sel, off, buf, k))
@@ -1478,7 +1479,7 @@ static __attribute__((noinline)) int kernel_misc(args *a, uint16_t service, uint
     case 177: {                         /* PrestoChangoSelector(src, dst): dst, the other kind */
         uint16_t dst = w(a, 4);
         *v = win_ne_guest_selector_get(g, w(a, 6), &base, &limit, &code) &&
-             win_ne_guest_selector_set(g, dst, base, limit, !code) ? dst : 0;
+             win_ne_guest_selector_set(g, dst, base, limit, code ^ WIN_NE_SEL_CODE) ? dst : 0;
         return 1;
     }
     case 186: case 188:                 /* GetSelectorBase, GetSelectorLimit(UINT): DWORD */
@@ -1504,9 +1505,13 @@ static __attribute__((noinline)) int kernel_misc(args *a, uint16_t service, uint
         if (!win_ne_guest_selector_get(g, sel, &base, &limit, &code))
             return 1;
         if (!w(a, 6)) {                 /* the access byte; the limit's high bits' flags */
-            *v = (uint16_t)(0xf2u | (code ? 0x08u : 0u));
+            *v = (uint16_t)(0xf2u | (code & WIN_NE_SEL_CODE ? 0x08u : 0u) |
+                            (code & WIN_NE_SEL_32BIT ? 0x4000u : 0u) |
+                            (limit > 0xfffffu ? 0x8000u : 0u));
         } else {
-            win_ne_guest_selector_set(g, sel, base, limit, (w(a, 4) & 0x08u) != 0);
+            win_ne_guest_selector_set(g, sel, base, limit,
+                                      (w(a, 4) & 0x08u ? WIN_NE_SEL_CODE : 0) |
+                                      (w(a, 4) & 0x4000u ? WIN_NE_SEL_32BIT : 0));
             *v = 0;
         }
         return 1;

@@ -32,6 +32,7 @@ void winn_midi_term(void);
 UINT WINAPI winn_midi_num(void);
 /* Win16 MCI sequencer for standard MIDI files. */
 int winn_mci_ne_call(win_dll_call *c, uint16_t ordinal, uint32_t *value);
+uint32_t winn_mci_string(const char *cmd, char *result, unsigned cap, HWND h);
 /* volume.c */
 int winn_volume_ne_call(win_dll_call *c, uint16_t ordinal, uint32_t *value);
 /* mixer.c */
@@ -117,10 +118,9 @@ static DWORD WINAPI mciSendCommand(UINT id, UINT msg, DWORD flags, DWORD params)
 
 static DWORD WINAPI mciSendString(LPCSTR cmd, LPSTR ret, UINT cap, HWND h)
 {
-    (void)cmd; (void)h;
     if (ret && cap)
         ret[0] = 0;
-    return MCIERR_DEVICE_NOT_INSTALLED;
+    return winn_mci_string(cmd, ret, cap, h);
 }
 
 static BOOL WINAPI mciGetErrorString(DWORD e, LPSTR out, UINT cap)

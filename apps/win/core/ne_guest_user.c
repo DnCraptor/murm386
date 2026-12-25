@@ -32,7 +32,7 @@ void win_ne_user_start(win_ne_guest_api_context *ctx)
     if (!u)
         return;
     u->ctx = ctx;
-    u->task = GetCurrentTask();
+    u->task = ctx->host ? NE_HOST_TASK : GetCurrentTask();
     u->next = programs;
     programs = u;
     ctx->user = u;
@@ -61,7 +61,7 @@ void win_ne_user_end(win_ne_guest_api_context *ctx)
             ne_call_end(u);
             win_ne_abort_task_gone(ctx);
             ne_shell_task_end(u->task);
-            ne_more_task_end(u->task);
+            ne_more_end(ctx);
             win_free(u->local);
             win_free(u);
             break;
@@ -513,9 +513,7 @@ static uint8_t *template_at(args *a, uint32_t far, int global, uint32_t *n)
     if (!win_ne_guest_selector_get(g, (uint16_t)(far >> 16), &base, &limit, &code) ||
         (uint16_t)far > limit)
         return NULL;
-    *n = limit - (uint16_t)far + 1u;
-    if (*n > 4096u)
-        *n = 4096u;
+    *n = limit - (uint16_t)far < 4096u ? limit - (uint16_t)far + 1u : 4096u;
     uint8_t *d = (uint8_t *)malloc(*n);
     if (d && !win_ne_read(a->ctx, (uint16_t)(far >> 16), (uint16_t)far, d, *n)) {
         free(d);
