@@ -31,8 +31,17 @@ extern VideoAdapterProfile video_adapter_profile;
 /* Offset mask of the VRAM in SRAM: 256 KiB for VGA512, too. */
 extern uint32_t video_vram_mask;
 
+/* Code that only the Hercules profile runs takes no SRAM of the others. It
+ * stays in flash, and video_profile_set() copies it into gfx_buffer, behind
+ * the 128 KiB of VRAM of this profile, before the profile is in effect.
+ * Call it only behind video_profile_is_hercules(). */
+#define HERCULES_CODE_BYTES (8u << 10)  /* checked in memmap.ld.in */
+#define HERCULES_CODE(name) __attribute__((noinline, section(".hercules_code." #name))) name
+
 void video_profile_set(VideoAdapterProfile profile);
 uint32_t video_profile_vram_size(void);
+/* The rest of gfx_buffer, behind the VRAM and the code of Hercules. */
+uint32_t video_profile_tail_offset(void);
 uint32_t video_profile_page_cache_size(void);
 uint32_t video_profile_page_cache_count(void);
 void video_profile_configure_memory(void);

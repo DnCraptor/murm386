@@ -406,7 +406,7 @@ static void __time_critical_func(hstx_set_mode)(unsigned mode) {
 #if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
     // Analog SVGA uses the shared 42 MHz row for either menu refresh.
     if (vga_output && mode) {
-        timing = &timings[mode == 3u ? HSTX_ROW_720_VGA : HSTX_ROW_800_VGA];
+        timing = mode == 3u ? &timings[HSTX_ROW_720_VGA] : &timings[HSTX_ROW_800_VGA];
         vga_wide = true;
     }
 #endif

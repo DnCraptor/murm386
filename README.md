@@ -53,7 +53,7 @@ The production build has two memory-model classes:
 - `NO_PAGING=OFF` — normal paging firmware;
 - `NO_PAGING=ON` — separate direct-QSPI guest-RAM firmware, named with the `-np` suffix. The video profile does not change its SRAM layout.
 
-In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while HERCULES, EGA128 and VGA128 get 128 KiB / 64 pages. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
+In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. HERCULES gets 120 KiB / 60 pages: the other 8 KiB hold its code, which stays in flash with every other profile. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
 
 The paging implementation lives in `src/ega128_paging.c`. SD-backed paging uses `tmp/pagefile.sys`; supported hardware can use its PSRAM paging backend when available.
 

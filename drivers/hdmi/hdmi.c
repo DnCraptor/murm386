@@ -688,15 +688,15 @@ static inline __attribute__((always_inline)) void render_hercules_to(
 }
 
 #if defined(M2P2_HSTX_AUDIO)
-static void __time_critical_func(render_hercules_hstx_hdmi)(uint32_t line, uint32_t *out) {
+static void HERCULES_CODE(render_hercules_hstx_hdmi)(uint32_t line, uint32_t *out) {
     render_hercules_to(line, out, TEXT_HSTX_HDMI);
 }
 
-static void __time_critical_func(render_hercules_hstx_vga)(uint32_t line, uint32_t *out) {
+static void HERCULES_CODE(render_hercules_hstx_vga)(uint32_t line, uint32_t *out) {
     render_hercules_to(line, out, TEXT_HSTX_VGA);
 }
 #else
-static void __time_critical_func(render_hercules)(uint32_t line, uint8_t *out) {
+static void HERCULES_CODE(render_hercules)(uint32_t line, uint8_t *out) {
     render_hercules_to(line, out, TEXT_PIO);
 }
 #endif
@@ -1365,7 +1365,7 @@ static void __not_in_flash_func(hdmi_isr_800)(void) {
     }
     if (role == SVGA_ROLE_ACTIVE) {
 #if !defined(M2P2_HSTX_AUDIO)
-        if (video_phys_cur == HERC_PHYS_MODE)
+        if (video_profile_is_hercules())
             render_hercules(line, buf + (svga_active_x >> 1));
         else
 #endif
@@ -1903,18 +1903,22 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render_800)(uint32_t 
     return packet;
 }
 
+static hstx_video_packet_t *HERCULES_CODE(hdmi_hstx_render_hercules)(uint32_t line) {
+    hstx_video_packet_t *packet = &hstx_lines[line & 1u];
+    if (!hstx_video_is_vga())
+        render_hercules_hstx_hdmi(line, packet->payload.pairs);
+    else if (hstx_video_vga_is_wide())
+        render_hercules_hstx_vga(line, packet->payload.vga);
+    else
+        return NULL;
+    return packet;
+}
+
 static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line) {
-    if (video_profile_is_hercules() && video_phys_cur) {
-        hstx_video_packet_t *packet = &hstx_lines[line & 1u];
-        if (!hstx_video_is_vga())
-            render_hercules_hstx_hdmi(line, packet->payload.pairs);
-        else if (hstx_video_vga_is_wide())
-            render_hercules_hstx_vga(line, packet->payload.vga);
-        else
-            return NULL;
-        return packet;
+    if (video_phys_cur) {
+        if (video_profile_is_hercules()) return hdmi_hstx_render_hercules(line);
+        return hdmi_hstx_render_800(line);
     }
-    if (video_phys_cur) return hdmi_hstx_render_800(line);
 
     hstx_video_packet_t *packet = &hstx_lines[line & 1u];
     const bool vga_output = hstx_video_is_vga();

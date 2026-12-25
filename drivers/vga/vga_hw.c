@@ -1032,8 +1032,34 @@ extern volatile uint8_t video_phys_target;
 
 static int last_vga_mode = -1;
 
+/* 720 dots in text and in graphics. The renderers take the rest from the
+ * 6845. The OSD is drawn in 640x480, and the physical mode comes back here
+ * when it is gone. */
+static void HERCULES_CODE(vga_hw_new_frame_hercules)(void) {
+    int cx, cy, cs, ce;
+    if (vga_hercules_cursor_info(vga_state, &cx, &cy, &cs, &ce)) {
+        vga_hw_set_cursor(cx, cy, cs, ce, 0);
+        cursor_blink_state = vga_get_cursor_blink_phase(vga_state);
+    } else {
+        vga_hw_set_cursor(-1, -1, 0, 0, 0);
+    }
+    vga_text_blink_state = vga_text_attr_state(vga_state->ar[0x10], time_us_32());
+    current_mode = 2;
+    gfx_submode = HERC_SUBMODE;
+    const uint8_t want = osd_is_visible() ? 0 : HERC_PHYS_MODE;
+    if (want == video_phys_target) return;
+#if defined(M2P2_HSTX_AUDIO)
+    if (want) hstx_audio_no_vic();
+#endif
+    video_phys_request(want);
+}
+
 static void vga_hw_new_frame_deferred(void) {
     if (!vga_state) return;
+    if (video_profile_is_hercules()) {
+        vga_hw_new_frame_hercules();
+        return;
+    }
     // Update cursor
     int cx, cy, cs, ce, cv;
     vga_get_cursor_info(vga_state, &cx, &cy, &cs, &ce, &cv);
@@ -1052,22 +1078,6 @@ static void vga_hw_new_frame_deferred(void) {
     if (mode_changed) {
         vga_hw_set_mode(vga_mode);
         last_vga_mode = vga_mode;
-    }
-
-    if (video_profile_is_hercules()) {
-        /* 720 dots in text and in graphics. The renderers take the rest from
-         * the 6845. The OSD is drawn in 640x480, and the physical mode
-         * comes back here when it is gone. */
-        vga_text_blink_state = vga_text_attr_state(vga_state->ar[0x10], time_us_32());
-        gfx_submode = HERC_SUBMODE;
-        const uint8_t want = osd_is_visible() ? 0 : HERC_PHYS_MODE;
-        if (want != video_phys_target) {
-#if defined(M2P2_HSTX_AUDIO)
-            if (want) hstx_audio_no_vic();
-#endif
-            video_phys_request(want);
-        }
-        return;
     }
 
     if (vga_mode == 1) {
@@ -1479,7 +1489,7 @@ static inline __attribute__((always_inline)) uint32_t herc_vga_color(unsigned co
     return (vga_text_attr_colors[color & 15u] & 0xffu) * 0x01010101u;
 }
 
-static void __not_in_flash_func(vga_render_hercules)(uint32_t line, uint8_t *buf) {
+static void HERCULES_CODE(vga_render_hercules)(uint32_t line, uint8_t *buf) {
     uint8_t *out = buf + svga_active_x;
     herc_line_t at;
     const bool shown = !osd_is_visible() && herc_line(line, &at);
@@ -1570,7 +1580,7 @@ static void __not_in_flash_func(vga_isr_800)(void) {
         vga_svga_role[b] = (uint8_t)role;
     }
     if (role == SVGA_ROLE_ACTIVE) {
-        if (video_phys_cur == HERC_PHYS_MODE)
+        if (video_profile_is_hercules())
             vga_render_hercules(prep, buf);
         else
             vga_render_vbe4_800(prep, buf);
@@ -1920,7 +1930,7 @@ static inline void vga_hw_set_mode(int mode) {
     if (mode == 1) {
         active_start = DEFAULT_ACTIVE_START;
         active_end = DEFAULT_ACTIVE_END;
-        if (video_phys_target && !video_profile_is_hercules())
+        if (video_phys_target)
             video_phys_request(0);   // back to 640x480
     }
     current_mode = mode;
