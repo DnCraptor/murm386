@@ -63,8 +63,12 @@ int main(int argc, char **argv)
         return 1;
     }
     traces = r.x.dx == 0x5452;
-    if (traces)
-        printf("mode %s\n", text_traces[r.x.bx]);
+    if (traces) {
+        const unsigned mode = r.x.bx;
+        r.x.bx = 1;
+        printf("mode %s%s\n", text_traces[mode],
+               mode != 1 && call(0xE301, &r) && !r.x.bx ? "; off now (JITMEM 0): interpreter only" : "");
+    }
     else
         printf("translated code %s; fast16 interpreter: %s\n", text[r.x.bx], r.x.cx == 0x4650 ? "yes" : "no");
     r.x.bx = set ? 0xFFFF : 0;

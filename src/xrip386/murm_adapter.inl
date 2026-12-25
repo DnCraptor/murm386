@@ -1495,6 +1495,15 @@ void xrip_precompile_exec(CPU *cpu, uint32_t linear, uint32_t size)
 {
     if (!size || cpu->next_ip > 0xffffu || (cr0 & CR0_PG))
         return;
+#if FAST16_JIT && !XLAT_LOG
+    if (xlat_policy != XLAT_POLICY_ALWAYS) {    /* nothing of it would run */
+        xlat_release_due();
+#if FAST16_STATS
+        (void)jit16_memory(0);                  /* the counters, in JITMODE 1 too */
+#endif
+        return;
+    }
+#endif
     if (!xlat_busy)
         xrip_bind_memory();
     const uint32_t key = (uint32_t)segregs[regcs] << 16 | cpu->next_ip;

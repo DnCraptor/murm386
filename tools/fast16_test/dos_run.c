@@ -25,6 +25,8 @@
  *     -i        time is instructions with the translator too, as without it
  *   With the translator (run_dos.sh --jit), -a (default), -c or -i, and
  *     -p N      xlat_policy: 0 always, 1 never, 2 where it is faster
+ *     -J N      another JITMODE or JITMEM, by chance, at every N-th BIOS or
+ *               DOS call or so, and at every 16 N-th burst
  *     -P N      policy 0 before the program's first N million instructions
  */
 #include <sys/mman.h>
@@ -65,10 +67,16 @@ bool pc_xlat_safe_out(void *o, uint16_t port, bool word) { (void)o; (void)port; 
 bool pc_xlat_safe_out32(uint16_t port) { (void)port; return false; }
 void *xlat_test_calloc(size_t size)
 {
-    /* first the arena (PSRAM), then L1 (SRAM): known addresses for the clock model */
-    static uintptr_t at = 0x12000000u;
-    void *p = mmap((void *)at, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-    at += 0x1000000u;
+    /* the JIT memory (PSRAM) and L1 (SRAM): known addresses for the clock
+     * model. A block of 11 before is replaced (-J). */
+    static unsigned blocks;
+    unsigned at = 1;
+    if (size != XLAT_SRAM_ARENA_SIZE) {
+        at = blocks++ % 12u;
+        at += at != 0;
+    }
+    void *p = mmap((void *)(0x12000000u + at * 0x1000000u), size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
 void *xlat_test_near(size_t size)
@@ -428,9 +436,44 @@ static void out32(void *o, int p, u32 v) { out16(o, p, (u16)v); out16(o, p + 2, 
 #define AH cpu->gprx[0].r8[1]
 static bool finished;
 static cpu_int_hook_t services[256];
+#if XLAT
+static unsigned shuffle_every, shuffles[8];
+static void shuffle(unsigned rarer)
+{
+    static uint32_t seed = 7;
+    seed = seed * 1103515245u + 12345u;
+    if (!shuffle_every || (seed >> 8) % (shuffle_every * rarer)) return;
+    seed = seed * 1103515245u + 12345u;
+    const unsigned what = seed >> 24 & 7u;
+    shuffles[what]++;
+    if (what < 3u) xlat_set_policy((uint8_t)what);
+    else if (what == 7u) xlat_set_policy(XLAT_POLICY_FASTER);
+    else xlat_set_arenas(what == 3u ? 0 : what == 4u ? 65536u : 524288u, 393216u);
+}
+/* INT 2Fh AX=E3xxh as jit_2fh() (fdos_2fh.c) has it, for JITMEM.COM */
+static void carry(bool set);
+static void jit_control(void)
+{
+    xlat_arena_info_t i;
+    carry(false);
+    xlat_get_arenas(&i);
+    switch (AL) {
+        case 0x00: AL = 0xFF; BX = 0x4A54; CX = 1; break;
+        case 0x01: BX = i.arena >> 10; CX = i.pm32 >> 10; DX = i.arena_now >> 10; SI = i.pm32_now >> 10; DI = 0; AL = i.pending; break;
+        case 0x02: if (!xlat_set_arenas(BX * 1024u, CX * 1024u)) carry(true); break;
+        case 0x03: xlat_default_arenas(&i.arena, &i.pm32); xlat_set_arenas(i.arena, i.pm32); break;
+        case 0x0A: if (BX < XLAT_POLICIES) xlat_set_policy((uint8_t)BX); BX = xlat_policy; CX = 0x4650; DX = 0x5452; AX = 0; break;
+        case 0x0C: BX = xlat_block_size() >> 10; CX = xlat_policy; DX = 0x5452; AX = 0; break;
+        default: carry(true);
+    }
+}
+#else
+static void shuffle(unsigned rarer) { (void)rarer; }
+#endif
 /* A ROM stub (0F FF id), then IRET: CF and ZF go to the flags on the stack. */
 bool rp2350_bios_handler(CPU *c, uint8_t id)
 {
+    shuffle(1);
     if (!services[id].handler) return true;
     services[id].handler(c, services[id].opaque);
     const uint32_t at = SS_BASE + (uint16_t)(cpu->gprx[4].r16 + 4u);
@@ -676,6 +719,9 @@ static bool int_none(CPU *c, void *o)
     if (tracing) fprintf(stderr, "[%lu] INT%02X AX=%04X\n", retired, v, AX);
     if (v == 0x12) AX = 640;
     else if (v == 0x11) AX = 0x0021;
+#if XLAT
+    else if (v == 0x2F && AH == 0xE3) jit_control();
+#endif
     else if (v == 0x2F) {
         if (AX == 0x4300 && !no_xms) AL = 0x80;
         else if (AX == 0x4310 && !no_xms) { load_segment(reges, 0xF000); BX = 0x1100; }
@@ -717,6 +763,9 @@ static void report(void)
     vga_take_back();
 #endif
 #endif
+    if (shuffle_every)
+        fprintf(stderr, "shuffles: JITMODE 0 %u, 1 %u, 2 %u; JITMEM 0 %u, 64 %u, 512 %u; now %u, JITMEM block %u KB\n", shuffles[0], shuffles[1],
+                shuffles[2] + shuffles[7], shuffles[3], shuffles[4], shuffles[5] + shuffles[6], xlat_policy, xlat_block_size() >> 10);
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
                     "  %u translations, %.1f ms; %u evictions, %u cold, %u rejects\n",
@@ -887,6 +936,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[a], "-c")) { model_clock = true; async_clock = false; }
 #if XLAT
         else if (!strcmp(argv[a], "-p")) policy = atoi(argv[++a]);
+        else if (!strcmp(argv[a], "-J")) shuffle_every = (unsigned)atoi(argv[++a]);
         else if (!strcmp(argv[a], "-P")) policy_at = strtoul(argv[++a], NULL, 0) * 1000000ul;
 #endif
         else if (!strcmp(argv[a], "-K")) top_paragraph = strtoul(argv[++a], NULL, 0) * 64u - 1u;
@@ -966,10 +1016,11 @@ int main(int argc, char **argv)
             if (!load_program(argc, argv, a)) return 2;
         }
         cpu->native_done = false;
+        shuffle(16);
         if (halted) { if (!cpu->intr) { retired += 64; model_skipped += 10; if (!async_clock) tick(); if (!cpu->intr) continue; } halted = false; }
         const unsigned long before = retired;
 #if XLAT
-        if (retired >= policy_at) xlat_policy = (uint8_t)policy;
+        if (policy >= 0 && retired >= policy_at) { xlat_set_policy((uint8_t)policy); policy = -1; }
 #endif
         cpu->next_ip = XRIP_IP;
         int n = burst;

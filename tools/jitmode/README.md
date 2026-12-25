@@ -8,6 +8,9 @@
 Firmware without `FAST16_JIT` has other meanings: 0 always run translated
 code, 1 never, 2 only where it is faster than the interpreter.
 
+`JITMEM 0` (../jitmem) turns translated code off in modes 0 and 2 as well; `JITMODE` says so. Each mode
+takes only the PSRAM it needs, and a change of the mode gives back what the other one had.
+
 On a `FAST16_STATS=ON` firmware `JITMODE n` also starts counters, and
 `JITMODE` shows who ran the guest since: time, instructions, MIPS and
 clocks per instruction of fast16, the JIT and XRIP, and the opcodes most

@@ -500,8 +500,15 @@ void xlat_release(void);
 void xlat_native_enter(void);
 void xlat_native_leave(void);
 
+void xlat_set_policy(uint8_t policy);   /* JITMODE, at run time */
+void xlat_release_due(void);
+uint32_t xlat_block_size(void);         /* all the JIT memory allocated now, bytes */
+
 /* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
  * live in one span of the native PSRAM pool, which XMS shares.
+ * They are the older translator's: with FAST16_JIT it runs in JITMODE 0
+ * only, and the traces (JITMODE 2) have a block of a fixed size instead.
+ * An arena of 0 is no JIT memory in any mode: the interpreters only.
  * arena: the RM16 ring including the PM32 loan, bytes; 0: no JIT memory.
  * pm32:  cap of the PM32 ring loaned from it, bytes; 0: PM32 off.
  * The current block is returned to the pool at once, or when the native

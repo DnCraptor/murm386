@@ -171,8 +171,8 @@ typedef struct {
     uint32_t rm16_full_size; /* zero while no tail is loaned */
     bool pm32_return;
 #endif
-#if FAST16_JIT
-    void *jit16;            /* fast16_jit.c's, in the same span */
+#if FAST16_JIT && FAST16_STATS
+    void *stats;            /* fast16_stats_memory(), in the same span */
 #endif
     region_t region[XLAT_MAX_REGIONS];
     uint32_t page_regions[REGION_PAGE_COUNT][REGION_WORDS];
@@ -392,8 +392,20 @@ bool xlat_call_queue_blocked;
 #if defined(XLAT_HOST_TEST)
 void *xlat_test_calloc(size_t size);   /* executable, zeroed */
 void *xlat_test_near(size_t size);     /* the same, in the reach of a BL from the program */
-#define XLAT_ALLOC(size) xlat_test_calloc(size)
-#define XLAT_FREE() ((void)0)   /* test blocks are never reused */
+#include <sys/mman.h>
+/* (whole pages: any use of a block after it was given back is a fault) */
+static uint8_t *test_block;
+static size_t test_block_size;
+static void *XLAT_ALLOC(size_t size)
+{
+    test_block_size = size;
+    return test_block = xlat_test_calloc(size);
+}
+static void XLAT_FREE(void)
+{
+    if (test_block) mprotect(test_block, (test_block_size + 4095u) & ~4095u, PROT_NONE);
+    test_block = NULL;
+}
 static uint32_t stack_free(void)
 {
     return 0xffffffffu;
@@ -493,6 +505,7 @@ uint8_t *xlat_pm32_sram(uint32_t *size)
 bool jit16_lent;
 uint8_t *jit16_arena(uint32_t *size)
 {
+    xlat_release_due();                 /* the older translator's block */
 #if defined(XLAT_HOST_TEST)
     static uint8_t *code;               /* in the reach of a BL */
     if (!code) code = xlat_test_near(XLAT_SRAM_ARENA_SIZE);
@@ -525,11 +538,8 @@ static uint32_t room_next, room_wait, room_from;        /* us */
 static uint32_t room_at;
 #endif
 static bool room_lent, room_never;
-#if defined(XLAT_HOST_TEST)
-static uint8_t *room_copy(void) { return NULL; }
-#else
-static uint8_t *room_copy(void) { return (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size); }
-#endif
+static uint8_t *traces_block;
+static uint8_t *room_copy(void) { return traces_block + ALIGN8(jit16_memory_size); }
 static uint8_t *room_l1;                /* what the traces have otherwise */
 static uint32_t room_l1_size;
 static void fast32_room_back(void)
@@ -651,19 +661,36 @@ void fast32_unload(void)
 }
 #endif
 /* and what it need not have in SRAM */
-#if defined(XLAT_HOST_TEST)
-uint8_t jit16_psram[1u << 20] __attribute__((aligned(8)));
-void *jit16_memory(uint32_t size) { return size <= sizeof(jit16_psram) ? jit16_psram : NULL; }
+/* JITMODE 2: the traces have this block, and the older translator has no
+ * memory (st is NULL; not so in XLAT_LOG builds, whose log is there too).
+ * JITMODE 0: the other way round. 1: neither (or this, for FAST16_STATS). */
+static uint8_t *traces_block;
 #if FAST16_STATS
-void *fast16_stats_memory(void) { return jit16_psram + sizeof(jit16_psram) - FAST16_STATS_MEMORY; }
-#endif
+#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY)
+void *fast16_stats_memory(void)
+{
+    return st ? st->stats : traces_block ? traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY : NULL;
+}
 #else
-static __attribute__((noinline)) bool ready(bool optional);
-void *jit16_memory(uint32_t size) { (void)size; return ready(false) ? st->jit16 : NULL; }
+#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY)
+#endif
+void *jit16_memory(uint32_t size)
+{
+    (void)size;
+    if (traces_block) return traces_block;
+    if (xlat_policy == XLAT_POLICY_ALWAYS || native_depth || disabled || release_pending || !cfg_arena)
+        return NULL;
+    traces_block = XLAT_ALLOC(TRACES_BLOCK);
+    if (!traces_block) {
+        disabled = true;                /* until xlat_release() */
+        xlat_stats.alloc_failed = 1;
+        return NULL;
+    }
 #if FAST16_STATS
-void *fast16_stats_memory(void) { return st ? (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size) + ROOM_COPY : NULL; }
+    xlat_memset(traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY, 0, FAST16_STATS_MEMORY);
 #endif
-#endif
+    return traces_block;
+}
 #endif
 
 /* rt->cur when no region runs */
@@ -1323,17 +1350,13 @@ static __attribute__((noinline)) bool ready(bool optional)
     uint32_t arena_size = cfg_arena;
     uint8_t *block;
     size_t log_off;
-#if FAST16_JIT
-#if FAST16_STATS
-    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY;
+#if FAST16_JIT && FAST16_STATS
+    const uint32_t stats_size = FAST16_STATS_MEMORY;
 #else
-    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + ROOM_COPY;
-#endif
-#else
-    const uint32_t jit16_size = 0;
+    const uint32_t stats_size = 0;
 #endif
     for (;;) {
-        log_off = arena_off + arena_size + jit16_size;
+        log_off = arena_off + arena_size + stats_size;
         block = (uint8_t *)XLAT_ALLOC(log_off + XLAT_LOG_SIZE + XLAT_PC_LOG_EXTRA +
                                       XLAT_CLICK_LOG_EXTRA + XLAT_AUDIO_LOG_EXTRA);
         if (block || arena_size <= 32768u)
@@ -1357,11 +1380,9 @@ static __attribute__((noinline)) bool ready(bool optional)
         sram_arena = xlat_test_calloc(XLAT_SRAM_ARENA_SIZE);
 #endif
     st->arena.size = arena_size;
-#if FAST16_JIT
-    st->jit16 = block + arena_off + arena_size;
-#if FAST16_STATS
-    xlat_memset(fast16_stats_memory(), 0, FAST16_STATS_MEMORY);
-#endif
+#if FAST16_JIT && FAST16_STATS
+    st->stats = block + arena_off + arena_size;
+    xlat_memset(st->stats, 0, FAST16_STATS_MEMORY);
 #endif
 #if XLAT_LOG
     st->log = (char *)block + log_off;
@@ -1396,6 +1417,9 @@ void xlat_release(void)
     ps_set_arenas(0, 0, 0, 0, 0, 0);
 #endif
     st = NULL;
+#if FAST16_JIT
+    traces_block = NULL;
+#endif
     disabled = false;
 }
 
@@ -1404,8 +1428,21 @@ void xlat_flush(void)
 #if XLAT_PM32
     pm32_cache_flush();
 #endif
-    if (!st)
+    if (!st) {
+#if FAST16_JIT
+        xlat_write_hi = 0;
+        xlat_memset(xlat_entry_map, 0, sizeof(xlat_entry_map));
+        xlat_memset(xlat_code_map, 0, sizeof(xlat_code_map));
+#if FAST32
+        if (fast32_loaded) {            /* the tables are its own now */
+            jit32_flush();
+            return;
+        }
+#endif
+        jit16_flush();
+#endif
         return;
+    }
     if (gap_rt) {
         /* FDOS can switch processes inside a helper called by the
          * trampoline. Invalidate now, but keep code and descriptors
@@ -1441,7 +1478,11 @@ void xlat_flush(void)
 /* Free the block, outside any native call. */
 static void free_block(void)
 {
+#if FAST16_JIT
+    const bool had = st || traces_block;
+#else
     const bool had = st != NULL;
+#endif
 #if XLAT_PM32
     if (!pm32_cache_release())
         return;             /* PM32 native code still on the stack */
@@ -1472,6 +1513,7 @@ void xlat_native_leave(void)
 #endif
 }
 
+static void give_back(void);
 bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
 {
     if (arena && (arena < XLAT_ARENA_MIN || arena > XLAT_ARENA_MAX))
@@ -1484,6 +1526,12 @@ bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
     (void)pm32;
 #endif
     cfg_arena_kb = (uint16_t)(arena >> 10);
+    give_back();
+    return true;
+}
+
+static void give_back(void)
+{
     /* A native call in progress (gap_rt) still returns into the block,
      * and PM32 native code may be on the stack: defer. */
     if (gap_rt
@@ -1496,7 +1544,33 @@ bool xlat_set_arenas(uint32_t arena, uint32_t pm32)
     } else {
         free_block();
     }
-    return true;
+}
+
+/* JITMODE: each has its own block, or none. */
+void xlat_set_policy(uint8_t policy)
+{
+    if (policy == xlat_policy)
+        return;
+    xlat_policy = policy;
+    fast32_unload();
+    give_back();
+}
+
+/* A deferred release, when xlat_run() does not come (JITMODE 1 and 2). */
+void xlat_release_due(void)
+{
+    if (release_pending && !gap_rt)
+        free_block();
+}
+
+uint32_t xlat_block_size(void)
+{
+#if defined(XLAT_HOST_TEST)
+    return test_block ? test_block_size : 0;
+#else
+    const fdos_psram_span *const span = fdos_native_span_next(XLAT_SPAN_OWNER, NULL);
+    return span ? span->size : 0;
+#endif
 }
 
 void xlat_default_arenas(uint32_t *arena, uint32_t *pm32)
