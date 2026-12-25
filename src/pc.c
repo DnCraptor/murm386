@@ -2627,6 +2627,13 @@ void bios_post(PC *pc) {
                so preserve its historical guest-visible vector. */
             pstore16(ipa * 4, 0x00FF);
             pstore16(ipa * 4 + 2, 0xFFE0);
+        } else if (ipa >= 0x78) {
+            /* Nobody's vectors: the same IRET as INT 3.
+               Heroes of Might and Magic II without its videos plays them
+               through a null pointer: the number of frames is INT 3, the
+               current one INT DDh. It ends if they are equal, and never
+               with INT DDh = F000:C997 below INT 3 = FFF0:0006. */
+            point2iret(ipa);
         } else {
             pstore16(ipa * 4, NATIVE_BIOS_STUB_OFF_FOR(ipa));
             pstore16(ipa * 4 + 2, NATIVE_BIOS_STUB_SEG);
