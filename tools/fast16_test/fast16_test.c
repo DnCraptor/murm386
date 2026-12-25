@@ -631,10 +631,9 @@ int main(int argc, char **argv)
     const unsigned n = argc > 1 ? (unsigned)atoi(argv[1]) : 20000, seed = argc > 2 ? (unsigned)atoi(argv[2]) : 1;
     rng = 12345;
     for (uint32_t i = 0; i < RAM_SIZE; i += 4) { const uint32_t v = rnd(); memcpy(ram + i, &v, 4); }
-    for (unsigned v = 0; v < 256; ++v) {            /* every vector: HLT at 0050:0000 */
-        const uint32_t e = 0x00500000u; memcpy(ram + 4 * v, &e, 4);
-    }
-    ram[0x500] = 0xF4;
+    /* every vector: NOP, HLT in the BIOS segment, which fast16 enters and leaves */
+    for (unsigned v = 0; v < 256; ++v) { const uint32_t e = 0xF0000500u; memcpy(ram + 4 * v, &e, 4); }
+    ram[0xF0500] = 0x90; ram[0xF0501] = 0xF4;
 #ifdef PROTECTED
     a20_enabled = 1;
     descriptors();

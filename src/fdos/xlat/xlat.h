@@ -455,7 +455,7 @@ uint32_t fast16_stats_top(unsigned rank, unsigned *opcode);
 void fast16_stats_reset(void);
 #endif
 
-#if FAST32 && !defined(XLAT_HOST_TEST)
+#if FAST32
 /* The interpreter of flat protected-mode code (fast32_m33.S) shares SRAM with
  * the traces of fast16 and the L1 of the older translator: fast32_load()
  * puts it there when a program runs enough protected-mode code; it stays

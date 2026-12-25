@@ -10,13 +10,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/fast16_test"
 flags=(-g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie -fno-stack-protector -w
-    -DNO_PAGING -DFAST16=1 -DFAST16_COUNT -Istub -I../../src)
-sources=(fast16_test.c ../../src/xrip386/fast16_m33.S)
+    -DNO_PAGING -DFAST16=1 -DFAST32=1 -DFAST16_COUNT -Istub -I../../src)
+sources=(fast16_test.c ../../src/xrip386/fast16_m33.S ../../src/xrip386/fast32_m33.S)
 if [[ "${1:-}" == --32 || "${1:-}" == --protected ]]; then
     test=fast32_test.c
     [[ "$1" == --32 ]] || { test=fast16_test.c; flags+=(-DPROTECTED); }
-    arm-linux-gnueabihf-gcc "${flags[@]}" -DFAST32=1 "$test" ../../src/xrip386/fast16_m33.S \
-        ../../src/xrip386/fast32_m33.S -Wl,-z,noexecstack -o "$out-32"
+    arm-linux-gnueabihf-gcc "${flags[@]}" "$test" "${sources[@]:1}" -Wl,-z,noexecstack -o "$out-32"
     pids=()
     for k in $(seq "$(nproc)"); do
         qemu-arm "$out-32" "${2:-12000}" $((${3:-1} + k * 10000000)) | grep -v '^\[op_' & pids+=($!)

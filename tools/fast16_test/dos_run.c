@@ -69,6 +69,9 @@ void *xlat_test_calloc(size_t size)
 void *xlat_test_near(size_t size)
 {
     void *p = mmap((void *)0x00900000, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+#if FAST32
+    fast32_test_traces = p; fast32_test_traces_size = (uint32_t)size;     /* stub/fast32_arena.h */
+#endif
     return p == MAP_FAILED ? NULL : p;
 }
 #define HOST_WRITE(at, n) xlat_note_host_write(at, n)
@@ -523,6 +526,9 @@ static void report(void)
                                  k & 4 ? "32-bit stack " : "", k & 8 ? "shadow " : "", k & 16 ? "V86 " : "", k & 32 ? "A20 off " : "",
                                  k & 64 ? "TF " : "", left_why[k]);
 #endif
+#if FAST32
+    fprintf(stderr, "fast32: loaded %u times, now %s\n", fast32_test_loads, fast32_loaded ? "in" : "out");
+#endif
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
                     "  %u translations, %.1f ms; %u evictions, %u cold, %u rejects\n",
@@ -603,6 +609,47 @@ __attribute__((noinline)) void profile_starts(void)
     __asm volatile ("");
 }
 
+/* argv[a] with the arguments up to a "+" */
+static bool load_program(int argc, char **argv, int a)
+{
+    n_blocks = 0;
+    memset(xms_blocks, 0, sizeof(xms_blocks));
+    /* PSP, environment, EXE */
+    uint16_t largest;
+    const uint16_t env = 0x0F00;
+    memcpy(ram + env * 16, "PATH=C:\\\0\0\1\0C:\\", 15);
+    for (unsigned k = 0; k < 13 && argv[a][k]; ++k) ram[env * 16 + 15 + k] = (uint8_t)toupper(argv[a][k]);
+    allocate(top_paragraph - PSP, &largest);
+    uint8_t *psp = ram + PSP * 16;
+    psp[0] = 0xCD; psp[1] = 0x20; psp[2] = (uint8_t)top_paragraph; psp[3] = (uint8_t)(top_paragraph >> 8); memcpy(psp + 0x2C, &env, 2);
+    char tail[128] = "";
+    for (int k = a + 1; k < argc && strcmp(argv[k], "+"); ++k) { strcat(tail, " "); strcat(tail, argv[k]); }
+    psp[0x80] = (uint8_t)strlen(tail); strcpy((char *)psp + 0x81, tail); psp[0x81 + strlen(tail)] = 13;
+    const int fd = host_open(argv[a], O_RDONLY);
+    static uint8_t image[1 << 20];
+    const ssize_t size = fd < 0 ? -1 : read(fd, image, sizeof(image));
+    if (size < 28) { fprintf(stderr, "cannot read %s\n", argv[a]); return false; }
+    if (image[0] == 'M' && image[1] == 'Z') {
+        const uint16_t *h = (const uint16_t *)image;
+        const uint32_t header = h[4] * 16u, length = h[2] * 512u - (h[1] ? 512u - h[1] : 0u) - header;
+        const uint16_t base = PSP + 0x10;
+        memcpy(ram + base * 16u, image + header, length);
+        for (unsigned k = 0; k < h[3]; ++k) {
+            uint16_t at[2]; memcpy(at, image + h[12] + 4 * k, 4);
+            uint16_t w; uint8_t *p = ram + (base + at[1]) * 16u + at[0];
+            memcpy(&w, p, 2); w += base; memcpy(p, &w, 2);
+        }
+        load_segment(regcs, base + h[11]); XRIP_IP = h[10];
+        load_segment(regss, base + h[7]); cpu->gprx[4].r32 = h[8];
+    } else {
+        memcpy(psp + 0x100, image, (size_t)size);
+        load_segment(regcs, PSP); XRIP_IP = 0x100; load_segment(regss, PSP); cpu->gprx[4].r32 = 0xFFFC;
+    }
+    load_segment(regds, PSP); load_segment(reges, PSP);
+    x86_flags.value = 0x0202;
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     unsigned long limit = ~0ul, every = 0, next_shot = 0;
@@ -641,7 +688,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[a], "-e")) every = strtoul(argv[++a], NULL, 0) * 1000000ul;
         else break;
     }
-    if (a >= argc) { fprintf(stderr, "usage: dos_run [-x] [-m MIPS] [-n MINSNS] [-d DIR] [-s PPM [-e MINSNS]] [-t] PROGRAM [arguments]\n"); return 2; }
+    if (a >= argc) { fprintf(stderr, "usage: dos_run [-x] [-m MIPS] [-n MINSNS] [-d DIR] [-s PPM [-e MINSNS]] [-t] PROGRAM [arguments] [+ PROGRAM [arguments]]...\n"); return 2; }
     ram = mmap((void *)0x11000000, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 #ifdef F16_PROFILE
     if (mmap((void *)0x44000000, 0x800000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return 2;
@@ -678,39 +725,7 @@ int main(int argc, char **argv)
         services[0x67].handler = int_ems;
     }
 
-    /* PSP, environment, EXE */
-    uint16_t largest;
-    const uint16_t env = 0x0F00;
-    memcpy(ram + env * 16, "PATH=C:\\\0\0\1\0C:\\", 15);
-    for (unsigned k = 0; k < 13 && argv[a][k]; ++k) ram[env * 16 + 15 + k] = (uint8_t)toupper(argv[a][k]);
-    allocate(top_paragraph - PSP, &largest);
-    uint8_t *psp = ram + PSP * 16;
-    psp[0] = 0xCD; psp[1] = 0x20; psp[2] = (uint8_t)top_paragraph; psp[3] = (uint8_t)(top_paragraph >> 8); memcpy(psp + 0x2C, &env, 2);
-    char tail[128] = "";
-    for (int k = a + 1; k < argc; ++k) { strcat(tail, " "); strcat(tail, argv[k]); }
-    psp[0x80] = (uint8_t)strlen(tail); strcpy((char *)psp + 0x81, tail); psp[0x81 + strlen(tail)] = 13;
-    const int fd = host_open(argv[a], O_RDONLY);
-    static uint8_t image[1 << 20];
-    const ssize_t size = fd < 0 ? -1 : read(fd, image, sizeof(image));
-    if (size < 28) { fprintf(stderr, "cannot read %s\n", argv[a]); return 2; }
-    if (image[0] == 'M' && image[1] == 'Z') {
-        const uint16_t *h = (const uint16_t *)image;
-        const uint32_t header = h[4] * 16u, length = h[2] * 512u - (h[1] ? 512u - h[1] : 0u) - header;
-        const uint16_t base = PSP + 0x10;
-        memcpy(ram + base * 16u, image + header, length);
-        for (unsigned k = 0; k < h[3]; ++k) {
-            uint16_t at[2]; memcpy(at, image + h[12] + 4 * k, 4);
-            uint16_t w; uint8_t *p = ram + (base + at[1]) * 16u + at[0];
-            memcpy(&w, p, 2); w += base; memcpy(p, &w, 2);
-        }
-        load_segment(regcs, base + h[11]); XRIP_IP = h[10];
-        load_segment(regss, base + h[7]); cpu->gprx[4].r32 = h[8];
-    } else {
-        memcpy(psp + 0x100, image, (size_t)size);
-        load_segment(regcs, PSP); XRIP_IP = 0x100; load_segment(regss, PSP); cpu->gprx[4].r32 = 0xFFFC;
-    }
-    load_segment(regds, PSP); load_segment(reges, PSP);
-    x86_flags.value = 0x0202;
+    if (!load_program(argc, argv, a)) return 2;
     retired = 0;
     if (async_clock) {
         sigemptyset(&alarm_set); sigaddset(&alarm_set, SIGALRM);
@@ -720,7 +735,17 @@ int main(int argc, char **argv)
         setitimer(ITIMER_REAL, &every_us, NULL);
     }
 
-    while (!finished && retired < limit) {
+    while (retired < limit) {
+        if (finished) {
+            while (a < argc && strcmp(argv[a], "+")) ++a;
+            if (++a >= argc) break;
+            fprintf(stderr, "\nexit code %d, %.1f M instructions; next: %s\n", exit_code, retired / 1e6, argv[a]);
+#if XLAT
+            xlat_process_exit();
+#endif
+            finished = false;
+            if (!load_program(argc, argv, a)) return 2;
+        }
         cpu->native_done = false;
         if (halted) { if (!cpu->intr) { retired += 64; model_skipped += 10; if (!async_clock) tick(); if (!cpu->intr) continue; } halted = false; }
         const unsigned long before = retired;

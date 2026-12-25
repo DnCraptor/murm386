@@ -494,11 +494,13 @@ uint8_t *jit16_arena(uint32_t *size)
     return NULL;
 #endif
 }
-#if FAST32 && !defined(XLAT_HOST_TEST)
+#if FAST32
+#if defined(XLAT_HOST_TEST)
+void fast32_test_arena(bool in);        /* tools/fast16_test/stub/fast32_arena.h */
+#endif
 bool fast32_loaded;
 bool fast32_load(uint32_t now)
 {
-    extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
     /* Real-mode programs that only visit protected mode keep the traces:
      * of the instructions since the first of 64 calls (up to 1024 each)
      * a quarter must be protected-mode code. */
@@ -514,9 +516,14 @@ bool fast32_load(uint32_t now)
         return false;
     jit16_lent = true;
     jit16_flush();
+#if defined(XLAT_HOST_TEST)
+    fast32_test_arena(true);
+#else
+    extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
     const uint32_t size = (uint32_t)(__fast32_end__ - __fast32_start__);
     xlat_memcpy(__fast32_start__, __fast32_source__, size);
     xlat_sync_code(__fast32_start__, size);
+#endif
     return fast32_loaded = true;
 }
 /* The traces come back. The arena of PM32 (JITMODE 0) keeps them out. */
@@ -525,6 +532,9 @@ void fast32_unload(void)
     if (!fast32_loaded)
         return;
     fast32_loaded = false;
+#if defined(XLAT_HOST_TEST)
+    fast32_test_arena(false);
+#endif
 #if XLAT_PM32
     if (st && st->rm16_full_size) return;
 #endif

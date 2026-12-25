@@ -64,7 +64,7 @@
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
     .section .fast32.text, "ax", %progbits
 #else
-    .text
+    .section fast32_text, "ax", %progbits
 #endif
     .balign 4
     .global fast32_run
@@ -2033,7 +2033,7 @@ fast32_run:
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
     .section .fast32.data, "aw", %progbits
 #else
-    .data
+    .section fast32_data, "aw", %progbits
 #endif
     .balign 8
     .space  12                  /* the state */

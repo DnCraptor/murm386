@@ -413,7 +413,7 @@ fast16_run:
 1:  ldr     r1, [r6, #S_CS]
     rsbs    r2, r1, #0xA0000
 #if FAST32
-    bls.w   .Lrebase_high
+    bls     .Lrebase_high
 .Lrebased:
 #else
     bls     .Lleave             /* code above conventional memory */
@@ -431,6 +431,18 @@ fast16_run:
     ldr     r9, [r6, #S_DS]
     ldr     r10, [r6, #S_SS]
     NEXT
+#if FAST32
+.Lrebase_high:                  /* code above conventional memory: ROM, or, in */
+    ldr     r2, [r6, #S_EXT]    /* protected mode only, extended memory */
+    cmp     r2, #0x10000
+    bls     .Lleave
+    subs    r2, r2, #0x10000
+    sub     r3, r1, #0x100000
+    cmp     r3, r2
+    bhs     .Lleave
+    mov     r2, #0x10000
+    b       .Lrebased
+#endif
 
 .Lbatch:
     ldr     r3, [r6, #S_OVR]
@@ -1921,21 +1933,14 @@ fast16_run:
 #if FAST32
 /* ---- 16-bit protected mode ----
  * Whatever loads a segment register goes to f16_protected() then; what that
- * does not take is XRIP's. This lies with fast32, in the SRAM of the traces. */
+ * does not take is XRIP's. This lies with fast32, in the SRAM of the traces,
+ * and is there only after fast32_load(): real mode must not come here. */
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
     .section .fast32.text.fast16, "ax", %progbits
+#else
+    .section fast32_text, "ax", %progbits
 #endif
     .balign 4
-.Lrebase_high:                  /* CS above conventional memory, IP in r0 */
-    ldr     r2, [r6, #S_EXT]
-    cmp     r2, #0x10000
-    bls.w   .Lleave
-    subs    r2, r2, #0x10000
-    sub     r3, r1, #0x100000
-    cmp     r3, r2
-    bhs.w   .Lleave
-    mov     r2, #0x10000
-    b.w     .Lrebased
     .thumb_func
     .global f16_protected_ff
 f16_protected_ff:               /* CALL and JMP far, or anything else of FF */
@@ -1965,9 +1970,7 @@ f16_protected_op:               /* the operand's address in r0, IP after it */
     beq.w   .Lfallback_m
     b.w     .Lfallback
     .ltorg
-#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
     .section .time_critical.fast16, "ax", %progbits
-#endif
 #endif
 
 #if FAST16_JIT

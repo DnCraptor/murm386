@@ -8,7 +8,8 @@
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
 #define F32_CODE(name) __attribute__((noinline, used, section(".fast32.text." #name))) name
 #else
-#define F32_CODE(name) __attribute__((noinline, used)) name
+#define F32_CODE(name) __attribute__((noinline, used, section("fast32_text"))) name
+#include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
 #endif
 
 /* As fast16_run(); extended: the size of extended memory, ports: I/O needs
@@ -24,10 +25,10 @@ uint32_t fast32_run(uint32_t limit, CPU *cpu, uint32_t extended, uint32_t ports)
 
 /* Its code is in place: over the SRAM of the translators, from the first
  * time to the end of the program (xlat_cache.c). */
-#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+#if XLAT
 #define f32_here() (fast32_loaded || fast32_load((uint32_t)retired))
 #else
-#define f32_here() true
+#define f32_here() fast32_test_here()
 #endif
 
 /* May it run now? 32-bit code and stack, flat, no paging, no single step, no
