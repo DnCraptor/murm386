@@ -471,10 +471,7 @@ void config_set_voltage(int v) {
 }
 int config_get_video_adapter(void) { return cfg_video_adapter; }
 void config_set_video_adapter(int profile) {
-#if defined(NO_PAGING)
-    profile = VIDEO_ADAPTER_VGA256;
-#endif
-    if (profile < VIDEO_ADAPTER_MCGA || profile > VIDEO_ADAPTER_VGA256)
+    if (profile < VIDEO_ADAPTER_MCGA || profile >= VIDEO_ADAPTER_COUNT)
         return;
     if (cfg_video_adapter != profile) {
         cfg_video_adapter = profile;
@@ -634,12 +631,6 @@ bool config_safe_load(void) {
 
 static bool safe_write_values(FIL *fp) {
     char line[80];
-    static const char *video_values[] = {
-        "MCGA", "EGA128", "EGA256", "VGA128", "VGA256"
-    };
-    int v = cfg_video_adapter;
-    if (v < VIDEO_ADAPTER_MCGA || v > VIDEO_ADAPTER_VGA256)
-        v = VIDEO_ADAPTER_VGA256;
 #define SAVE_NUM(key, val) do { \
         snprintf(line, sizeof(line), key "=%d\r\n", (int)(val)); \
         if (!write_line(fp, line)) return false; \
@@ -647,7 +638,7 @@ static bool safe_write_values(FIL *fp) {
     if (!write_line(fp, "\r\n[cpu]\r\n")) return false;
     SAVE_NUM("fpu", cfg_fpu);
     if (!write_line(fp, "\r\n[murm-286]\r\n")) return false;
-    if (!write_key_value(fp, "video=", video_values[v])) return false;
+    if (!write_key_value(fp, "video=", video_profile_config_value(cfg_video_adapter))) return false;
     SAVE_NUM("pcspeaker", cfg_pcspeaker);
     SAVE_NUM("adlib", cfg_adlib);
     SAVE_NUM("soundblaster", cfg_soundblaster);
@@ -790,14 +781,8 @@ bool config_save_all(void) {
 
     // Hardware settings (murm-286-specific)
     write_line(&fp, "\r\n[murm-286]\r\n");
-    {
-        static const char *video_values[] = { "MCGA", "EGA128", "EGA256", "VGA128", "VGA256" };
-        int v = cfg_video_adapter;
-        if (v < VIDEO_ADAPTER_MCGA || v > VIDEO_ADAPTER_VGA256)
-            v = VIDEO_ADAPTER_VGA256;
-        snprintf(line, sizeof(line), "video=%s\r\n", video_values[v]);
-        write_line(&fp, line);
-    }
+    snprintf(line, sizeof(line), "video=%s\r\n", video_profile_config_value(cfg_video_adapter));
+    write_line(&fp, line);
     snprintf(line, sizeof(line), "native_dos=%d\r\n", cfg_native_dos);
     write_line(&fp, line);
     snprintf(line, sizeof(line), "pcspeaker=%d\r\n", cfg_pcspeaker);
@@ -894,9 +879,6 @@ int parse_frank_386_ini(void* user, const char* section,
     } else if (strcmp(name, "video") == 0) {
         VideoAdapterProfile profile;
         if (video_profile_parse(value, &profile)) {
-#if defined(NO_PAGING)
-            profile = VIDEO_ADAPTER_VGA256;
-#endif
             cfg_video_adapter = (int)profile;
             if (!config_safe_setup) video_profile_set(profile);
         }

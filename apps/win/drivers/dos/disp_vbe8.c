@@ -1,9 +1,10 @@
 /*
  * disp_vbe8.c - packed 8 bpp VGA/VBE display driver.
  *
- * Standalone: draw directly in local VRAM. EXT HOST: allocate the single
- * addressable GDI surface and send dirty rectangles via RAW VRAM (API v25).
- * The BIOS must accept the mode and the physical backing must fit it.
+ * A mode that fits the local VRAM buffer is drawn directly in it. Otherwise
+ * (EXT HOST; 101h on a single board with the VGA 512K adapter) allocate the
+ * single addressable GDI surface and send dirty rectangles via RAW VRAM
+ * (API v25). The BIOS must accept the mode and the VRAM must fit it.
  * Keep 100h as the default; 101h/103h require BIOS support.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
@@ -18,14 +19,14 @@
 
 static const struct { uint16_t mode; int w, h; } vbe8_modes[] = {
     { 0x100, 640, 400 },     /* default: largest 8 bpp mode that fits 256 KB */
-    { 0x101, 640, 480 },     /* SVGA512; BIOS rejects on legacy profiles */
-    { 0x103, 800, 600 },     /* SVGA512 digital output only */
+    { 0x101, 640, 480 },     /* VGA 512K or EXT HOST; else the BIOS rejects it */
+    { 0x103, 800, 600 },     /* EXT HOST, digital output only */
     { 0x013, 320, 200 },     /* plain VGA, always present */
 };
 
 static win_surface surf;
 static uint16_t saved_mode;
-static const dos_video_raw_api *remote;
+static const dos_video_raw_api *remote;     /* NULL: surf.bits is the VRAM */
 
 static int bios_set_mode(uint16_t mode)
 {
@@ -58,21 +59,21 @@ static int vbe8_enable(int want_w, int want_h, int want_bpp)
 {
     if (surf.bits || (want_bpp && want_bpp != 8))
         return -1;
-    uint32_t size = 0;
+    uint32_t size = 0, raw_size = 0;
     uint8_t *fb = dos_video_get_buffer(&size);
-    const dos_video_raw_api *api = NULL;
-    if (!fb) {
-        api = dos_video_raw();
-        if (!api || !api->size || !api->write)
-            return -1;
-        size = api->size();
-    }
+    const dos_video_raw_api *raw = dos_video_raw();
+    if (!fb)
+        size = 0;
+    if (raw && raw->size && raw->write)
+        raw_size = raw->size();
     for (unsigned i = 0; i < sizeof(vbe8_modes) / sizeof(vbe8_modes[0]); i++) {
         int w = vbe8_modes[i].w, h = vbe8_modes[i].h;
         size_t bytes = (size_t)w * h;
-        if ((want_w && w != want_w) || (want_h && h != want_h) || bytes > size)
+        const dos_video_raw_api *api = bytes > size ? raw : NULL;
+        if ((want_w && w != want_w) || (want_h && h != want_h) ||
+            (api ? bytes > raw_size : bytes > size))
             continue;
-        uint8_t *bits = fb ? fb : (uint8_t *)calloc(bytes, 1);
+        uint8_t *bits = api ? (uint8_t *)calloc(bytes, 1) : fb;
         if (!bits)
             continue;
         saved_mode = bios_get_mode();
@@ -80,7 +81,7 @@ static int vbe8_enable(int want_w, int want_h, int want_bpp)
             if (api) free(bits);
             continue;
         }
-        /* A normal BIOS mode set clears VRAM. The remote GDI surface was
+        /* A normal BIOS mode set clears VRAM. The separate GDI surface was
          * zeroed above; no redundant full-frame transfer is necessary. */
         remote = api;
         surf.bits = bits;

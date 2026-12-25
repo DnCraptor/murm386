@@ -75,7 +75,17 @@ static bool to_planes(uint32_t a, uint32_t v, unsigned bytes)
     type iomem_read##bits(void *o, uint32_t a) { (void)o; last_read = a ^ (bits) << 24; return (type)(a * 0x9e3779b1u >> 7); } \
     void iomem_write##bits(void *o, uint32_t a, type v) { (void)o; if (to_planes(a, v, (bits) / 8)) return; bus_note(last_read); bus_note(a ^ (bits) << 26); bus_note(v); }
 IOMEM(8, uint8_t) IOMEM(16, uint16_t) IOMEM(32, uint32_t)
-uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
+/* Like VBE 101h (vga.c): a copy ends with a band, here of 64 bytes, also in the
+ * middle of an element. */
+static uint8_t *ram;
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
+{
+    if (!vga_direct.base || vga_direct.shift || d - 0xA0000u >= 0x10000u || n > 0xB0000u - d ||
+        s >= phys_mem_size || n > phys_mem_size - s || (s < 0x100000u && s + n > 0xA0000u)) return 0;
+    if (n > 64u - (d & 63u)) n = 64u - (d & 63u);
+    for (uint32_t k = 0; k < n; ++k) to_planes(d + k, ram[s + k], 1);
+    return n;
+}
 static u8 io_r8(void *o, int p) { (void)o; bus_note(p); return (u8)(p * 37 + 5); }
 static u16 io_r16(void *o, int p) { (void)o; bus_note(p + 1); return (u16)(p * 1237 + 5); }
 static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
@@ -157,8 +167,19 @@ static bool same_code(const uint8_t *now_there)
 static uint8_t any(const uint8_t *list, unsigned n) { return list[below(n)]; }
 #define ANY(...) any((const uint8_t[]){ __VA_ARGS__ }, sizeof((const uint8_t[]){ __VA_ARGS__ }))
 
+/* A copy to the screen that starts anywhere: it may end with a band. */
+static void copy_to_screen(void)
+{
+    put(0xBE); put32(0x101000u + below(0x30000u));
+    put(0xBF); put32(0xA0000u + below(0xFF00u));
+    put(0xB9); put32(1u + below(60u));
+    put(0xFC); put(0xF3);
+    if (!below(3)) put(0x66);
+    put(below(4) ? 0xA5 : 0xA4);
+}
 static void instruction(void)
 {
+    if (!below(100)) { copy_to_screen(); return; }
     if (!below(14)) {                           /* transfers through a register or memory */
         const unsigned r = ANY(0, 1, 2, 3, 5, 6, 7);
         const uint32_t at = 0x101000u + below(0x3A000u);

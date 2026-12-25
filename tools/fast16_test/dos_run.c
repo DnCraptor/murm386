@@ -129,6 +129,8 @@ static void vga_direct_update(void)
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
 {
     if (s + n > 0xA0000u || d < 0xA0000u || d + n > 0xB0000u || UNCHAINED) return 0;
+    const uint32_t band = 3200u - (d - 0xA0000u) % 3200u;           /* VBE 101h cuts copies like this */
+    if (n > band) n = band;
     memcpy(vga + d - 0xA0000u, ram + s, n);
     return n;
 }

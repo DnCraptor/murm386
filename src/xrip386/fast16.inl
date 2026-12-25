@@ -187,10 +187,11 @@ bool F16_CODE(f16_string)(uint8_t opcode, uint8_t rep, uint32_t src_base, uint32
         }
     }
 
-    /* MOVS into linear video memory: the device takes the block at once */
+    /* MOVS into linear video memory: the device takes the block at once,
+     * or whole elements of a part of it */
     if (kind == 0xA4 && !df && n > 1u && si + bytes <= 0x10000u && di + bytes <= 0x10000u &&
         es + di - 0xA0000u < 0x10000u) {
-        const uint32_t moved = pc_guest_video_copy(src_base + si, es + di, bytes);
+        const uint32_t moved = pc_guest_video_copy(src_base + si, es + di, bytes) & ~(size - 1u);
         if (moved) {
             XRIP_SI = (uint16_t)(si + moved);
             XRIP_DI = (uint16_t)(di + moved);

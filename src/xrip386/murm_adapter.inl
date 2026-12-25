@@ -599,7 +599,11 @@ static void xlat_direct_sti_pop(CPU *cpu, uint32_t ctl)
 
 /* Called by translated code: execute one instruction or a native helper.
  * Registers are in cpu->gprx; lazy flags come from and go back to rt. */
+#if FAST16_JIT      /* only the older JIT calls it, from flash itself */
+uint32_t xlat_interp_one(xlat_rt_t *rt, uint32_t flags)
+#else
 uint32_t __time_critical_func(xlat_interp_one)(xlat_rt_t *rt, uint32_t flags)
+#endif
 {
     CPU *const cpu = active_cpu;
     if (xlat_stack_free() < XLAT_STACK_NEEDED)

@@ -499,13 +499,11 @@ static void cycle_option(int direction) {
 
     switch (selected_item) {
         case SETTING_VIDEO: {
-#if defined(NO_PAGING)
-            config_set_video_adapter(VIDEO_ADAPTER_VGA256);
-#else
-            int v = config_get_video_adapter();
-            v = (v + direction + 5) % 5;
-            config_set_video_adapter(v);
-#endif
+            /* VGA 512K is last. Safe setup has not looked at PSRAM: the
+             * boot falls back to VGA 256K without it. */
+            const int n = config_safe_setup || video_profile_vga512_available()
+                ? VIDEO_ADAPTER_COUNT : VIDEO_ADAPTER_VGA512;
+            config_set_video_adapter((config_get_video_adapter() + direction + n) % n);
             break;
         }
 
@@ -791,10 +789,8 @@ static void draw_settings_menu(void) {
 #endif
         switch (setting_idx) {
             case SETTING_VIDEO: {
-                static const char *names[] = { "MCGA 64K", "EGA 128K", "EGA 256K", "VGA 128K", "VGA 256K" };
-                int v = config_get_video_adapter();
-                if (v < VIDEO_ADAPTER_MCGA || v > VIDEO_ADAPTER_VGA256) v = VIDEO_ADAPTER_VGA256;
-                snprintf(value, sizeof(value), "< %s >", names[v]);
+                snprintf(value, sizeof(value), "< %s >",
+                         video_profile_menu_name(config_get_video_adapter()));
                 break;
             }
             case SETTING_STRETCH_350:

@@ -7,7 +7,6 @@ set "ROOT=%~dp0"
 cd /d "%ROOT%"
 
 set "BOARD=M1"
-set "VIDEO_MODE=MCGA"
 set "CPU_SPEED=504"
 set "PSRAM_SPEED=66"
 set "BUILD_TYPE=Release"
@@ -41,19 +40,12 @@ if /I "%~1"=="-M2" set "BOARD=M2"& shift& goto parse
 if /I "%~1"=="-PC" set "BOARD=PC"& shift& goto parse
 if /I "%~1"=="-Z2" set "BOARD=Z2"& shift& goto parse
 if /I "%~1"=="-C2" set "BOARD=C2"& shift& goto parse
-if /I "%~1"=="-RUNTIME" set "VIDEO_MODE=RUNTIME"& shift& goto parse
-if /I "%~1"=="-MCGA" set "VIDEO_MODE=MCGA"& shift& goto parse
-if /I "%~1"=="-EGA128" set "VIDEO_MODE=EGA128"& shift& goto parse
-if /I "%~1"=="-VGA128" set "VIDEO_MODE=VGA128"& shift& goto parse
-if /I "%~1"=="-VGA256" set "VIDEO_MODE=VGA256"& shift& goto parse
 if "%~1"=="-252" set "CPU_SPEED=252"& shift& goto parse
 if "%~1"=="-378" set "CPU_SPEED=378"& shift& goto parse
 if "%~1"=="-504" set "CPU_SPEED=504"& shift& goto parse
 
 if /I "%~1"=="-b" goto board_arg
 if /I "%~1"=="--board" goto board_arg
-if /I "%~1"=="-v" goto video_arg
-if /I "%~1"=="--video" goto video_arg
 if /I "%~1"=="-c" goto clock_arg
 if /I "%~1"=="--clock" goto clock_arg
 if /I "%~1"=="-p" goto psram_arg
@@ -69,9 +61,6 @@ goto usage_error
 :board_arg
 if "%~2"=="" goto missing_arg
 set "BOARD=%~2"& shift& shift& goto parse
-:video_arg
-if "%~2"=="" goto missing_arg
-set "VIDEO_MODE=%~2"& shift& shift& goto parse
 :clock_arg
 if "%~2"=="" goto missing_arg
 set "CPU_SPEED=%~2"& shift& shift& goto parse
@@ -95,8 +84,6 @@ goto usage_error
 :validate
 for %%B in (M1 M2 PC Z2 C2) do if /I "!BOARD!"=="%%B" set "BOARD=%%B"& set "BOARD_OK=1"
 if not defined BOARD_OK echo Invalid board: !BOARD! 1>&2& exit /b 2
-for %%V in (RUNTIME MCGA EGA128 VGA128 VGA256) do if /I "!VIDEO_MODE!"=="%%V" set "VIDEO_MODE=%%V"& set "VIDEO_OK=1"
-if not defined VIDEO_OK echo Invalid video mode: !VIDEO_MODE! 1>&2& exit /b 2
 if "!CLEAN!"=="1" if exist "!BUILD_DIR!" rmdir /s /q "!BUILD_DIR!"
 
 rem build.bat/build_all.bat intentionally use Ninja.  If this directory was
@@ -127,7 +114,6 @@ if not defined NINJA_EXE (
 echo murm386 build
 echo   CPU target : 386 (XRIP)
 echo   Board      : !BOARD!
-echo   Video mode : !VIDEO_MODE!
 echo   RP2350     : !CPU_SPEED! MHz
 echo   PSRAM max  : !PSRAM_SPEED! MHz
 echo   EMM        : !EMM!
@@ -138,7 +124,7 @@ echo   Build dir  : !BUILD_DIR!
 echo   Ninja      : !NINJA_EXE!
 echo.
 
-cmake -G Ninja "-DCMAKE_MAKE_PROGRAM:FILEPATH=!NINJA_EXE!" -S "%ROOT%." -B "!BUILD_DIR!" -DCMAKE_BUILD_TYPE=!BUILD_TYPE! -DBOARD=!BOARD! -DVIDEO_MODE=!VIDEO_MODE! -DCPU_SPEED=!CPU_SPEED! -DPSRAM_SPEED=!PSRAM_SPEED! -DFORCE_HDMI=!FORCE_HDMI! -DFORCE_VGA=!FORCE_VGA! -DDEBUG_ENABLED=!DEBUG! -DDIAG_ENABLED=!DIAG! -DEMM=!EMM! -DNO_PAGING=!NO_PAGING! -DXLAT=!XLAT!
+cmake -G Ninja "-DCMAKE_MAKE_PROGRAM:FILEPATH=!NINJA_EXE!" -S "%ROOT%." -B "!BUILD_DIR!" -DCMAKE_BUILD_TYPE=!BUILD_TYPE! -DBOARD=!BOARD! -DCPU_SPEED=!CPU_SPEED! -DPSRAM_SPEED=!PSRAM_SPEED! -DFORCE_HDMI=!FORCE_HDMI! -DFORCE_VGA=!FORCE_VGA! -DDEBUG_ENABLED=!DEBUG! -DDIAG_ENABLED=!DIAG! -DEMM=!EMM! -DNO_PAGING=!NO_PAGING! -DXLAT=!XLAT!
 if errorlevel 1 exit /b %errorlevel%
 if defined JOBS (
     cmake --build "!BUILD_DIR!" --config "!BUILD_TYPE!" --parallel !JOBS!
@@ -161,7 +147,6 @@ echo.
 echo CPU target: 386 (XRIP only)
 echo.
 echo   -b, --board M1^|M2^|PC^|Z2^|C2
-echo   -v, --video RUNTIME^|MCGA^|EGA128^|VGA128^|VGA256
 echo   -c, --clock MHz
 echo   -p, --psram MHz
 echo       --hdmi / --vga
@@ -171,6 +156,5 @@ echo       --build-dir DIR
 echo   -j, --jobs N
 echo       --clean
 echo.
-echo Short forms: -M1 -M2 -PC -Z2 -C2, -RUNTIME -MCGA -EGA128 -VGA128 -VGA256,
-echo              -252 -378 -504
+echo Short forms: -M1 -M2 -PC -Z2 -C2 -252 -378 -504
 exit /b 0

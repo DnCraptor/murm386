@@ -698,7 +698,7 @@ nothing leaves the program from the command line in that part (`WINN DEMO`).
 | `ddi/winmod.h` | loadable driver modules: entry point and the tables exchanged with the core |
 | `core/` | handle table, KERNEL subset (memory, strings, atoms, INI files, files, tasks), regions, 1/8 bpp raster engine, GDI, fonts, software cursor, module loader, export tables |
 | `user/` | windows, messages, painting, non-client area, menus and accelerators, controls (BUTTON, STATIC, EDIT, LISTBOX, COMBOBOX, SCROLLBAR), dialogs, MessageBox, MDI (MDICLIENT, DefFrameProc, DefMDIChildProc), clipboard, the common dialogs' entries for native applications (COMMDLG.DLL's, loaded for them) |
-| `drivers/dos/` | display drivers `VGA` (mode 12h 640x480 in 16 colours, the default; `planar16.h`, shared with VGA800.DRV) and `VBE8` (VBE 100h 640x400x8, fallback 13h), the `DOS` input driver (keyboard through the BIOS buffer, INT 33h mouse), the `SPEAKER` sound driver (the PC speaker through PIT channel 2: MessageBeep, SOUND.DLL; `core/sound.c` times the notes) |
+| `drivers/dos/` | display drivers `VGA` (mode 12h 640x480 in 16 colours, the default; `planar16.h`, shared with VGA800.DRV) and `VBE8` (VBE 100h 640x400x8, 101h 640x480x8, fallback 13h), the `DOS` input driver (keyboard through the BIOS buffer, INT 33h mouse), the `SPEAKER` sound driver (the PC speaker through PIT channel 2: MessageBeep, SOUND.DLL; `core/sound.c` times the notes) |
 | `runtime/` | `WINN.EXE` `main()`: drivers, core, shell and command-line program as tasks |
 | `sdk/` | for applications: API stubs by Win16 ordinal, `__ez_start`, `winapp.cmake`; `gen_exports.py` makes the export tables; `gen_ne_sigs.py` and `gen_pe_sigs.py` (with `win32.ord`) the Win16 and Win32 programs' generic calls |
 | `core/ne*.c`, `core/pe*.c` | Win16 (NE) and Win32 (PE) programs and DLLs on the emulator's 386 core: the loaders, the trampoline and gateway (`ne_boot.c`), the executor (`ne_exec.c`), their calls of WINN's functions |
@@ -722,8 +722,12 @@ of the screen and converts changed rectangles to the four VGA planes,
 mapping colours to the standard 16. If it cannot start, or SYSTEM.INI's
 [display] asks for another size (`height=400`), the other built-in one is
 used: `VBE8`, VBE 100h, 640x400 in 256 colours, drawn straight into the
-video memory (101h, 640x480x8, does not fit its 256 KB). On an HDMI
-build the firmware shows VBE 100h with every second pixel of a line, and
+video memory. 640x480 in 256 colours (`display.drv=VBE8`, `width=640`,
+`height=480`, or Control Panel, System) is VBE 101h: with the EXT HOST
+board, or on a single board with the VGA 512K adapter (Win+F11). It does not
+fit the directly drawn 256 KB, so WINN draws in a 300 KB copy and sends the
+changed rectangles through the raw VRAM interface. On an HDMI
+build the firmware shows VBE 100h and 101h with every second pixel of a line, and
 the colours 252..255 (white, cyan, magenta, blue in Windows' palette) as
 251: the HDMI signal's own symbols take those indices; 12h and VBE 102h
 it shows in full.

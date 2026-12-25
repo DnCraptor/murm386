@@ -7,15 +7,16 @@
 /* Private scanout format: 0=ordinary VGA, 8=640x480 indexed, 16=BGR555.
  * The DMA consumer and ordinary-thread prefetch producer share core 1. */
 extern volatile uint32_t frank_scanout_format;
-extern const uint8_t *frank_scanout_bands;
+extern const uint8_t *frank_scanout_bands; /* the PSRAM rows, one per band */
 extern uint32_t frank_scanout_reader;
-/* IRQ requests one band per half-frame. Bits 9..31 identify the request,
- * bit 8 selects the half and the producer appends a ready prefix length. */
+/* Low byte of next: PSRAM rows of this frame already shown; bits 8..31 count
+ * frames. ready is the producer's own position in the same units. A ring slot
+ * is valid only while its tag names the wanted frame and row. */
 extern uint32_t frank_scanout_next, frank_scanout_ready;
-#define FRANK_SCANOUT_HALF 256u
-#define FRANK_SCANOUT_EPOCH 512u
+extern uint32_t frank_scanout_tags[FRANK_GFX_RING_ROWS];
+#define FRANK_SCANOUT_FRAME 256u
 #define FRANK_SCANOUT_COPY_BATCH 8u
-_Static_assert(FRANK_GFX_BAND_ROWS < FRANK_SCANOUT_HALF, "band length");
+_Static_assert(FRANK_GFX_BANDS < FRANK_SCANOUT_FRAME, "row number");
 static inline __attribute__((always_inline)) unsigned frank_scanout_mode(void)
 {
     return __atomic_load_n(&frank_scanout_format, __ATOMIC_ACQUIRE);
@@ -23,47 +24,46 @@ static inline __attribute__((always_inline)) unsigned frank_scanout_mode(void)
 static inline __attribute__((always_inline)) const uint8_t *frank_indexed_row(const uint8_t *vram,unsigned y)
 {
     if(y>=480u)return NULL;
-    if(!frank_indexed_cached(y))return vram+y*640u;
-    unsigned half=y>=FRANK_GFX_HALF_ROWS ? FRANK_SCANOUT_HALF : 0u;
-    unsigned slot=y-FRANK_GFX_BAND_START-(half ? FRANK_GFX_HALF_ROWS : 0u);
-    unsigned request=__atomic_load_n(&frank_scanout_next,__ATOMIC_RELAXED);
-    unsigned count=__atomic_load_n(&frank_scanout_ready,__ATOMIC_ACQUIRE)-request;
-    if((request&FRANK_SCANOUT_HALF)!=half || count>FRANK_GFX_BAND_ROWS || slot>=count)
-        return NULL;
-    return vram+(FRANK_GFX_BAND_START+slot)*640u;
+    if(frank_indexed_far(y)){
+        const unsigned band=y/FRANK_GFX_BAND_ROWS, slot=band%FRANK_GFX_RING_ROWS;
+        const unsigned next=__atomic_load_n(&frank_scanout_next,__ATOMIC_RELAXED);
+        const unsigned tag=(next&~(FRANK_SCANOUT_FRAME-1u))+band+1u;
+        if(__atomic_load_n(&frank_scanout_tags[slot],__ATOMIC_ACQUIRE)==tag)
+            return vram+(FRANK_GFX_SRAM_ROWS+slot)*640u;
+        --y; /* Late: repeat the SRAM row above rather than drop the line. */
+    }
+    return vram+frank_indexed_offset(y);
 }
 static inline __attribute__((always_inline)) void frank_indexed_row_done(unsigned y)
 {
-    /* The first row of each half is resident. Start a fresh request even
-     * after a skipped half-frame (OSD or a timing restart). */
-    if(y==0u || y==FRANK_GFX_HALF_ROWS){
-        unsigned last=__atomic_load_n(&frank_scanout_next,__ATOMIC_RELAXED);
-        unsigned next=((last&~FRANK_SCANOUT_HALF)+FRANK_SCANOUT_EPOCH) |
-                      (y ? FRANK_SCANOUT_HALF : 0u);
-        __atomic_store_n(&frank_scanout_next,next,__ATOMIC_RELEASE);
-    }
+    if(y>=480u || !frank_indexed_far(y))return;
+    const unsigned last=__atomic_load_n(&frank_scanout_next,__ATOMIC_RELAXED);
+    unsigned shown=y/FRANK_GFX_BAND_ROWS+1u;
+    unsigned frame=last&~(FRANK_SCANOUT_FRAME-1u);
+    /* The scanout went back without finishing a frame (OSD, timing restart). */
+    if(shown<=(last&(FRANK_SCANOUT_FRAME-1u)))frame+=FRANK_SCANOUT_FRAME;
+    /* Use the vertical blank to fill the ring for the next frame. */
+    if(shown==FRANK_GFX_BANDS){frame+=FRANK_SCANOUT_FRAME;shown=0u;}
+    __atomic_store_n(&frank_scanout_next,frame|shown,__ATOMIC_RELEASE);
 }
-/* The two 72-row bands occupy the same addresses 240 lines apart. There
- * are 167 resident rows before the first deadline in each half. The old
- * ring could only start refilling once the last 136 lines were on screen. */
 static inline void frank_indexed_prefetch(uint8_t *vram)
 {
     __atomic_store_n(&frank_scanout_reader,1u,__ATOMIC_SEQ_CST);
     const uint8_t *bands=__atomic_load_n(&frank_scanout_bands,__ATOMIC_SEQ_CST);
-    if(bands){
-        unsigned request=__atomic_load_n(&frank_scanout_next,__ATOMIC_ACQUIRE);
-        unsigned n=__atomic_load_n(&frank_scanout_ready,__ATOMIC_RELAXED)-request;
-        if(n>FRANK_GFX_BAND_ROWS)n=0;
-        if(request&FRANK_SCANOUT_HALF)bands+=FRANK_GFX_BAND_BYTES;
-        for(unsigned i=0;i<FRANK_SCANOUT_COPY_BATCH && n<FRANK_GFX_BAND_ROWS;++i){
-            if(__atomic_load_n(&frank_scanout_next,__ATOMIC_ACQUIRE)!=request)break;
-            unsigned row=FRANK_GFX_BAND_START+n;
-            memcpy(vram+row*640u,bands+n*640u,640u);
-            /* An IRQ halfway through memcpy may already have requested
-             * the other band. Only a matching request can use this row. */
-            ++n;
-            __atomic_store_n(&frank_scanout_ready,request+n,__ATOMIC_RELEASE);
-        }
+    if(bands)for(unsigned i=0;i<FRANK_SCANOUT_COPY_BATCH;++i){
+        const unsigned next=__atomic_load_n(&frank_scanout_next,__ATOMIC_ACQUIRE);
+        const unsigned shown=next&(FRANK_SCANOUT_FRAME-1u), frame=next-shown;
+        unsigned n=__atomic_load_n(&frank_scanout_ready,__ATOMIC_RELAXED)-frame;
+        if(n>FRANK_GFX_BANDS)n=0u; /* position in an earlier frame */
+        /* Behind: the row due next would most likely come too late again,
+         * and so would every row after it. Give it up and get ahead. */
+        if(shown && n<=shown)n=shown+1u;
+        if(n>=FRANK_GFX_BANDS || n>=shown+FRANK_GFX_RING_ROWS)break;
+        const unsigned slot=n%FRANK_GFX_RING_ROWS;
+        __atomic_store_n(&frank_scanout_tags[slot],0u,__ATOMIC_RELEASE);
+        memcpy(vram+(FRANK_GFX_SRAM_ROWS+slot)*640u,bands+n*640u,640u);
+        __atomic_store_n(&frank_scanout_ready,frame+n+1u,__ATOMIC_RELAXED);
+        __atomic_store_n(&frank_scanout_tags[slot],frame+n+1u,__ATOMIC_RELEASE);
     }
     __atomic_store_n(&frank_scanout_reader,0u,__ATOMIC_SEQ_CST);
 }

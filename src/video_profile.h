@@ -3,46 +3,56 @@
 
 #include <stdint.h>
 
+/* The adapter the guest sees: video= in config.ini, applied at boot.
+ * The values index the name tables in video_profile.c. */
 typedef enum VideoAdapterProfile {
     VIDEO_ADAPTER_MCGA = 0,
     VIDEO_ADAPTER_EGA128,
     VIDEO_ADAPTER_EGA256,
     VIDEO_ADAPTER_VGA128,
-    VIDEO_ADAPTER_VGA256
+    VIDEO_ADAPTER_VGA256,
+    /* VGA256 plus VBE 101h. The VRAM past 256 KiB is QSPI PSRAM
+     * (vbe_indexed.h); all other modes stay in the 256 KiB of SRAM. */
+    VIDEO_ADAPTER_VGA512,
+    VIDEO_ADAPTER_COUNT
 } VideoAdapterProfile;
 
-#if defined(VIDEO_RUNTIME)
 #define VIDEO_ADAPTER_DEFAULT VIDEO_ADAPTER_VGA256
-#elif defined(MCGA)
-#define VIDEO_ADAPTER_DEFAULT VIDEO_ADAPTER_MCGA
-#elif defined(EGA128)
-#define VIDEO_ADAPTER_DEFAULT VIDEO_ADAPTER_EGA128
-#elif defined(VGA128)
-#define VIDEO_ADAPTER_DEFAULT VIDEO_ADAPTER_VGA128
-#else
-#define VIDEO_ADAPTER_DEFAULT VIDEO_ADAPTER_VGA256
-#endif
 
+#if defined(MURM_EXT_HOST) || defined(MURM_EXT_SLAVE)
+/* EXT HOST and SLAVE have one fixed adapter: let the compiler drop the rest. */
+#define video_adapter_profile VIDEO_ADAPTER_VGA256
+#else
 extern VideoAdapterProfile video_adapter_profile;
+#endif
+/* Offset mask of the VRAM in SRAM: 256 KiB for VGA512, too. */
 extern uint32_t video_vram_mask;
 
 void video_profile_set(VideoAdapterProfile profile);
-VideoAdapterProfile video_profile_get(void);
 uint32_t video_profile_vram_size(void);
 uint32_t video_profile_page_cache_size(void);
 uint32_t video_profile_page_cache_count(void);
 void video_profile_configure_memory(void);
 const char *video_profile_name(void);
-const char *video_profile_config_value(void);
+/* Names of any profile; an invalid number gives the default one. */
+const char *video_profile_menu_name(int profile);
+const char *video_profile_config_value(int profile);
 int video_profile_parse(const char *value, VideoAdapterProfile *profile);
 int video_profile_supports_mode(uint8_t mode);
+/* The adapter to choose for a mode the current one refused (bit 14: VBE with
+ * a linear frame buffer), or -1. */
+int video_profile_for_mode(uint16_t mode);
+/* VGA512 needs guest RAM in QSPI PSRAM. Valid once PSRAM was detected. */
+int video_profile_vga512_available(void);
 
 static inline int video_profile_is_mcga(void)   { return video_adapter_profile == VIDEO_ADAPTER_MCGA; }
 static inline int video_profile_is_ega128(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA128; }
 static inline int video_profile_is_ega256(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA256; }
 static inline int video_profile_is_ega(void)    { return video_profile_is_ega128() || video_profile_is_ega256(); }
 static inline int video_profile_is_vga128(void) { return video_adapter_profile == VIDEO_ADAPTER_VGA128; }
-static inline int video_profile_is_vga256(void) { return video_adapter_profile == VIDEO_ADAPTER_VGA256; }
-static inline int video_profile_has_256k_vram(void) { return video_profile_is_ega256() || video_profile_is_vga256(); }
+static inline int video_profile_is_vga512(void) { return video_adapter_profile == VIDEO_ADAPTER_VGA512; }
+/* VGA256 and VGA512: the full register set and VBE. */
+static inline int video_profile_has_vbe(void)   { return video_adapter_profile >= VIDEO_ADAPTER_VGA256; }
+static inline int video_profile_has_256k_vram(void) { return video_profile_is_ega256() || video_profile_has_vbe(); }
 
 #endif

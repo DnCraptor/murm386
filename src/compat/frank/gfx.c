@@ -161,13 +161,9 @@ static void packed_publish(FrankGfx *g)
         const uint8_t *row=g->packed+off;
         uint8_t *old;
         if(g->bpp==8){
-            /* Resident rows are their own last published image. Only the
-             * two bands sharing VRAM need a separate copy in PSRAM. */
-            if(frank_indexed_cached((unsigned)y)){
-                unsigned band=y>=240;
-                unsigned slot=(unsigned)y-FRANK_GFX_BAND_START-band*FRANK_GFX_HALF_ROWS;
-                old=g->packed_sent+band*FRANK_GFX_BAND_BYTES+slot*640u;
-            }else old=g->vram+off;
+            /* The scanout's own storage is the last published image. */
+            old=(frank_indexed_far((unsigned)y)?g->packed_sent:g->vram)+
+                frank_indexed_offset((unsigned)y);
         }else old=g->packed_sent+off;
         if(!memcmp(row,old,(size_t)g->pitch))continue;
         if(pm_low4(g)){
@@ -344,7 +340,7 @@ static void *gfx_open_layout(int w,int h,int bpp,bool pm_layout)
 #else
     if(planar || indexed || low4 || (pm_layout && bpp==16)){
         if(!vram || capacity<g->physical)return NULL;
-        size_t sent_bytes=indexed?2u*FRANK_GFX_BAND_BYTES:bytes;
+        size_t sent_bytes=indexed?FRANK_GFX_FAR_BYTES:bytes;
         uint8_t *stage=frank_gfx_psram_alloc(bytes),*sent=frank_gfx_psram_alloc(sent_bytes);
         uint8_t *backup=frank_gfx_psram_alloc(g->physical);
         if(stage && sent && backup)memcpy(backup,vram,g->physical);

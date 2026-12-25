@@ -2,6 +2,7 @@
 #define VGA_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef MURM_EXT_HOST
@@ -35,6 +36,22 @@ uint32_t vga_ioport_read(VGAState *s, uint32_t addr);
 
 void vbe_write(VGAState *s, uint32_t offset, uint32_t val);
 uint32_t vbe_read(VGAState *s, uint32_t offset);
+
+/* Single board, VGA512: VBE 101h with the VRAM that does not fit 256 KiB
+ * of SRAM in PSRAM (layout in vbe_indexed.h). */
+#if defined(RP2350_BUILD) && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+#define VGA_VBE101_BANDED 1
+/* Call with 640x480x8 already enabled in DISPI. psram: VBE_BANDED101_PSRAM
+ * bytes, cleared here. Leaving the mode through DISPI detaches it. */
+void vga_vbe101_attach(VGAState *s, uint8_t *psram);
+bool vga_vbe101_attached(void);
+/* Linear 512 KiB VRAM of the attached mode; off + len within it. */
+void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len);
+void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len);
+/* vga_chain4_write_span() for a block that is not contiguous in 101h: cuts
+ * *len to the part that is. NULL if 101h is not attached. */
+uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
+#endif
 
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);
 uint8_t vga_mem_read(VGAState *s, uint32_t addr);

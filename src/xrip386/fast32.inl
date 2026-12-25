@@ -355,7 +355,8 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
                 d[k] = s[k];
             moved = bytes;
         } else if (!d && kind == 0xA4 && n > 1u && di - 0xA0000u < 0x10000u) {
-            moved = pc_guest_video_copy(si, di, bytes);     /* the device takes the block at once */
+            /* the device takes the block at once, or whole elements of a part of it */
+            moved = pc_guest_video_copy(si, di, bytes) & ~(size - 1u);
         }
         if (moved) {
             JIT32_NOTE(di, moved);

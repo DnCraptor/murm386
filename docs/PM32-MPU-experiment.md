@@ -185,5 +185,5 @@ and HLE installs/evictions/faults together).
 checks/bytes` (should fall), `PM32M hits/saved_bytes/faults` and the
 new `MPU` line. Many faults with few extends means data is interleaved
 with code: lower MERGE_GAP. Few faults and many NONE/evictions: raise
-MAX_SPAN. Memory: +96 bytes in SCRATCH_Y on the direct-QSPI VGA256 HSTX
+MAX_SPAN. Memory: +96 bytes in SCRATCH_Y on the direct-QSPI HSTX
 build (main SRAM `.data`/`.bss` unchanged); HLE bindings stay in PSRAM.
