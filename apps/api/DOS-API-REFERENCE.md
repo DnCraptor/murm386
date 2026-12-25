@@ -204,6 +204,11 @@ It is therefore only suitable for code that explicitly understands the current
 backing-store layout. For emulated VGA semantics use guest physical accesses
 through the normal VGA aperture instead.
 
+`dos_video_raw()` (`dos_video_raw.h`) copies to and from the same video RAM
+by offset. Use it where there is no pointer (EXT HOST) and for VBE 101h on a
+single board with the VGA512 profile: 512 KiB, part of which lies outside the
+buffer above.
+
 ## 7. DOS conventional memory
 
 `dos_mem.h`:

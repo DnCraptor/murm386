@@ -587,6 +587,25 @@ bool vga_vbe101_attached(void)
     return vbe101_psram != NULL;
 }
 
+void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len)
+{
+    uint8_t *dst = data;
+    while (len) {
+        uint32_t n = (uint32_t)len;
+        const uint8_t *src = vbe101_span(s, off, &n);
+        if (!src) return;
+        dos_api_memcpy(dst, src, n);
+        off += n;
+        dst += n;
+        len -= n;
+    }
+}
+
+void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len)
+{
+    vbe101_write(s, off, data, len);
+}
+
 void vga_vbe101_attach(uint8_t *psram)
 {
     nf_memset(psram, 0, VBE_BANDED101_PSRAM);

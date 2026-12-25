@@ -71,6 +71,9 @@ int main(int argc, char **argv)
     int r = win_boot(argc > 0 ? argv[0] : NULL, displays, &win_input_dos);
     if (r) {
         printf("Windows: display start failed (%d)\n", r);
+        if (r == -2)
+            printf("The video adapter does not have the mode set in SYSTEM.INI.\n"
+                   "640x480 in 256 colours: choose VGA 512K in Win+F11.\n");
         return 1;
     }
     win_logo_show();                /* up until the shell is first idle */
