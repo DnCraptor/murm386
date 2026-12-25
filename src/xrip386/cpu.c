@@ -41,7 +41,12 @@ cpu_state_t cpu_state; // cpu.h
 #define code32_word cpu_state.code32_word
 #define stack32 cpu_state.stack32
 #define retired cpu_state.retired
-static uint8_t cpl; // current privilege level: 0 in real mode, 3 in V86 mode
+/* level: the current privilege level: 0 in real mode, 3 in V86 mode. supervisor: descriptor
+ * tables and the TSS are read at privilege 0 from CPL 3 too. user: both, for one comparison. */
+static union { struct { uint8_t level, supervisor; }; uint16_t user; } access_level;
+#define cpl access_level.level
+#define supervisor_access access_level.supervisor
+#define USER_ACCESS (access_level.user == 3)
 // MOV SS, POP SS and STI let one more instruction run before an IRQ (so MOV SS; MOV SP is safe)
 static bool halted;
 static bool pending_trap;
@@ -3135,6 +3140,7 @@ static XRIP_INTERPRETER_CODE __attribute__((noinline)) void run_instructions(uin
                 oper1 = getmem16(CS_BASE, XRIP_IP);
                 StepIP(2);
                 oper2 = getmem16(CS_BASE, XRIP_IP);
+                StepIP(2);  /* a jump to a TSS saves this IP in the old one */
                 far_jump(oper2, oper1);
                 break;
 
