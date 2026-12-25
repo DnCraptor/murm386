@@ -1956,9 +1956,9 @@ fast16_run:
  * does not take is XRIP's. This lies with fast32, in the SRAM of the traces,
  * and is there only after fast32_load(): real mode must not come here. */
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
-    .section .fast32.text.fast16, "ax", %progbits
+    .section .fast32.both.fast16, "ax", %progbits
 #else
-    .section fast32_text, "ax", %progbits
+    .section fast32_both, "ax", %progbits
 #endif
     .balign 4
     .thumb_func

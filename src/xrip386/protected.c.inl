@@ -50,12 +50,23 @@ static write86_t physical_write8;
 static write86w_t physical_write16;
 static write86dw_t physical_write32;
 
+static uint32_t paging_changes; // so often the TLBs were emptied
+
 static void flush_tlb(void) {
+    paging_changes++;
     for (int i = 0; i < TLB_SIZE; i++) tlb[i].read = tlb[i].write = TLB_NONE;
     for (int i = 0; i < DEVICE_TLB_SIZE; i++) device_tlb[i].page = ~0u;
 }
 
+#if FAST32
+static bool f32p_inside; // fast32p.inl: fast32p_run() waits for this access
+static void f32p_fault(void);
+#endif
+
 static __attribute__((noreturn)) void page_fault(uint32_t linear, uint8_t error_code) {
+#if FAST32
+    if (f32p_inside) f32p_fault();
+#endif
     cr2 = linear;
     raise_fault(14, error_code);
 }

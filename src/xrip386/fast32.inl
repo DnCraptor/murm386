@@ -1,8 +1,8 @@
 /*
  * fast32: the C side of fast32_m33.S, a threaded interpreter in SRAM for
- * flat 32-bit protected-mode code. What it does not take (segment loads,
- * INT, IRET, x87, far transfers, ...) run_guest() hands to
- * run_instructions(). tools/fast16_test compares the two.
+ * flat 32-bit protected-mode code; fast32p.inl has that for paging. What it
+ * does not take (segment loads, INT, IRET, far transfers, ...) run_guest()
+ * hands to run_instructions(). tools/fast16_test compares the two.
  */
 
 /* What fast32_m33.S calls stays in flash: its SRAM is for the traces. */
@@ -10,9 +10,13 @@
 /* But for this: often enough to be worth more there than traces are. (Behind
  * fast32 in its arena: only while F32_ON.) */
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
-#define F32_HOT(name) __attribute__((noinline, used, section(".fast32.text"))) name
+#define F32_HOT(name) __attribute__((noinline, used, section(".fast32.both"))) name
+#define F32_FLAT(name) __attribute__((noinline, used, section(".fast32.text"))) name     /* only in this variant */
+#define F32_PAGED(name) __attribute__((noinline, used, section(".fast32p.text"))) name
 #else
 #define F32_HOT(name) F32_CODE(name)
+#define F32_FLAT(name) F32_CODE(name)
+#define F32_PAGED(name) F32_CODE(name)
 #endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
@@ -58,6 +62,39 @@ static inline __attribute__((always_inline)) bool f32_ready(const CPU *c)
            !(segment_base[regcs] | segment_base[regds]) &&
            fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
+}
+
+/* x87 instructions run in fast32 while no exception waits for them (CR0.EM,
+ * CR0.TS) and there is an FPU: its place, and the handlers, in the tables. */
+extern const uint32_t fast32_x87[8];
+static __attribute__((noinline)) void f32_x87_tables(uint32_t *tables, const uint32_t *handlers, uint32_t fpu)
+{
+    tables[-20] = fpu;
+    for (unsigned k = 0; k < 8u; ++k) tables[0xD8u + k] = fpu ? handlers[k] : tables[0x06];
+}
+static inline void f32_x87(uint32_t *tables, const uint32_t *handlers)
+{
+    const uint32_t fpu = cr0 & 0x0Cu ? 0u : (uint32_t)(uintptr_t)active_cpu->fpu;
+    if (tables[-20] != fpu) f32_x87_tables(tables, handlers, fpu);
+}
+/* One that needs more than the host's single precision, by fpu.c: D8 to DF
+ * less D8. False: XRIP does it (#UD, or it uses EFLAGS). */
+uint32_t F32_CODE(f32_fpu)(uint32_t opcode, uint32_t modrm, uint32_t address)
+{
+    CPU *const c = active_cpu;
+    const uint32_t group = modrm >> 3 & 7u, st = modrm & 7u;
+    if (modrm < 0xC0u)
+        return (opcode == 1u && group == 1u) || (opcode == 3u && (group == 4u || group == 6u)) || (opcode == 5u && group == 5u)
+                   ? false : fpu_exec2(c->fpu, c, false, (int)opcode, (int)group, 0, address);
+    switch (opcode) {
+    case 1: if (modrm == 0xEFu || (group == 4u && (st & 2u))) return false; break;
+    case 2: if (modrm != 0xE9u) return false; break;
+    case 3: if (group != 4u || st > 5u) return false; break;
+    case 5: if (group > 5u) return false; break;
+    case 7: if (group > 3u && modrm != 0xE0u) return false; break;
+    default: break;
+    }
+    return fpu_exec1(c->fpu, c, (int)opcode, (int)group, st);
 }
 
 /* Another stack segment for fast32: with base 0 and ESP, or the handlers of
@@ -425,6 +462,8 @@ static bool F32_HOT(f32_step)(CPU *c)
     const bool shadow = c->i286_irq_shadow;
     if (c->native_done || halted || tf || XLAT_CUT_PENDING() || (c->intr && ifl && !shadow)) return false;
     const uint32_t ip = XRIP_IP;
+    firstip = ip;                               /* (with paging the opcode can fault) */
+    first_esp = dwordregs[regsp];
     reptype = 0;
     segoverride = 0;
     opsize32 = addrsize32 = code32;
@@ -451,8 +490,6 @@ static bool F32_HOT(f32_step)(CPU *c)
 decoded:
     c->i286_irq_shadow = false;
     pending_trap = false;
-    firstip = ip;
-    first_esp = dwordregs[regsp];
     ++retired;                                  /* (a fault does not come back) */
     switch (opcode) {
     case 0x0F: {
@@ -511,3 +548,5 @@ decoded:
     XRIP_IP = ip;
     return false;
 }
+
+#include "fast32p.inl"

@@ -477,6 +477,10 @@ void fast16_stats_exec_end(const char *path);
  * until the DOS program ends or JITMODE 0 comes. */
 extern bool fast32_loaded;
 bool fast32_load(uint32_t now);         /* now: instructions run so far */
+/* The interpreter of flat code with its traces, or that for paging and
+ * segments with a base (fast32p_m33.S): is that one there? */
+bool fast32_variant(bool paged);
+void fast32p_start(void);               /* fast32p.inl: it is in place */
 void fast32_unload(void);
 #else
 #define fast32_unload() ((void)0)

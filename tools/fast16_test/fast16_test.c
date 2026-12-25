@@ -46,10 +46,6 @@ void *xlat_test_near(size_t size)
     return p;
 }
 #endif
-FPU *fpu_new(void) { return NULL; }
-void fpu_delete(FPU *f) { (void)f; }
-bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (void)o; (void)g; (void)i; return true; }
-bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void)f; (void)c; (void)z; (void)o; (void)g; (void)s; (void)a; return true; }
 
 #include "vga_lend.h"
 vga_direct_t vga_direct;      /* (vga.c: no direct writes) */
