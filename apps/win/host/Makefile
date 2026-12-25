@@ -1,7 +1,16 @@
 # Host build of the native Windows core for snapshot tests (gcc, Linux).
 # -m32: LPARAM/LONG carry pointers, as on the 32-bit target.
 CC      ?= gcc
-CFLAGS  ?= -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined
+M32     ?= -m32
+CFLAGS  ?= $(M32) -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined
+ifdef XRIP      # (xrip.sh)
+CC       = arm-linux-gnueabihf-gcc
+M32      = -marm -march=armv7ve+fp -static -no-pie -fno-pie -U__arm__ -Wl,-z,noexecstack
+ifdef TRACES
+M32     += -DXRIP_TRACES
+endif
+CFLAGS   = $(M32) -O1 -g -Wall -Wextra -Wno-unused-parameter
+endif
 INC      = -I../include -I../core -I../ddi -I../user -I.
 CORE     = $(wildcard ../core/*.c)
 USER     = $(wildcard ../user/*.c)
@@ -114,9 +123,32 @@ fpu-host.o: ../../../src/fpu.c x86run/pico.h
 	$(CC) $(X86RUN_CFLAGS) -c -o $@ $<
 
 X86RUN   = x86run/i386_host.c x86run/ne_host.c i386-host.o fpu-host.o
+# The same on XRIP with fast16 and fast32, what the firmware has: ARM code, so
+# all of the test is, and runs under qemu-arm (xrip.sh).
+ifdef XRIP
+X86RUN       = x86run/ne_host.c xrip-host.o fast16_m33.o fast32_m33.o fast32p_m33.o xrip-fpu.o
+XRIP_CFLAGS  = -g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -fno-pie -fno-stack-protector -w -DNO_PAGING \
+	-DFAST16=1 -DFAST32=1 -DFAST16_COUNT -I../../../tools/fast16_test/stub -I../../../src
+ifdef TRACES    # (as tools/fast16_test/run.sh --jit32 with a large arena)
+XRIP_CFLAGS += -DFAST16_JIT=1 -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u -DXLAT_SLICE_US=400u -DXLAT_TRACES=1 \
+	-DXLAT_HLE=1 -DXLAT_SRAM_ARENA_SIZE=36864u -DJIT32_TEST_ARENA=24576u -DXRIP_TRACES -I../../../src/fdos/xlat
+XLAT_SOURCES = $(wildcard ../../../src/fdos/xlat/*.c) ../../../src/xrip386/fast16_jit.c ../../../src/xrip386/fast32_jit.c
+X86RUN      += $(patsubst %.c,xrip-%.o,$(notdir $(XLAT_SOURCES)))
+xrip-%.o: ../../../src/fdos/xlat/%.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+xrip-%.o: ../../../src/xrip386/%.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+endif
+xrip-host.o: x86run/xrip_host.c $(wildcard ../../../src/xrip386/*)
+	$(CC) $(XRIP_CFLAGS) -Ix86run -c -o $@ $<
+%_m33.o: ../../../src/xrip386/%_m33.S
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+xrip-fpu.o: ../../../src/fpu.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+endif
 test_ne_run: test_ne_run.c $(X86RUN) ../core/ne_exec.c ../core/ne_guest.c ../core/ne.c \
 		../core/ne_boot.c ../core/ne_guest_api.c ../core/x86bridge.c
-	$(CC) -std=c11 -m32 -O1 -g -Wall -Wextra -Werror -DWINN_NE_HOST -DWINN_NE_EXEC_NO_PE -Ix86run -o $@ test_ne_run.c \
+	$(CC) -std=c11 $(M32) -O1 -g -Wall -Wextra -Werror -DWINN_NE_HOST -DWINN_NE_EXEC_NO_PE -Ix86run -o $@ test_ne_run.c \
 		$(X86RUN) ../core/ne_exec.c ../core/ne_guest.c ../core/ne.c ../core/ne_boot.c \
 		../core/ne_guest_api.c ../core/x86bridge.c -lm
 

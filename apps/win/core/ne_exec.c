@@ -695,6 +695,8 @@ static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline
         rc = WIN_NE_EXEC_BAD_BOOT;
         goto done;
     }
+    if (gp->io.code)
+        gp->io.code(gp->opaque);
 
     win_cpu_snapshot old;
     save_cpu(cpu, &old);
@@ -1144,6 +1146,8 @@ static int pe_execute(win_pe_image *img, const char *path, const char *cmdline, 
     memcpy(seg + WIN_NE_FAULT_IDT_OFFSET, fault_idt, sizeof(fault_idt));
     memcpy(seg + WIN_NE_FAULT_CODE_OFFSET, fault_code, sizeof(fault_code));
     (void)ring0;
+    if (img->io.code)
+        img->io.code(img->opaque);
 
     win_cpu_snapshot old;
     save_cpu(cpu, &old);

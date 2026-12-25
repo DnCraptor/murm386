@@ -671,6 +671,8 @@ static int load(win_pe_image *img, const char *path, int dll)
     f = NULL;
     if (ok)                                 /* the DLLs it needs load here */
         ok = imports(img, m, &h);
+    if (img->io.code)
+        img->io.code(img->opaque);
     if (!ok) {
         win_pe_free(img, img->mod[m].base);
         memset(&img->mod[m], 0, sizeof(img->mod[m]));

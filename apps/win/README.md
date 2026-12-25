@@ -1126,6 +1126,14 @@ use `ucontext`):
     cd apps/win/host && make
     ./winhost scripts/tour.txt       # writes tour_*.ppm snapshots
 
+The firmware runs the programs on another core, XRIP with its fast
+interpreters. `xrip.sh` builds `test_ne_run` and `winhost` on that, as ARM
+code under qemu-arm (packages `gcc-arm-linux-gnueabihf`, `qemu-user`):
+
+    ./xrip.sh                                # the NE programs of make check
+    ./xrip.sh scripts/ow32.txt PROGMAN       # a script, as ./winhost
+    XRIP_STATS=1 ./xrip.sh -t scripts/ow32.txt PROGMAN   # with the traces (JITMODE 2); who ran the guest
+
 Drive C: is the directory the test runs in, `C:` a link to it there that
 winhost makes (the Windows directory `C:/HOSTWIN`, a full path for fopen
 and for DOS alike: tasks run in their programs' directories); `A:` too

@@ -72,6 +72,9 @@ typedef struct {
     /* extended memory of any size (a Win32 program's), 16-aligned; NULL:
      * none */
     int (*alloc_ext)(void *opaque, uint32_t bytes, uint32_t *linear);
+    /* code was written into the guest's memory: the emulator forgets what it
+     * made of the code that was there before; NULL: it keeps nothing */
+    void (*code)(void *opaque);
 } win_ne_guest_io;
 
 /* the guest memory WINN may read and write directly: below 1M, and the

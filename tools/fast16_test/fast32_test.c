@@ -93,11 +93,21 @@ uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
     for (uint32_t k = 0; k < n; ++k) to_planes(d + k, ram[s + k], 1);
     return n;
 }
-static u8 io_r8(void *o, int p) { (void)o; bus_note(p); return (u8)(p * 37 + 5); }
-static u16 io_r16(void *o, int p) { (void)o; bus_note(p + 1); return (u16)(p * 1237 + 5); }
+/* A native program that waits for some ports (WINN's bridge): the CPU stops
+ * right after the instruction, and the answer changes registers. */
+static void port_waits(int p) { if ((p & 0x1F) == 6) active_cpu->native_done = true; }
+static void answer(void)
+{
+    if (!active_cpu->native_done) return;
+    bus_note(XRIP_IP); bus_note(dwordregs[regax]); bus_note(dwordregs[regdx]); bus_note(dwordregs[regsp]);
+    dwordregs[regax] = dwordregs[regax] * 5u + 1u;
+    active_cpu->native_done = false;
+}
+static u8 io_r8(void *o, int p) { (void)o; port_waits(p); bus_note(p); return (u8)(p * 37 + 5); }
+static u16 io_r16(void *o, int p) { (void)o; port_waits(p); bus_note(p + 1); return (u16)(p * 1237 + 5); }
 static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
-static void io_w8(void *o, int p, u8 v) { (void)o; bus_note(p); bus_note(v); }
-static void io_w16(void *o, int p, u16 v) { (void)o; bus_note(p); bus_note(v); }
+static void io_w8(void *o, int p, u8 v) { (void)o; port_waits(p); bus_note(p); bus_note(v); }
+static void io_w16(void *o, int p, u16 v) { (void)o; port_waits(p); bus_note(p); bus_note(v); }
 static void io_w32(void *o, int p, u32 v) { (void)o; bus_note(p); bus_note(v); }
 static int read_irq(void *o) { (void)o; return 0x60; }
 
@@ -613,6 +623,7 @@ static void run(bool fast, unsigned steps, uint32_t from)
             run_instructions(1);
             if (XRIP_IP - from > code_len && XRIP_IP - (TABLES + 0x1000) > 1) { stray = true; return; }
         }
+        answer();
     }
 }
 

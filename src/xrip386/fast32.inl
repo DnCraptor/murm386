@@ -119,29 +119,35 @@ static __attribute__((noinline)) void f32_stack(uint32_t base, uint32_t mask)
 #endif
 }
 
-/* The same for fast16 on 16-bit protected-mode code. I/O and CLI need no
- * check. With a 32-bit stack (DOS extenders: the way of an IRQ) it still
+/* The same for fast16 on 16-bit protected-mode code. I/O and CLI: see
+ * f16_tables(). With a 32-bit stack (DOS extenders: the way of an IRQ) it still
  * counts in SP, from f16.stack, and SP must not leave the 64 KB: not near
  * their ends, F16_STACK_BATCH instructions at a time. */
 #define F16_STACK_BATCH 64u
 static inline __attribute__((always_inline)) bool f16_protected_ready(const CPU *c)
 {
     return !(code32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
-           (!stack32 || XRIP_SP - 0x1000u < 0xE000u) && cpl <= iopl &&
+           (!stack32 || XRIP_SP - 0x1000u < 0xE000u) &&
            fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
 }
 
 /* In protected mode what loads a segment register goes to f16_protected(),
- * and more instructions run there than in real mode: change fast16's tables. */
+ * and more instructions run there than in real mode: change fast16's tables.
+ * Without the I/O privilege (Win16 programs under WINN: CPL 3, IOPL 0) ports,
+ * CLI and STI are XRIP's, which looks at the TSS or faults. */
 extern uint32_t fast16_tables[1024];
-static bool f16_tables_changed;
-static __attribute__((noinline)) void f16_tables(void)
+enum { F16_REAL, F16_PROTECTED, F16_NO_IO };    /* what they are for */
+static uint8_t f16_tables_are;
+static __attribute__((noinline)) void f16_tables(uint8_t what)
 {
-    extern const uint32_t fast16_protected[][3], fast16_protected_end[][3];
-    f16_tables_changed = !f16_tables_changed;
-    for (const uint32_t (*e)[3] = fast16_protected; e != fast16_protected_end; ++e)
-        fast16_tables[(*e)[0]] = (*e)[f16_tables_changed ? 2 : 1];
+    extern const uint32_t fast16_protected[][3], fast16_io[][3], fast16_protected_end[][3];
+    const uint32_t (*e)[3] = fast16_protected;
+    if ((what == F16_REAL) != (f16_tables_are == F16_REAL))
+        for (; e != fast16_io; ++e) fast16_tables[(*e)[0]] = (*e)[what == F16_REAL ? 1 : 2];
+    if ((what == F16_NO_IO) != (f16_tables_are == F16_NO_IO))
+        for (e = fast16_io; e != fast16_protected_end; ++e) fast16_tables[(*e)[0]] = (*e)[what == F16_NO_IO ? 2 : 1];
+    f16_tables_are = what;
 }
 
 /* A code segment for a direct transfer at the same level, 16-bit */
@@ -291,13 +297,13 @@ uint32_t F32_HOT(f32_in)(uint16_t port, uint32_t size, uint32_t ip)
 {
     XRIP_IP = ip;
     set_accumulator(port_read_sized(port, (uint8_t)size), (uint8_t)size);
-    return XRIP_IP != ip || !protected_mode;
+    return XRIP_IP != ip || !protected_mode || active_cpu->native_done;
 }
 uint32_t F32_HOT(f32_out)(uint16_t port, uint32_t size, uint32_t ip)
 {
     XRIP_IP = ip;
     port_write_sized(port, accumulator((uint8_t)size), (uint8_t)size);
-    return XRIP_IP != ip || !f32_ready(active_cpu);
+    return XRIP_IP != ip || !f32_ready(active_cpu) || active_cpu->native_done;
 }
 
 /* RCL and RCR by more than one: XRIP's own, on EFLAGS. */

@@ -250,7 +250,7 @@ uint32_t F32_CODE(f32p_out)(uint16_t port, uint32_t size, uint32_t ip)
 {
     XRIP_IP = ip;
     port_write_sized(port, accumulator((uint8_t)size), (uint8_t)size);
-    return XRIP_IP != ip || f32p_seen != paging_changes || !f32p_here(active_cpu);
+    return XRIP_IP != ip || f32p_seen != paging_changes || !f32p_here(active_cpu) || active_cpu->native_done;
 }
 
 uint32_t F32_CODE(f32p_fpu)(uint32_t opcode, uint32_t modrm, uint32_t offset)

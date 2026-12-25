@@ -505,6 +505,7 @@ void xlat_release(void);
  * Keep IRQ bursts from allocating it again until the outermost return. */
 void xlat_native_enter(void);
 void xlat_native_leave(void);
+void xlat_native_guests(void);          /* it runs guest programs itself (WINN) */
 
 void xlat_set_policy(uint8_t policy);   /* JITMODE, at run time */
 void xlat_release_due(void);
