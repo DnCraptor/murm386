@@ -1700,11 +1700,11 @@ uint32_t __not_in_flash_func(vga_ioport_read)(VGAState *s, uint32_t addr)
     } else {
         switch(addr) {
         case 0x3c0:
-            if (s->ar_flip_flop == 0) {
-                val = s->ar_index;
-            } else {
-                val = 0;
-            }
+            /* The address register reads back in either state of the
+             * flip-flop. The Incredible Machine reads it right after INT 10h
+             * AX=1013h, which leaves the flip-flop at "data", and writes it
+             * back later: a zero here turned its picture off for good. */
+            val = s->ar_index;
             break;
         case 0x3c1:
             index = s->ar_index & 0x1f;
@@ -3263,6 +3263,25 @@ void __time_critical_func(vga_get_palette16)(VGAState *s, uint8_t *palette16)
     }
 }
 
+/* Lines of a 400- or 480-line picture before the vertical blanking.
+ * It normally begins below the picture. A program can move it up to hide the
+ * lines it uses for something else: The Incredible Machine shows 400 lines of
+ * mode 12h and keeps its second page in the memory right below them.
+ * The blanking begins after line VBS and lasts until the low 7 bits of the
+ * line number equal VBE. Pictures of fewer lines are scaled by their height,
+ * and are left alone. Asked once a frame: from flash. */
+static __attribute__((noinline)) int vga_unblanked_lines(const VGAState *s, int h)
+{
+    if (h <= 350 || video_profile_is_ega() || video_profile_is_mcga()) return h;
+    const int start = s->cr[0x15] | ((s->cr[0x07] & 0x08) << 5) |
+                      ((s->cr[0x09] & 0x20) << 4);
+    if (start < 350 || start + 1 >= h) return h;
+    const int len = (s->cr[0x16] - start) & 0x7f;
+    /* It ends before the picture does: the lines after it are shown. */
+    if (start + (len ? len : 0x80) < h) return h;
+    return start + 1;
+}
+
 /* Get detailed graphics mode information for hardware rendering
  * Returns: 0=text, 1=CGA 4-color, 2=EGA 16-color, 3=VGA 256-color (mode 13h),
  *          4=CGA 2-color, 5=Mode X (VGA 256-color planar unchained),
@@ -3318,6 +3337,8 @@ int __time_critical_func(vga_get_graphics_mode)(VGAState *s, int *width, int *he
     }
     if (multi_scan > 1) {
         h = (h + multi_scan - 1) / multi_scan;
+    } else {
+        h = vga_unblanked_lines(s, h);
     }
 
     // For VGA 256-color mode (shift_control == 2), CRTC width is doubled.

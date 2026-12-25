@@ -192,6 +192,11 @@ void adlib_write(void *opaque, uint32_t nport, uint32_t val)
 uint32_t adlib_read(void *opaque, uint32_t nport)
 {
     AdlibState *s = opaque;
+    /* Writes to a second chip reach the only one, but it has no status of its
+     * own: Sierra's INSTALL.COM (The Incredible Machine) took it for a Pro
+     * Audio Spectrum and did not look for the Sound Blaster any more. */
+    if (nport == 0x38a || nport == 0x38b)
+        return 0xFF;
     nport = adlib_canonical_port(nport);
     switch (nport) {
         case 0x388:

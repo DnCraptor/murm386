@@ -274,6 +274,7 @@ static void sb_command(void)
     else if (c == 0x1C || c == 0x90) sb_start(false, false, sb.block);
     else if (c >= 0xB0 && c < 0xD0) { sb.stereo = a[0] & 0x20; sb_start(c < 0xC0, !(c & 4), (a[1] | a[2] << 8) + 1u); }
     else if (c == 0xD0 || c == 0xD5 || c == 0xD9 || c == 0xDA) sb.playing = false;
+    else if (c == 0xE0) { sb.out[0] = (uint8_t)~a[0]; sb.outs = 1; }
     else if (c == 0xE1) { sb.out[0] = 4; sb.out[1] = 5; sb.outs = 2; }
 }
 static int opl_port(int p)      /* adlib_canonical_port() */
@@ -282,6 +283,7 @@ static int opl_port(int p)      /* adlib_canonical_port() */
 }
 static bool sound_in(int p, u8 *v)
 {
+    if (p == 0x38A || p == 0x38B) { *v = 0xFF; return true; }     /* adlib_read() */
     if ((opl_port(p) & ~1) == 0x388) { *v = opl_timers & 0x80 ? 0 : (opl_timers & 1 ? 0xC0 : 0) | (opl_timers & 2 ? 0xA0 : 0); return true; }
     if (p == 0x224) { *v = sb.mixer_at; return true; }
     if (p == 0x225) { *v = sb.mixer_at == 0x82 ? sb.status : sb.mixer[sb.mixer_at]; return true; }
@@ -311,7 +313,7 @@ static void sound_out(int p, u8 v)
         if (sb.need) { sb.arg[sb.got++] = v; if (--sb.need) return; }
         else {
             sb.command = v; sb.got = 0;
-            sb.need = v == 0x10 || v == 0x40 ? 1 : v == 0x41 || v == 0x42 || v == 0x48 || v == 0x14 ? 2 : v >= 0xB0 && v < 0xD0 ? 3 : 0;
+            sb.need = v == 0x10 || v == 0x40 || v == 0xE0 ? 1 : v == 0x41 || v == 0x42 || v == 0x48 || v == 0x14 ? 2 : v >= 0xB0 && v < 0xD0 ? 3 : 0;
             if (sb.need) return;
         }
         sb_command();
@@ -513,7 +515,7 @@ static const char *directory = ".";
 static int files[20];
 #define PSP 0x1000u
 static uint32_t top_paragraph = 0x9FFFu;
-static struct { uint16_t at, size; } blocks[64];    /* owned, sorted */
+static struct { uint16_t at, size; } blocks[1024];    /* owned, sorted */
 static unsigned n_blocks;
 
 static void carry(bool set) { flags_now()->bits.CF = set; }
