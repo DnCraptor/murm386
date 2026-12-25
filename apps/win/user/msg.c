@@ -973,10 +973,18 @@ void WINAPI ReplyMessage(LRESULT result) { (void)result; }
 void WINAPI GetKeyboardState(BYTE *keys) { memcpy(keys, U.keys, sizeof(U.keys)); }
 void WINAPI SetKeyboardState(const BYTE *keys) { memcpy(U.keys, keys, sizeof(U.keys)); }
 
+/* Windows' start sound: from the first idle turn on (the shell and what it
+ * started have painted) the shell plays it, as its message loop feeds it */
+static enum { NOT_IDLE, START_DUE, STARTED } start_sound;
+
 /* Nothing for this task: let the others run, or idle when nobody can. */
 static void wait_turn(void)
 {
     wtask *me = task_current();
+    if (start_sound == START_DUE && GetCurrentTask() == task_shell()) {
+        start_sound = STARTED;
+        user_event_sound("SystemStart", 0);
+    }
     task_started(me);
     me->waiting = WTASK_WAIT_MESSAGE;
     if (!task_yield()) {
@@ -984,7 +992,12 @@ static void wait_turn(void)
          * shell (e.g. when Startup launches another task immediately).
          * Complete the splash transition on the first true idle turn. */
         win_logo_end();
-        task_idle();
+        if (start_sound == NOT_IDLE) {
+            start_sound = START_DUE;
+            PostAppMessage(task_shell(), WM_NULL, 0, 0);
+        } else {
+            task_idle();
+        }
     }
     me->waiting = WTASK_WAIT_NONE;
 }

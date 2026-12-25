@@ -201,7 +201,9 @@ static void dlg_focus(HWND dlg, HWND c)
 
 static int direct_result(UINT msg)
 {
-    return msg == WM_CTLCOLOR || msg == WM_INITDIALOG || msg == WM_GETDLGCODE;
+    return msg == WM_CTLCOLOR || msg == WM_INITDIALOG || msg == WM_GETDLGCODE ||
+           msg == WM_COMPAREITEM || msg == WM_VKEYTOITEM || msg == WM_CHARTOITEM ||
+           msg == WM_QUERYDRAGICON;
 }
 
 /* what a dialog does with a message its procedure left */
@@ -796,9 +798,7 @@ int WINAPI MessageBox(HWND owner, LPCSTR text, LPCSTR caption, UINT type)
     if (def >= sets[set].n)
         def = 0;
     /* the icon's sound, as Windows' (a wave one only: no speaker beep added) */
-    user_event_sound(icon == 1 ? "SystemHand" : icon == 2 ? "SystemQuestion" :
-                     icon == 3 ? "SystemExclamation" : icon == 4 ? "SystemAsterisk" :
-                     "SystemDefault", 0);
+    user_alert_sound(type);
     int r = text_box(owner, text, caption, icon, sets[set].n, sets[set].ids, sets[set].names, def,
                      type & (MB_SYSTEMMODAL | MB_TASKMODAL));
     if (r == IDCANCEL && !(set == 1 || set == 3 || set == 5))
@@ -868,6 +868,50 @@ int user_init(void)
 
 /* ---------------------------------------------------------------- DlgDirList */
 
+int user_dir_fill(HWND box, UINT add, LPCSTR spec, UINT attr)
+{
+    LRESULT last = LB_ERR;
+    int cut = lstrlen(spec);            /* the directory it names */
+    while (cut > 0 && spec[cut - 1] != '\\' && spec[cut - 1] != ':')
+        cut--;
+    const int size = 2048;              /* big, off the task stack */
+    char *names = (char *)win_alloc((size_t)size);
+    if (!names)
+        return LB_ERR;
+    if (!(attr & DDL_EXCLUSIVE) || (attr & ~(DDL_EXCLUSIVE | DDL_DIRECTORY | DDL_DRIVES))) {
+        int n = WinDirListAttrN(spec, 0, names, size);
+        for (const char *p = names; n-- > 0 && *p; p += lstrlen(p) + 1) {
+            char low[64];
+            lstrcpyn(low, p, sizeof(low));
+            AnsiLower(low);
+            last = SendMessage(box, add, 0, (LPARAM)(LPSTR)low);
+        }
+    }
+    if (attr & DDL_DIRECTORY) {
+        int n = WinDirListAttrN(spec, 0x10, names, size);
+        char cwd[128];
+        if (spec[cut] == '*' && (cut > 3 || (!cut && GetCurrentDirectoryN(cwd, sizeof(cwd)) > 3)))
+            last = SendMessage(box, add, 0, (LPARAM)(LPSTR)"[..]");
+        for (const char *p = names; n-- > 0 && *p; p += lstrlen(p) + 1) {
+            char e[66];
+            e[0] = '[';
+            lstrcpyn(e + 1, p, 63);
+            lstrcat(e, "]");
+            AnsiLower(e);
+            last = SendMessage(box, add, 0, (LPARAM)(LPSTR)e);
+        }
+    }
+    if (attr & DDL_DRIVES)
+        for (int d = 0; d < 26; d++)
+            if (GetDriveType(d)) {
+                char e[8];
+                wsprintf(e, "[-%c-]", 'a' + d);
+                last = SendMessage(box, add, 0, (LPARAM)(LPSTR)e);
+            }
+    win_free(names);
+    return (int)last;
+}
+
 /*
  * DlgDirList, DlgDirListComboBox: the list box (combo box) id filled with
  * the files of spec ("C:\\DIR\\*.TXT", "*.*"), as attr asks: DDL_DIRECTORY
@@ -905,37 +949,9 @@ static int dir_list(HWND dlg, LPSTR spec, int id, int id_static, UINT attr, int 
         if (!box)
             return FALSE;
         SendMessage(box, reset, 0, 0);
-        static char names[2048];            /* big, off the task stack */
-        if (!(attr & DDL_EXCLUSIVE) || (attr & ~(DDL_EXCLUSIVE | DDL_DIRECTORY | DDL_DRIVES))) {
-            int n = WinDirListAttrN(pat, 0, names, sizeof(names));
-            for (const char *p = names; n-- > 0 && *p; p += lstrlen(p) + 1) {
-                char low[64];
-                lstrcpyn(low, p, sizeof(low));
-                AnsiLower(low);
-                SendMessage(box, add, 0, (LPARAM)(LPSTR)low);
-            }
-        }
-        if (attr & DDL_DIRECTORY) {
-            int n = WinDirListAttrN("*.*", 0x10, names, sizeof(names));
-            char cwd[128];
-            if (GetCurrentDirectoryN(cwd, sizeof(cwd)) > 3)
-                SendMessage(box, add, 0, (LPARAM)(LPSTR)"[..]");
-            for (const char *p = names; n-- > 0 && *p; p += lstrlen(p) + 1) {
-                char e[66];
-                e[0] = '[';
-                lstrcpyn(e + 1, p, 63);
-                lstrcat(e, "]");
-                AnsiLower(e);
-                SendMessage(box, add, 0, (LPARAM)(LPSTR)e);
-            }
-        }
-        if (attr & DDL_DRIVES)
-            for (int d = 0; d < 26; d++)
-                if (GetDriveType(d)) {
-                    char e[8];
-                    wsprintf(e, "[-%c-]", 'a' + d);
-                    SendMessage(box, add, 0, (LPARAM)(LPSTR)e);
-                }
+        user_dir_fill(box, add, pat, attr & ~(UINT)(DDL_DIRECTORY | DDL_DRIVES));
+        if (attr & (DDL_DIRECTORY | DDL_DRIVES))    /* all of them */
+            user_dir_fill(box, add, "*.*", (attr & (DDL_DIRECTORY | DDL_DRIVES)) | DDL_EXCLUSIVE);
     }
     if (id_static) {
         char cwd[128];
@@ -963,7 +979,8 @@ static BOOL dir_select(HWND dlg, LPSTR out, int size, int id, int combo)
     HWND box = GetDlgItem(dlg, id);
     char t[80];
     int i = box ? (int)SendMessage(box, combo ? CB_GETCURSEL : LB_GETCURSEL, 0, 0) : -1;
-    if (i < 0 || !out || size < 1)
+    if (i < 0 || !out || size < 1 ||
+        SendMessage(box, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, (WPARAM)i, 0) >= (LRESULT)sizeof(t))
         return FALSE;
     t[0] = 0;
     SendMessage(box, combo ? CB_GETLBTEXT : LB_GETTEXT, (WPARAM)i, (LPARAM)(LPSTR)t);

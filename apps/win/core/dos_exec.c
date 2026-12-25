@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "wincore.h"
+#include "ne_guest.h"
 
 int win_dos_is_image(const char *path)
 {
@@ -230,6 +231,9 @@ static void wait_for_return(void)
 static UINT execute(uint16_t seg)
 {
     union REGS r = {0};
+    const win_ne_guest_io *io = win_ne_guest_dos_io();
+    if (io->code)                       /* the emulator has guest code to run */
+        io->code(NULL);
     r.w.ax = 0x4b00;
     r.w.dx = offsetof(dos_exec_block, filename);
     r.w.bx = offsetof(dos_exec_block, params);

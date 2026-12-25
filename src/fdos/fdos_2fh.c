@@ -1135,6 +1135,11 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             older translator's arena only, which is JITMODE 0), SI = what
  *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
  *             JITMODE, DX=5452h ('RT') if 2 means the traces. CF=0.
+ *   AX=E30Dh  from a native program that runs guest programs itself (WINN):
+ *             BX=1 it does from here on, and the traces and the counters of
+ *             E30Bh may have memory while it runs; BX=2 it wrote code into
+ *             the guest's memory: nothing translated is good any more.
+ *             AX=0, CF=0; CF=1 for another BX.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
  *             CX = number of counters, SI = records kept, BX=4153h
@@ -1274,6 +1279,18 @@ static void jit_2fh(CPU *cpu)
         CPU_DI = 0x4D58;
         CPU_CX = xlat_policy;
         CPU_DX = FAST16_JIT ? 0x5452 : 0;
+        CPU_AX = 0;
+        cf = 0;
+        break;
+    case 0x0D:
+        if (CPU_BX == 1) {
+            xlat_native_guests();
+        } else if (CPU_BX == 2) {
+            xlat_flush();
+        } else {
+            cf = 1;
+            return;
+        }
         CPU_AX = 0;
         cf = 0;
         break;

@@ -317,6 +317,7 @@ uint32_t xlat_pm32_arena_cap(void) { return (uint32_t)cfg_pm32_kb << 10; }
 #endif
 static bool release_pending;
 static unsigned native_depth;
+static unsigned native_guests;  /* the depth of the one that runs guest programs itself, or 0 */
 #if XLAT_LINK_PRIMARY_SRAM
 /* Authoritative primary bank, not a copy of the PSRAM table. Main SRAM
  * (ordinary BSS), deliberately outside RAM_4_EXT and its stack reserve. */
@@ -766,12 +767,20 @@ void *fast16_stats_memory(void)
 #else
 #define TRACES_BLOCK TRACES_MEMORY
 #endif
+/* What a native program that runs guest programs (WINN) must have left */
+#define NATIVE_SPARE (1024u << 10)
 void *jit16_memory(uint32_t size)
 {
     (void)size;
     if (traces_block) return traces_block;
-    if (xlat_policy == XLAT_POLICY_ALWAYS || native_depth || disabled || release_pending || !cfg_arena)
+    if (xlat_policy == XLAT_POLICY_ALWAYS || native_depth > native_guests || disabled || release_pending || !cfg_arena)
         return NULL;
+#if !defined(XLAT_HOST_TEST)
+    if (native_depth && fdos_native_span_largest() < TRACES_BLOCK + NATIVE_SPARE) {
+        disabled = true;
+        return NULL;
+    }
+#endif
     traces_block = fdos_native_stack_arena_idle(TRACES_BLOCK);
     traces_in_stacks = traces_block != NULL;
     if (!traces_block) traces_block = XLAT_ALLOC(TRACES_BLOCK);
@@ -1605,13 +1614,29 @@ void xlat_native_enter(void)
     /* EXEC already discards the translations. Also give back the span
      * before the loader allocates sections. Never invalidate an active
      * return address: gap_rt protects RM16, free_block checks PM32. */
-    if (++native_depth == 1 && !gap_rt)
+    if (++native_depth <= native_guests + 1u && !gap_rt)
         free_block();
+}
+
+/* The native program that runs now runs guest programs itself, much of the
+ * time (WINN): the traces and the counters have memory again, and count from
+ * here on, but for native programs that it starts. */
+void xlat_native_guests(void)
+{
+    if (native_guests == native_depth) return;
+    native_guests = native_depth;
+#if FAST16_JIT
+    if (!gap_rt) disabled = false;
+#if FAST16_STATS
+    (void)jit16_memory(0);              /* in JITMODE 1 too */
+    fast16_stats_reset(false);
+#endif
+#endif
 }
 
 void xlat_native_leave(void)
 {
-    --native_depth;
+    if (native_guests > --native_depth) native_guests = 0;
 #if XLAT_PM32
     /* A PM32 probe during the loan can latch allocation failure.
      * Let the next guest burst retry with the original JITMEM settings. */
@@ -1675,8 +1700,23 @@ bool xlat_stacks_enter(void)
 /* No stack is there any more. */
 void xlat_stacks_leave(void)
 {
-    if (traces_block && !traces_in_stacks)
+    if (!traces_block || traces_in_stacks)
+        return;
+#if FAST16_STATS
+    /* The counters are for JITMODE, after the native program that had guest
+     * programs: they go to the block that is there from now on. */
+    uint8_t *const next = release_pending || gap_rt ? NULL : fdos_native_stack_arena_idle(TRACES_BLOCK);
+    if (next) {
+        const uint32_t at = ALIGN8(jit16_memory_size) + ROOM_COPY;
+        xlat_memcpy(next + at, traces_block + at, FAST16_STATS_MEMORY);
         give_back();
+        if (traces_block || release_pending) return;
+        traces_block = next;
+        traces_in_stacks = true;
+        return;
+    }
+#endif
+    give_back();
 }
 #endif
 

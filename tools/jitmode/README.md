@@ -21,7 +21,8 @@ until the next reset. Build: `WATCOM=/path/to/ow tools/jitmode/build.sh`.
 
 The counters are those of the last program that ran for 3 seconds or more, so the time at the prompt
 does not count and `JITMODE` can be run any time later; without such a program they run since the start
-or `JITMODE n`. On the left who ran the guest, with clocks per instruction. On the right parts of that:
+or `JITMODE n`. The programs that run in WINN count as one, WINN, from the first Windows program it
+starts. On the left who ran the guest, with clocks per instruction. On the right parts of that:
 a stack segment that is not flat, protected-mode code left to XRIP because neither interpreter takes it,
 ports, native DOS and BIOS calls, the OPL synthesis (it interrupts all others; 0 when core 1 does it) and
 the service of the devices between two bursts, with the poll of keyboards, mice and USB in it. Below

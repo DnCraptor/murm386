@@ -230,6 +230,8 @@ int ne_dialog_native(ne_user *u, uint16_t inst, uint32_t tpl, int global, HWND o
                      DLGPROC proc, int modeless);
 LRESULT ne_defproc(args *a, ne_user *u, LRESULT (WINAPI *fn)(HWND, UINT, WPARAM, LPARAM),
                    HWND h, UINT msg, WPARAM wp, uint32_t lp);
+/* the bytes of a program's string with its NUL, 0 (and bad) if it has none */
+uint32_t ne_text_size(args *a, uint32_t far);
 /* ne_guest_user.c: wsprintf into dst with fmt; the arguments on the stack
  * (list 0) or at list (wvsprintf) */
 int ne_format(args *a, uint32_t dst, uint32_t fmt, uint32_t list);

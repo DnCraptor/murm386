@@ -55,6 +55,14 @@ static char unicode_ansi(unsigned u)
     return '?';
 }
 
+uint16_t win_ansi_unicode(uint8_t c) { return (uint16_t)ansi_unicode(c); }
+
+int win_unicode_ansi(uint16_t u)
+{
+    char c = unicode_ansi(u);
+    return c == '?' && u != '?' ? -1 : (uint8_t)c;
+}
+
 int tt_is_ttf(const uint8_t *d, uint32_t n)
 {
     return n >= 12 && (be32(d) == 0x00010000u || be32(d) == 0x74727565u);   /* 1.0, "true" */

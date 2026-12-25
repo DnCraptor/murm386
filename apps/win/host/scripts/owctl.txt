@@ -1,0 +1,44 @@
+# the list box, combo box and edit control as Windows 3.1's (OWCTL): columns,
+# extended selections, tab stops, the owner's items, LB_DIR; the first list's
+# keys (Right, Shift+Down), the owner's list's (E), the combo box dropped:
+#     ./winhost scripts/owctl.txt PROGMAN
+wait 100
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OWCTL
+key RETURN
+wait 500
+snap oc_main.ppm
+key RIGHT
+keydown SHIFT
+key DOWN
+key DOWN
+keyup SHIFT
+click 550 60
+key E
+click 80 137
+wait 20
+snap oc_drop.ppm
+key DOWN
+key RETURN
+wait 10
+click 300 250
+wait 20
+snap oc_keys.ppm
+keydown ALT
+key F4
+keyup ALT
+wait 20
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OWCTL box
+key RETURN
+wait 100
+snap oc_box.ppm
+exit

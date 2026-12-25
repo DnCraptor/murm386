@@ -70,11 +70,21 @@ static void port_flush(int p) { if (jit16_busy && (p & 3) == 3) { jit16_flush();
 #else
 static void port_flush(int p) { (void)p; }
 #endif
-static u8 io_r8(void *o, int p) { (void)o; port_flush(p); bus_note(p); return (u8)(p * 37 + 5); }
-static u16 io_r16(void *o, int p) { (void)o; port_flush(p); bus_note(p + 1); return (u16)(p * 1237 + 5); }
+/* A native program that waits for some ports (WINN's bridge): the CPU stops
+ * right after the instruction, and the answer changes registers. */
+static void port_waits(int p) { if ((p & 0x1F) == 6) active_cpu->native_done = true; }
+static void answer(void)
+{
+    if (!active_cpu->native_done) return;
+    bus_note(XRIP_IP); bus_note(dwordregs[regax]); bus_note(dwordregs[regdx]); bus_note(dwordregs[regsp]);
+    dwordregs[regax] = dwordregs[regax] * 5u + 1u;
+    active_cpu->native_done = false;
+}
+static u8 io_r8(void *o, int p) { (void)o; port_waits(p); port_flush(p); bus_note(p); return (u8)(p * 37 + 5); }
+static u16 io_r16(void *o, int p) { (void)o; port_waits(p); port_flush(p); bus_note(p + 1); return (u16)(p * 1237 + 5); }
 static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
-static void io_w8(void *o, int p, u8 v) { (void)o; port_flush(p); bus_note(p); bus_note(v); }
-static void io_w16(void *o, int p, u16 v) { (void)o; port_flush(p); bus_note(p); bus_note(v); }
+static void io_w8(void *o, int p, u8 v) { (void)o; port_waits(p); port_flush(p); bus_note(p); bus_note(v); }
+static void io_w16(void *o, int p, u16 v) { (void)o; port_waits(p); port_flush(p); bus_note(p); bus_note(v); }
 static void io_w32(void *o, int p, u32 v) { (void)o; bus_note(p); bus_note(v); }
 static int read_irq(void *o) { (void)o; return 0x60; }
 
@@ -129,23 +139,30 @@ static void store(uint16_t at)  /* MOV WORD [at], imm16: the caller adds the wor
 #ifdef PROTECTED
 /* 16-bit protected mode: the GDT has SELECTORS segments of 64 KB in RAM. 1:
  * the handler of every vector, HLT; then code in pairs with one base, then
- * data; the last ones are special. */
+ * data; the last ones are special. Behind them the stack of ring 0 and the
+ * TSS: half of the programs run in ring 3, most of these without the I/O
+ * privilege, and the TSS allows them half of the ports. */
 #define TABLES 0x1E0000u
+#define RING0_STACK SELECTORS
+#define TSS (SELECTORS + 1u)
+#define TSS_AT (TABLES + 0x1000u)
+#define TSS_LIMIT (0x68u + 0x2000u)
 #define SELECTORS 64u
 #define FIRST_DATA 34u
 #define VIDEO 59u
 static uint32_t segment_at[SELECTORS];
-static bool segment_big[SELECTORS];     /* a stack there uses ESP */
+static bool segment_big[TSS + 1u];      /* a stack there uses ESP */
+static unsigned level;                  /* CPL */
 static uint16_t good_selector(void)
 {
     if (!below(24)) return (uint16_t)(8u * (VIDEO + 1u + below(8)) + below(4));
     if (!below(24)) return (uint16_t)below(4);
-    return (uint16_t)(8u * (2u + below(VIDEO - 2u)));
+    return (uint16_t)(8u * (2u + below(VIDEO - 2u)) | level);
 }
 #define SAME_CODE(cs) ((cs) ^ 8u * below(2))
 static void descriptors(void)
 {
-    const uint32_t limit = SELECTORS * 8u - 1u;
+    const uint32_t limit = (TSS + 1u) * 8u - 1u;
     gdtr.base = TABLES; gdtr.limit = (uint16_t)limit;
     idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
     for (unsigned k = 0; k < SELECTORS; ++k) {
@@ -165,8 +182,22 @@ static void descriptors(void)
         memcpy(ram + TABLES + 8 * k, k ? entry : (uint32_t[2]){ 0, 0 }, 8);
     }
     for (unsigned v = 0; v < 256; ++v)
-        memcpy(ram + TABLES + 0x800 + 8 * v, (uint32_t[2]){ 0x00080000u, 0x8600u }, 8);
+        memcpy(ram + TABLES + 0x800 + 8 * v, (uint32_t[2]){ 0x00080000u, v & 1 ? 0xE600u : 0x8600u }, 8);
     ram[0x1F0000] = 0xF4;
+    memcpy(ram + TABLES + 8 * RING0_STACK, (uint32_t[2]){ 0x1000FFFFu, 0x0000921Fu }, 8);
+    memcpy(ram + TABLES + 8 * TSS, (uint32_t[2]){ TSS_AT << 16 | TSS_LIMIT, TSS_AT >> 16 | 0x8B00u }, 8);
+    memset(ram + TSS_AT, 0, 0x68);
+    memcpy(ram + TSS_AT + 4, (uint32_t[2]){ 0x8000u, 8u * RING0_STACK }, 8);        /* ESP0, SS0 */
+    ram[TSS_AT + 0x66] = 0x68;                      /* the I/O bitmap: random */
+    tr_selector = 8 * TSS;
+    tr = (table_register_t){ TSS_AT, TSS_LIMIT };
+}
+/* The programs of ring 3 have segments of ring 3, but for a few. */
+static void set_level(unsigned to)
+{
+    level = to;
+    for (unsigned k = 2; k < SELECTORS; ++k)
+        ram[TABLES + 8 * k + 5] = (uint8_t)((ram[TABLES + 8 * k + 5] & 0x9F) | (k == 61 ? level ^ 3 : level) << 5);
 }
 #else
 #define SAME_CODE(cs) (cs)
@@ -428,7 +459,7 @@ static void set(const struct state *t)
 #ifdef PROTECTED
     set_code32(false);
     stack32 = segment_big[t->seg[regss] >> 3];
-    cpl = 0;
+    cpl = level;
 #endif
 }
 static void get(struct state *t)
@@ -461,6 +492,7 @@ static void run_program(bool fast, unsigned steps)
         const bool big = stack32;
         if (fast) run_guest(1 + below(200));
         else run_instructions(1);
+        answer();
         /* fast16 looks at SP before a batch only: an instruction that puts it
          * near the ends of 64 KB, then a push past them, is not in any program. */
         if (!fast && (big || stack32) && (uint16_t)(XRIP_SP - sp + 64u) > 128u && (uint16_t)(XRIP_SP - 0x1000u) >= 0xE000u) sp_moved = true;
@@ -472,6 +504,7 @@ static void run_program(bool fast, unsigned steps)
     while (!halted && steps--) {
         if (fast) run_guest(1 + below(200));
         else run_instructions(1);
+        answer();
     }
 }
 #endif
@@ -502,11 +535,13 @@ static int program(uint32_t seed)
     if (!below(40)) t0.seg[regcs] = (uint16_t)(0x9000 | below(0x1000));     /* the end of the window */
     for (int k = 0; k < 6; ++k) t0.base[k] = (uint32_t)t0.seg[k] << 4;
 #ifdef PROTECTED
+    set_level(rnd() & 1 ? 3 : 0);
+    if (!below(4)) t0.flags |= 0x3000u;             /* IOPL */
     bool video = false;
     for (int k = 0; k < 6; ++k) {
         const unsigned s = k == regcs ? 2 + below(FIRST_DATA - 2) : k == regss ? FIRST_DATA + below(VIDEO - FIRST_DATA)
                          : below(12) ? 2 + below(VIDEO - 2) : VIDEO;
-        t0.seg[k] = (uint16_t)(8 * s);
+        t0.seg[k] = (uint16_t)(8 * s | level);
         t0.base[k] = segment_at[s];
         video |= s == VIDEO;
     }

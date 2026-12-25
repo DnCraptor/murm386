@@ -386,6 +386,20 @@ static uint8_t modem(wcomm *c)
     return c->base ? port_in((uint16_t)(c->base + MSR)) : 0xb0;
 }
 
+/* the modem's lines (its status register: CTS 10h, DSR 20h, RI 40h, DCD
+ * 80h); the bytes a port's output queue still takes */
+int user_comm_modem(int cid)
+{
+    wcomm *c = comm_of(cid);
+    return c ? modem(c) : 0;
+}
+
+int user_comm_room(int cid)
+{
+    const wcomm *c = comm_of(cid);
+    return !c ? 0 : c->base ? (int)(c->out_size - c->out_count) : 0x4000;
+}
+
 static int may_send(wcomm *c)
 {
     if (c->tx_held || c->brk)

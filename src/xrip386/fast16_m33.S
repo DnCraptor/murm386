@@ -3133,13 +3133,14 @@ fast16_tables:
     .error "ea_tab"
     .endif
 #if FAST32
-/* What f16_tables() changes for protected mode: { entry, real, protected } */
+/* What f16_tables() changes for protected mode: { entry, real, protected };
+ * from fast16_io on: without the I/O privilege there */
 .macro P at, real, protected
     .word   \at, .L\real + 1, \protected
 .endm
     .section .rodata.fast16_protected, "a", %progbits
     .balign 4
-    .global fast16_protected, fast16_protected_end
+    .global fast16_protected, fast16_io, fast16_protected_end
     .type fast16_protected, %object
 fast16_protected:
     P       0x07, o_pop_es, f16_protected_op
@@ -3164,6 +3165,15 @@ fast16_protected:
     P       T_REG / 4 + 0xF1, F, f16_movzx_r
     P       T_MEM / 4 + 0xF1, F, f16_movzx_m
     P       0x67, F, f16_address32
+fast16_io:
+.irp n, 0xE4, 0xE5
+    P       \n, o_in_ib, .Lfallback + 1
+    P       \n + 2, o_out_ib, .Lfallback + 1
+    P       \n + 8, o_in_dx, .Lfallback + 1
+    P       \n + 10, o_out_dx, .Lfallback + 1
+.endr
+    P       0xFA, o_cli, .Lfallback + 1
+    P       0xFB, o_sti, .Lfallback + 1
 fast16_protected_end:
     .size fast16_protected, . - fast16_protected
 #endif

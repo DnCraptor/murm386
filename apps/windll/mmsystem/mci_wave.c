@@ -1,6 +1,7 @@
 /*
- * mci_wave.c - Win16 MCI waveaudio device (PCM RIFF/WAVE), backed by
- * WINN's installable wave driver. It shares the SBWAVE hardware with waveOut.
+ * mci_wave.c - Win16 MCI waveaudio device (RIFF/WAVE: PCM and the formats
+ * of audio.h, whose positions are those of their PCM), backed by WINN's
+ * installable wave driver. It shares the SBWAVE hardware with waveOut.
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
 #include <stdint.h>
@@ -10,8 +11,10 @@
 #include "mmsystem.h"
 #include "windll.h"
 #include "wave_driver.h"
+#include "audio.h"
 
 void winn_volume_pcm(uint8_t *p, unsigned n, unsigned bits, unsigned channels);   /* volume.c */
+void winn_wait_turn(void);                                                         /* mmsystem.c */
 void winn_snd_release(void);                                                       /* snd.c */
 
 #define NE (__win_dll_ne)
@@ -73,7 +76,9 @@ typedef struct {
     HMODULE module;
     HFILE file;
     const win_wave_driver *driver;
-    uint32_t data_offset, data_size, cursor, completed, active;
+    winn_audio audio;
+    uint32_t data_offset, data_bytes;   /* in the file */
+    uint32_t data_size, cursor, completed, active;
     uint32_t queued[4];                 /* the blocks queued after active */
     uint8_t nqueued;
     uint32_t active_started, rate, avg_rate, end_at, time_format, mode;
@@ -132,31 +137,32 @@ static uint32_t read_wave(HFILE f, wave_mci *out) {
         uint32_t n = get32(ck + 4);
         if (n > end - off - 8u) return MCIERR_INVALID_FILE;
         if (!memcmp(ck, "fmt ", 4) && !fmt) {
-            uint8_t pcm[16];
-            if (n < sizeof(pcm) || !read_at(f, off + 8u, pcm, sizeof(pcm)))
+            uint8_t format[64];
+            const unsigned m = n < sizeof(format) ? n : sizeof(format);
+            if (!read_at(f, off + 8u, format, m) || !winn_audio_format(&out->audio, format, m))
                 return MCIERR_INVALID_FILE;
-            out->channels = get16(pcm + 2);
-            out->rate = get32(pcm + 4);
-            out->avg_rate = get32(pcm + 8);
-            out->block = get16(pcm + 12);
-            out->bits = get16(pcm + 14);
-            if (get16(pcm) != 1 || (out->channels != 1 && out->channels != 2) ||
-                (out->bits != 8 && out->bits != 16) ||
-                out->rate < 4000u || out->rate > 48000u ||
-                out->block != out->channels * (out->bits / 8u) ||
-                out->avg_rate != out->rate * out->block)
-                return MCIERR_INVALID_FILE;
+            out->channels = out->audio.channels;
+            out->rate = out->audio.rate;
+            out->block = (uint16_t)out->audio.frame;
+            out->bits = out->audio.bits;
+            out->avg_rate = out->rate * out->block;
             fmt = 1;
         } else if (!memcmp(ck, "data", 4) && !data) {
             out->data_offset = off + 8u;
-            out->data_size = n;
+            out->data_bytes = n;
             data = 1;
         }
         off += 8u + n + (n & 1u);
     }
-    if (!fmt || !data || !out->data_size || out->data_size % out->block)
+    if (!fmt || !data)
         return MCIERR_INVALID_FILE;
-    return 0;
+    out->data_size = winn_audio_size(&out->audio, out->data_bytes);
+    return out->data_size ? 0 : MCIERR_INVALID_FILE;
+}
+static int fetch_data(void *context, uint32_t offset, void *to, unsigned n) {
+    (void)context;
+    return offset <= wave.data_bytes && n <= wave.data_bytes - offset &&
+           read_at(wave.file, wave.data_offset + offset, to, n);
 }
 /* the installed wave driver (SYSTEM.INI [drivers] wave=), loaded: also
  * MCI's AVIVideo's (mci_avi.c) */
@@ -251,6 +257,7 @@ void winn_mci_wave_close(void) {
     stop_play(1);
     wave.driver->close();
     if (wave.file != HFILE_ERROR) _lclose(wave.file);
+    winn_audio_free(&wave.audio);
     HMODULE module = wave.module;
     memset(&wave, 0, sizeof(wave));
     FreeLibrary(module);
@@ -280,7 +287,8 @@ static void pump(void) {
         if (n > sizeof(buffer)) n = sizeof(buffer);
         if (n > wave.driver->max_bytes) n = wave.driver->max_bytes;
         n -= n % wave.block;
-        int ok = n && read_at(wave.file, wave.data_offset + wave.cursor, buffer, n);
+        int ok = n && winn_audio_read(&wave.audio, wave.data_bytes, wave.cursor, buffer, n,
+                                      fetch_data, NULL);
         if (ok)
             winn_volume_pcm(buffer, n, wave.bits, wave.channels);  /* volume.c */
         if (!ok || !wave.driver->submit(buffer, n, wave.rate, wave.bits, wave.channels)) {
@@ -314,7 +322,7 @@ static uint32_t play(uint32_t flags, uint32_t from, uint32_t to, HWND hwnd) {
     if (!wave.timer) { stop_play(1); return MCIERR_DEVICE_NOT_READY; }
     pump();
     if (flags & MCI_WAIT) {
-        while (wave.playing && owned()) { Yield(); pump(); }
+        while (wave.playing && owned()) { winn_wait_turn(); pump(); }
     }
     return 0;
 }
@@ -368,7 +376,10 @@ uint32_t winn_mci_wave_command(win_dll_call *c, uint16_t msg, uint32_t flags, ui
         stop_play(1);
         if (wave.file != HFILE_ERROR) _lclose(wave.file);
         wave.file = file;
+        winn_audio_free(&wave.audio);
+        wave.audio = incoming.audio;
         wave.data_offset = incoming.data_offset;
+        wave.data_bytes = incoming.data_bytes;
         wave.data_size = incoming.data_size;
         wave.rate = incoming.rate;
         wave.avg_rate = incoming.avg_rate;

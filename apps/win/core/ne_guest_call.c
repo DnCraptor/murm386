@@ -52,6 +52,28 @@ static int str(args *a, uint32_t far, char *dst, uint32_t cap)
     return 1;
 }
 
+/* the bytes of a program's string with its NUL, 0 if it has none */
+uint32_t ne_text_size(args *a, uint32_t far)
+{
+    uint8_t b[64];
+    uint32_t off = far & 0xffffu, n = 0;
+    while (off + n < 0x10000u) {
+        uint32_t m = sizeof(b);
+        if (m > 0x10000u - off - n)
+            m = 0x10000u - off - n;
+        while (m && !win_ne_read(a->ctx, (uint16_t)(far >> 16), off + n, b, m))
+            m /= 2;                         /* its segment ends before */
+        if (!m)
+            break;
+        for (uint32_t i = 0; i < m; i++)
+            if (!b[i])
+                return n + i + 1u;
+        n += m;
+    }
+    a->bad = 1;
+    return 0;
+}
+
 /* ---------------------------------------------------------------- structures */
 
 /* A structure as fields: i int, u UINT (2 in the guest), h a handle, w a
@@ -206,11 +228,18 @@ static __attribute__((noinline)) int generic(args *a, ne_user *u, uint16_t servi
     if (a->bad)
         return 1;
     pool p = { NULL, 0, 0 };
+    uint32_t len[16];
     for (int i = 0; i < n; i++) {           /* what the buffers need */
         uint32_t size = (i + 1 < n) ? (uint32_t)(int16_t)raw[i + 1] : 0;
         switch (codes[i]) {
-        case 's': p.size += 516; break;
-        case 'c': p.size += (size > 1024u ? 1028u : size + 4u); break;
+        case 's':
+            len[i] = raw[i] >> 16 ? ne_text_size(a, raw[i]) : 0;
+            p.size += len[i] + 4u;
+            break;
+        case 'c':                           /* a long one no further than its NUL */
+            len[i] = size > 1024u ? ne_text_size(a, raw[i]) : size;
+            p.size += len[i] + 4u;
+            break;
         case 'S': case 'B': case 'b': p.size += (raw[i + 1] & 0xffffu) + 4u; break;
         case 'A': p.size += (raw[i + 1] & 0xffffu) * sizeof(POINT) + 4u; break;
         default: p.size += 16; break;
@@ -233,18 +262,21 @@ static __attribute__((noinline)) int generic(args *a, ne_user *u, uint16_t servi
             else if (!(r >> 16))
                 x[i] = (uint32_t)(uintptr_t)MAKEINTRESOURCE((WORD)r);
             else {
-                char *s = (char *)take(&p, 512);
-                str(a, r, s, 512);
+                char *s = (char *)take(&p, len[i] + 1u);
+                str(a, r, s, len[i] ? len[i] : 1u);
                 x[i] = (uint32_t)(uintptr_t)s;
             }
             break;
         case 'c': {                         /* a string of a length (-1: to its NUL) */
-            int len = (int16_t)next;
-            char *s = (char *)take(&p, len < 0 || len > 1024 ? 1028 : (uint32_t)len + 4u);
-            if (len < 0 || len > 1024)
-                str(a, r, s, 1024);
-            else
-                rd(a, r, s, (uint32_t)len);
+            int count = (int16_t)next;
+            char *s = (char *)take(&p, len[i] + 1u);
+            if (count < 0 || count > 1024) {
+                str(a, r, s, len[i] ? len[i] : 1u);
+                if (count >= (int)len[i])
+                    raw[i + 1] = len[i] ? len[i] - 1u : 0;
+            } else {
+                rd(a, r, s, (uint32_t)count);
+            }
             x[i] = (uint32_t)(uintptr_t)s;
             break;
         }
@@ -1100,6 +1132,24 @@ LRESULT ne_message(ne_user *u, uint32_t proc, HWND h, UINT msg, WPARAM wp, LPARA
         wr16(blob + 8, (uint16_t)mi->itemHeight);
         wr32(blob + 10, mi->itemData);
         len = 14;
+    } else if (msg == WM_DELETEITEM && lp) {
+        const DELETEITEMSTRUCT *di = (const DELETEITEMSTRUCT *)(uintptr_t)lp;
+        wr16(blob, (uint16_t)di->CtlType);
+        wr16(blob + 2, (uint16_t)di->CtlID);
+        wr16(blob + 4, (uint16_t)di->itemID);
+        wr16(blob + 6, di->hwndItem);
+        wr32(blob + 8, di->itemData);
+        len = 12;
+    } else if (msg == WM_COMPAREITEM && lp) {
+        const COMPAREITEMSTRUCT *ci = (const COMPAREITEMSTRUCT *)(uintptr_t)lp;
+        wr16(blob, (uint16_t)ci->CtlType);
+        wr16(blob + 2, (uint16_t)ci->CtlID);
+        wr16(blob + 4, ci->hwndItem);
+        wr16(blob + 6, (uint16_t)ci->itemID1);
+        wr32(blob + 8, ci->itemData1);
+        wr16(blob + 12, (uint16_t)ci->itemID2);
+        wr32(blob + 14, ci->itemData2);
+        len = 18;
     } else if (msg == WM_GETMINMAXINFO && lp) {
         fmt = F_MINMAX;
     } else if ((msg == WM_WINDOWPOSCHANGING || msg == WM_WINDOWPOSCHANGED) && lp) {
@@ -1191,6 +1241,8 @@ enum {
     LB_ADDSTRING_ = 0x401, LB_INSERTSTRING_ = 0x402, LB_GETTEXT_ = 0x40a,
     LB_SELECTSTRING_ = 0x40d, LB_DIR_ = 0x40e, LB_FINDSTRING_ = 0x410, LB_GETITEMRECT_ = 0x419,
     LB_FINDSTRINGEXACT_ = 0x423,
+    LB_GETSELITEMS_ = 0x412, LB_SETTABSTOPS_ = 0x413,
+    EM_SETRECTNP_ = 0x404, EM_SETHANDLE_ = 0x40c, EM_GETHANDLE_ = 0x40d, EM_SETTABSTOPS_ = 0x41b,
     CB_ADDSTRING_ = 0x403, CB_DIR_ = 0x405, CB_GETLBTEXT_ = 0x408, CB_INSERTSTRING_ = 0x40a,
     CB_FINDSTRING_ = 0x40c, CB_SELECTSTRING_ = 0x40d, CB_FINDSTRINGEXACT_ = 0x418
 };
@@ -1199,6 +1251,44 @@ enum {
  * procedure gets its own pointer). To another (a control): a string in, a
  * buffer out, a rectangle, made native. */
 static uint32_t dde_out(win_ne_guest_api_context *c, ne_user *u, UINT msg, uint32_t lp);
+
+/* EM_GETHANDLE, EM_SETHANDLE: an edit control's text in the program's local
+ * heap (WINN's edits keep it in memory of their own): the text as it is
+ * copied to the block at each EM_GETHANDLE, taken from it at EM_SETHANDLE */
+static __attribute__((noinline)) uint32_t edit_handle(args *a, ne_user *u, HWND h, int set, uint16_t handle)
+{
+    static const char prop[] = "WINN.Text";
+    int heap = heap_of(a, u, 0);
+    if (heap < 0)
+        return 0;
+    uint16_t sel = u->heap[heap].sel;
+    if (set) {
+        ne_local *l = local_of(u, heap, handle);
+        uint32_t far = l ? (uint32_t)sel << 16 | l->at : 0, cap = l ? ne_text_size(a, far) : 0;
+        char *s = cap ? (char *)win_alloc(cap) : NULL;
+        if (s && str(a, far, s, cap)) {
+            SetProp(h, prop, handle);
+            SendMessage(h, WM_SETTEXT, 0, (LPARAM)(uintptr_t)s);
+        }
+        win_free(s);
+        return 0;
+    }
+    uint32_t n = (uint32_t)SendMessage(h, WM_GETTEXTLENGTH, 0, 0) + 1u;
+    char *s = (char *)win_alloc(n);
+    handle = (uint16_t)GetProp(h, prop);
+    if (s && local_of(u, heap, handle))
+        handle = local_realloc(a, u, heap, handle, n, LMEM_MOVEABLE);
+    else
+        handle = s ? local_alloc(a, u, heap, LMEM_MOVEABLE, n) : 0;
+    const ne_local *l = local_of(u, heap, handle);
+    if (l && l->at) {
+        SendMessage(h, WM_GETTEXT, n, (LPARAM)(uintptr_t)s);
+        wr(a, (uint32_t)sel << 16 | l->at, s, n);
+        SetProp(h, prop, handle);
+    }
+    win_free(s);
+    return handle;
+}
 
 static uint32_t send_mdi_create(args *a, ne_user *u, HWND h, WPARAM wp, uint32_t lp)
 {
@@ -1235,6 +1325,11 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
     }
     if (msg >= 0x3E0 && msg <= 0x3E8 && h && h != 0xFFFF && GetWindowTask(h) != u->task)
         lp = dde_out(a->ctx, u, msg, lp);   /* DDE's memory: the other one's copy */
+    if ((msg == EM_GETHANDLE_ || msg == EM_SETHANDLE_) && h && !post && !ne_own_window(u, h)) {
+        wwnd *wnd = user_wnd(h);
+        if (wnd && !lstrcmpi(wnd->cls->name, "EDIT"))
+            return edit_handle(a, u, h, msg == EM_SETHANDLE_, (uint16_t)wp);
+    }
     if (!h || ne_own_window(u, h) || !(lp >> 16) || lend_find(u, lp) >= 0) {
         if (post)
             return (uint32_t)PostMessage(h, msg, wp, (LPARAM)lp);
@@ -1248,8 +1343,18 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
     GetClassName(h, cls, sizeof(cls));
     int lb = !lstrcmpi(cls, "LISTBOX"), cb = !lstrcmpi(cls, "COMBOBOX"), ed = !lstrcmpi(cls, "EDIT");
     DWORD style = lb ? (DWORD)GetWindowLong(h, GWL_STYLE) : 0;
-    int data_list = lb && (style & LBS_OWNERDRAWFIXED) && !(style & LBS_HASSTRINGS);
-    if (data_list && (msg == LB_ADDSTRING_ || msg == LB_INSERTSTRING_))
+    int data_list = lb && (style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) &&
+                    !(style & LBS_HASSTRINGS);
+    if (cb) {
+        style = (DWORD)GetWindowLong(h, GWL_STYLE);
+        if ((style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) && !(style & CBS_HASSTRINGS) &&
+            (msg == CB_ADDSTRING_ || msg == CB_INSERTSTRING_ || msg == CB_FINDSTRING_ ||
+             msg == CB_FINDSTRINGEXACT_ || msg == CB_SELECTSTRING_))
+            return post ? (uint32_t)PostMessage(h, msg, wp, (LPARAM)lp)
+                        : (uint32_t)SendMessage(h, msg, wp, (LPARAM)lp);
+    }
+    if (data_list && (msg == LB_ADDSTRING_ || msg == LB_INSERTSTRING_ || msg == LB_FINDSTRING_ ||
+                      msg == LB_FINDSTRINGEXACT_ || msg == LB_SELECTSTRING_))
         return post ? (uint32_t)PostMessage(h, msg, wp, (LPARAM)lp)
                     : (uint32_t)SendMessage(h, msg, wp, (LPARAM)lp);
     if (data_list && msg == LB_GETTEXT_) {
@@ -1258,7 +1363,7 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
             return LB_ERR;
         return sizeof(data);
     }
-    enum { NONE, IN, OUT, LINE, RECT_IN, RECT_OUT } kind = NONE;
+    enum { NONE, IN, OUT, LINE, RECT_IN, RECT_OUT, INTS_IN, INTS_OUT } kind = NONE;
     uint32_t size = 0;
     if (msg == WM_SETTEXT)
         kind = IN;
@@ -1271,6 +1376,10 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
         kind = OUT, size = (uint32_t)SendMessage(h, LB_GETTEXTLEN, wp, 0) + 1u;
     else if (lb && msg == LB_GETITEMRECT_)
         kind = RECT_OUT;
+    else if (lb && msg == LB_GETSELITEMS_)
+        kind = INTS_OUT;
+    else if ((lb && msg == LB_SETTABSTOPS_) || (ed && msg == EM_SETTABSTOPS_))
+        kind = INTS_IN;
     else if (cb && (msg == CB_ADDSTRING_ || msg == CB_INSERTSTRING_ || msg == CB_FINDSTRING_ ||
                     msg == CB_FINDSTRINGEXACT_ ||
                     msg == CB_SELECTSTRING_ || msg == CB_DIR_))
@@ -1283,17 +1392,34 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
         kind = LINE;
     else if (ed && msg == EM_GETRECT_)
         kind = RECT_OUT;
-    else if (ed && msg == EM_SETRECT_)
+    else if (ed && (msg == EM_SETRECT_ || msg == EM_SETRECTNP_))
         kind = RECT_IN;
     if (kind == NONE)
         return post ? (uint32_t)PostMessage(h, msg, wp, (LPARAM)lp)
                     : (uint32_t)SendMessage(h, msg, wp, (LPARAM)lp);
     uint32_t r = 0;
     if (kind == IN) {
-        char *s = (char *)win_alloc(1024);
-        if (s && str(a, lp, s, 1024))
+        uint32_t cap = ne_text_size(a, lp);
+        char *s = cap ? (char *)win_alloc(cap) : NULL;
+        if (s && str(a, lp, s, cap))
             r = (uint32_t)SendMessage(h, msg, wp, (LPARAM)(uintptr_t)s);
         win_free(s);
+    } else if (kind == INTS_IN || kind == INTS_OUT) {   /* 16-bit ones */
+        uint32_t n = wp & 0xffffu;
+        if (kind == INTS_OUT && n > (uint32_t)SendMessage(h, LB_GETCOUNT, 0, 0))
+            n = (uint32_t)SendMessage(h, LB_GETCOUNT, 0, 0);
+        int *v = n ? (int *)win_alloc(n * sizeof(int)) : NULL;
+        uint8_t g[2];
+        if (n && !v)
+            return (uint32_t)LB_ERR;
+        for (uint32_t i = 0; kind == INTS_IN && i < n; i++)
+            v[i] = rd(a, lp + 2u * i, g, 2) ? (int16_t)rd16(g) : 0;
+        r = (uint32_t)SendMessage(h, msg, (WPARAM)n, (LPARAM)(uintptr_t)v);
+        for (uint32_t i = 0; kind == INTS_OUT && i < n && (int32_t)r > (int32_t)i; i++) {
+            wr16(g, (uint16_t)v[i]);
+            wr(a, lp + 2u * i, g, 2);
+        }
+        win_free(v);
     } else if (kind == OUT || kind == LINE) {
         if (kind == LINE) {                 /* the first word: the buffer's size */
             uint8_t g[2];
@@ -1301,8 +1427,15 @@ static __attribute__((noinline)) uint32_t send(args *a, ne_user *u, HWND h, UINT
                 return 0;
             size = rd16(g);
         }
-        if (size > 4096)
-            size = 4096;
+        if (size > 0x10000u - (lp & 0xffffu))
+            size = 0x10000u - (lp & 0xffffu);
+        if (msg == WM_GETTEXT) {            /* no more than there is */
+            uint32_t len = (uint32_t)SendMessage(h, WM_GETTEXTLENGTH, 0, 0) + 1u;
+            if (size > len && len > 256)
+                size = len;
+            else if (size > 256 && len <= 256)
+                size = 256;
+        }
         char *s = (char *)win_alloc(size + 2);
         if (!s)
             return 0;

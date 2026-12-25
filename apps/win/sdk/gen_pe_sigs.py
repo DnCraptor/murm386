@@ -109,13 +109,70 @@ USER32: MessageBoxA RegisterClassA RegisterClassExA UnregisterClassA CreateWindo
   LoadMenuIndirectA MessageBoxIndirectA WaitForInputIdle GetKeyboardLayout
   GetKeyboardLayoutNameA CreateIconFromResource CreateIconFromResourceEx
   LookupIconIdFromDirectory LookupIconIdFromDirectoryEx CreateAcceleratorTableA
-  DestroyAcceleratorTable
+  DestroyAcceleratorTable DefFrameProcA DefMDIChildProcA
 GDI32: GetObjectA GetTextMetricsA CreateFontIndirectA TextOutA ExtTextOutA SelectObject BitBlt
   StretchBlt DeleteObject SetDIBColorTable GetDIBColorTable
   GetTextExtentPoint32A GetTextExtentPointA GetStockObject CreateDIBSection
   PolyPolygon CreatePolyPolygonRgn PolyPolyline EnumFontFamiliesA EnumFontsA GetClipRgn
   GetGlyphOutlineA LineDDA ResetDCA SetAbortProc StartDocA SetBrushOrgEx GetDCOrgEx
   GetTextExtentExPointA CreateDIBPatternBrushPt CreateBitmapIndirect ExtCreateRegion Escape
+'''
+
+# Win32's functions Win32s has not either (nor WINN): a program linked to
+# one runs, its calls fail (pe_w32.c); ! those whose failure is -1. The
+# Unicode ones of functions WINN has are found by their ANSI names.
+ABSENT = '''
+KERNEL32: AllocConsole FreeConsole ClearCommError! CreateConsoleScreenBuffer! CreateIoCompletionPort
+  CreateMailslotA! CreateNamedPipeA! ConnectNamedPipe DisconnectNamedPipe CreatePipe CreateRemoteThread
+  CreateTapePartition DefineDosDeviceA DeviceIoControl FillConsoleOutputAttribute
+  FillConsoleOutputCharacterA FindCloseChangeNotification FindFirstChangeNotificationA!
+  FindNextChangeNotification FlushConsoleInputBuffer GenerateConsoleCtrlEvent GetBinaryTypeA
+  GetConsoleCursorInfo GetConsoleScreenBufferInfo GetConsoleTitleA GetLargestConsoleWindowSize
+  GetMailslotInfo GetNamedPipeInfo GetQueuedCompletionStatus GetThreadContext GetThreadSelectorEntry
+  PeekConsoleInputA PeekNamedPipe QueryDosDeviceA ReadConsoleA ReadConsoleInputA ReadConsoleOutputA
+  ReadFileEx ScrollConsoleScreenBufferA SetComputerNameA SetConsoleActiveScreenBuffer SetConsoleCP
+  SetConsoleCursorInfo SetConsoleCursorPosition SetConsoleOutputCP SetConsoleScreenBufferSize
+  SetConsoleTextAttribute SetConsoleTitleA SetConsoleWindowInfo SetMailslotInfo
+  SetNamedPipeHandleState SetPriorityClass SetProcessShutdownParameters SetThreadContext
+  SetTimeZoneInformation SetVolumeLabelA TerminateThread TransactNamedPipe WaitNamedPipeA
+  WriteConsoleA WriteConsoleInputA WriteConsoleOutputA WriteConsoleOutputCharacterA WriteFileEx
+  WriteTapemark BackupRead BackupSeek BackupWrite UpdateResourceA BeginUpdateResourceA
+  EndUpdateResourceA GetProcessHeaps CreateToolhelp32Snapshot! Process32First Process32Next
+  Module32First Module32Next Thread32First Thread32Next CreateFiber SwitchToFiber DeleteFiber
+  ConvertThreadToFiber CreateWaitableTimerA SetWaitableTimer CancelWaitableTimer SignalObjectAndWait!
+  QueueUserAPC CancelIo DebugActiveProcess ContinueDebugEvent WaitForDebugEvent
+USER32: AttachThreadInput GetUserObjectSecurity BroadcastSystemMessage CopyAcceleratorTableA CopyImage
+  CreateDesktopA CreateWindowStationA CloseDesktop CloseWindowStation DdeSetQualityOfService
+  EnumDesktopsA EnumWindowStationsA GetMenuItemRect GetWindowRgn GetUserObjectInformationA
+  keybd_event LoadCursorFromFileA MenuItemFromPoint! mouse_event OpenDesktopA OpenInputDesktop
+  OpenWindowStationA RegisterHotKey UnregisterHotKey SetProcessWindowStation SetSystemCursor
+  SetThreadDesktop SetUserObjectInformationA SetWindowRgn SwitchDesktop TrackMouseEvent
+  SetMenuContextHelpId GetMenuContextHelpId NotifyWinEvent SendInput GetGUIThreadInfo
+GDI32: AbortPath AngleArc ArcTo BeginPath CloseEnhMetaFile CloseFigure ColorMatchToTarget
+  CombineTransform CopyEnhMetaFileA CreateColorSpaceA CreateEnhMetaFileA CreateHalftonePalette
+  DeleteColorSpace DeleteEnhMetaFile DescribePixelFormat EndPath EnumEnhMetaFile EnumICMProfilesA
+  FillPath FixBrushOrgEx FlattenPath GdiComment GetCharacterPlacementA GetColorAdjustment
+  GetColorSpace GetEnhMetaFileA GetEnhMetaFileBits GetEnhMetaFileDescriptionA GetEnhMetaFileHeader
+  GetEnhMetaFilePaletteEntries GetFontData! GetFontLanguageInfo GetMiterLimit GetPath! GetPixelFormat
+  GetRandomRgn GetWinMetaFileBits MaskBlt ModifyWorldTransform PathToRegion PlayEnhMetaFile
+  PlayEnhMetaFileRecord PlgBlt PolyDraw SelectClipPath SetColorAdjustment SetColorSpace
+  SetEnhMetaFileBits SetICMMode SetMetaRgn GetMetaRgn SetMiterLimit SetPixelFormat
+  SetWinMetaFileBits SetWorldTransform StrokeAndFillPath StrokePath SwapBuffers WidenPath
+ADVAPI32: AbortSystemShutdownA AdjustTokenPrivileges AllocateAndInitializeSid CloseServiceHandle
+  ControlService CreateServiceA DeleteService EqualSid FreeSid GetFileSecurityA GetLengthSid
+  GetTokenInformation InitializeAcl InitializeSecurityDescriptor
+  InitiateSystemShutdownA IsValidSid LookupAccountSidA LookupPrivilegeValueA OpenProcessToken
+  OpenSCManagerA OpenServiceA OpenThreadToken QueryServiceStatus RegConnectRegistryA!
+  RegisterEventSourceA DeregisterEventSource ReportEventA RegisterServiceCtrlHandlerA
+  RegLoadKeyA! RegNotifyChangeKeyValue! RegReplaceKeyA! RegRestoreKeyA! RegSaveKeyA! RegUnLoadKeyA!
+  SetFileSecurityA SetSecurityDescriptorDacl SetServiceStatus StartServiceA
+  StartServiceCtrlDispatcherA
+SHELL32: DuplicateIcon ExtractAssociatedIconA ExtractIconExA SHAppBarMessage SHBrowseForFolderA
+  SHFileOperationA! SHGetFileInfoA SHGetPathFromIDListA Shell_NotifyIconA ShellExecuteExA
+WINSPOOL: AddJobA AddPrinterA AbortPrinter DeletePrinter EndDocPrinter EndPagePrinter EnumJobsA
+  EnumMonitorsA EnumPortsA EnumPrinterDriversA GetJobA GetPrinterDataA GetPrinterDriverA
+  PrinterProperties ResetPrinterA ScheduleJob SetJobA SetPrinterA StartDocPrinterA StartPagePrinter
+  WritePrinter
 '''
 
 # Win32's names of Win16 functions
@@ -255,6 +312,52 @@ def signature(ret, params):
     return r + ':' + ''.join(codes)
 
 
+def ours():
+    """what pe_w32.h's lists and pe_w32.c's Unicode functions have"""
+    names = set()
+    for m in re.finditer(r'X\((\w+), -?\d+, (\w+)\)', open(os.path.join(ROOT, 'core', 'pe_w32.h')).read()):
+        names.add((m.group(1), m.group(2)))
+    for m in re.finditer(r'\{ PE_(\w+), "(\w+)", "\w+" \}', open(os.path.join(ROOT, 'core', 'pe_w32.c')).read()):
+        names.add((m.group(1), m.group(2) + 'W'))
+    return names
+
+
+def absent(have):
+    """core/pe_absent.h: 'A' + the module, 20h + the arguments' dwords (+ 80h:
+    -1 is the failure), the name, for each"""
+    size = {}
+    for mod, name, bytes_ in win32():
+        size[(mod, name)] = bytes_
+    modules = ('KERNEL32', 'USER32', 'GDI32', 'WINMM', 'WING32', 'ADVAPI32', 'COMDLG32', 'SHELL32',
+               'LZ32', 'VERSION', 'WINSPOOL')
+    rows, unknown, mod = [], [], None
+    for tok in ABSENT.split():
+        if tok.endswith(':'):
+            mod = tok[:-1]
+            continue
+        name, minus = tok.rstrip('!'), tok.endswith('!')
+        for n in [name] + ([name[:-1] + 'W'] if name.endswith('A') else []):
+            if (mod, n) in have:
+                continue
+            if (mod, n) not in size or size[(mod, n)] == 'c':
+                unknown.append('%s.%s' % (mod, n))
+                continue
+            rows.append((modules.index(mod), n, int(size[(mod, n)]) // 4, minus))
+    rows = sorted(set(rows))
+    out = ['/* Generated by sdk/gen_pe_sigs.py - do not edit.',
+           ' * The functions Win32s has not either (pe_w32.c): \'A\' + the module, 20h +',
+           ' * the dwords of its arguments (+ 80h: -1 is its failure), its name. */',
+           '#ifndef WINN_PE_ABSENT_H',
+           '#define WINN_PE_ABSENT_H',
+           'static const char pe_absent[] =']
+    for m, n, words, minus in rows:
+        out.append('    "%s\\%03o" "%s\\0"' % (chr(65 + m), 0x20 + words + (0x80 if minus else 0), n))
+    out.append('    "\\0\\0";')
+    out.append('#endif')
+    open(os.path.join(ROOT, 'core', 'pe_absent.h'), 'w').write('\n'.join(out) + '\n')
+    print('%d absent%s' % (len(rows), '; not in win32.ord: ' + ' '.join(unknown) if unknown else ''))
+
+
 def main():
     special = {}
     mod = None
@@ -316,6 +419,7 @@ def main():
     out.append('#endif')
     open(os.path.join(ROOT, 'core', 'pe_sigs.h'), 'w').write('\n'.join(out) + '\n')
     print('%d specials, %d generic' % (len(specials), len(rows)))
+    absent(ours() | set((r[0], r[1]) for r in rows) | set((r[0], r[1]) for r in specials))
 
 
 main()

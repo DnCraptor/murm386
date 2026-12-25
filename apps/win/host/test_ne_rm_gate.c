@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "gate_mock/dos-api.h"
 #include "gate_mock/dos_guest_ptr.h"
@@ -73,6 +74,8 @@ int win_ne_guest_mapped(uint32_t linear, uint32_t bytes)
     return linear < 0x100000u && bytes <= 0x100000u - linear;
 }
 
+void *win_alloc(size_t n) { return calloc(1, n); }
+void win_free(void *p) { free(p); }
 int GetSystemMetrics(int i) { return i; }
 uint32_t GetSysColor(int i) { return (uint32_t)i; }
 int MessageBox(uint16_t owner, const char *text, const char *caption, unsigned type)

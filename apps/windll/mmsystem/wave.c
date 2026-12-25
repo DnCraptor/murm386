@@ -7,6 +7,10 @@
  * block at a time (rather than retaining a guest pointer across
  * callbacks), the next while one plays.
  *
+ * The device plays PCM; the wave mapper also the formats of audio.h, as
+ * Windows' with its audio compression manager. The bytes of a position are
+ * the program's data's, those here the PCM's.
+ *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
 #include <stddef.h>
@@ -17,6 +21,7 @@
 #include "mmsystem.h"
 #include "windll.h"
 #include "wave_driver.h"
+#include "audio.h"
 
 void winn_volume_pcm(uint8_t *p, unsigned n, unsigned bits, unsigned channels);   /* volume.c */
 void winn_snd_release(void);                                                       /* snd.c */
@@ -49,14 +54,12 @@ void winn_snd_release(void);                                                    
 #define WHDR_ENDLOOP         0x00000008ul
 #define WHDR_INQUEUE         0x00000010ul
 
-/* Win16 WAVEFORMAT: PCM fields through wBitsPerSample, 16 bytes. */
-typedef struct {
-    uint16_t channels, bits, block;
-    uint32_t rate;
-} pcm_format;
+#define FORMAT_PCM           1u
+#define FORMAT_MS_ADPCM      2u
 
 typedef struct {
-    uint32_t header, data, bytes;
+    uint32_t header, data;
+    uint32_t packed, bytes;             /* the program's bytes; their PCM's */
     uint64_t sent, position;            /* total bytes submitted, played (all iterations) */
     uint64_t limit;                     /* bytes * dwLoops; shortened by BreakLoop */
     int loop;                           /* both WHDR_BEGINLOOP and WHDR_ENDLOOP */
@@ -68,7 +71,8 @@ typedef struct {
     const win_wave_driver *driver;
     uint32_t callback, instance, flags;
     uint32_t played_bytes;
-    pcm_format format;
+    winn_audio format;
+    uint32_t decoding;                  /* the header format's block is of */
     UINT timer;
     int paused;
     uint32_t inflight[WAVE_INFLIGHT];   /* the driver's blocks queued, their bytes */
@@ -137,23 +141,27 @@ static MMRESULT valid_device(unsigned id)
            MMSYSERR_NOERROR : MMSYSERR_BADDEVICEID;
 }
 
-static MMRESULT wave_format(win_dll_call *c, uint32_t far, pcm_format *fmt)
+/* a WAVEFORMAT (PCM's 16 bytes) or, to the mapper, a WAVEFORMATEX */
+static MMRESULT wave_format(win_dll_call *c, uint32_t far, unsigned id, winn_audio *fmt)
 {
-    uint8_t b[16];
-    if (!(far >> 16) || !NE->read(c, far, b, sizeof(b)))
+    uint8_t b[64];
+    unsigned n = 16;
+    if (!(far >> 16) || !NE->read(c, far, b, n))
         return MMSYSERR_INVALPARAM;
-    unsigned bits = rd16(b + 14), channels = rd16(b + 2);
-    uint32_t rate = rd32(b + 4);
-    unsigned block = rd16(b + 12);
-    if (rd16(b) != 1 || (bits != 8 && bits != 16) ||
-        (channels != 1 && channels != 2) || rate < 4000u || rate > 48000u ||
-        block != channels * (bits / 8u) || rd32(b + 8) != rate * block)
+    if (rd16(b) == FORMAT_PCM) {
+        if (rd32(b + 8) != rd32(b + 4) * rd16(b + 12))
+            return WAVERR_BADFORMAT;
+    } else if (id != WAVE_MAPPER) {
         return WAVERR_BADFORMAT;
-    fmt->bits = (uint16_t)bits;
-    fmt->channels = (uint16_t)channels;
-    fmt->block = (uint16_t)block;
-    fmt->rate = rate;
-    return MMSYSERR_NOERROR;
+    } else if (rd16(b) == FORMAT_MS_ADPCM) {    /* its coefficients */
+        if (!NE->read(c, far + 16u, b + 16, 2))
+            return MMSYSERR_INVALPARAM;
+        const unsigned more = 2u + rd16(b + 16);
+        n += more < sizeof(b) - 16u ? more : (unsigned)sizeof(b) - 16u;
+        if (!NE->read(c, far, b, n))
+            return MMSYSERR_INVALPARAM;
+    }
+    return winn_audio_format(fmt, b, n) ? MMSYSERR_NOERROR : WAVERR_BADFORMAT;
 }
 
 static void wave_notify(UINT msg, uint32_t param)
@@ -249,6 +257,12 @@ static int wave_data_read(uint16_t task, uint32_t far, uint32_t offset,
     return 1;
 }
 
+static int wave_fetch(void *context, uint32_t offset, void *to, unsigned n)
+{
+    const queued_wave *q = (const queued_wave *)context;
+    return wave_data_read((uint16_t)output.task, q->data, offset, (uint8_t *)to, n);
+}
+
 /* The driver's blocks played, the headers they finish returned; then as
  * many blocks as it takes, each filled from the headers in turn (a block
  * may hold the end of one and the start of the next): the next is queued
@@ -269,7 +283,7 @@ static void wave_pump(void)
         unsigned max = output.driver->max_bytes, got = 0;
         if (max > sizeof(raw))
             max = sizeof(raw);
-        max -= max % output.format.block;
+        max -= max % output.format.frame;
         for (unsigned i = 0; i < output.count && got < max; i++) {
             queued_wave *q = &queue[(output.head + i) % queue_cap];
             while (q->sent < q->limit && got < max) {
@@ -279,8 +293,12 @@ static void wave_pump(void)
                     take = max - got;
                 if (q->limit - q->sent < take)
                     take = (unsigned)(q->limit - q->sent);
-                if (!wave_data_read((uint16_t)output.task, q->data, offset,
-                                    raw + got, take))
+                if (output.decoding != q->header) {
+                    winn_audio_forget(&output.format);
+                    output.decoding = q->header;
+                }
+                if (!winn_audio_read(&output.format, q->packed, offset, raw + got, take,
+                                     wave_fetch, q))
                     memset(raw + got, output.format.bits == 16 ? 0 : 0x80, take);
                 q->sent += take;
                 got += take;
@@ -320,8 +338,8 @@ static MMRESULT wave_open(win_dll_call *c)
     uint32_t flags = NE->arg32(c, 4);
     if (valid_device(id))
         return MMSYSERR_BADDEVICEID;
-    pcm_format fmt;
-    MMRESULT err = wave_format(c, fmtfar, &fmt);
+    winn_audio fmt;
+    MMRESULT err = wave_format(c, fmtfar, id, &fmt);
     if (err)
         return err;
     if (flags & WAVE_FORMAT_QUERY)
@@ -411,6 +429,7 @@ static MMRESULT wave_close(void)
         KillSystemTimer(0, output.timer);
     HMODULE h = output.module;
     output.driver->close();
+    winn_audio_free(&output.format);
     memset(&output, 0, sizeof(output));
     FreeLibrary(h);
     return 0;
@@ -448,7 +467,9 @@ static MMRESULT wave_header(win_dll_call *c, unsigned ordinal)
     int flat = NE->size > offsetof(win_dll_ne, task_flat) && NE->task_flat &&
                NE->task_flat((uint16_t)output.task);
     uint32_t loop_flags = f & (WHDR_BEGINLOOP | WHDR_ENDLOOP);
-    if (!bytes || !data || !(data >> 16) || bytes % output.format.block ||
+    const uint32_t size = winn_audio_size(&output.format, bytes);
+    if (!size || !data || !(data >> 16) ||
+        (output.format.samples == 1u && bytes % output.format.block) ||
         (loop_flags && loop_flags != (WHDR_BEGINLOOP | WHDR_ENDLOOP)))
         return MMSYSERR_INVALPARAM;      /* multi-header loops not yet supported */
     /* A single selector cannot represent a buffer crossing 64 KiB.  Huge
@@ -475,14 +496,17 @@ static MMRESULT wave_header(win_dll_call *c, unsigned ordinal)
     queued_wave *q = &queue[(output.head + output.count) % queue_cap];
     q->header = hdrfar;
     q->data = data;
-    q->bytes = bytes;
+    q->packed = bytes;
+    q->bytes = size;
     q->position = q->sent = 0;
     q->loop = loop_flags != 0;
     uint32_t loops = q->loop ? rd32(b + 20) : 1u;
-    q->limit = (uint64_t)bytes * (loops ? loops : 1u);
+    q->limit = (uint64_t)size * (loops ? loops : 1u);
     if (!set_header_flags(hdrfar, (f | WHDR_INQUEUE) & ~WHDR_DONE))
         return MMSYSERR_INVALPARAM;
     output.count++;
+    if (output.decoding == hdrfar)      /* the same header again: other data */
+        output.decoding = 0;
     wave_pump();                        /* playing at once, not at the next tick */
     return 0;
 }
@@ -521,11 +545,11 @@ static MMRESULT wave_position(win_dll_call *c)
         return MMSYSERR_INVALPARAM;
     uint32_t n = output.played_bytes;
     switch (rd16(b)) {
-    case 2: n /= output.format.block; break; /* TIME_SAMPLES */
-    case 4: break;                            /* TIME_BYTES */
+    case 2: n /= output.format.frame; break; /* TIME_SAMPLES */
+    case 4: n = winn_audio_bytes(&output.format, n); break; /* TIME_BYTES */
     default:
         wr16(b, TIME_MS);
-        n = (n / output.format.block) * 1000u / output.format.rate;
+        n = (uint32_t)((uint64_t)(n / output.format.frame) * 1000u / output.format.rate);
         break;
     }
     wr32(b + 2, n);
@@ -591,6 +615,7 @@ void winn_wave_task_end(uint16_t task)
         if (output.timer)
             KillSystemTimer(0, output.timer);
         output.driver->close();
+        winn_audio_free(&output.format);
         /* The core releases this task's DLL references after task_end. */
         memset(&output, 0, sizeof(output));
     }
@@ -603,6 +628,7 @@ void winn_wave_term(void)
         if (output.timer)
             KillSystemTimer(0, output.timer);
         output.driver->close();
+        winn_audio_free(&output.format);
         memset(&output, 0, sizeof(output));
     }
     free(queue);

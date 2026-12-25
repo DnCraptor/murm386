@@ -72,17 +72,26 @@ static void dlg_drop(HWND dlg)
             kept[i].dlg = 0;
 }
 
-/* an owner-drawn list's item (Windows' own templates have them: the file
- * dialogs'): its text and its focus, the list having painted its ground */
+/* an owner-drawn list's or combo box's item (Windows' own templates have
+ * them: the file dialogs'): its ground, its text and its focus */
 static BOOL owner_draw(UINT msg, LPARAM lp)
 {
     const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)(intptr_t)lp;
-    if (msg != WM_DRAWITEM || !d || d->CtlType != ODT_LISTBOX)
+    if (msg != WM_DRAWITEM || !d || (d->CtlType != ODT_LISTBOX && d->CtlType != ODT_COMBOBOX))
         return FALSE;
+    int combo = d->CtlType == ODT_COMBOBOX;
     char text[128];
+    if (d->itemState & ODS_SELECTED) {
+        HBRUSH b = CreateSolidBrush(GetSysColor(COLOR_HIGHLIGHT));
+        FillRect(d->hDC, &d->rcItem, b);
+        DeleteObject(b);
+        SetTextColor(d->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    }
     if ((int)d->itemID >= 0 &&
-        SendMessage(d->hwndItem, LB_GETTEXTLEN, d->itemID, 0) < (LRESULT)sizeof(text) &&
-        SendMessage(d->hwndItem, LB_GETTEXT, d->itemID, (LPARAM)(intptr_t)text) > 0) {
+        SendMessage(d->hwndItem, combo ? CB_GETLBTEXTLEN : LB_GETTEXTLEN, d->itemID, 0) <
+            (LRESULT)sizeof(text) &&
+        SendMessage(d->hwndItem, combo ? CB_GETLBTEXT : LB_GETTEXT, d->itemID,
+                    (LPARAM)(intptr_t)text) > 0) {
         HGDIOBJ old = SelectObject(d->hDC, (HGDIOBJ)SendMessage(d->hwndItem, WM_GETFONT, 0, 0));
         SetBkMode(d->hDC, TRANSPARENT);
         TextOut(d->hDC, d->rcItem.left + 2, d->rcItem.top, text, lstrlen(text));

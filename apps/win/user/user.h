@@ -120,6 +120,7 @@ void    user_dlg_focus_changed(wwnd *w);
 int     user_buttons_swapped(void);
 /* a system event's sound ([sounds]: SystemHand ...) played: 1 if it plays (sysmet.c) */
 int     user_event_sound(const char *event, int wait);
+int     user_alert_sound(UINT type);
 
 /* msg.c */
 void    user_post(HWND h, UINT m, WPARAM wp, LPARAM lp);
@@ -196,6 +197,14 @@ LRESULT user_hook(int type, int code, WPARAM wp, LPARAM lp);
 HFONT   user_ctl_font(HWND h);
 int     user_ctl_line(HWND h);      /* its font's line height: 16 the system font's */
 HBRUSH  user_ctl_color(HWND h, HDC dc, int type);
+
+/* ctl_listbox.c: for the combo box whose list it is */
+extern HWND user_list_combo;        /* set before its list is created */
+const char *user_list_text(HWND list, int i);
+
+/* dialog.c: the files (directories, drives: attr's DDL_) of spec added to a
+ * list with message add; the last one's index, LB_ERR */
+int     user_dir_fill(HWND box, UINT add, LPCSTR spec, UINT attr);
 
 /* keyboard.c */
 int     user_vk_to_char(int vk, int sc, unsigned char *out);
