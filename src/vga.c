@@ -1814,7 +1814,10 @@ void __not_in_flash_func(vga_ioport_write)(VGAState *s, uint32_t addr, uint32_t 
                 s->ar[index] = val;
                 break;
             case 0x12:
-                s->ar[index] = val & ~0xc0;
+                val &= ~0xc0;
+                if (s->ar[index] != val)
+                    s->palette_dirty = 1;  // Planes that select the colour
+                s->ar[index] = val;
                 break;
             case 0x13:
                 s->ar[index] = val & ~0xf0;
@@ -3251,7 +3254,7 @@ int __time_critical_func(vga_is_palette_dirty)(VGAState *s)
 void __time_critical_func(vga_get_palette16)(VGAState *s, uint8_t *palette16)
 {
     for (int i = 0; i < 16; i++) {
-        int v = s->ar[i];
+        int v = s->ar[i & s->ar[0x12]];  // AC12h: color plane enable
         if (s->ar[0x10] & 0x80)
             v = ((s->ar[0x14] & 0xf) << 4) | (v & 0xf);
         else
