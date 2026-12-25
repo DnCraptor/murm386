@@ -624,6 +624,7 @@ static int program(uint32_t seed)
                 for (unsigned k = 4; k < 8; k += 2) {
                     const uint32_t w = f.base[regss] + ((f.gpr[4] + k) & (segment_big[f.seg[regss] >> 3] ? UINT32_MAX : 0xFFFFu));
                     if (w < used) after[w] = (uint8_t)((after[w] & ~0x10) | (ram[w] & 0x10));
+                    else f.hash = x.hash;               /* (or in a device) */
                 }
 #endif
             const bool memory = memcmp(after, ram, used) != 0;

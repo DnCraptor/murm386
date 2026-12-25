@@ -1075,6 +1075,7 @@ static void shift(const x86_insn_t *in)
     if (memory) address(in);
     const bool left = in->sub == 4 || in->sub == 6;
     const int ha = memory ? load_r0(size) : operand(in, &in->a, size, left);
+    const int c = host_of(CX);          /* (before the result of SHL CX, CL takes its place) */
     const int d = result_for(ha, !memory && size == 16 ? in->a.reg : -1);
     const int cc = next_cc(), kind = cc >> 1;
     if (need) {
@@ -1117,7 +1118,6 @@ static void shift(const x86_insn_t *in)
         result(&in->a, size, d, in->sub != 5);
         return;
     }
-    const int c = host_of(CX);
     if (c) arm_dp_imm(E, DP_AND, 0, A_R12, c, in->sub < 2 ? (uint32_t)size - 1u : 31u);
     else {
         arm_ls_imm(E, LS_LDRB, A_R12, A_R5, 4u * CX);
