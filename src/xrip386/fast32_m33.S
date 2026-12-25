@@ -1838,6 +1838,116 @@ fast32p_sync:
 1:  add     lr, r7, #T_EA
     NEXT
 
+/* ---- BT, BTS, BTR, BTC: only C changes ---- */
+.macro BIT op                   /* number r12 of r3; the new value in r2 */
+    and     r12, r12, #31
+    lsr     r2, r3, r12
+    bfi     r9, r2, #29, #1
+    .ifnc \op, no
+    movs    r2, #1
+    lsl     r12, r2, r12
+    \op     r2, r3, r12
+    .endif
+.endm
+.macro BITS n, op
+.Lt_bit\n:
+    MODRM   .Lu_bit\n
+    GREG    r12
+    EREG    r0
+    ldr     r12, [r5, r12, lsl #2]
+    ldr     r3, [r5, r0, lsl #2]
+    BIT     \op
+    .ifnc \op, no
+    str     r2, [r5, r0, lsl #2]
+    .endif
+    NEXT
+.Lu_bit\n:
+    GREG    r12
+    ldr     r12, [r5, r12, lsl #2]
+    asr     r12, r12, #5
+    add     r0, r0, r12, lsl #2
+    RD32    r3
+    GREG    r12
+    ldr     r12, [r5, r12, lsl #2]
+    BIT     \op
+    .ifnc \op, no
+    WR32
+    .endif
+    NEXT
+.endm
+    BITS    0, no
+    BITS    1, orr
+    BITS    2, bic
+    BITS    3, eor
+.macro BIT_IMM                  /* by the ModR/M byte */
+    ldrb    r12, [r4], #1
+    BIT     no
+    movs    r2, #1
+    lsl     r12, r2, r12
+    ubfx    r2, r1, #3, #2
+    cmp     r2, #2
+    ite     lo
+    orrlo   r2, r3, r12
+    eorhs   r2, r3, r12
+    it      eq
+    biceq   r2, r3, r12
+.endm
+.Lt_ba:
+    ldrb    r1, [r4]
+    lsls    r1, r1, #26         /* bit 5 */
+    GO      fallback_start, bpl
+    MODRM   .Lu_ba
+    EREG    r0
+    ldr     r3, [r5, r0, lsl #2]
+    BIT_IMM
+    tst     r1, #0x18
+    it      ne
+    strne   r2, [r5, r0, lsl #2]
+    NEXT
+.Lu_ba:
+    RD32    r3
+    BIT_IMM
+    tst     r1, #0x18
+    beq     1f
+    WR32
+1:  NEXT
+
+.Lo_sahf:
+    GO      flags_out, bl
+    ldrb    r0, [r5, #C_AX + 1]
+    ldr     r1, [r5, #C_FLAGS]
+    and     r0, r0, #0xD5
+    bic     r1, r1, #0xD5
+    orrs    r1, r1, r0
+    str     r1, [r5, #C_FLAGS]
+    GO      flags_in, bl
+    add     lr, r7, #T_EA
+    NEXT
+.Lo_lahf:
+    GO      flags_out, bl
+    ldr     r1, [r5, #C_FLAGS]
+    and     r1, r1, #0xD5
+    orr     r1, r1, #2
+    strb    r1, [r5, #C_AX + 1]
+    add     lr, r7, #T_EA
+    NEXT
+.Lo_wait:                       /* nothing waits while there are x87 handlers */
+    ldr     r3, [r7, #X_FPU]
+    cmp     r3, #0
+    GO      fallback, beq
+    NEXT
+.Lw_d9:                         /* FLDCW, FNSTCW: compilers put 66h there */
+    ldr     r3, [r7, #X_FPU]
+    ldrb    r1, [r4]
+    cmp     r3, #0
+    GO      fallback_start, beq
+    and     r3, r1, #0x28
+    cmp     r3, #0x28
+    GO      fallback_start, bne
+    cmp     r1, #0xC0
+    GO      fallback_start, bhs
+    ldr     pc, [r7, r2, lsl #2]
+
 .Lw_0f:                         /* 66 0F: MOVZX, MOVSX */
     ldrb    r2, [r4], #1
     cmp     r2, #0xB6
@@ -2891,7 +3001,7 @@ fast32p_sync:
     \check  r2, [r3, #FPU_WIDE]
     cmp     r2, #0
     bne.w   \slow
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     add     r12, r3, r2, lsl #2
 .endm
 .macro STI                      /* r0 = the place of ST(i), after TOS */
@@ -2902,7 +3012,7 @@ fast32p_sync:
 .macro POP_ST                   /* r2 as TOS has it */
     adds    r2, r2, #1
     and     r2, r2, #7
-    str     r2, [r3, #FPU_TOP]
+    strb     r2, [r3, #FPU_TOP]
 .endm
 /* The place r0 = s0 op s1, by the ModR/M byte in r1; pops: so many times */
 .macro ARITH pops
@@ -2930,14 +3040,14 @@ fast32p_sync:
     bne     19f
     vstr    s2, [r0, #FPU_F]
 20: .if \pops
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     POP_ST
     .endif
     NEXT
 19: bl      .Lf_odd
     add     lr, r7, #T_EA
     .if \pops                   /* what goes is a float (fppop()) */
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     ldrb    r12, [r3, #FPU_WIDE]
     movs    r0, #1
     lsls    r0, r0, r2
@@ -2947,14 +3057,14 @@ fast32p_sync:
     b       20b
 12: bl      .Lf_compare
     add     lr, r7, #T_EA
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     .if \pops
     adds    r2, r2, #1
     .endif
     ubfx    r12, r1, #3, #1     /* FCOMP, FCOMPP */
     add     r2, r2, r12
     and     r2, r2, #7
-    str     r2, [r3, #FPU_TOP]
+    strb     r2, [r3, #FPU_TOP]
     NEXT
 .endm
 .Lf_compare:                    /* C0, C2, C3 of s0 with s1; r0, r2 and r12 are lost */
@@ -3084,11 +3194,11 @@ fast32p_sync:
     mov     r0, r2
     ldr     r3, [r7, #X_FPU]
 .Lf_push:                       /* r0, the bits of a float; r3 = the FPU */
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     ldrb    r12, [r3, #FPU_WIDE]
     subs    r2, r2, #1
     and     r2, r2, #7
-    str     r2, [r3, #FPU_TOP]
+    strb     r2, [r3, #FPU_TOP]
     cmp     r12, #0
     bne     2f
 1:  add     r12, r3, r2, lsl #2
@@ -3105,7 +3215,7 @@ fast32p_sync:
     lsls    r1, r1, #28         /* bit 3: pop */
     bpl     4f
     ldr     r3, [r7, #X_FPU]
-    ldr     r2, [r3, #FPU_TOP]
+    ldrb     r2, [r3, #FPU_TOP]
     POP_ST
 4:  NEXT
 17: ldr     r3, [r7, #X_FPU]    /* FNSTCW */
@@ -3119,8 +3229,10 @@ fast32p_sync:
     lsl     r12, r12, #2
     and     r12, r12, #0xC00000
     str     r12, [r3, #FPU_MODE]
-    ubfx    r2, r2, #8, #2
-    strb    r2, [r3, #FPU_WIDE + 1]
+    ubfx    r12, r2, #8, #2
+    strb    r12, [r3, #FPU_WIDE + 1]
+    ubfx    r2, r2, #10, #2
+    strb    r2, [r3, #FPU_TOP + 1]
     NEXT
 
 .Lo_db:
@@ -3187,7 +3299,7 @@ fast32p_sync:
     bne     .Lc_df
     ldr     r3, [r7, #X_FPU]    /* FNSTSW AX */
     ldrh    r2, [r3, #FPU_SW]
-    ldr     r12, [r3, #FPU_TOP]
+    ldrb     r12, [r3, #FPU_TOP]
     bfi     r2, r12, #11, #3
     strh    r2, [r5, #C_AX]
     NEXT
@@ -3289,7 +3401,7 @@ fast32_tables:
          T o_88, o_89, o_8a, o_8b, F, o_8d, F, o_8f
 /* 90 */ T o_nop
          TN 7, o_xchg
-         T o_cwde, o_cdq, F, F, F, F, F, F
+         T o_cwde, o_cdq, F, o_wait, F, F, o_sahf, o_lahf
 /* A0 */ T o_a0, o_a1, o_a2, o_a3, o_string, o_string, o_string, o_string
          T o_a8, o_a9, o_string, o_string, o_string, o_string, o_string, o_string
 /* B0 */ TN 8, o_mov8
@@ -3306,10 +3418,10 @@ fast32_tables:
 /* 80 */ T t_j0, t_j1, t_j2, t_j3, t_j4, t_j5, t_j6, t_j7
          T t_j8, t_j9, t_jp, t_jp, t_jc, t_jd, t_je, t_jf
 /* 90 */ TN 16, t_set
-/* A0 */ T S, S, S, S, t_a4, t_a5, S, S
-         T S, S, S, S, t_ac, t_ad, S, t_af
-/* B0 */ T S, S, S, S, S, S, t_b6, t_b7
-         T S, S, S, S, S, S, t_be, t_bf
+/* A0 */ T S, S, S, t_bit0, t_a4, t_a5, S, S
+         T S, S, S, t_bit1, t_ac, t_ad, S, t_af
+/* B0 */ T S, S, S, t_bit2, S, S, t_b6, t_b7
+         T S, S, t_ba, t_bit3, S, S, t_be, t_bf
 /* addresses, by ModR/M */
 .irp m, 0, 1, 2
     .rept 8
@@ -3398,7 +3510,7 @@ fast32_table_66:
 /* C0 */ T S, w_c1, S, S, S, S, S, w_c7
          TN 8, S
 /* D0 */ T S, w_d1, S, w_d3, S, S, S, S
-         TN 8, S
+         T S, w_d9, S, S, S, S, S, S
 /* E0 */ T S, S, S, S, S, w_in, S, w_out
          T S, S, S, S, S, w_in, S, w_out
 /* F0 */ T S, S, w_rep, w_rep, S, S, S, S

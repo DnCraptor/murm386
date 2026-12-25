@@ -135,8 +135,9 @@ struct FPU {
 	uint32_t mode;		// FPSCR: the rounding of CW
 	u8 wide;		// these are not in f[], by register number
 	u8 precise;		// CW wants more than 24 bits
+	u8 top;
+	u8 rounding;		// as CW has it (a trace compares these four at once)
 	u16 cw, sw; // TODO: tag word
-	unsigned int top;
 	float f[8];
 
 	double st[8];
@@ -153,6 +154,7 @@ static void setcw(FPU *fpu, u16 cw)
 {
 	fpu->cw = cw;
 	fpu->precise = cw >> 8 & 3;
+	fpu->rounding = cw >> 10 & 3;
 	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;	/* down is 2 there, up is 1 */
 }
 

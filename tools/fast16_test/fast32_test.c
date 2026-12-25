@@ -536,7 +536,7 @@ static void get(struct state *t)
     t->fault_at = cr2;
     t->ring = cpl;
     memcpy(t->x87, cpu->fpu, fpu_bytes);
-    uint8_t *const st = t->x87 + FPU_F + 32, *const raw = st + 64, *const tags = raw + 96;      /* struct FPU */
+    uint8_t *const st = t->x87 + (FPU_F + 32 + 7) / 8 * 8, *const raw = st + 64, *const tags = raw + 96;      /* struct FPU */
     for (unsigned k = 0; k < 8; ++k) {
         memset(raw + 12 * k + 10, 0, 2);            /* padding */
         if (!(tags[1] >> k & 1)) memset(st + 8 * k, 0, 8);      /* only a copy of raw */
@@ -556,10 +556,10 @@ static void show(const char *name, const struct state *t)
     if (!with_fpu) return;
     const uint32_t *const f = (const uint32_t *)t->x87;
     printf("       cw %04x sw %04x top %x wide %02x mode %x:", *(uint16_t *)(t->x87 + FPU_CW), *(uint16_t *)(t->x87 + FPU_SW),
-           f[FPU_TOP / 4], t->x87[FPU_WIDE], f[FPU_MODE / 4]);
+           t->x87[FPU_TOP], t->x87[FPU_WIDE], f[FPU_MODE / 4]);
     for (int k = 0; k < 8; ++k) printf(" %08x", f[FPU_F / 4 + k]);
     for (unsigned k = 0; k < 8; ++k)                /* (struct FPU: st, rawst) */
-        if (t->x87[FPU_WIDE] >> k & 1) printf(" %u: %08x%08x", k, f[FPU_F / 4 + 9 + 2 * k], f[FPU_F / 4 + 8 + 2 * k]);
+        if (t->x87[FPU_WIDE] >> k & 1) printf(" %u: %08x%08x", k, f[(FPU_F + 39) / 8 * 2 + 1 + 2 * k], f[(FPU_F + 39) / 8 * 2 + 2 * k]);
     printf("\n");
 }
 static void show_code(uint32_t ip)
@@ -628,7 +628,8 @@ static int program(uint32_t seed)
         *(uint16_t *)(t.x87 + FPU_CW) = (uint16_t)cw;
         t.x87[FPU_WIDE + 1] = cw >> 8 & 3u;
         f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;
-        f[FPU_TOP / 4] = below(8);
+        t.x87[FPU_TOP] = below(8);
+        t.x87[FPU_TOP + 1] = cw >> 10 & 3u;
         for (int k = 0; k < 8; ++k) {
             const float v = (float)((int32_t)rnd() >> below(31)) / (float)(1u << below(20));
             memcpy(&f[FPU_F / 4 + k], &v, 4);
