@@ -51,6 +51,7 @@ uint32_t video_profile_page_cache_size(void)
 {
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:   return 192u << 10;
+    case VIDEO_ADAPTER_HERCULES:
     case VIDEO_ADAPTER_EGA128:
     case VIDEO_ADAPTER_VGA128: return 128u << 10;
     case VIDEO_ADAPTER_EGA256:
@@ -69,6 +70,7 @@ const char *video_profile_name(void)
     return "SVGA VBE 1.2 512 KB";
 #endif
     switch (video_adapter_profile) {
+    case VIDEO_ADAPTER_HERCULES: return "Hercules 64 KB";
     case VIDEO_ADAPTER_MCGA:   return "MCGA 64 KB";
     case VIDEO_ADAPTER_EGA128: return "EGA 128 KB";
     case VIDEO_ADAPTER_EGA256: return "EGA 256 KB";
@@ -79,6 +81,7 @@ const char *video_profile_name(void)
 }
 
 static const struct { const char *menu, *config; } profile_names[VIDEO_ADAPTER_COUNT] = {
+    [VIDEO_ADAPTER_HERCULES] = { "Hercules", "HERCULES" },
     [VIDEO_ADAPTER_MCGA]   = { "MCGA 64K", "MCGA"   },
     [VIDEO_ADAPTER_EGA128] = { "EGA 128K", "EGA128" },
     [VIDEO_ADAPTER_EGA256] = { "EGA 256K", "EGA256" },
@@ -104,6 +107,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
     if (!value || !profile) return 0;
     if (!strcasecmp(value, "EGA")) value = "EGA128";
     else if (!strcasecmp(value, "VGA")) value = "VGA256";
+    else if (!strcasecmp(value, "HGC") || !strcasecmp(value, "MDA")) value = "HERCULES";
     for (int i = 0; i < VIDEO_ADAPTER_COUNT; ++i) {
         if (!strcasecmp(value, profile_names[i].config)) {
             *profile = (VideoAdapterProfile)i;
@@ -115,6 +119,7 @@ int video_profile_parse(const char *value, VideoAdapterProfile *profile)
 
 int video_profile_supports_mode(uint8_t mode)
 {
+    if (video_profile_is_hercules()) return mode == 0x07;
     if (mode <= 0x07) return 1;
     switch (video_adapter_profile) {
     case VIDEO_ADAPTER_MCGA:
@@ -135,7 +140,8 @@ int video_profile_for_mode(uint16_t mode)
     if (mode == 0x101u)
         return !video_profile_is_vga512() && video_profile_vga512_available()
             ? VIDEO_ADAPTER_VGA512 : -1;
-    if (mode >= 0x0Du && mode <= 0x13u && !video_profile_supports_mode((uint8_t)mode))
+    if ((mode <= 0x07u || (mode >= 0x0Du && mode <= 0x13u)) &&
+        !video_profile_supports_mode((uint8_t)mode))
         return VIDEO_ADAPTER_VGA256;
 #endif
     (void)mode;

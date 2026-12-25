@@ -35,6 +35,7 @@
 
 #include "i386.h"        /* pulls in mem.h -> pstore16() */
 #include "diag.h"
+#include "video_profile.h"
 #include "core0_stack.h"
 
 /* RP2040 has TIMER_IRQ_0; RP2350 has two timers, so TIMER0_IRQ_0.. */
@@ -57,12 +58,13 @@ extern const char *last_int_call;   /* bios_intcall.c */
 /* ------------------------------------------------------------------ */
 
 #define DIAG_ATTR   0x4F00u         /* white on red */
+#define DIAG_BASE   (video_profile_is_hercules() ? 0xB0000u : 0xB8000u)
 
 static int diag_row;
 
 static void diag_clear_row(int row)
 {
-    uint32_t base = 0xB8000u + (uint32_t)row * 160u;
+    uint32_t base = DIAG_BASE + (uint32_t)row * 160u;
     for (int col = 0; col < 160; col += 2)
         pstore16(base + col, DIAG_ATTR | ' ');
 }
@@ -72,7 +74,7 @@ static void diag_puts(const char *s)
     int row = diag_row;
     if (row > 24) return;
     diag_clear_row(row);
-    uint32_t base = 0xB8000u + (uint32_t)row * 160u;
+    uint32_t base = DIAG_BASE + (uint32_t)row * 160u;
     int col = 0;
     while (*s && col < 160) {
         pstore16(base + col, DIAG_ATTR | (uint8_t)*s++);

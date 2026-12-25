@@ -75,6 +75,8 @@ extern int cursor_start, cursor_end;
 extern int cursor_blink_state;
 extern volatile unsigned vga_text_blink_state;
 
+#include "vga_hercules.h"
+
 extern int active_start;
 extern int active_end;
 extern unsigned text_line_shift;
@@ -153,16 +155,18 @@ static int dma_chan_pal_conv;
 static uint32_t* __scratch_y("hdmi_ptr_3") dma_lines[4] = { NULL,NULL,NULL,NULL };
 static uint32_t* __scratch_y("hdmi_ptr_4") DMA_BUF_ADDR[4];
 // Line buffers live in the VGA driver's SCRATCH_Y block (outputs are
-// exclusive): 640x480 4 x 400 bytes, 800x600 2 x up to 528 bytes.
+// exclusive): 640x480 4 x 400 bytes, 800x600 2 x up to 528 bytes,
+// 720x480 2 x 400 bytes.
 extern uint32_t video_lines[];
 #define HDMI_LINE_WORDS      100u
 #define HDMI_SVGA_BUF_WORDS  132u   // 528 / 4
 
-// 800x600 (VBE 102h) state, owned by vga_hw.c
+// 800x600 (VBE 102h) and 720x480 (Hercules) state, owned by vga_hw.c
 extern volatile uint8_t video_phys_target, video_phys_cur;
 extern volatile uint32_t video_phys_div;
 extern uint16_t svga_line_px, svga_hs_px, svga_active_x;
-extern uint16_t svga_lines_total, svga_vs_begin, svga_vs_end;
+extern uint16_t svga_height, svga_lines_total, svga_vs_begin, svga_vs_end;
+extern bool svga_negative;
 void video_latch_frame(int visible);
 #if defined(M2P2_HSTX_AUDIO)
 void video_latch_start_address(void);
@@ -573,6 +577,129 @@ static inline __attribute__((always_inline)) void render_text_line_to(
     }
 #endif
 }
+
+/* Hercules line, 720 pixels: 360 pair indices, HSTX pairs, or 720 HSTX VGA
+ * words. Two characters of 9 dots are nine pairs, and the one in the middle
+ * has a dot of each. */
+static inline __attribute__((always_inline)) uint32_t herc_pair(
+        unsigned left, unsigned right, TextOutput output) {
+#if defined(M2P2_HSTX_AUDIO)
+    if (output == TEXT_HSTX_HDMI)
+        return hstx_text_palette[left << 4 | right];
+#endif
+    (void)output;
+    return hdmi_pair_index((uint8_t)(left << 4 | right));
+}
+
+static inline __attribute__((always_inline)) void herc_pairs(
+        uint32_t pairs[4], unsigned colors, TextOutput output) {
+    const unsigned fg = colors & 15u, bg = colors >> 4;
+    pairs[0] = herc_pair(bg, bg, output);
+    pairs[1] = herc_pair(fg, bg, output);
+    pairs[2] = herc_pair(bg, fg, output);
+    pairs[3] = herc_pair(fg, fg, output);
+}
+
+static inline __attribute__((always_inline)) void render_hercules_to(
+        uint32_t line, void *to, TextOutput output) {
+    const unsigned size = output == TEXT_PIO ? HERC_WIDTH / 2u :
+                          output == TEXT_HSTX_HDMI ? HERC_WIDTH / 2u * 4u : HERC_WIDTH * 4u;
+    herc_line_t at;
+    const bool shown = !osd_is_visible() && herc_line(line, &at);
+    if (!shown || at.width < HERC_WIDTH)
+        nf_memset(to, 0, size);
+    if (!shown)
+        return;
+    const unsigned margin = (HERC_WIDTH - at.width) / 4u;   /* in pairs */
+    uint8_t *bytes = (uint8_t *)to + margin;
+    uint32_t *words = (uint32_t *)to + (output == TEXT_HSTX_VGA ? 2u * margin : margin);
+#define HERC_PUT(pair) do { \
+        if (output == TEXT_PIO) *bytes++ = (uint8_t)(pair); \
+        else *words++ = (pair); \
+    } while (0)
+
+    if (at.mode == 2) {
+        const uint32_t bank = herc_graphics_bank(&at);
+        uint32_t pairs[4];
+#if defined(M2P2_HSTX_AUDIO)
+        if (output == TEXT_HSTX_VGA) {
+            pairs[0] = hstx_vga_text_palette[HERC_BLACK];
+            pairs[1] = hstx_vga_text_palette[HERC_WHITE];
+        } else
+#endif
+        herc_pairs(pairs, HERC_WHITE | HERC_BLACK << 4, output);
+        for (unsigned col = 0; col < at.cols; ++col) {
+            unsigned dots = herc_graphics_dots(&at, bank, col);
+            if (output == TEXT_HSTX_VGA) {
+                #pragma GCC unroll 16
+                for (unsigned i = 0; i < 16u; ++i, dots >>= 1)
+                    *words++ = pairs[dots & 1u];
+            } else {
+                #pragma GCC unroll 8
+                for (unsigned i = 0; i < 8u; ++i, dots >>= 2)
+                    HERC_PUT(pairs[dots & 3u]);
+            }
+        }
+        return;
+    }
+
+    const uint8_t *font = herc_text_font(&at);
+    const int cursor = herc_text_cursor(&at);
+    const bool underline = herc_text_underline(&at);
+    unsigned attr;
+#if defined(M2P2_HSTX_AUDIO)
+    if (output == TEXT_HSTX_VGA) {
+        for (unsigned col = 0; col < at.cols; ++col) {
+            unsigned dots = herc_text_dots(&at, font, cursor, underline, col, &attr);
+            const unsigned colors = herc_text_colors(attr);
+            const uint32_t fg = hstx_vga_text_palette[colors & 15u];
+            const uint32_t bg = hstx_vga_text_palette[colors >> 4];
+            #pragma GCC unroll 9
+            for (unsigned i = 0; i < 9u; ++i, dots >>= 1)
+                *words++ = dots & 1u ? fg : bg;
+        }
+        return;
+    }
+#endif
+    unsigned cached = 0x100u;       /* no attribute */
+    unsigned colors = 0, previous = 0;
+    uint32_t pairs[4];
+    bool half = false;              /* the last dot of the previous one waits */
+    for (unsigned col = 0; col < at.cols; ++col) {
+        unsigned dots = herc_text_dots(&at, font, cursor, underline, col, &attr);
+        if (attr != cached) {
+            colors = herc_text_colors(attr);
+            herc_pairs(pairs, colors, output);
+            cached = attr;
+        }
+        if (half) {
+            HERC_PUT(herc_pair(previous, dots & 1u ? colors & 15u : colors >> 4, output));
+            dots >>= 1;
+        }
+        #pragma GCC unroll 4
+        for (unsigned i = 0; i < 4u; ++i, dots >>= 2)
+            HERC_PUT(pairs[dots & 3u]);
+        half = !half;
+        previous = dots & 1u ? colors & 15u : colors >> 4;
+    }
+    if (half)
+        HERC_PUT(herc_pair(previous, 0, output));
+#undef HERC_PUT
+}
+
+#if defined(M2P2_HSTX_AUDIO)
+static void __time_critical_func(render_hercules_hstx_hdmi)(uint32_t line, uint32_t *out) {
+    render_hercules_to(line, out, TEXT_HSTX_HDMI);
+}
+
+static void __time_critical_func(render_hercules_hstx_vga)(uint32_t line, uint32_t *out) {
+    render_hercules_to(line, out, TEXT_HSTX_VGA);
+}
+#else
+static void __time_critical_func(render_hercules)(uint32_t line, uint8_t *out) {
+    render_hercules_to(line, out, TEXT_PIO);
+}
+#endif
 
 static void __time_critical_func(render_text_line)(uint32_t line, uint8_t *output_buffer) {
     // PIO's text payload starts 72 bytes into a word-aligned DMA buffer.
@@ -1039,9 +1166,10 @@ static void __time_critical_func(render_line)(uint32_t line, uint8_t *output_buf
             render_gfx_line_mono640(line, output_buffer);
             return;
         }
-        if (submode == 9) {
-            // VBE 102h is shown in physical 800x600 (hdmi_isr_800); this
-            // only covers the frame before the switch: black
+        if (submode == 9 || submode == HERC_SUBMODE) {
+            // VBE 102h and Hercules are shown in physical 800x600 and
+            // 720x480 (hdmi_isr_800); this only covers the frame before the
+            // switch: black
             nf_memset(output_buffer, 0, SCREEN_WIDTH);
             return;
         }
@@ -1094,15 +1222,17 @@ static inline __attribute__((always_inline)) uint32_t hdmi_dma_cursor(
 }
 
 /* 800x600 is +/+ polarity: idle = CTRL_3 (00), hsync = CTRL_2,
- * vsync = CTRL_1, both = CTRL_0 (see the b0..b3 table in hdmi_init). */
+ * vsync = CTRL_1, both = CTRL_0 (see the b0..b3 table in hdmi_init).
+ * 720x480 is -/-, like 640x480: both signals inverted, CTRL_n -> CTRL_3-n. */
 static void __not_in_flash_func(hdmi_svga_template)(uint8_t *buf, uint32_t role) {
     uint32_t n = svga_line_px >> 1, hs = svga_hs_px >> 1;
+    const uint8_t invert = svga_negative ? 3u : 0u;
     if (role == SVGA_ROLE_VSYNC) {
-        nf_memset(buf, HDMI_CTRL_1, n);
-        nf_memset(buf, HDMI_CTRL_0, hs);
+        nf_memset(buf, HDMI_CTRL_1 ^ invert, n);
+        nf_memset(buf, HDMI_CTRL_0 ^ invert, hs);
     } else {
-        nf_memset(buf, HDMI_CTRL_3, n);
-        nf_memset(buf, HDMI_CTRL_2, hs);
+        nf_memset(buf, HDMI_CTRL_3 ^ invert, n);
+        nf_memset(buf, HDMI_CTRL_2 ^ invert, hs);
     }
 }
 
@@ -1163,9 +1293,9 @@ static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t) {
             hdmi_svga_template((uint8_t *)DMA_BUF_ADDR[i], SVGA_ROLE_BLANK);
             hdmi_svga_role[i] = SVGA_ROLE_BLANK;
         }
-        /* Buffer 0 starts line 600 (blank). Its control completion queues
-         * line 601 in buffer 1, never overwriting the in-flight buffer. */
-        hdmi_dma_next = hdmi_dma_cursor(601, 1);
+        /* Buffer 0 starts the first blank line. Its control completion queues
+         * the next one in buffer 1, never overwriting the in-flight buffer. */
+        hdmi_dma_next = hdmi_dma_cursor(svga_height + 1u, 1);
         dma_channel_set_trans_count(dma_chan, svga_line_px >> 3, false);
     } else {
         for (unsigned i = 0; i < 4; ++i) {
@@ -1202,7 +1332,7 @@ static void __not_in_flash_func(hdmi_phys_switch)(uint8_t t) {
 }
 
 /*
- * 800x600 scanline ISR. At entry the data channel has just started the
+ * 800x600 and 720x480 scanline ISR. At entry the data channel has just started the
  * buffer queued last time (line - 1); the buffer queued now (line) is the
  * other one of the pair, free since line - 2 was read out. It is filled
  * here and must be ready before line - 1 is fully read: one line period.
@@ -1217,14 +1347,14 @@ static void __not_in_flash_func(hdmi_isr_800)(void) {
         frame_update_request = 1;
 
     if (vga_state) {
-        if (line >= 600u)
+        if (line >= svga_height)
             vga_state->st01 |= ST01_V_RETRACE;
         else
             vga_state->st01 &= ~ST01_V_RETRACE;
         vga_state->st01 &= ~ST01_DISP_ENABLE;
     }
 
-    uint32_t role = (line < 600u) ? SVGA_ROLE_ACTIVE :
+    uint32_t role = (line < svga_height) ? SVGA_ROLE_ACTIVE :
                     (line >= svga_vs_begin && line <= svga_vs_end) ? SVGA_ROLE_VSYNC :
                     SVGA_ROLE_BLANK;
     uint8_t *buf = (uint8_t *)DMA_BUF_ADDR[b];
@@ -1233,10 +1363,15 @@ static void __not_in_flash_func(hdmi_isr_800)(void) {
         hdmi_svga_template(buf, role);
         hdmi_svga_role[b] = (uint8_t)role;
     }
-    if (role == SVGA_ROLE_ACTIVE)
-        hdmi_render_vbe4_800(line, buf + (svga_active_x >> 1));
-    else if (line + 4u == svga_lines_total)
-        video_latch_frame(600);
+    if (role == SVGA_ROLE_ACTIVE) {
+#if !defined(M2P2_HSTX_AUDIO)
+        if (video_phys_cur == HERC_PHYS_MODE)
+            render_hercules(line, buf + (svga_active_x >> 1));
+        else
+#endif
+            hdmi_render_vbe4_800(line, buf + (svga_active_x >> 1));
+    } else if (line + 4u == svga_lines_total)
+        video_latch_frame(svga_height);
 
     if (vga_state)
         vga_state->st01 |= ST01_DISP_ENABLE;
@@ -1692,7 +1827,7 @@ static inline __attribute__((always_inline)) bool hstx_render_wide(void) {
 #if DIAG
     return true; // The diagnostic border uses paired text colors.
 #else
-    if (video_phys_cur) return true; // 800 independent analog pixels.
+    if (video_phys_cur) return true; // 800 or 720 independent analog pixels.
 #if defined(PICO_RP2350) && PICO_RP2350 && !defined(MURM_EXT_HOST)
     if (current_mode == 2 && frank_scanout_mode() == 8u) return true;
 #endif
@@ -1769,6 +1904,16 @@ static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render_800)(uint32_t 
 }
 
 static hstx_video_packet_t *__time_critical_func(hdmi_hstx_render)(uint32_t line) {
+    if (video_profile_is_hercules() && video_phys_cur) {
+        hstx_video_packet_t *packet = &hstx_lines[line & 1u];
+        if (!hstx_video_is_vga())
+            render_hercules_hstx_hdmi(line, packet->payload.pairs);
+        else if (hstx_video_vga_is_wide())
+            render_hercules_hstx_vga(line, packet->payload.vga);
+        else
+            return NULL;
+        return packet;
+    }
     if (video_phys_cur) return hdmi_hstx_render_800(line);
 
     hstx_video_packet_t *packet = &hstx_lines[line & 1u];
