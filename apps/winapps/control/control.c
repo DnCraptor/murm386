@@ -1565,7 +1565,7 @@ static void snd_test(HWND dlg)
         return;
     SendMessage(files, LB_GETTEXT, (WPARAM)i, (LPARAM)(LPSTR)f);
     if (lstrcmpi(f, NONE_TEXT) && !snd_play(f, 0x0001u | 0x0002u))     /* SND_ASYNC, NODEFAULT */
-        MessageBox(dlg, "The sound could not be played: no wave output, or not a PCM WAV file.",
+        MessageBox(dlg, "The sound could not be played: no wave output, or a format not known.",
                    "Sound", MB_OK | MB_ICONEXCLAMATION);
 }
 
@@ -1587,6 +1587,12 @@ static BOOL CALLBACK EventsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             spec[n++] = '\\';
         lstrcpy(spec + n, "*.WAV");
         DlgDirList(dlg, spec, IDC_SND_FILES, 0, DDL_READWRITE);
+        for (int i = 0; i < 4; i++) {   /* those MMSYSTEM has without a file */
+            static const char *const own[4] = { "chimes.wav", "chord.wav", "ding.wav", "tada.wav" };
+            if ((int)SendDlgItemMessage(dlg, IDC_SND_FILES, LB_FINDSTRINGEXACT, (WPARAM)-1,
+                                        (LPARAM)own[i]) < 0)
+                SendDlgItemMessage(dlg, IDC_SND_FILES, LB_ADDSTRING, 0, (LPARAM)own[i]);
+        }
         SendDlgItemMessage(dlg, IDC_SND_FILES, LB_INSERTSTRING, 0, (LPARAM)(LPCSTR)NONE_TEXT);
         BOOL beep = TRUE;
         SystemParametersInfo(SPI_GETBEEP, 0, &beep, 0);

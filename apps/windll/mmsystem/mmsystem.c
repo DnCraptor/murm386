@@ -1145,4 +1145,12 @@ static const win_dll_info info = {
     exports, sizeof(exports) / sizeof(exports[0]), ne_call, task_end, term, NULL,
 };
 
+/* A turn of waiting for what plays: to the other tasks, then the system's
+ * idle one. No message is taken: none has this number. */
+void winn_wait_turn(void)
+{
+    MSG m;
+    PeekMessage(&m, 0, 0x03ffu, 0x03ffu, PM_NOREMOVE);
+}
+
 const win_dll_info *WinDllInit(void) { return &info; }

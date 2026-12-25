@@ -120,6 +120,7 @@ void    user_dlg_focus_changed(wwnd *w);
 int     user_buttons_swapped(void);
 /* a system event's sound ([sounds]: SystemHand ...) played: 1 if it plays (sysmet.c) */
 int     user_event_sound(const char *event, int wait);
+int     user_alert_sound(UINT type);
 
 /* msg.c */
 void    user_post(HWND h, UINT m, WPARAM wp, LPARAM lp);

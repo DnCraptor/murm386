@@ -836,17 +836,31 @@ HOSTWAVE.RAW.
 
 MCI's AVIVideo (`mci_avi.c` in MMSYSTEM; SYSTEM.INI [mci] AVIVideo=,
 [mci extensions] avi=) plays AVI files of the codecs Windows 3.1 came with:
-uncompressed DIBs (8, 16, 24 bits), RLE8 and Microsoft Video 1 (CRAM, 8
-and 16 bits), their sound (PCM) on the wave driver as MCI's waveaudio's.
-A file of another codec (Indeo, Cinepak) plays its sound, the picture
+uncompressed DIBs (8, 16, 24, 32 bits), RLE8 and Microsoft Video 1 (CRAM, 8
+and 16 bits), and Cinepak (`video.c`), their sound (PCM or one of the
+formats below) on the wave driver as MCI's waveaudio's. A file of another
+codec (Indeo) plays its sound, the picture
 black, after Windows' warning ("cannot find 'vids:iv32' decompressor").
-16- and 24-bit pictures are drawn in a 6x6x6 colour cube. The frames go
+Pictures of more than 8 bits are dithered into a 6x6x6 colour cube
+(Cinepak's as its codebooks come, not pixel by pixel). The frames go
 into the default window (below the program's, shown when it plays, not
 activated) or the program's (MCI_WINDOW), at the destination (MCI_PUT,
 MCI_WHERE, MCI_UPDATE), as their time comes: a late one is decoded, not
 drawn. Frames (the default) or milliseconds; play from, to, repeat,
 notify, wait; pause, resume, seek, step; the device opened without a file
 and MCI_LOAD (Media Player's Device menu); MCI's strings as well.
+
+## Sound formats
+
+`audio.c` in MMSYSTEM makes PCM of what Windows' audio compression manager
+had codecs for: Microsoft's ADPCM (2), IMA's (0x11), GSM 6.10 (0x31), A-law
+(6) and u-law (7), mono or stereo, 4 to 48 kHz. `sndPlaySound`, MCI's
+waveaudio, the sound of AVI files and `waveOut` play them; `waveOutOpen`
+takes them for the wave mapper, not for the device 0 (WAVERR_BADFORMAT), as
+in Windows, and its positions in bytes are those of the program's data.
+MSACM.DLL's own functions and its dialogs are not there.
+`host/test_media` compares each format and picture codec with the output of
+libsndfile and ffmpeg (as CRCs) and feeds them broken data.
 
 ## Volume
 
@@ -1085,10 +1099,14 @@ events' sounds, `[sounds]` (`SystemAsterisk=chord.wav,Asterisk`: a WAV
 file of the Windows directory, `<none>`; Windows 3.1's events and files
 when there are none), tried with Test, and `[windows] Beep`: MessageBeep
 plays the event of its type (SystemHand, SystemQuestion,
-SystemExclamation, SystemAsterisk, SystemDefault), MessageBox its icon's,
-ExitWindows SystemExit, through MMSYSTEM when there is a file for it
-(else MessageBeep beeps the speaker; MessageBox stays silent as before);
-Beep=no silences them all.
+SystemExclamation, SystemAsterisk, SystemDefault), else SystemDefault,
+MessageBox its icon's in the same way, the shell SystemStart when it and
+the Startup group's programs are first idle, ExitWindows SystemExit to its
+end, through MMSYSTEM; without a wave device MessageBeep beeps the speaker
+(as MessageBeep(-1) always does) and the others are silent. Beep=no
+silences them all. Copy Windows' own DING.WAV, CHORD.WAV, CHIMES.WAV and
+TADA.WAV into the Windows directory to hear those; where a file is not
+there, MMSYSTEM makes a sound of its own of the same kind (`sounds.c`).
 
 In a dialog, Enter presses the button drawn as the default one: the
 focused push button, or else the dialog's default (`DM_GETDEFID`, `IDOK`

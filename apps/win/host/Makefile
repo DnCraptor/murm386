@@ -27,7 +27,7 @@ GDICORE  = $(filter-out ../core/exports.c ../core/task.c ../core/file.c ../core/
 # the applications, built in; each WinMain gets its own name
 APPS     = demo.o progman.o notepad.o clock.o calc.o control.o winfile.o taskman.o winmine.o winhelp.o hlpfile.o appinfo.o
 # the native DLLs, built in (host_dlls.c names them); each WinDllInit its own
-DLLS     = lzexpand.o ver.o ddeml.o mmsystem.o wave.o midi.o mci.o mci_wave.o mci_avi.o snd.o volume.o mixer.o commdlg.o olecli.o olesvr.o sound.o system.o mouse.o epson9.o host_dlls.c host_midi.c host_wave.c
+DLLS     = lzexpand.o ver.o ddeml.o mmsystem.o wave.o midi.o mci.o mci_wave.o mci_avi.o snd.o sounds.o audio.o video.o volume.o mixer.o commdlg.o olecli.o olesvr.o sound.o system.o mouse.o epson9.o host_dlls.c host_midi.c host_wave.c
 
 all: test_gdi test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run NEFIXTURES winhost winhost800 winhostvga HOSTWIN
 
@@ -166,7 +166,7 @@ test_sbwave: test_sbwave.c ../../windll/sbwave/sbwave.c ../include/wave_driver.h
 		-DWinDllInit=sbwave_WinDllInit -o $@ test_sbwave.c ../../windll/sbwave/sbwave.c
 
 # The tests that take a file
-check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run NEFIXTURES
+check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run test_media NEFIXTURES
 	./test_x86bridge && ./test_ne && ./test_ne_image && ./test_ne_guest && ./test_ne_guest_api && \
 	./test_ne_boot && ./test_ne_multi NEAPP-fixture.exe && ./test_ne_launch NELOOP-fixture.exe && \
 	./test_ne_rm_gate && ./test_ne_run NEDIALOG.EXE NELOOP-fixture.exe NEFAULT.EXE NEHANG.EXE \
@@ -174,6 +174,10 @@ check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test
 		OWSEGS.EXE
 	./test_cursor_wait
 	./test_sbwave
+	./test_media
+
+test_media: test_media.c ../../windll/mmsystem/audio.c ../../windll/mmsystem/video.c ../../windll/mmsystem/sounds.c ../../windll/mmsystem/audio.h ../../windll/mmsystem/video.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $(filter %.c,$^)
 
 demo.o: ../../winapps/demo/demo.c
 	$(CC) $(CFLAGS) $(INC) -DWinMain=demo_WinMain -c -o $@ $<
@@ -214,17 +218,23 @@ ddeml.o: ../../windll/ddeml/ddeml.c ../include/ddeml.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -DWinDllInit=ddeml_WinDllInit -c -o $@ $<
 mmsystem.o: ../../windll/mmsystem/mmsystem.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -DWinDllInit=mmsystem_WinDllInit -c -o $@ $<
-wave.o: ../../windll/mmsystem/wave.c ../include/wave_driver.h ../ddi/windll.h
+wave.o: ../../windll/mmsystem/wave.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+sounds.o: ../../windll/mmsystem/sounds.c
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+audio.o: ../../windll/mmsystem/audio.c ../../windll/mmsystem/audio.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 midi.o: ../../windll/mmsystem/midi.c ../include/midi_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 mci.o: ../../windll/mmsystem/mci.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-mci_wave.o: ../../windll/mmsystem/mci_wave.c ../include/wave_driver.h ../ddi/windll.h
+mci_wave.o: ../../windll/mmsystem/mci_wave.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-mci_avi.o: ../../windll/mmsystem/mci_avi.c ../include/wave_driver.h ../ddi/windll.h
+mci_avi.o: ../../windll/mmsystem/mci_avi.c ../../windll/mmsystem/audio.h ../../windll/mmsystem/video.h ../include/wave_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-snd.o: ../../windll/mmsystem/snd.c ../include/wave_driver.h ../ddi/windll.h
+snd.o: ../../windll/mmsystem/snd.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+video.o: ../../windll/mmsystem/video.c ../../windll/mmsystem/video.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 volume.o: ../../windll/mmsystem/volume.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
@@ -288,5 +298,5 @@ clean:
 
 clean: clean_cursor_wait
 clean_cursor_wait:
-	rm -f test_cursor_wait test_sbwave
+	rm -f test_cursor_wait test_sbwave test_media
 .PHONY: clean_cursor_wait

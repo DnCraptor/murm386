@@ -796,9 +796,7 @@ int WINAPI MessageBox(HWND owner, LPCSTR text, LPCSTR caption, UINT type)
     if (def >= sets[set].n)
         def = 0;
     /* the icon's sound, as Windows' (a wave one only: no speaker beep added) */
-    user_event_sound(icon == 1 ? "SystemHand" : icon == 2 ? "SystemQuestion" :
-                     icon == 3 ? "SystemExclamation" : icon == 4 ? "SystemAsterisk" :
-                     "SystemDefault", 0);
+    user_alert_sound(type);
     int r = text_box(owner, text, caption, icon, sets[set].n, sets[set].ids, sets[set].names, def,
                      type & (MB_SYSTEMMODAL | MB_TASKMODAL));
     if (r == IDCANCEL && !(set == 1 || set == 3 || set == 5))

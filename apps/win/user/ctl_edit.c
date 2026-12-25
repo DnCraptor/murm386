@@ -443,6 +443,8 @@ static int replace_sel(HWND h, wedit *e, const char *s, int n)
         n -= nl - e->limit;
         if (n < 0) n = 0;
         nl = e->len - (b - a) + n;
+        if (e->op_typing)               /* a key's that finds no room */
+            MessageBeep(0);
         notify(h, EN_MAXTEXT);
     }
     if (!ensure_cap(e, nl))

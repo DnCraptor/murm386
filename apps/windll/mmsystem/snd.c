@@ -19,9 +19,12 @@
 #include "mmsystem.h"
 #include "windll.h"
 #include "wave_driver.h"
+#include "audio.h"
 
 void winn_volume_pcm(uint8_t *p, unsigned n, unsigned bits, unsigned channels);   /* volume.c */
 const win_wave_driver *winn_wave_driver_load(HMODULE *module);                    /* mci_wave.c */
+void winn_wait_turn(void);                                                         /* mmsystem.c */
+uint8_t *winn_sound_made(const char *name, uint32_t *bytes);                         /* sounds.c */
 
 #define SND_SYNC_       0x0000u
 #define SND_ASYNC_      0x0001u
@@ -45,9 +48,9 @@ static struct {
     HFILE file;                         /* or the image: */
     uint8_t *image;
     uint32_t length;                    /* the image's */
-    uint32_t data, size, at;            /* the samples: where, how many, the next */
-    uint32_t rate;
-    uint16_t bits, channels, block;
+    uint32_t data, bytes;               /* the samples as they are: where, how many bytes */
+    winn_audio a;                       /* their format */
+    uint32_t size, at;                  /* as PCM: how many bytes, the next */
     int loop, queued;
     UINT timer;
 } snd = { .file = HFILE_ERROR };
@@ -70,11 +73,17 @@ static int fetch(uint32_t offset, void *dst, unsigned n)
            _lread(snd.file, dst, (UINT)n) == (UINT)n;
 }
 
-/* RIFF WAVE: its PCM format, where its samples are (the file's length,
- * or the image's) */
+static int fetch_data(void *context, uint32_t offset, void *to, unsigned n)
+{
+    (void)context;
+    return offset <= snd.bytes && n <= snd.bytes - offset && fetch(snd.data + offset, to, n);
+}
+
+/* RIFF WAVE: its format, where its samples are (the file's length, or the
+ * image's) */
 static int parse(uint32_t length)
 {
-    uint8_t h[16];
+    uint8_t h[64];
     if (length < 44 || !fetch(0, h, 12) || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4))
         return 0;
     uint32_t end = get32(h + 4);
@@ -87,20 +96,14 @@ static int parse(uint32_t length)
         if (n > end - off - 8u)
             n = end - off - 8u;
         if (!memcmp(h, "fmt ", 4) && n >= 16) {
-            if (!fetch(off + 8u, h, 16))
-                return 0;
-            snd.channels = get16(h + 2);
-            snd.rate = get32(h + 4);
-            snd.block = get16(h + 12);
-            snd.bits = get16(h + 14);
-            if (get16(h) != 1 || (snd.channels != 1 && snd.channels != 2) ||
-                (snd.bits != 8 && snd.bits != 16) || snd.rate < 4000u || snd.rate > 48000u ||
-                snd.block != snd.channels * (snd.bits / 8u))
+            const unsigned m = n < sizeof(h) ? n : sizeof(h);
+            if (!fetch(off + 8u, h, m) || !winn_audio_format(&snd.a, h, m))
                 return 0;
             fmt = 1;
         } else if (!memcmp(h, "data", 4) && fmt) {
             snd.data = off + 8u;
-            snd.size = n - n % snd.block;
+            snd.bytes = n;
+            snd.size = winn_audio_size(&snd.a, n);
             return snd.size != 0;
         }
         off += 8u + n + (n & 1u);
@@ -128,6 +131,7 @@ static void stop(void)
     snd.file = HFILE_ERROR;
     free(snd.image);
     snd.image = NULL;
+    winn_audio_free(&snd.a);
     snd.playing = 0;
 }
 
@@ -150,14 +154,14 @@ static void pump(void)
             n = STAGE;
         if (n > snd.driver->max_bytes)
             n = snd.driver->max_bytes;
-        n -= n % snd.block;
-        if (!n || !fetch(snd.data + snd.at, stage, n)) {
+        n -= n % snd.a.frame;
+        if (!n || !winn_audio_read(&snd.a, snd.bytes, snd.at, stage, n, fetch_data, NULL)) {
             snd.size = snd.at;          /* what could not be read ends it */
             snd.loop = 0;
             break;
         }
-        winn_volume_pcm(stage, n, snd.bits, snd.channels);
-        if (!snd.driver->submit(stage, n, snd.rate, snd.bits, snd.channels)) {
+        winn_volume_pcm(stage, n, snd.a.bits, snd.a.channels);
+        if (!snd.driver->submit(stage, n, snd.a.rate, snd.a.bits, snd.a.channels)) {
             snd.size = snd.at;
             snd.loop = 0;
             break;
@@ -198,10 +202,21 @@ static HFILE open_named(const char *name)
     return f;
 }
 
-/* [sounds]' file for an event's name (none: "") */
+/* [sounds]' file for an event's name (none: ""); Windows 3.1's own, which
+ * its Setup writes there, for the system's events that have no line */
 static void sound_of(const char *event, char *file, unsigned cap)
 {
-    GetProfileString("sounds", event, "", file, (int)cap);
+    static const char *const own[7][2] = {
+        { "SystemDefault", "ding.wav" }, { "SystemAsterisk", "chord.wav" },
+        { "SystemExclamation", "chord.wav" }, { "SystemHand", "chord.wav" },
+        { "SystemQuestion", "chord.wav" }, { "SystemStart", "tada.wav" },
+        { "SystemExit", "chimes.wav" },
+    };
+    const char *none = "";
+    for (int i = 0; i < 7; i++)
+        if (!lstrcmpi(event, own[i][0]))
+            none = own[i][1];
+    GetProfileString("sounds", event, none, file, (int)cap);
     for (char *p = file; *p; p++)
         if (*p == ',') {
             *p = 0;
@@ -209,6 +224,25 @@ static void sound_of(const char *event, char *file, unsigned cap)
         }
     while (*file == ' ')
         memmove(file, file + 1, strlen(file));
+}
+
+/* the file (its extension .WAV if it has none), else WINN's own sound of
+ * its name (sounds.c); 1 if found */
+static int open_file(const char *name)
+{
+    char full[160];
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++)
+        dot = *p == '.' ? p : *p == '\\' || *p == '/' || *p == ':' ? NULL : dot;
+    if (!dot && name[0] && strlen(name) + 5 <= sizeof(full)) {
+        lstrcpy(full, name);
+        lstrcat(full, ".wav");
+        name = full;
+    }
+    snd.file = open_named(name);
+    if (snd.file == HFILE_ERROR)
+        snd.image = winn_sound_made(name, &snd.length);
+    return snd.file != HFILE_ERROR || snd.image;
 }
 
 /* the sound opened: a file (alias: [sounds]' name, file: a path, either:
@@ -219,11 +253,7 @@ static int open_sound(const char *name, int alias, int filename)
     file[0] = 0;
     if (!filename)
         sound_of(name, file, sizeof(file));
-    if (file[0])
-        snd.file = open_named(file);
-    if (snd.file == HFILE_ERROR && !alias)
-        snd.file = open_named(name);
-    return snd.file != HFILE_ERROR;
+    return (file[0] && open_file(file)) || (!alias && open_file(name));
 }
 
 static int start(int async, int loop)
@@ -256,7 +286,7 @@ static int start(int async, int loop)
     while (snd.playing) {
         pump();
         if (snd.playing)
-            Yield();
+            winn_wait_turn();
     }
     return 1;
 }

@@ -3201,12 +3201,29 @@ uint32_t win_pe_mm_proc(win_pe_image *img, const char *name)
     return 0;
 }
 
+#define SND_MEMORY_   0x00000004u
+#define SND_RESOURCE_ 0x00040004u
+
 static int winmm(pe_args *a, unsigned i, uint32_t *eax)
 {
     int slot = win_dll_use("MMSYSTEM");     /* the task's until it ends */
     const win_dll_export *e = slot >= 0 ? win_dll_export_of(slot, 0, mm_fns[i].native) : NULL;
     if (!e || !e->native)
         return 0;
+    if (!strncmp(mm_fns[i].name, "PlaySound", 9) &&
+        (pe_arg(a, 2) & SND_RESOURCE_) == SND_RESOURCE_) {      /* the module's: an image */
+        const int m = module_index(a->ctx, pe_arg(a, 1));
+        const char *name = res_name(a, pe_arg(a, 0));
+        uint32_t size = 0;
+        const uint32_t entry = m >= 0 && !a->bad ?
+                               win_pe_resource(a->ctx->img, m, "WAVE", name, NULL, NULL) : 0u;
+        const uint32_t data = entry ? win_pe_resource_data(a->ctx->img, m, entry, &size) : 0u;
+        const uint8_t *image = data && size > 12u ? (const uint8_t *)pe_buf(a, data, size) : NULL;
+        *eax = image && pe_rd32(image + 4) <= size - 8u &&
+               ((BOOL (WINAPI *)(LPCSTR, HINSTANCE, DWORD))e->native)
+                   ((LPCSTR)image, 0, (pe_arg(a, 2) & ~SND_RESOURCE_) | SND_MEMORY_);
+        return 1;
+    }
     const win_pe_fn f = { PE_WINMM, mm_fns[i].name, mm_fns[i].sig, e->native, 0 };
     return generic(a, &f, eax);
 }
