@@ -59,3 +59,4 @@ firmware/m2p2p-386-VGA256-HSTX-504-P66-edfa259-traces-stats.uf2: fast16 with tra
 firmware/m2p2p-386-VGA256-HSTX-504-P66-2756b03-fast32-stats.uf2: DOES NOT BOOT (hangs before DOS), use a6eacaf; as edfa259-traces-stats plus fast32 (protected mode, JITMODE 1 and 2) and both floppy drives in INT 13h AH=08h, CMOS and the drive table; jitmode/JITMODE.COM updated (shows fast32).
 firmware/m2p2p-386-VGA256-HSTX-504-P66-a6eacaf-fast32-stats.uf2: 2756b03-fast32-stats with the hang at boot fixed.
 firmware/m2p2p-386-VGA256-HSTX-504-P66-95c21bb-fast32-stats.uf2: a6eacaf-fast32-stats plus INT 25h of an empty floppy drive through INT 13h (Norton SI, Floppy disks) and the opcode list of JITMODE after long runs.
+firmware/m2p2p-386-VGA256-HSTX-504-P66-77f60fa-jit32-stats.uf2: 95c21bb-fast32-stats plus traces of 32-bit protected-mode code (JITMODE 2, the default) and direct VGA writes from them.
