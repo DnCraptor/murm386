@@ -1707,8 +1707,7 @@ void xlat_stacks_leave(void)
      * programs: they go to the block that is there from now on. */
     uint8_t *const next = release_pending || gap_rt ? NULL : fdos_native_stack_arena_idle(TRACES_BLOCK);
     if (next) {
-        const uint32_t at = ALIGN8(jit16_memory_size) + ROOM_COPY;
-        xlat_memcpy(next + at, traces_block + at, FAST16_STATS_MEMORY);
+        xlat_memcpy(next + TRACES_MEMORY, traces_block + TRACES_MEMORY, FAST16_STATS_MEMORY);
         give_back();
         if (traces_block || release_pending) return;
         traces_block = next;
