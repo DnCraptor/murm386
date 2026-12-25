@@ -6,6 +6,7 @@
 #include "hstx_data_island.h"
 
 #include <pico.h>
+#include "hardware/sync.h"
 
 enum {
     ACR_N = 6272, // HDMI 1.4, table 7-2 (44.1 kHz)
@@ -129,6 +130,16 @@ void hstx_audio_init(void) {
                     i >= 2 && i < 34 ? island.words[i] & 0x3ff : island.words[i];
         }
     }
+}
+
+void hstx_audio_no_vic(void) {
+    hstx_di_packet_t packet;
+    hstx_data_island_t avi;
+    hstx_di_packet_set_avi_infoframe(&packet, 0, 0);
+    encode_island(&avi, &packet, false, false);
+    const uint32_t irq = save_and_disable_interrupts();
+    audio_timings[0].avi = avi;
+    restore_interrupts(irq);
 }
 
 static inline uint32_t parity8(uint32_t v) {

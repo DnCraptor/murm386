@@ -471,7 +471,7 @@ void config_set_voltage(int v) {
 }
 int config_get_video_adapter(void) { return cfg_video_adapter; }
 void config_set_video_adapter(int profile) {
-    if (profile < VIDEO_ADAPTER_MCGA || profile >= VIDEO_ADAPTER_COUNT)
+    if (profile < 0 || profile >= VIDEO_ADAPTER_COUNT)
         return;
     if (cfg_video_adapter != profile) {
         cfg_video_adapter = profile;

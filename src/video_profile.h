@@ -6,7 +6,10 @@
 /* The adapter the guest sees: video= in config.ini, applied at boot.
  * The values index the name tables in video_profile.c. */
 typedef enum VideoAdapterProfile {
-    VIDEO_ADAPTER_MCGA = 0,
+    /* Monochrome: MDA text and Hercules graphics, 720 dots wide. No colour
+     * adapter answers: B8000 is its second graphics page. */
+    VIDEO_ADAPTER_HERCULES = 0,
+    VIDEO_ADAPTER_MCGA,
     VIDEO_ADAPTER_EGA128,
     VIDEO_ADAPTER_EGA256,
     VIDEO_ADAPTER_VGA128,
@@ -45,6 +48,7 @@ int video_profile_for_mode(uint16_t mode);
 /* VGA512 needs guest RAM in QSPI PSRAM. Valid once PSRAM was detected. */
 int video_profile_vga512_available(void);
 
+static inline int video_profile_is_hercules(void) { return video_adapter_profile == VIDEO_ADAPTER_HERCULES; }
 static inline int video_profile_is_mcga(void)   { return video_adapter_profile == VIDEO_ADAPTER_MCGA; }
 static inline int video_profile_is_ega128(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA128; }
 static inline int video_profile_is_ega256(void) { return video_adapter_profile == VIDEO_ADAPTER_EGA256; }

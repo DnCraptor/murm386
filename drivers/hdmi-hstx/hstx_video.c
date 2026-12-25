@@ -51,10 +51,18 @@ static const hstx_timing_t timings[] __not_in_flash("hstx_timings") = {
     MURM_TIMING_800_72(HSTX_ROW),
     MURM_TIMING_800_60_HSTX(HSTX_ROW),
 #if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
+    MURM_TIMING_720_HDMI(HSTX_ROW),
     MURM_TIMING_800_60_VGA(HSTX_ROW),
+    MURM_TIMING_720_VGA(HSTX_ROW),
 #endif
 };
 #undef HSTX_ROW
+/* video_phys_target: the rows above. The last two replace 1-2 and 3 for VGA. */
+#if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
+enum { HSTX_MODES = 4, HSTX_ROW_800_VGA = 4, HSTX_ROW_720_VGA = 5 };
+#else
+enum { HSTX_MODES = 3 };
+#endif
 static const hstx_timing_t *timing = &timings[0];
 
 extern void hdmi_hstx_prepare_lines(const hstx_timing_t *timing);
@@ -195,10 +203,10 @@ static void __time_critical_func(hstx_configure_serializer)(void) {
 
     if (vga_output) {
         hstx_video_set_vga_wide(vga_wide);
-        // 126 MHz / 5 = 25.2 MHz; 126 MHz / 3 = 42 MHz.
+        // 126 MHz / 5 = 25.2 MHz; 126 MHz / 3 = 42 MHz; 168 MHz / 6 = 28 MHz.
         // SHIFT=16 rotates the same four PWM phases; 800x600 emits six
         // half-cycle phases instead of ten. No extra channel LUT is needed.
-        const unsigned cycles = timing->width == 800u ? 3u : 5u;
+        const unsigned cycles = timing->width == 800u ? 3u : timing->width == 720u ? 6u : 5u;
         hstx_ctrl_hw->csr = HSTX_CTRL_CSR_EXPAND_EN_BITS |
             cycles << HSTX_CTRL_CSR_CLKDIV_LSB |
             cycles << HSTX_CTRL_CSR_N_SHIFTS_LSB |
@@ -398,7 +406,7 @@ static void __time_critical_func(hstx_set_mode)(unsigned mode) {
 #if defined(M2P2_HSTX_AUDIO) && !defined(MURM_EXT_SLAVE)
     // Analog SVGA uses the shared 42 MHz row for either menu refresh.
     if (vga_output && mode) {
-        timing = &timings[3];
+        timing = &timings[mode == 3u ? HSTX_ROW_720_VGA : HSTX_ROW_800_VGA];
         vga_wide = true;
     }
 #endif
@@ -456,7 +464,7 @@ static void __time_critical_func(hstx_dma_irq_handler)(void) {
     }
     if (next_vline == 2) {
         const unsigned mode = video_phys_target;
-        const bool change_timing = mode != video_phys_cur && mode < 3u &&
+        const bool change_timing = mode != video_phys_cur && mode < HSTX_MODES &&
             (!vga_output || HSTX_VGA_MAX_PIXELS > HSTX_VGA_PIXELS);
 #if defined(MURM_EXT_SLAVE)
         extern bool hdmi_hstx_overlay_pending(void);

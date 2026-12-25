@@ -781,6 +781,13 @@ was reported in the captured benchmark round.
   `render_text_line_to()` (HDMI) for CGA text. `font_8x16` lives in
   `.data` for this reason. Moving it costs 2 KiB SRAM: coordinate with
   the SRAM budget of each build (or reuse an existing RAM font copy).
+- [ ] Hercules in physical 720x480 (`video=HERCULES`): to verify on
+  monitors, HDMI and VGA. An analog monitor may take 31 kHz / 60 Hz with
+  negative syncs for 640x480 and sample 640 columns; the standard 720x400
+  at 70 Hz would avoid that.
+- [ ] INT 33h draws no pointer in Hercules graphics. The Microsoft driver
+  does when the program writes 6 (page 0) or 5 (page 1) to 0040:0049.
+- [ ] EXT HOST/SLAVE has no Hercules profile.
 
 ## TODO: OSD
 
