@@ -256,9 +256,18 @@ static __time_critical_func() uint32_t port_read_sized(uint16_t port, uint8_t si
 #if XLAT_WORKLOAD_PROFILE
     workload_io(port, 0);
 #endif
+#if FAST16_STATS
+    const uint32_t t0 = timer_hw->timerawl;
+    const uint32_t value = size == 1 ? (uint8_t) portin(port) : size == 2 ? portin16(port) :
+                           active_cpu->cb.io_read32(active_cpu->cb.io, port);
+    fast16_stats.port_us += timer_hw->timerawl - t0;
+    fast16_stats.ports++;
+    return value;
+#else
     if (size == 1) return (uint8_t) portin(port);
     if (size == 2) return portin16(port);
     return active_cpu->cb.io_read32(active_cpu->cb.io, port);
+#endif
 }
 
 static __time_critical_func() void port_write_sized(uint16_t port, uint32_t value, uint8_t size) {
@@ -266,11 +275,18 @@ static __time_critical_func() void port_write_sized(uint16_t port, uint32_t valu
 #if XLAT_WORKLOAD_PROFILE
     workload_io(port, 1);
 #endif
+#if FAST16_STATS
+    const uint32_t t0 = timer_hw->timerawl;
+#endif
     if (size == 1) portout(port, (uint8_t) value);
     else if (size == 2) portout16(port, (uint16_t) value);
     else {
         active_cpu->cb.io_write32(active_cpu->cb.io, port, value);
     }
+#if FAST16_STATS
+    fast16_stats.port_us += timer_hw->timerawl - t0;
+    fast16_stats.ports++;
+#endif
 }
 
 // One step of a string instruction (6C-6F, A4-A7, AA-AF). With REP the instruction runs

@@ -15,13 +15,15 @@
  *     -H FILE   with -x: executions of every linear address (uint32_t each),
  *               then the first megabyte of memory at the end
  *     -r FILE   all of memory at the end
+ *     -S        a Sound Blaster 16 (220h, IRQ 5, DMA 1 and 5) and AdLib, silent
  *     -E -M     no EMS, no XMS (default: a 64 KB EMS frame at E000, XMS)
  *     -K N      the end of conventional memory, KB (640)
  *     -b N      instructions between device services (4096, as pc_step());
  *               0: random, 1 to 4096
  *     -a        time is the host's clock, IRQ 0 comes at any instruction
  *     -c        time is the clock model's (tools/cycle_model)
- *   With the translator (run_dos.sh --jit), always -a or -c, and
+ *     -i        time is instructions with the translator too, as without it
+ *   With the translator (run_dos.sh --jit), -a (default), -c or -i, and
  *     -p N      xlat_policy: 0 always, 1 never, 2 where it is faster
  *     -P N      policy 0 before the program's first N million instructions
  */
@@ -42,6 +44,9 @@ static void left_note(void *cpu, uint32_t *n);
 static void report_opcodes(void);
 static unsigned long left_why[128];
 #define F32_LEFT(c, n) left_note(c, n)
+#endif
+#if FAST16_STATS
+#include <hardware/structs/timer.h>
 #endif
 #include "../../src/xrip386/cpu.c"
 
@@ -152,18 +157,124 @@ static uint8_t pic_irr, pic_isr, pic_imr, port61;
 static uint8_t pic_base[2] = { 8, 0x70 }, pic_icw[2], pic_icw1[2], slave_imr = 0xFF;
 static bool pic_read_isr;
 static unsigned long irq_raised, irq_lost, irq_taken;
-static void pic_update(void) { cpu->intr = (pic_irr & ~pic_imr & 1) && !(pic_isr & 1); }
+static bool pic_ready(void)
+{
+    const unsigned ready = pic_irr & ~pic_imr;
+    return ready && (!pic_isr || __builtin_ctz(ready) < __builtin_ctz(pic_isr));
+}
+static void pic_update(void) { cpu->intr = pic_ready(); }
 static int read_irq(void *o)
 {
     (void)o;
     int vector = pic_base[0] + 7;
     quiet(true);
-    if (pic_irr & ~pic_imr & 1) { pic_irr &= ~1; pic_isr |= 1; irq_taken++; vector = pic_base[0]; }
+    if (pic_ready()) {      /* the CPU has cleared its intr already */
+        const unsigned irq = (unsigned)__builtin_ctz(pic_irr & ~pic_imr);
+        pic_irr &= ~(1u << irq); pic_isr |= 1u << irq; irq_taken++;
+        vector = pic_base[0] + irq;
+        pic_update();
+    }
     quiet(false);
     return vector;
 }
+/* ---- -S: the Sound Blaster 16 (220h, IRQ 5, DMA 1 and 5) and the timers of
+ * the OPL, as far as a sound library's handlers can tell; no sound ---- */
+static bool sound;
+static struct {
+    uint8_t command, need, got, arg[3], out[4], outs, mixer_at, mixer[256], status;
+    uint32_t rate, block, irqs, sum;     /* sum: of all that was played */
+    bool playing, single, wide, stereo;
+    double from, next;
+} sb = { .rate = 11025, .block = 0x800, .mixer = { [0x80] = 2, [0x81] = 0x22 } };
+static struct { uint16_t base[2]; uint8_t flip; } dma[8];
+static uint8_t dma_page[16];
+static uint8_t opl_at, opl_timers;
+static FILE *sound_log;     /* SOUND_LOG=FILE: each block and each write to the OPL */
+static double sb_rate(void) { return sb.rate * (sb.stereo ? 2.0 : 1.0) / 1e6; }     /* DMA transfers in 1 us */
+static void sb_start(bool wide, bool single, uint32_t block)
+{
+    sb.wide = wide; sb.single = single; sb.block = block; sb.playing = true;
+    sb.from = guest_us(); sb.next = sb.from + block / sb_rate();
+}
+static void sb_command(void)
+{
+    const uint8_t c = sb.command, *const a = sb.arg;
+    if (c == 0x40) { sb.rate = 1000000u / (256u - a[0]); sb.stereo = false; }
+    else if (c == 0x41 || c == 0x42) sb.rate = a[0] << 8 | a[1];
+    else if (c == 0x48) sb.block = (a[0] | a[1] << 8) + 1u;
+    else if (c == 0x14) sb_start(false, true, (a[0] | a[1] << 8) + 1u);
+    else if (c == 0x1C || c == 0x90) sb_start(false, false, sb.block);
+    else if (c >= 0xB0 && c < 0xD0) { sb.stereo = a[0] & 0x20; sb_start(c < 0xC0, !(c & 4), (a[1] | a[2] << 8) + 1u); }
+    else if (c == 0xD0 || c == 0xD5 || c == 0xD9 || c == 0xDA) sb.playing = false;
+    else if (c == 0xE1) { sb.out[0] = 4; sb.out[1] = 5; sb.outs = 2; }
+}
+static bool sound_in(int p, u8 *v)
+{
+    if (p == 0x388) { *v = opl_timers & 0x80 ? 0 : (opl_timers & 1 ? 0xC0 : 0) | (opl_timers & 2 ? 0xA0 : 0); return true; }
+    if (p == 0x224) { *v = sb.mixer_at; return true; }
+    if (p == 0x225) { *v = sb.mixer_at == 0x82 ? sb.status : sb.mixer[sb.mixer_at]; return true; }
+    if (p == 0x22A) { *v = sb.outs ? sb.out[0] : 0xFF; if (sb.outs) { sb.out[0] = sb.out[1]; sb.outs--; } return true; }
+    if (p == 0x22C) { *v = 0x7F; return true; }
+    if (p == 0x22E) { *v = sb.outs ? 0xFF : 0x7F; sb.status &= ~1; return true; }
+    if (p == 0x22F) { *v = 0xFF; sb.status &= ~2; return true; }
+    if (p > 0x80 && p < 0x90) { *v = dma_page[p & 15]; return true; }
+    const unsigned at = p < 8 ? p : (p & ~0x0E) == 0xC0 ? 8 + ((p - 0xC0) >> 1) : 99;
+    if (at == 99) return false;
+    const unsigned channel = at >> 1;
+    const uint32_t length = dma[channel].base[1] + 1u,
+        done = sb.playing && channel == (sb.wide ? 5 : 1) ? (uint32_t)((guest_us() - sb.from) * sb_rate()) % length : 0;
+    const uint16_t now = (uint16_t)(at & 1 ? length - 1u - done : dma[channel].base[0] + done);
+    *v = (u8)(now >> (dma[channel >> 2 << 2].flip++ & 1 ? 8 : 0));
+    return true;
+}
+static void sound_out(int p, u8 v)
+{
+    if (p == 0x388) { opl_at = v; return; }
+    if (p == 0x389) { if (opl_at == 4) opl_timers = v; if (sound_log) fprintf(sound_log, "opl %02X %02X\n", opl_at, v); return; }
+    if (p == 0x224) { sb.mixer_at = v; return; }
+    if (p == 0x225) { sb.mixer[sb.mixer_at] = v; return; }
+    if (p == 0x226) { if (!(v & 1)) { sb.out[0] = 0xAA; sb.outs = 1; sb.playing = false; sb.need = 0; } return; }
+    if (p == 0x22C) {
+        if (sb.need) { sb.arg[sb.got++] = v; if (--sb.need) return; }
+        else {
+            sb.command = v; sb.got = 0;
+            sb.need = v == 0x10 || v == 0x40 ? 1 : v == 0x41 || v == 0x42 || v == 0x48 || v == 0x14 ? 2 : v >= 0xB0 && v < 0xD0 ? 3 : 0;
+            if (sb.need) return;
+        }
+        sb_command();
+        return;
+    }
+    if (p > 0x80 && p < 0x90) { dma_page[p & 15] = v; return; }
+    if (p == 0x0C) { dma[0].flip = 0; return; }
+    if (p == 0xD8) { dma[4].flip = 0; return; }
+    const unsigned at = p < 8 ? p : (p & ~0x0E) == 0xC0 ? 8 + ((p - 0xC0) >> 1) : 99;
+    if (at == 99) return;
+    uint16_t *const to = &dma[at >> 1].base[at & 1];
+    *to = dma[at >> 3 << 2].flip++ & 1 ? (uint16_t)((*to & 0xFF) | v << 8) : (uint16_t)((*to & 0xFF00) | v);
+}
+static void sb_tick(void)
+{
+    while (sb.playing && guest_us() >= sb.next) {
+        const uint32_t channel = sb.wide ? 5 : 1, step = sb.wide ? 2 : 1, length = dma[channel].base[1] + 1u,
+            at = (uint32_t)((sb.next - sb.from) * sb_rate() + 0.5) - sb.block,
+            page = dma_page[sb.wide ? 0x0B : 0x03] << 16, base = page | (uint16_t)(dma[channel].base[0] * step);
+        const uint8_t *const from = ram + ((base + (at % length) * step) & (RAM_SIZE - 1u));
+        uint32_t loud = 0;
+        for (uint32_t k = 0; k < sb.block * step; ++k) sb.sum = (sb.sum ^ from[k]) * 16777619u;
+        for (uint32_t k = 0; k < sb.block; ++k)
+            loud += (uint32_t)abs(sb.wide ? (int16_t)(from[2u * k] | from[2u * k + 1u] << 8) : (from[k] - 128) * 256);
+        if (sound_log) fprintf(sound_log, "block %u at %.3f s: sum %08X, level %u\n", sb.irqs, guest_us() / 1e6, sb.sum, loud / sb.block);
+        sb.next += sb.block / sb_rate();
+        if (sb.single) sb.playing = false;
+        sb.status |= sb.wide ? 2 : 1;
+        sb.irqs++;
+        pic_irr |= 1 << 5;
+        pic_update();
+    }
+}
 static void tick(void)
 {
+    if (sound) sb_tick();
     while (guest_us() >= pit_next) {
         pit_next += pit_count / 1.193182;
         irq_raised++;
@@ -189,6 +300,8 @@ static void on_alarm(int s)
 static u8 in8(void *o, int p)
 {
     (void)o;
+    u8 value;
+    if (sound && sound_in(p, &value)) return value;
     switch (p) {
         case 0x20: return pic_read_isr ? pic_isr : pic_irr;
         case 0x21: return pic_imr;
@@ -209,12 +322,14 @@ static void out8(void *o, int p, u8 v)
 {
     (void)o;
     quiet(true);
+    if (sound) sound_out(p, v);
     switch (p) {
         case 0x20: case 0xA0:
             if (v & 0x10) { pic_icw[p >> 7] = 2; pic_icw1[p >> 7] = v; if (p == 0x20) { pic_isr = pic_irr = pic_imr = 0; pic_update(); } }
             else if (p == 0xA0) break;
             else if (v & 8) { if (v & 2) pic_read_isr = v & 1; }
-            else if (v == 0x20 || v == 0x60) { pic_isr &= ~1; pic_update(); }
+            else if (v == 0x20) { pic_isr &= pic_isr - 1; pic_update(); }
+            else if ((v & 0xF8) == 0x60) { pic_isr &= ~(1u << (v & 7)); pic_update(); }
             break;
         case 0x21: case 0xA1: {
             uint8_t *const icw = &pic_icw[p >> 7];      /* the ICW that comes next */
@@ -682,6 +797,16 @@ static bool load_program(int argc, char **argv, int a)
     return true;
 }
 
+#ifdef FAST16_COUNT
+#define FAST_RETIRED fast16_retired
+#else
+#define FAST_RETIRED 0ul
+#endif
+#if FAST16_STATS
+#define COUNT_STARTS() fast16_stats_reset(true)
+#else
+#define COUNT_STARTS() ((void)0)
+#endif
 int main(int argc, char **argv)
 {
     unsigned long limit = ~0ul, every = 0, next_shot = 0;
@@ -689,6 +814,8 @@ int main(int argc, char **argv)
     const char *histogram = NULL, *image_file = NULL;
     unsigned counter = 0, count_from = 0, count_to = 0;
     double count_start = 0;
+    unsigned long count_insns = 0, count_fast = 0;
+    unsigned count_irqs = 0;
     static uint32_t executed[0x110000];
 #if XLAT
     int policy = 0;
@@ -701,6 +828,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[a], "-x")) only_xrip = true;
         else if (!strcmp(argv[a], "-t")) tracing = true;
         else if (!strcmp(argv[a], "-a")) async_clock = true;
+        else if (!strcmp(argv[a], "-i")) async_clock = model_clock = false;
         else if (!strcmp(argv[a], "-c")) { model_clock = true; async_clock = false; }
 #if XLAT
         else if (!strcmp(argv[a], "-p")) policy = atoi(argv[++a]);
@@ -711,6 +839,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[a], "-H")) histogram = argv[++a];
         else if (!strcmp(argv[a], "-r")) image_file = argv[++a];
         else if (!strcmp(argv[a], "-E")) no_ems = true;
+        else if (!strcmp(argv[a], "-S")) {
+            sound = true;
+            if (getenv("SOUND_LOG")) sound_log = fopen(getenv("SOUND_LOG"), "w");
+        }
         else if (!strcmp(argv[a], "-M")) no_xms = true;
         else if (!strcmp(argv[a], "-b")) burst = atoi(argv[++a]);
         else if (!strcmp(argv[a], "-m")) mips = atof(argv[++a]);
@@ -801,10 +933,12 @@ int main(int argc, char **argv)
         else run_instructions(n);
         if (counter) {
             const unsigned v = ram[counter] | ram[counter + 1] << 8;
-            if (!count_start && v - count_from < 3u) { count_start = guest_us(); profile_starts(); }
+            if (!count_start && v - count_from < 3u) { count_start = guest_us(); count_insns = retired; count_fast = FAST_RETIRED; count_irqs = sb.irqs; COUNT_STARTS(); profile_starts(); }
             if (count_start && v - count_to < 9u) {
                 fprintf(stderr, "count %u to %u: %.1f ms, %.3f a second\n", count_from, count_to, (guest_us() - count_start) / 1e3,
                         (count_to - count_from) * 1e6 / (guest_us() - count_start));
+                fprintf(stderr, "window: %.1f M instructions, %.1f M of them by XRIP, %u sound blocks\n", (retired - count_insns) / 1e6,
+                        (retired - count_insns - (FAST_RETIRED - count_fast)) / 1e6, sb.irqs - count_irqs);
 #if FAST16_JIT
                 fprintf(stderr, "window: %u traces tried, %u too cold, %u translated, %u evicted\n",
                         jit16_stats.attempts - jit_start.attempts, jit16_stats.cold - jit_start.cold,
@@ -816,6 +950,9 @@ int main(int argc, char **argv)
         /* (a slice of the translator may be spent on compiling) */
         still = retired == before && !finished ? still + 1 : 0;
         if (still > (async_clock || model_clock ? 1000000u : 0u)) { fprintf(stderr, "no progress\n"); state(); return 3; }
+#if XLAT
+        if (!async_clock && !model_clock) stub_timer.timerawl = (uint32_t)guest_us();
+#endif
         if (!async_clock) tick();
         if (shot && every && retired >= next_shot) {
             char name[512];
@@ -827,9 +964,18 @@ int main(int argc, char **argv)
     fflush(stdout);
     fprintf(stderr, "\n%s: %s, exit code %d, %.1f M instructions, %.1f s of guest time at %.1f MIPS\n",
             only_xrip ? "xrip" : "fast16", finished ? "finished" : "stopped", exit_code, retired / 1e6, guest_us() / 1e6, mips);
+    if (sound) fprintf(stderr, "sound: %u blocks played, %s, %u Hz, blocks of %u; sum %08X\n", sb.irqs, sb.playing ? "playing" : "silent", sb.rate, sb.block, sb.sum);
     if (!finished) state();
 #if XLAT
     if (!only_xrip) report();
+#endif
+#if FAST16_STATS
+    for (unsigned k = 0; k < FAST16_STATS_COUNT; ++k) {
+        uint32_t v;
+        unsigned code;
+        if (fast16_stats_number(k, &v, &code) && v) fprintf(stderr, "%s%u%s%02X %u", k % 8 ? "  " : "\nstats ", k, code != k ? "/" : "=", code != k ? code : 0, v);
+    }
+    fputc('\n', stderr);
 #endif
     if (shot && !shot_taken) screen(shot);
     if (image_file) {

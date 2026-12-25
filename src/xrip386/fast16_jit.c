@@ -34,7 +34,7 @@
 #define S_RES 96
 #define S_NZ 100
 #define S_DST 104
-#define S_SEG 180
+#define S_SEG 184
 enum { AX, CX, DX, BX, SP, BP, SI, DI };
 
 /* fast16_m33.S */

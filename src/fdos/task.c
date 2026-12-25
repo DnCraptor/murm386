@@ -6233,7 +6233,7 @@ static int arm_ez_run_body(void *opaque)
   return arm_ez_entry_body(opaque);
 }
 
-#if (XLAT && XLAT_LOG) || AUDIO_STATS
+#if (XLAT && XLAT_LOG) || AUDIO_STATS || FAST16_STATS
 /* ChildEnvGuest appends the canonical executable path after the environment
  * strings and a word containing 1. Do not trust a guest-modified PSP/MCB or
  * scan past the owned environment block. The one-NUL empty environment is
@@ -6307,6 +6307,14 @@ static void __attribute__((noinline)) audio_stats_child(UWORD child)
   char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
   xlat_child_name(child, name, sizeof(name));
   audio_stats_exec_end(name, get_uticks());
+}
+#endif
+#if FAST16_STATS
+static void __attribute__((noinline)) fast16_stats_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+  fast16_stats_exec_end(name);
 }
 #endif
 #endif
@@ -6543,6 +6551,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #if AUDIO_STATS
     audio_stats_exec_start(get_uticks());
 #endif
+#if FAST16_STATS
+    fast16_stats_exec_start();
+#endif
     for (;;)
     {
       bool continuation = false;
@@ -6565,6 +6576,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 
 #if AUDIO_STATS
   audio_stats_child(start->child_psp);
+#endif
+#if FAST16_STATS
+  fast16_stats_child(start->child_psp);
 #endif
 #if XLAT && XLAT_LOG
   xlat_log_child(start->child_psp);

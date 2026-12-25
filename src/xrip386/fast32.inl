@@ -22,6 +22,9 @@ extern uint32_t fast32_tables[];
 #define F32_CUT (fast32_tables[-14])            /* one should start here */
 #define F32_SS (fast32_tables[-16])             /* the stack segment: its base, */
 #define F32_SM (fast32_tables[-17])             /* and FFFFFFFFh with ESP or FFFFh with SP */
+#define F32_ES_PREFIX (fast32_tables[0x26])     /* with a base: only as F32_NOT_HERE, for XRIP */
+#define F32_DS_PREFIX (fast32_tables[0x3E])
+#define F32_NOT_HERE (fast32_tables[0x06])
 
 /* JITMODE 0 has the PM32 translator instead */
 #if XLAT
@@ -38,13 +41,14 @@ extern uint32_t fast32_tables[];
 #define f32_here() fast32_test_here()
 #endif
 
-/* May it run now? 32-bit code, flat but for the stack, no paging, no single
- * step, no interrupt shadow, all memory direct. */
+/* May it run now? 32-bit code, flat but for the stack and ES (an interrupt
+ * handler gets that from whatever it interrupts and may never look at it),
+ * no paging, no single step, no interrupt shadow, all memory direct. */
 static inline __attribute__((always_inline)) bool f32_ready(const CPU *c)
 {
     return code32 && protected_mode &&
            !(v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
-           !(segment_base[regcs] | segment_base[regds] | segment_base[reges]) &&
+           !(segment_base[regcs] | segment_base[regds]) &&
            fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
 }
@@ -60,41 +64,37 @@ static __attribute__((noinline)) void f32_stack(uint32_t base, uint32_t mask)
             fast32_tables[(*e)[0]] = (*e)[own ? 2 : 1];
     F32_SS = base;
     F32_SM = mask;
+#if FAST16_STATS
+    fast16_stats.stacks++;
+#endif
 #if FAST16_JIT
     jit32_stack(base, mask);
 #endif
 }
 
 /* The same for fast16 on 16-bit protected-mode code. I/O and CLI need no
- * check. */
+ * check. With a 32-bit stack (DOS extenders: the way of an IRQ) it still
+ * counts in SP, from f16.stack, and SP must not leave the 64 KB: not near
+ * their ends, F16_STACK_BATCH instructions at a time. */
+#define F16_STACK_BATCH 64u
 static inline __attribute__((always_inline)) bool f16_protected_ready(const CPU *c)
 {
-    return !(code32 | stack32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
-           cpl <= iopl && fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
+    return !(code32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
+           (!stack32 || XRIP_SP - 0x1000u < 0xE000u) && cpl <= iopl &&
+           fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
 }
 
-/* In protected mode what loads a segment register (07 1F 9A CA CB EA, with
- * ModR/M 8E C4 C5 FF) goes to f16_protected(): change fast16's tables. */
+/* In protected mode what loads a segment register goes to f16_protected(),
+ * and more instructions run there than in real mode: change fast16's tables. */
 extern uint32_t fast16_tables[1024];
-void f16_protected_op(void);
-void f16_protected_ff(void);
 static bool f16_tables_changed;
 static __attribute__((noinline)) void f16_tables(void)
 {
-    static const uint16_t at[] = { 0x07, 0x1F, 0x9A, 0xCA, 0xCB, 0xEA, 0x100 + 0x8E,
-                                   0x200 + 0x8E, 0x200 + 0xC4, 0x200 + 0xC5, 0x200 + 0xFF };
-    static uint32_t kept[sizeof(at) / sizeof(*at)];
+    extern const uint32_t fast16_protected[][3], fast16_protected_end[][3];
     f16_tables_changed = !f16_tables_changed;
-    for (unsigned k = 0; k < sizeof(at) / sizeof(*at); ++k) {
-        uint32_t *const entry = &fast16_tables[at[k]];
-        if (f16_tables_changed) {
-            kept[k] = *entry;
-            *entry = (uint32_t)(uintptr_t)(at[k] == 0x200 + 0xFF ? f16_protected_ff : f16_protected_op);
-        } else {
-            *entry = kept[k];
-        }
-    }
+    for (const uint32_t (*e)[3] = fast16_protected; e != fast16_protected_end; ++e)
+        fast16_tables[(*e)[0]] = (*e)[f16_tables_changed ? 2 : 1];
 }
 
 /* A code segment for a direct transfer at the same level, 16-bit */
@@ -108,20 +108,27 @@ static __attribute__((always_inline)) inline bool f16_code(uint16_t selector, ui
     return true;
 }
 
-/* An instruction that loads a segment register other than SS; ip: after its
- * ModR/M and displacement. False: nothing is done, XRIP runs it. */
+/* What the stack of fast16 counts from */
+static inline uint32_t f16_stack(void) { return SS_BASE + (stack32 ? dwordregs[regsp] & 0xFFFF0000u : 0u); }
+
+/* An instruction that loads a segment register; ip: after its ModR/M and
+ * displacement. 0: nothing is done, XRIP runs it; 2: SP is not enough any
+ * more. */
 uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opcode, uint32_t ip)
 {
     uint8_t segment = opcode == 0x07 || opcode == 0xC4 ? reges : regds;
     uint32_t offset = 0, target;
     uint16_t selector;
-    const uint32_t field = modrm >> 3 & 7u;
+    const uint32_t field = modrm >> 3 & 7u, stack = cpu_state.f16.stack;
     switch (opcode) {
-        case 0x07: case 0x1F:
-            selector = mem_read16(SS_BASE + XRIP_SP);
+        case 0x17: segment = regss; goto pop;
+        case 0xA1: segment = regfs; goto pop;           /* 0F A1, 0F A9 */
+        case 0xA9: segment = reggs; goto pop;
+        case 0x07: case 0x1F: pop:
+            selector = mem_read16(stack + XRIP_SP);
             break;
         case 0x8E:
-            if (field > 5u || field == regcs || field == regss) return false;
+            if (field > 5u || field == regcs) return false;
             segment = (uint8_t)field;
             selector = modrm >= 0xC0u ? (uint16_t)dwordregs[modrm & 7u] : mem_read16(address);
             break;
@@ -132,8 +139,9 @@ uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opco
         case 0xCA: case 0xCB: {
             const uint16_t sp = XRIP_SP;
             const uint32_t release = opcode == 0xCA ? mem_read16(CS_BASE + ip) : 0u;
-            offset = mem_read16(SS_BASE + sp);
-            if (!f16_code(mem_read16(SS_BASE + (uint16_t)(sp + 2u)), (uint16_t)offset, true)) return false;
+            offset = mem_read16(stack + sp);
+            if ((stack32 && release > 64u) || !f16_code(mem_read16(stack + (uint16_t)(sp + 2u)), (uint16_t)offset, true))
+                return false;
             XRIP_SP = (uint16_t)(sp + 4u + release);
             return true;
         }
@@ -149,9 +157,9 @@ uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opco
                 if (!f16_code((uint16_t)(target >> 16), (uint16_t)target, false)) return false;
                 if (opcode == 0x9A || (opcode == 0xFF && field == 3u)) {
                     const uint16_t sp = (uint16_t)(XRIP_SP - 2u);
-                    mem_write16(SS_BASE + sp, cs);
+                    mem_write16(stack + sp, cs);
                     XRIP_SP = (uint16_t)(sp - 2u);
-                    mem_write16(SS_BASE + XRIP_SP, (uint16_t)ip);
+                    mem_write16(stack + XRIP_SP, (uint16_t)ip);
                 }
             }
             return true;
@@ -162,25 +170,52 @@ uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opco
             return false;
         install_segment(segment, selector, d);
     } else {
+        if (segment == regss) return false;
         segregs[segment] = selector;
         segment_base[segment] = 0;
     }
-    if (opcode < 0x20u) XRIP_SP += 2u;
+    if (opcode < 0x20u || (opcode & 0xF7u) == 0xA1u) XRIP_SP += 2u;
     else if (opcode != 0x8Eu) putreg16(field, (uint16_t)offset);
     XRIP_IP = ip;
+    if (segment != regss) return true;
+    active_cpu->i286_irq_shadow = true;         /* (run_protected() ends it with the next ESP) */
+    cpu_state.f16.stack = f16_stack();
+    return stack32 ? 2u : true;
+}
+/* LAR; the new ZF */
+uint32_t F32_CODE(f16_lar)(uint32_t selector, uint32_t to)
+{
+    descriptor_t d;
+    if (!read_descriptor((uint16_t)selector, &d) || !descriptor_query_allowed((uint16_t)selector, d, false)) return false;
+    dwordregs[to] = d.high & 0x00FFFF00u;
     return true;
 }
+void F32_CODE(f16_write32)(uint32_t address, uint32_t value) { mem_write32(address, value); F16_WRITTEN(); }
 
 #if FAST16_JIT
 /* What a trace leaves to C: memory other than that it knows (fast32_jit.c) */
 uint32_t jit32_read(uint32_t address, uint32_t size) { return read_sized(address, (uint8_t)size); }
+/* Code that patches code often writes what is there. */
+static bool f32_same(uint32_t address, uint32_t value, uint32_t size)
+{
+    uint32_t was = value;
+    if (address - 0x100000u >= extended_memory_size - 4u) return false;
+    memcpy(&was, fast_memory + address, size);
+    return was == value;
+}
 void jit32_write(uint32_t address, uint32_t value, uint32_t size)
 {
+    if (f32_same(address, value, size)) return;
     if (size == 1u && address - 0xA0000u < 0x20000u) iomem_write8(g_pc, address, (uint8_t)value);
     else write_sized(address, value, (uint8_t)size);    /* (tells jit32_note_write() of code) */
 }
 #endif
 
+#if FAST16_JIT
+#define F32_SAME(address, value, size) f32_same(address, value, size)
+#else
+#define F32_SAME(address, value, size) false
+#endif
 /* Memory that is not conventional or extended RAM, or has code */
 uint32_t F32_CODE(f32_read8)(uint32_t address) { return mem_read8(address); }
 uint32_t F32_CODE(f32_read16)(uint32_t address) { return mem_read16(address); }
@@ -188,10 +223,16 @@ uint32_t F32_CODE(f32_read32)(uint32_t address) { return mem_read32(address); }
 void F32_CODE(f32_write8)(uint32_t address, uint8_t value)
 {
     if (address - 0xA0000u < 0x20000u) iomem_write8(g_pc, address, value);
-    else mem_write8(address, value);
+    else if (!F32_SAME(address, value, 1)) mem_write8(address, value);
 }
-void F32_CODE(f32_write16)(uint32_t address, uint16_t value) { mem_write16(address, value); }
-void F32_CODE(f32_write32)(uint32_t address, uint32_t value) { mem_write32(address, value); }
+void F32_CODE(f32_write16)(uint32_t address, uint16_t value)
+{
+    if (!F32_SAME(address, value, 2)) mem_write16(address, value);
+}
+void F32_CODE(f32_write32)(uint32_t address, uint32_t value)
+{
+    if (!F32_SAME(address, value, 4)) mem_write32(address, value);
+}
 
 /* Ports, as f16_in() and f16_out(). */
 uint32_t F32_CODE(f32_in)(uint16_t port, uint32_t size, uint32_t ip)
@@ -282,8 +323,9 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
     const uint32_t count = rep ? dwordregs[regcx] : 1u;
     if (!count)
         return true;
+    const uint32_t ds = DS_BASE, es = ES_BASE;      /* (DS has one only in 16-bit code) */
     const int32_t step = df ? -(int32_t)size : (int32_t)size;
-    uint32_t si = dwordregs[regsi], di = dwordregs[regdi];
+    uint32_t si = ds + dwordregs[regsi], di = es + dwordregs[regdi];     /* (linear) */
     const uint32_t n = count < max ? count : max;
     const uint32_t bytes = n * size;
 
@@ -317,8 +359,8 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
         }
         if (moved) {
             JIT32_NOTE(di, moved);
-            if (kind == 0xA4) dwordregs[regsi] = si + moved;
-            dwordregs[regdi] = di + moved;
+            if (kind == 0xA4) dwordregs[regsi] = si + moved - ds;
+            dwordregs[regdi] = di + moved - es;
             if (!rep) return true;
             dwordregs[regcx] = count - moved / size;
             return moved == count * size;
@@ -358,8 +400,8 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
     }
     if (kind == 0xA6 || kind == 0xAE)
         compare_sized(a, b, (uint8_t)size);
-    dwordregs[regsi] = si;
-    dwordregs[regdi] = di;
+    dwordregs[regsi] = si - ds;
+    dwordregs[regdi] = di - es;
     if (rep)
         dwordregs[regcx] = count - done;
     return stop || count == done;

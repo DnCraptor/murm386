@@ -51,6 +51,7 @@
 #define C_DI 28
 /* cpu_state_t (cpu.h checks these) */
 #define S_IP      0
+#define S_STACK32 54
 #define S_FLAGSOP 55
 #define S_ES      72
 #define S_CS      76
@@ -77,7 +78,8 @@
 #define S_KILLED  168
 #define S_MAPH    172
 #define S_EXT     176
-#define S_SEG     180           /* the selectors */
+#define S_STACK   180
+#define S_SEG     184           /* the selectors */
 
 #include "fast16_jit.h"
 
@@ -170,7 +172,7 @@
 /* push r2 (r0, r1, r3 lost), pop into d (r0, r1, r3 lost) */
 .macro PUSH2
     ldrh    r0, [r5, #C_SP]
-    ldr     r1, [r6, #S_SS]
+    ldr     r1, [r6, #S_STACK]
     subs    r0, r0, #2
     uxth    r0, r0
     strh    r0, [r5, #C_SP]
@@ -179,7 +181,7 @@
 .endm
 .macro POPV d
     ldrh    r1, [r5, #C_SP]
-    ldr     r3, [r6, #S_SS]
+    ldr     r3, [r6, #S_STACK]
     adds    r0, r1, r3
     adds    r1, r1, #2
     strh    r1, [r5, #C_SP]
@@ -1312,7 +1314,7 @@ fast16_run:
     movs    r2, #0
 1:  POPV     r12                 /* IP */
     ldrh    r1, [r5, #C_SP]
-    ldr     r0, [r6, #S_SS]
+    ldr     r0, [r6, #S_STACK]
     add     r0, r0, r1
     add     r1, r1, r2
     adds    r1, r1, #2
@@ -1977,7 +1979,9 @@ f16_protected_op:               /* the operand's address in r0, IP after it */
     pop     {r1, r2}
     add     lr, r7, #T_EA
     cbz     r0, 1f
+    cmp     r0, #2
     ldr     r0, [r6, #S_IP]
+    beq.w   .Lleave
     b.w     .Lrebase
 1:  cmp     r2, #0x8E           /* with ModR/M: 8E C4 C5 FF */
     it      ne
@@ -1987,6 +1991,463 @@ f16_protected_op:               /* the operand's address in r0, IP after it */
     cmp     r3, #0xC4
     beq.w   .Lfallback_m
     b.w     .Lfallback
+/* RET Iw, ENTER, LEAVE where they need all of ESP (see f16_stack()) */
+    .thumb_func
+    .global f16_protected_sp
+f16_protected_sp:
+    ldrb    r3, [r6, #S_STACK32]
+    cbz     r3, 1f
+    ldrh    r3, [r4]
+    cmp     r2, #0xC2
+    it      eq
+    cmpeq   r3, #64
+    bge.w   .Lfallback
+1:  cmp     r2, #0xC8
+    beq.w   .Lo_enter
+    bhi.w   .Lo_leave
+    b.w     .Lo_ret_iw
+
+/* 66h: 32-bit operands with 16-bit addresses, and MOVZX, MOVSX, BT, LAR,
+ * POP FS and GS: what DOS extenders have on the way of an interrupt. The
+ * flags are those of 16-bit operands: only PF and AF are made of the words
+ * at S_RES to S_SRC. lr holds the opcode (0F: and 100h) at ea_tab. */
+    .thumb_func
+    .global f16_wide
+f16_wide:
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 1f
+    subs    r3, r4, #1
+    str     r3, [r6, #S_START]
+1:  ldrb    r2, [r4], #1
+    sub     r3, r2, #0x50
+    cmp     r3, #0x10
+    blo     .Lw_stack
+    cmp     r2, #0x40
+    bhs     1f
+    and     r3, r2, #5          /* op E,G and op G,E */
+    cmp     r3, #1
+    beq     .Lw_modrm
+    cmp     r2, #0x0F
+    bne     .Lw_fallback
+    ldrb    r2, [r4], #1
+    cmp     r2, #0x02           /* LAR */
+    it      ne
+    cmpne   r2, #0xBA
+    beq     2f
+    and     r3, r2, #0xF6       /* B6 B7 BE BF */
+    cmp     r3, #0xB6
+    bne     .Lw_fallback
+2:  orr     r2, r2, #0x100
+    b       .Lw_modrm
+1:  sub     r3, r2, #0x80
+    cmp     r3, #0x10
+    bhs     2f
+    movw    r12, #0xBA2A        /* 81 83 85 89 8B 8C 8D 8F */
+    lsr     r12, r12, r3
+    lsls    r12, r12, #31
+    bne     .Lw_modrm
+2:  cmp     r2, #0xC7
+    it      ne
+    cmpne   r2, #0xFF
+    beq     .Lw_modrm
+    sub     r3, r2, #0xB8
+    cmp     r3, #8
+    blo     .Lw_mov
+    cmp     r2, #0xA3
+    beq     .Lw_a3
+    cmp     r2, #0x61
+    beq     .Lw_popad
+.Lw_fallback:                   /* nothing is done yet */
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 1f
+    ldr     r4, [r6, #S_START]
+    adds    r4, r4, #1
+1:  add     lr, r7, #T_EA
+    b.w     .Lfallback
+.Lw_modrm:
+    ldrb    r1, [r4], #1
+    mov     lr, r2
+    movs    r2, #0x66           /* (f16_tables(): f16_wide_m and f16_wide_r) */
+    add     r3, r7, #T_EA
+    ldr     pc, [r3, r1, lsl #2]
+.Lw_a3:
+    ldrh    r0, [r4], #2
+    ldr     r2, [r5, #C_AX]
+    add     r0, r0, r9
+    bl      .Lw_write
+    b       .Lw_next
+.Lw_mov:
+    orr     r1, r3, #0xC0
+.Lw_imm:
+    ldr     r2, [r4], #4
+    b       .Lw_put
+.Lw_stack:
+    and     r1, r2, #7
+    lsls    r2, r2, #28
+    bmi     1f
+    ldr     r2, [r5, r1, lsl #2]
+    bl      .Lw_push
+    b       .Lw_next
+1:  bl      .Lw_pop
+    mov     r2, r12
+    orr     r1, r1, #0xC0
+    b       .Lw_put
+.Lw_popad:
+    ldrb    r3, [r6, #S_STACK32]
+    cmp     r3, #0
+    beq     .Lw_fallback
+    movs    r1, #7
+1:  bl      .Lw_pop
+    cmp     r1, #4
+    it      ne
+    strne   r12, [r5, r1, lsl #2]
+    subs    r1, r1, #1
+    bpl     1b
+    b       .Lw_next
+
+    .thumb_func
+    .global f16_wide_m
+f16_wide_m:                     /* the operand at r0 */
+    mov     r2, lr
+    cmp     r2, #0x89
+    beq     .Lw_89
+    cmp     r2, #0x8D
+    beq     .Lw_lea
+    cmp     r2, #0x8F
+    beq     .Lw_8f
+    cmp     r2, #0xC7
+    beq     .Lw_c7
+    cmp     r2, #0x8C
+    beq     .Lw_fallback
+    sub     r3, r0, #0x100000   /* not from a device */
+    ldr     r12, [r6, #S_EXT]
+    cmp     r3, r12
+    blo     1f
+    cmp     r0, #LIMIT16
+    bhs     .Lw_fallback
+1:  ldr     r12, [r11, r0]
+    b       .Lw_have
+    .thumb_func
+    .global f16_wide_r
+f16_wide_r:
+    mov     r2, lr
+    and     r0, r1, #7
+    ldr     r12, [r5, r0, lsl #2]
+    cmp     r2, #0x89
+    beq     .Lw_89
+    cmp     r2, #0xC7
+    beq     .Lw_c7
+    cmp     r2, #0x8C
+    beq     .Lw_8c
+    cmp     r2, #0x8D
+    it      ne
+    cmpne   r2, #0x8F
+    beq     .Lw_fallback
+    cmp     r2, #0x1B6          /* AH CH DH BH */
+    it      ne
+    cmpne   r2, #0x1BE
+    bne     .Lw_have
+    and     r3, r1, #3
+    ubfx    r12, r1, #2, #1
+    add     r3, r12, r3, lsl #2
+    ldrb    r12, [r5, r3]
+.Lw_have:                       /* the operand in r12 */
+    cmp     r2, #0x40
+    blo     .Lw_alu
+    ubfx    r3, r1, #3, #3
+    cmp     r2, #0x8B
+    beq     .Lw_g
+    cmp     r2, #0x100
+    bhs     .Lw_0f
+    cmp     r2, #0x85
+    beq     .Lw_test
+    cmp     r2, #0xFF
+    beq     .Lw_ff
+    cmp     r2, #0x83           /* 81, 83 */
+    mov     r2, r3
+    mov     r3, r12
+    ite     eq
+    ldrsbeq r12, [r4], #1
+    ldrne   r12, [r4], #4
+    b       .Lw_do
+.Lw_test:
+    ldr     r3, [r5, r3, lsl #2]
+    mvn     r1, #0              /* no place for the result */
+    b       .Lw_and
+.Lw_alu:
+    lsls    r3, r2, #30
+    ubfx    r2, r2, #3, #3
+    ubfx    r3, r1, #3, #3
+    bmi     1f
+    mov     lr, r12             /* op E,G */
+    ldr     r12, [r5, r3, lsl #2]
+    mov     r3, lr
+    b       .Lw_do
+1:  orr     r1, r3, #0xC0       /* op G,E */
+    ldr     r3, [r5, r3, lsl #2]
+.Lw_do:                         /* lr = r3 op r12, by r2 */
+    tbb     [pc, r2]
+9:  .byte   (10f - 9b) / 2, (11f - 9b) / 2, (12f - 9b) / 2, (13f - 9b) / 2
+    .byte   (14f - 9b) / 2, (15f - 9b) / 2, (16f - 9b) / 2, (17f - 9b) / 2
+10: adds    lr, r3, r12
+    mrs     r2, apsr
+    b       .Lw_flags
+11: orr     lr, r3, r12
+    b       .Lw_logic
+12: ldr     r2, [r6, #S_NZ]
+    msr     apsr_nzcvq, r2
+    adcs    lr, r3, r12
+    mrs     r2, apsr
+    b       .Lw_flags
+13: ldr     r2, [r6, #S_NZ]
+    eor     r2, r2, #0x20000000
+    msr     apsr_nzcvq, r2
+    sbcs    lr, r3, r12
+    b       2f
+16: eor     lr, r3, r12
+    b       .Lw_logic
+.Lw_and:
+14: and     lr, r3, r12
+.Lw_logic:
+    adds    lr, lr, #0
+    mrs     r2, apsr
+    adds    r2, r2, #2
+    b       .Lw_flags
+17: mvn     r1, #0
+15: subs    lr, r3, r12
+2:  mrs     r2, apsr
+    eor     r2, r2, #0x20000000
+.Lw_flags:
+    lsls    r3, r3, #16
+    str     r3, [r6, #S_DST]
+    lsl     r12, r12, #16
+    lsl     r3, lr, #16
+    str     r12, [r6, #S_SRC]
+    strd    r3, r2, [r6, #S_RES]
+    mov     r2, lr
+.Lw_put:                        /* r2 into the operand of r1, r0 */
+    cmp     r1, #0xC0
+    bge     1f
+    cmp     r1, #0
+    blt     .Lw_next
+    bl      .Lw_write
+.Lw_next:
+    add     lr, r7, #T_EA
+    NEXT
+1:  and     r1, r1, #7
+    str     r2, [r5, r1, lsl #2]
+    cmp     r1, #4
+    bne     .Lw_next
+    ldrb    r3, [r6, #S_STACK32]
+    cmp     r3, #0
+    beq     .Lw_next
+    str     r1, [r6, #S_CUT]    /* another ESP: S_STACK is wrong */
+    ldr     r1, [r6, #S_CBASE]
+    subs    r0, r4, r1
+    b.w     .Lleave
+.Lw_89:
+    ubfx    r2, r1, #3, #3
+    ldr     r2, [r5, r2, lsl #2]
+    b       .Lw_put
+.Lw_8f:
+    tst     r1, #0x38
+    bne     .Lw_fallback
+    mov     r2, r0
+    bl      .Lw_pop
+    mov     r0, r2
+    mov     r2, r12
+    b       .Lw_put
+.Lw_c7:
+    tst     r1, #0x38
+    beq     .Lw_imm
+    b       .Lw_fallback
+.Lw_ff:                         /* PUSH */
+    cmp     r3, #6
+    bne     .Lw_fallback
+    mov     r2, r12
+    bl      .Lw_push
+    b       .Lw_next
+.Lw_8c:
+    ubfx    r3, r1, #3, #3
+    cmp     r3, #5
+    bhi     .Lw_fallback
+    ldr     r2, [r6, #S_SEGREGS]
+    ldrh    r2, [r2, r3, lsl #1]
+    b       .Lw_put
+.Lw_lea:                        /* as .Lm_8d */
+    and     r3, r1, #0xC7
+    cmp     r3, #6
+    beq     1f
+    and     r3, r1, #7
+    movs    r2, #0x4C
+    lsrs    r2, r2, r3
+    lsls    r2, r2, #31
+    beq     1f
+    sub     r0, r0, r10
+    b       2f
+1:  sub     r0, r0, r9
+2:  ubfx    r3, r1, #3, #3
+    uxth    r12, r0
+.Lw_g:                          /* r12 into G, r3 */
+    mov     r2, r12
+    orr     r1, r3, #0xC0
+    b       .Lw_put
+.Lw_0f:
+    cmp     r2, #0x1B6
+    blo     2f
+    cmp     r2, #0x1BA
+    beq     3f
+    lsls    r0, r2, #31         /* B6 B7 BE BF */
+    ite     mi
+    sxthmi  r12, r12
+    sxtbpl  r12, r12
+    lsls    r0, r2, #28
+    bmi     .Lw_g
+    lsls    r0, r2, #31
+    ite     mi
+    uxthmi  r12, r12
+    uxtbpl  r12, r12
+    b       .Lw_g
+3:  cmp     r1, #0xE0           /* BT r32, Ib */
+    blo     .Lw_fallback
+    cmp     r1, #0xE8
+    bhs     .Lw_fallback
+    ldrb    r3, [r4], #1
+    and     r3, r3, #31
+    lsr     r12, r12, r3
+    b       4f
+2:  uxth    r0, r12             /* LAR */
+    mov     r1, r3
+    bl      f16_lar
+    ldr     r3, [r6, #S_NZ]
+    bfi     r3, r0, #30, #1
+    b       6f
+4:  ldr     r3, [r6, #S_NZ]
+    bfi     r3, r12, #29, #1
+6:  str     r3, [r6, #S_NZ]
+    b       .Lw_next
+
+.Lw_pop:                        /* r12; r1 and r2 stay */
+    ldrh    r3, [r5, #C_SP]
+    ldr     r0, [r6, #S_STACK]
+    add     r0, r0, r3
+    adds    r3, r3, #4
+    strh    r3, [r5, #C_SP]
+    ldr     r3, [r6, #S_EXT]
+    sub     r12, r0, #0x100000
+    cmp     r12, r3
+    bhs     1f
+    ldr     r12, [r11, r0]
+    bx      lr
+1:  push    {r1, r2, r3, lr}
+    bl      f32_read32
+    mov     r12, r0
+    pop     {r1, r2, r3, pc}
+.Lw_push:                       /* r2 */
+    ldrh    r0, [r5, #C_SP]
+    ldr     r3, [r6, #S_STACK]
+    subs    r0, r0, #4
+    uxth    r0, r0
+    strh    r0, [r5, #C_SP]
+    add     r0, r0, r3
+.Lw_write:                      /* r2 to r0 */
+    ldr     r3, [r6, #S_EXT]
+    sub     r12, r0, #0x100000
+    cmp     r12, r3
+    bhs     1f
+#if FAST16_JIT
+    ldr     r3, =jit32_range
+    ldrd    r12, r3, [r3]
+    subs    r12, r12, #3
+    sub     r12, r0, r12
+    adds    r3, r3, #3
+    cmp     r12, r3
+    blo     1f
+#endif
+    str     r2, [r11, r0]
+    bx      lr
+1:  mov     r1, r2
+    b.w     f16_write32
+    .ltorg
+
+/* 67h: REP MOVS and STOS with ESI, EDI, ECX; a NOP */
+    .thumb_func
+    .global f16_address32
+f16_address32:
+    ldrb    r0, [r4]
+    cmp     r0, #0x90
+    beq     4f
+    cmp     r0, #0xF3
+    bne     3f
+    ldr     r3, [r6, #S_OVR]
+    cbnz    r3, 3f
+    adds    r3, r4, #1
+    ldrb    r0, [r3], #1
+    movs    r2, #2
+    cmp     r0, #0x66
+    itt     eq
+    ldrbeq  r0, [r3], #1
+    moveq   r2, #4
+    and     r1, r0, #0xFE       /* A4 A5 AA AB */
+    cmp     r1, #0xA4
+    it      ne
+    cmpne   r1, #0xAA
+    bne     3f
+    push    {r3, r4}
+    movs    r1, #1
+    mov     r3, #512
+    bl      f32_string
+    pop     {r3, r4}
+    add     lr, r7, #T_EA
+    cbz     r0, 1f
+    mov     r4, r3
+    NEXT
+1:  subs    r4, r4, #1          /* the rest after a look at the IRQs */
+    ldr     r1, [r6, #S_LEFT]
+    add     r1, r1, r8
+    str     r1, [r6, #S_LEFT]
+    mov     r8, #0
+    NEXT
+4:  adds    r4, r4, #1
+    NEXT
+3:  b.w     .Lfallback
+
+/* 0F: MOVZX r16 and POP FS, GS; else as in real mode */
+    .thumb_func
+    .global f16_protected_0f
+f16_protected_0f:
+    ldrb    r2, [r4]
+    cmp     r2, #0xB6
+    beq     1f
+    and     r3, r2, #0xF7       /* A1, A9 */
+    cmp     r3, #0xA1
+    bne.w   .Lo_0f
+    ldr     r3, [r6, #S_CBASE]
+    adds    r4, r4, #1
+    subs    r3, r4, r3
+    bl      f16_protected
+    add     lr, r7, #T_EA
+    subs    r4, r4, #1
+    cmp     r0, #0
+    beq.w   .Lfallback
+    ldr     r0, [r6, #S_IP]
+    b.w     .Lrebase
+1:  adds    r4, r4, #1
+    movs    r2, #0xF1           /* (f16_tables(): f16_movzx_m and f16_movzx_r) */
+    b.w     .Lo_modrm
+    .thumb_func
+    .global f16_movzx_r
+f16_movzx_r:
+    E8      r3, r0
+    ldrb    r12, [r5, r3]
+    b       1f
+    .thumb_func
+    .global f16_movzx_m
+f16_movzx_m:
+    bl      .Lread8
+1:  GREG    r3
+    strh    r12, [r5, r3, lsl #2]
+    NEXT
     .ltorg
     .section .time_critical.fast16, "ax", %progbits
 #endif
@@ -2671,6 +3132,41 @@ fast16_tables:
     .if . - fast16_tables - 4096
     .error "ea_tab"
     .endif
+#if FAST32
+/* What f16_tables() changes for protected mode: { entry, real, protected } */
+.macro P at, real, protected
+    .word   \at, .L\real + 1, \protected
+.endm
+    .section .rodata.fast16_protected, "a", %progbits
+    .balign 4
+    .global fast16_protected, fast16_protected_end
+    .type fast16_protected, %object
+fast16_protected:
+    P       0x07, o_pop_es, f16_protected_op
+    P       0x17, F, f16_protected_op
+    P       0x1F, o_pop_ds, f16_protected_op
+    P       0x9A, o_callf, f16_protected_op
+    P       0xCA, o_retf_iw, f16_protected_op
+    P       0xCB, o_retf, f16_protected_op
+    P       0xEA, o_jmpf, f16_protected_op
+    P       T_REG / 4 + 0x8E, r_8e, f16_protected_op
+    P       T_MEM / 4 + 0x8E, m_8e, f16_protected_op
+    P       T_MEM / 4 + 0xC4, m_c4, f16_protected_op
+    P       T_MEM / 4 + 0xC5, m_c5, f16_protected_op
+    P       T_MEM / 4 + 0xFF, m_ff, f16_protected_ff
+    P       0x0F, o_0f, f16_protected_0f
+    P       0xC2, o_ret_iw, f16_protected_sp        /* all of ESP */
+    P       0xC8, o_enter, f16_protected_sp
+    P       0xC9, o_leave, f16_protected_sp
+    P       0x66, F, f16_wide
+    P       T_REG / 4 + 0x66, F, f16_wide_r         /* (what f16_wide puts there) */
+    P       T_MEM / 4 + 0x66, F, f16_wide_m
+    P       T_REG / 4 + 0xF1, F, f16_movzx_r
+    P       T_MEM / 4 + 0xF1, F, f16_movzx_m
+    P       0x67, F, f16_address32
+fast16_protected_end:
+    .size fast16_protected, . - fast16_protected
+#endif
 /* without a register form */
     .section .time_critical.fast16, "ax", %progbits
 .set .Lr_8d, .Lfallback_m

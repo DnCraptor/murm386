@@ -17,11 +17,6 @@
 #if FAST16_JIT
 #include "../xrip386/fast16_jit.h"
 #endif
-#if FAST16_JIT && FAST32
-#define JIT32_STAT(field) jit32_stats.field
-#else
-#define JIT32_STAT(field) 0u
-#endif
 #if XLAT_PM32
 #include "xlat/pm32_cache.h"
 #endif
@@ -1129,9 +1124,10 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
  *             CF=1 for another BX.
  *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
- *             BX=0..15 or 48..52 a number in DX:AX (jit_2fh), or
- *             BX=16.. the opcode in BX and the count in DX:AX of what
- *             fast16 left to XRIP most, in order; BX=FFFFh starts anew.
+ *             BX=0..95 a number in DX:AX (fast16_stats_live(), fast16.inl),
+ *             from 16 on also an opcode in BX and from 80 on an INT, in
+ *             order; of the last DOS program that ran for 3 s or more, if
+ *             any. BX=FFFFh starts anew.
  *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
@@ -1232,45 +1228,14 @@ static void jit_2fh(CPU *cpu)
     case 0x0B:
 #if FAST16_STATS
         {
-            extern uint32_t get_uticks(void);
-            const fast16_stats_t *const s = &fast16_stats;
             uint32_t v = 0;
-            switch (CPU_BX) {
-            case 0xFFFFu: fast16_stats_reset(); break;
-            case 0: v = (get_uticks() - s->start_us) / 1000u; break;
-            case 1: v = (uint32_t)(s->fast_us / 1000u); break;
-            case 2: v = (uint32_t)(s->fast_insns / 1000u); break;
-            case 3: v = (uint32_t)(s->jit_us / 1000u); break;
-            case 4: v = (uint32_t)(s->jit_insns / 1000u); break;
-            case 5: v = (uint32_t)(s->xrip_us / 1000u); break;
-            case 6: v = (uint32_t)(s->xrip_insns / 1000u); break;
-            case 7: v = (xlat_stats.translate_us - s->compile0_us) / 1000u; break;
-            case 8: v = s->jit_enters; break;
-            case 9: v = s->jit_misses; break;
-            case 10: v = s->irqs; break;
-            case 11: v = xlat_stats.translations; break;
-            case 12: v = xlat_stats.cold; break;
-#if FAST16_JIT
-            case 13: v = s->record_us / 1000u; break;
-            case 51: v = (uint32_t)(s->fast32_us / 1000u); break;
-            case 52: v = (uint32_t)(s->fast32_insns / 1000u); break;
-            case 14: v = jit16_stats.traces + JIT32_STAT(traces); break;
-            case 15: v = jit16_stats.live + JIT32_STAT(live); break;
-            case 48: v = jit16_stats.evicted + JIT32_STAT(evicted); break;
-            case 49: v = jit16_stats.killed + JIT32_STAT(killed); break;
-            case 50: v = jit16_stats.flushes + JIT32_STAT(flushes); break;
-#endif
-            default: {
-                unsigned opcode = 0;
-                if (CPU_BX < 16u || CPU_BX >= 16u + 32u) {
-                    cf = 1;
-                    return;
-                }
-                v = fast16_stats_top(CPU_BX - 16u, &opcode);
-                CPU_BX = (UWORD)opcode;
-                break;
+            unsigned code = CPU_BX;
+            if (CPU_BX == 0xFFFFu) fast16_stats_reset(true);
+            else if (!fast16_stats_number(CPU_BX, &v, &code)) {
+                cf = 1;
+                return;
             }
-            }
+            CPU_BX = (UWORD)code;
             CPU_AX = (UWORD)v;
             CPU_DX = (UWORD)(v >> 16);
             CPU_CX = 0x5354;

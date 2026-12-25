@@ -139,6 +139,7 @@ static void jump_field(unsigned size)
 static void target(void) { jump_field(5); }     /* the address of a later instruction */
 /* Constants at the end of instructions, and stores into them */
 static unsigned soft_at[64], n_soft, soft_writes[16], n_soft_writes;
+static unsigned same[8], same_next[8], n_same;      /* its own bytes read and written */
 static bool soft_place[64], soft_write_place[16];       /* it is an address; the value written is one */
 static bool soft[1024];
 static void soft32(uint32_t v, bool address)
@@ -174,6 +175,15 @@ static void instruction(void)
         const bool address = soft_write_place[n_soft_writes] = rnd() & 1;
         if (address) { put(0xC7); put(0x05); soft_writes[n_soft_writes++] = code_len; put32(0); put32(place()); }
         else { put(0x89); put((uint8_t)(0x05 | below(8) << 3)); soft_writes[n_soft_writes++] = code_len; put32(0); }
+        return;
+    }
+    if (RUNS > 1 && !below(24) && n_same < 8) {
+        const uint8_t wide = (uint8_t)(rnd() & 1), half = wide && !below(3);
+        if (half) put(0x66);
+        put((uint8_t)(0xA0 | wide)); same[n_same] = code_len; put32(0);
+        if (half) put(0x66);
+        put((uint8_t)(0xA2 | wide)); same_next[n_same] = code_len - same[n_same]; put32(0);
+        n_same++;
         return;
     }
     if (!below(3)) {                            /* a good pointer again */
@@ -212,7 +222,7 @@ static void instruction(void)
                 put(op); return;
             case 0x1F: case 0x07: case 0x17:    /* POP sreg */
                 if (w) continue;
-                put(0x6A); put(0x10); put(op); return;
+                put(0x6A); put(op == 0x07 && below(2) ? 0x20 : 0x10); put(op); return;
             case 0x9C: if (shifts || w) continue; put(op); return;
             case 0x9D: if (shifts || w) continue; put(0x68); put32(rnd() & 0x0ED5u); put(op); return;
             case 0x9E: case 0x9F: if (shifts) continue; put(op); return;
@@ -396,6 +406,7 @@ static void show(const char *name, const struct state *t)
     for (int k = 0; k < 8; ++k) printf(" %08x", t->gpr[k]);
     printf(" fl %05x ip %08x bus %08x", t->flags, t->ip, t->hash);
     if (t->seg[regss] != 0x10) printf(" ss %02x (%x)", t->seg[regss], t->base[regss]);
+    if (t->seg[reges] != 0x10) printf(" es %02x (%x)", t->seg[reges], t->base[reges]);
     printf("\n");
 }
 static void show_code(uint32_t ip)
@@ -441,9 +452,13 @@ static int program(uint32_t seed)
         else if (t.seg[regss] == 0x20) t.gpr[4] += 0x4000u;
         if (rnd() & 1) t.gpr[5] = t.gpr[4] + below(0x100u);
     }
+    if (!below(4)) t.seg[reges] = (uint16_t)ANY(0x18, 0x20, 0x28, 0x30);    /* what an interrupt handler gets */
     t.ip = below(8) ? 0x102000u + below(0x30000u) : 0x2000u + below(0x30000u);
 
-    code_len = n_jumps = n_insns = n_soft = n_soft_writes = 0;
+    for (int k = 0; k < 8; ++k)                     /* next to the code */
+        if (!below(24)) t.gpr[k] = below(2) ? t.ip - 4u - below(0x80u) : t.ip + 0x80u + below(0x200u);
+
+    code_len = n_jumps = n_insns = n_soft = n_soft_writes = n_same = 0;
     memset(soft, 0, sizeof(soft));
     const unsigned count = 1 + below(24);
 #if FAST16_JIT
@@ -464,6 +479,11 @@ static int program(uint32_t seed)
     put(0x0F); put(0x85); put32(2u - (code_len + 4u));
 #endif
     put(0xF4);
+    for (unsigned k = 0; k < n_same; ++k) {
+        const uint32_t to = t.ip + below(code_len - 3u);
+        memcpy(code + same[k], &to, 4);
+        memcpy(code + same[k] + same_next[k], &to, 4);
+    }
     for (unsigned k = 0; k < n_soft_writes; ++k) {
         const unsigned s = n_soft ? below(n_soft) : 0;
         const bool fits = n_soft && (soft_write_place[k] || !soft_place[s]);

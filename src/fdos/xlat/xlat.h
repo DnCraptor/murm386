@@ -449,10 +449,23 @@ typedef struct {
     uint64_t fast32_us, fast32_insns;   /* FAST32: flat protected-mode code */
     uint32_t record_us;                 /* FAST16_JIT: recording and translating traces */
     uint32_t jit_enters, jit_misses, irqs, left_shift;
+    /* Of these: fast32 with a stack segment that is not flat, protected-mode
+     * code that neither interpreter takes, I/O */
+    uint64_t own_us, own_insns, far_us, far_insns, port_us;
+    uint32_t ports, stacks;
+    volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;
-uint32_t fast16_stats_top(unsigned rank, unsigned *opcode);
-void fast16_stats_reset(void);
+void fast16_stats_reset(bool all);        /* all: also the last program */
+/* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
+ * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
+#define FAST16_STATS_LONG 3000000u
+#define FAST16_STATS_COUNT 96u
+#define FAST16_STATS_MEMORY 1536u       /* in PSRAM, with the traces' (NULL before that is there) */
+void *fast16_stats_memory(void);
+bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code);
+void fast16_stats_exec_start(void);
+void fast16_stats_exec_end(const char *path);
 #endif
 
 #if FAST32

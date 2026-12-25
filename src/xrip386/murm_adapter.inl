@@ -114,7 +114,14 @@ static bool bios_escape_impl(uint8_t id, bool leaf)
     const uint32_t st_t0 = stream_trace_now(), st_eax = dwordregs[regax];
     stream_trace_native_enter();
 #endif
+#if FAST16_STATS
+    uint32_t stat_t0;
+    const uint64_t noted = f16_native_begin(&stat_t0);
+#endif
     const bool iret = rp2350_bios_handler(active_cpu, id);
+#if FAST16_STATS
+    f16_native_end(id, stat_t0, noted);
+#endif
 #if XLAT_STREAM_TRACE
     stream_trace_native_leave();
     ST_REC(ST_ESC, id, 0u, address, st_eax, stream_trace_now() - st_t0, 0, 0);

@@ -553,9 +553,15 @@ void fast32_unload(void)
 #if defined(XLAT_HOST_TEST)
 uint8_t jit16_psram[1u << 20] __attribute__((aligned(8)));
 void *jit16_memory(uint32_t size) { return size <= sizeof(jit16_psram) ? jit16_psram : NULL; }
+#if FAST16_STATS
+void *fast16_stats_memory(void) { return jit16_psram + sizeof(jit16_psram) - FAST16_STATS_MEMORY; }
+#endif
 #else
 static __attribute__((noinline)) bool ready(bool optional);
 void *jit16_memory(uint32_t size) { (void)size; return ready(false) ? st->jit16 : NULL; }
+#if FAST16_STATS
+void *fast16_stats_memory(void) { return st ? (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size) : NULL; }
+#endif
 #endif
 #endif
 
@@ -1217,7 +1223,11 @@ static __attribute__((noinline)) bool ready(bool optional)
     uint8_t *block;
     size_t log_off;
 #if FAST16_JIT
+#if FAST16_STATS
+    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + FAST16_STATS_MEMORY;
+#else
     const uint32_t jit16_size = ALIGN8(jit16_memory_size);
+#endif
 #else
     const uint32_t jit16_size = 0;
 #endif
@@ -1248,6 +1258,9 @@ static __attribute__((noinline)) bool ready(bool optional)
     st->arena.size = arena_size;
 #if FAST16_JIT
     st->jit16 = block + arena_off + arena_size;
+#if FAST16_STATS
+    xlat_memset(fast16_stats_memory(), 0, FAST16_STATS_MEMORY);
+#endif
 #endif
 #if XLAT_LOG
     st->log = (char *)block + log_off;

@@ -3,7 +3,8 @@
  *   JITMODE n   0 the older translator (JIT) always, 1 the interpreter
  *               only, 2 the interpreter with the traces it translates;
  *               starts the counters anew
- *   JITMODE     the mode and the counters */
+ *   JITMODE     the mode and the counters: of the last program that ran for
+ *               3 seconds or more, if there was one */
 #include <dos.h>
 #include <stdio.h>
 
@@ -17,6 +18,7 @@ static int call(unsigned ax, union REGS *r)
     return !r->x.cflag;
 }
 
+static unsigned code;                   /* the opcode or INT that number() was of */
 static unsigned long number(unsigned idx)
 {
     union REGS r;
@@ -24,6 +26,7 @@ static unsigned long number(unsigned idx)
     r.x.cx = 0;
     if (!call(0xE30B, &r) || r.x.cx != 0x5354)
         return 0;
+    code = r.x.bx;
     return (unsigned long)r.x.dx << 16 | r.x.ax;
 }
 
@@ -76,6 +79,12 @@ int main(int argc, char **argv)
         const unsigned long record = traces ? number(13) : 0;
         const unsigned long fast32 = traces ? number(51) : 0, sum = fast + fast32 + jit + xrip + record;
         unsigned i;
+        const int more = number(73) == 0x4C;
+        char name[13];
+        for (i = 0; i < 3; ++i)
+            *(unsigned long *)(name + 4 * i) = more ? number(74 + i) : 0;
+        name[12] = 0;
+        printf("%s%s\n", name[0] ? "the last program: " : "since the start", name);
         line("fast16", fast, number(2), all);
         if (fast32)
             line("fast32", fast32, number(52), all);    /* protected mode */
@@ -84,12 +93,29 @@ int main(int argc, char **argv)
         if (traces)
             line("traces", record, 0, all);     /* making them */
         line("the rest", all > sum ? all - sum : 0, 0, all);
+        if (more) {
+            printf("within these:\n");
+            line("own stk", number(64), number(65), all);       /* fast32, the stack segment is not flat */
+            line("16-bit P", number(66), number(67), all);      /* XRIP, protected mode */
+            line("I/O", number(68), 0, all);
+            line("DOS+BIOS", number(70), 0, all);
+            line("OPL", number(72), 0, all);
+            printf("ports %lu, stack segments %lu; INT ms/calls:", number(69), number(71));
+            for (i = 0; i < 6; ++i) {
+                const unsigned long ms = number(80 + i);
+                if (!ms)
+                    break;
+                printf(" %02X %lu/%lu", code, ms, number(88 + i));
+            }
+            printf("\n");
+        }
         if (traces)
             printf("traces: %lu made, %lu there now; %lu made room, %lu overwritten, %lu times none left\n", number(14),
                    number(15), number(48), number(49), number(50));
-        printf("total %lu.%lu s; compiling %lu ms, %lu regions now, %lu dropped\n",
-               all / 1000, all / 100 % 10, number(7), number(11), number(12));
-        printf("JIT entries %lu, misses %lu; IRQs taken %lu\n", number(8), number(9), number(10));
+        if (number(8))
+            printf("compiling %lu ms, %lu regions now, %lu dropped; JIT entries %lu, misses %lu\n",
+                   number(7), number(11), number(12), number(8), number(9));
+        printf("total %lu.%lu s; IRQs taken %lu\n", all / 1000, all / 100 % 10, number(10));
         printf("left to XRIP (opcode count):");
         for (i = 0; i < 16; ++i) {
             r.x.bx = 16 + i;

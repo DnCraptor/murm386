@@ -138,6 +138,7 @@ static void store(uint16_t at)  /* MOV WORD [at], imm16: the caller adds the wor
 #define FIRST_DATA 34u
 #define VIDEO 59u
 static uint32_t segment_at[SELECTORS];
+static bool segment_big[SELECTORS];     /* a stack there uses ESP */
 static uint16_t good_selector(void)
 {
     if (!below(24)) return (uint16_t)(8u * (VIDEO + 1u + below(8)) + below(4));
@@ -160,8 +161,10 @@ static void descriptors(void)
         if (k == 61) type = 0xF2;               /* DPL 3 */
         if (k == 62) type = 0x98;               /* code that cannot be read */
         if (k == 63) type = 0x82;               /* an LDT */
+        segment_big[k] = k >= FIRST_DATA && !below(3);
+        if (segment_big[k] && k < VIDEO && base >= 0x110000u) base = 0x110000u + below(0x40000);
         segment_at[k] = base;
-        const uint32_t entry[2] = { base << 16 | 0xFFFFu, (base & 0xFF000000u) | base >> 16 | (type | below(2)) << 8 };
+        const uint32_t entry[2] = { base << 16 | 0xFFFFu, (base & 0xFF000000u) | (uint32_t)segment_big[k] << 22 | base >> 16 | (type | below(2)) << 8 };
         memcpy(ram + TABLES + 8 * k, k ? entry : (uint32_t[2]){ 0, 0 }, 8);
     }
     for (unsigned v = 0; v < 256; ++v)
@@ -243,6 +246,53 @@ static bool own_code(void)
 }
 #endif
 
+#ifdef PROTECTED
+static void put32(uint32_t v) { put16(v); put16(v >> 16); }
+/* What fast16 has only in protected mode: 66h, 67h, some of 0F */
+static void wide_instruction(void)
+{
+    const unsigned kind = below(20);
+    const uint32_t v = rnd() & 1 ? rnd() : (uint32_t)(int32_t)(int16_t)value16();
+    if (kind < 2) {                                 /* POP FS, GS of a good selector */
+        put(0x68); put16(good_selector()); put(0x0F); put(kind ? 0xA1 : 0xA9);
+        return;
+    }
+    if (kind == 2) {                                /* LAR */
+        const uint8_t r = (uint8_t)below(4);
+        put((uint8_t)(0xB8 | r)); put16(below(4) ? good_selector() : rnd());
+        put(0x66); put(0x0F); put(0x02); put((uint8_t)(0xC0 | (uint8_t[]){ 0, 1, 2, 3, 5, 6, 7 }[below(7)] << 3 | r));
+        return;
+    }
+    if (kind == 3) {                                /* REP MOVS, STOS with ECX, ESI, EDI */
+        put(0x66); put(0xB9); put32(below(3) ? below(24) : below(900));
+        if (below(4)) { put(0x66); put(0xBE); put32(below(0x20000)); }
+        if (below(4)) { put(0x66); put(0xBF); put32(below(0x20000)); }
+        put(0x67); put(below(9) ? 0xF3 : 0xF2);
+        if (rnd() & 1) put(0x66);
+        put((uint8_t[]){ 0xA4, 0xA5, 0xAA, 0xAB }[below(4)]);
+        return;
+    }
+    if (kind == 4) { put(0x0F); put(0xB6); modrm(-1, false); return; }
+    if (kind == 5) { put(0x67); put(0x90); return; }
+    put(0x66);
+    switch (kind) {
+        case 6: case 7: put((uint8_t)(0x50 | below(16))); return;
+        case 8: put((uint8_t)(0xB8 | (uint8_t[]){ 0, 1, 2, 3, 5, 6, 7 }[below(7)])); put32(v); return;
+        case 9: if (below(3)) { put(0xA3); put16(rnd()); } else put(0x61); return;
+        case 10: put(0x0F); put((uint8_t[]){ 0xB6, 0xB7, 0xBE, 0xBF }[below(4)]); modrm(-1, false); return;
+        case 11: put(0x0F); put(0xBA); put((uint8_t)(0xE0 | below(8))); put((uint8_t)rnd()); return;
+        case 12: put(0x83); modrm(-1, false); put((uint8_t)rnd()); return;
+        case 13: put(0x81); modrm(-1, false); put32(v); return;
+        case 14: put(0xC7); modrm(0, false); put32(v); return;
+        case 15: put(rnd() & 1 ? 0x8F : 0xFF); modrm(code[code_len - 1] == 0xFF ? 6 : 0, code[code_len - 1] == 0x8F); return;
+        case 16: put(0x8C); modrm((int)below(6), false); return;
+        case 17: put(0x8D); modrm(-1, true); return;
+        case 18: put((uint8_t[]){ 0x85, 0x89, 0x8B }[below(3)]); modrm(-1, false); return;
+        default: put((uint8_t)(below(8) << 3 | (rnd() & 1 ? 1 : 3))); modrm(-1, false); return;
+    }
+}
+#endif
+
 static void instruction(uint16_t cs)
 {
 #if FAST16_JIT
@@ -251,6 +301,9 @@ static void instruction(uint16_t cs)
     if (pointers && !below(12)) { indirect(cs); return; }
     if (!below(7)) put((uint8_t[]){ 0x26, 0x2E, 0x36, 0x3E }[below(4)]);
     if (!below(60)) put((uint8_t[]){ 0x64, 0x65, 0xF0 }[below(3)]);
+#ifdef PROTECTED
+    if (!below(4)) { wide_instruction(); return; }
+#endif
     if (!below(60)) {           /* 66h, 67h: XRIP's, without an operand they would lengthen */
         put(rnd() & 1 ? 0x66 : 0x67); put(0x89); put((uint8_t)(0xC0 | rnd())); return;
     }
@@ -362,7 +415,7 @@ static void set(const struct state *t)
     bus_hash = last_read = 0;
 #ifdef PROTECTED
     set_code32(false);
-    stack32 = false;
+    stack32 = segment_big[t->seg[regss] >> 3];
     cpl = 0;
 #endif
 }
@@ -385,14 +438,20 @@ static void show(const char *name, const struct state *t)
 }
 
 #ifdef PROTECTED
+static bool sp_moved;
 static void run_program(bool fast, unsigned steps)
 {
     void *context[5];
     fault_point = context;
     if (__builtin_setjmp(context)) deliver_fault();
     while (!halted && steps--) {
+        const uint32_t sp = XRIP_SP;
+        const bool big = stack32;
         if (fast) run_guest(1 + below(200));
         else run_instructions(1);
+        /* fast16 looks at SP before a batch only: an instruction that puts it
+         * near the ends of 64 KB, then a push past them, is not in any program. */
+        if (!fast && (big || stack32) && (uint16_t)(XRIP_SP - sp + 64u) > 128u && (uint16_t)(XRIP_SP - 0x1000u) >= 0xE000u) sp_moved = true;
     }
 }
 #else
@@ -439,6 +498,8 @@ static int program(uint32_t seed)
         t0.base[k] = segment_at[s];
         video |= s == VIDEO;
     }
+    if (below(8)) t0.gpr[regsp] = below(4) << 16 | (t0.gpr[regsp] & 0xFFFFu);
+    sp_moved = false;
 #endif
     pointers = t0.seg[reges] < 0x9000 && t0.seg[regds] < 0x9000 && t0.seg[regcs] < 0x9000;
     t0.ip = below(40) ? 0x100 + below(0xE000) : 0xFC00 + below(0x100);
@@ -524,6 +585,9 @@ static int program(uint32_t seed)
         /* A program that changed its own code is not compared: XRIP fetches a
          * REP instruction again for every element, the 386 and fast16 do not. */
         ended = halted && same_code(ram + at);
+#ifdef PROTECTED
+        ended &= !sp_moved;
+#endif
         get(&x);
         memcpy(after, ram, used);
         memcpy(ram, before, used);
@@ -546,7 +610,7 @@ static int program(uint32_t seed)
 #ifdef PROTECTED
             if (shifts && f.seg[regcs] == 8)        /* AF in the flags that a fault pushed */
                 for (unsigned k = 4; k < 8; k += 2) {
-                    const uint32_t w = f.base[regss] + ((f.gpr[4] + k) & 0xFFFF);
+                    const uint32_t w = f.base[regss] + ((f.gpr[4] + k) & (segment_big[f.seg[regss] >> 3] ? UINT32_MAX : 0xFFFFu));
                     if (w < used) after[w] = (uint8_t)((after[w] & ~0x10) | (ram[w] & 0x10));
                 }
 #endif

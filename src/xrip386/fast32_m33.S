@@ -1257,15 +1257,41 @@ fast32_run:
     str     r0, [sp, #16]
     b       .L\where\()pop_call
 .endm
+#if XLAT
+/* To \dirty unless \size bytes at address \a are in extended memory and not
+ * in a 64-byte block with translated code (xlat_code_map). \t and \u are lost. */
+.macro CLEAN a, size, t, u, dirty
+    sub     \t, \a, #EXT
+    cmp     \t, r6
+    bhs     \dirty
+    .if \size > 1
+    and     \t, \a, #63
+    cmp     \t, #(64 - \size)
+    bhi     \dirty
+    .endif
+    ldr     \u, =xlat_code_map
+    ubfx    \t, \a, #9, #11
+    ldrb    \u, [\u, \t]
+    ubfx    \t, \a, #6, #3
+    lsr     \u, \u, \t
+    tst     \u, #1
+    bne     \dirty
+.endm
+#endif
 .macro WRITER where, name, st, ext
 .L\where\()write\name:         /* [r0] = r2 */
     cmp     r0, #LOW_DATA
     bhs     1f
-    push    {lr}
+3:  push    {lr}
     \st     r2, [r11, r0]
     add     lr, r7, #T_EA
     pop     {pc}
 1:
+#if XLAT
+    CLEAN   r0, (\name / 8), r3, r12, 4f
+    b       3b
+4:
+#endif
     .if \name == 8              /* r3 and r12 are lost: one store to the VGA's planes */
     ldr     r12, =vga_direct
     sub     r3, r0, #0xA0000
@@ -1463,9 +1489,48 @@ fast32_run:
     add     lr, r7, #T_EA
     NEXT
 
+/* C: may a store to r0 not go there directly? r12 is lost. */
+    FN      f32j_clean
+    push    {r1, r2}
+    CLEAN   r0, 4, r1, r2, 1f
+    pop     {r1, r2}
+    cmn     r0, #0
+    bx      lr
+1:  pop     {r1, r2}
+    cmp     r0, r0
+    bx      lr
+
 /* The access before the call is not to extended memory (a store: maybe to
  * translated code). */
     FN      f32j_slow
+    push    {r0-r12}
+    ldr     r2, [lr, #-9]
+    lsrs    r3, r2, #16
+    movw    r12, #0x46F4        /* MOV r12, lr */
+    cmp     r3, r12
+    it      eq
+    ldreq   r2, [lr, #-11]
+    lsls    r3, r2, #27         /* a load */
+    bmi     2f
+    ubfx    r3, r2, #16, #4
+    ldr     r0, [sp, r3, lsl #2]
+    CLEAN   r0, 4, r3, r1, 2f   /* (4: at most) */
+    lsrs    r3, r2, #28
+    cmp     r3, #14
+    it      eq
+    moveq   r3, #12
+    ldr     r3, [sp, r3, lsl #2]
+    lsls    r2, r2, #26         /* the size: C and N */
+    bcs     3f
+    ite     mi
+    strhmi  r3, [r11, r0]
+    strbpl  r3, [r11, r0]
+    pop     {r0-r12}
+    bx      lr
+3:  str     r3, [r11, r0]
+    pop     {r0-r12}
+    bx      lr
+2:  pop     {r0-r12}
     push    {lr}
     push    {r0-r5, r7, r9, r10, r12, lr}
     mov     r0, sp

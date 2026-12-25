@@ -15,3 +15,10 @@ often left to XRIP. So: `JITMODE 1`, the program, `JITMODE`.
 
 INT 2Fh AX=E30Ah (AX=E30Bh for the counters), `xlat_policy` in `src/fdos/xlat/xlat.h`; the mode lasts
 until the next reset. Build: `WATCOM=/path/to/ow tools/jitmode/build.sh`.
+
+The counters are those of the last program that ran for 3 seconds or more, so the time at the prompt
+does not count and `JITMODE` can be run any time later; without such a program they run since the start
+or `JITMODE n`. "Within these" are parts of the lines above: a stack segment that is not flat,
+protected-mode code left to XRIP because neither interpreter takes it, ports, native DOS and BIOS calls
+(the most expensive INTs with ms and calls) and the OPL synthesis, which interrupts all others. An older
+`JITMODE.COM` does not show them.

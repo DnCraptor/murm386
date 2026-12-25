@@ -47,7 +47,7 @@ static const uint8_t host_reg[8] = { 1, 2, 3, 4, 5, 7, 9, 10 };
 #define R(g) ((int)host_reg[g])
 
 /* fast32_m33.S */
-extern void f32j_refill(void), f32j_link(void), f32j_goto(void), f32j_again(void), f32j_step(void), f32j_slow(void);
+extern void f32j_refill(void), f32j_link(void), f32j_goto(void), f32j_again(void), f32j_step(void), f32j_slow(void), f32j_clean(void);
 extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void), f32j_miss(void);
 
 jit16_stats_t jit32_stats;
@@ -419,7 +419,7 @@ bool jit32_record_begin(uint32_t eip) { return record_begin(stack_key, eip); }
 
 static bool translatable(const pm32_insn_t *in)
 {
-    if (in->addr_width != 32 || in->segment == PM32_FS || in->segment == PM32_GS) return false;
+    if (in->addr_width != 32 || in->segment == PM32_FS || in->segment == PM32_GS || in->segment == PM32_ES) return false;
     if (in->op == PM32_STRING && in->rep && in->segment != PM32_NO_REG) return false;  /* (it goes on behind the override) */
     const bool wide = in->width == 32;
     switch (in->op) {
@@ -862,10 +862,21 @@ linear:
     return (place_t){ AT_LINEAR, A_R0, 0, 0, 0, (uint8_t)where };
 }
 
+/* The operand was in extended memory, but where a store needs a look: is
+ * there code at that address? The carry tells. r0 has the address then, r12
+ * and lr are lost. */
+static bool near_code(void) { return in_extended(rec.ea[T.i]); }
+static void clean_address(int reg)
+{
+    if (reg != A_R0) arm_mov(E, A_R0, reg);
+    T.p = NOWHERE;
+    call_out(f32j_clean, true);
+}
 static void access(int kind, int t, const place_t *p)
 {
     if (p->how != AT_LINEAR) { encode(kind, t, p); return; }
-    compare_address(p->reg, 0, p->where ? p->where : kind >= S8 ? WINDOW : EXTENDED, false);
+    if (kind >= S8 && t != A_LR && !p->where && near_code()) clean_address(p->reg);
+    else compare_address(p->reg, 0, p->where ? p->where : kind >= S8 ? WINDOW : EXTENDED, false);
     const bool lost = kind >= S8 && t == A_LR;          /* by BL: r12 has it then */
     arm_e16(E, lost ? 0xBF32 : 0xBF34);         /* ITEE LO, ITE LO */
     encode(kind, t, p);
@@ -1126,8 +1137,15 @@ static void carry_in(bool sub)
  * False: it is not where stores may go. */
 static bool open_memory(const pm32_insn_t *in, int kind, int t, place_t *p)
 {
-    if (!part_of(rec.ea[T.i], true)) return false;
-    *p = locate(in, true, true);
+    if (part_of(rec.ea[T.i], true)) *p = locate(in, true, true);
+    else if (near_code()) {
+        *p = locate(in, true, false);
+        if (p->how == AT_LINEAR) {
+            clean_address(p->reg);
+            again_if(C_CS);
+            *p = (place_t){ AT_CHECKED, A_R0, 0, 0, 0 };
+        }
+    } else return false;
     encode(kind, t, p);
     return true;
 }
@@ -1160,7 +1178,7 @@ static void alu(const pm32_insn_t *in)
     const int sense = sub || logic ? HOST_SUB : HOST_ADD;
     if (memory_operand(in)) T.hostin = HOST_NONE;       /* (it is looked up first) */
     if (carry && size != 32) { step(); return; }
-    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true) && !near_code()) { step(); return; }
     const bool kept = need && must_keep(FLAGS, sense, F_ALL);
     const bool aux = kept && !logic && (need & F_A);
 
@@ -1326,7 +1344,7 @@ static void inc_dec(const pm32_insn_t *in)
     const int size = in->a.width, s = 32 - size, op = in->sub ? DP_SUB : DP_ADD, sense = in->sub ? HOST_SUB : HOST_ADD;
     const unsigned need = T.need[T.i] & (F_ALL & ~F_C), ok = F_Z | F_S | F_O;
     const bool memory = in->a.kind == PM32_MEM;
-    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true) && !near_code()) { step(); return; }
     const bool kept = must_keep(ok, HOST_SUB, F_ALL & ~F_C), aux = kept && (need & F_A);
     place_t p;
     int h = 0;
@@ -1387,7 +1405,7 @@ static void shift(const pm32_insn_t *in)
     if (in->sub == 2 || in->sub == 3) { step(); return; }
     const unsigned need = T.need[T.i] & (in->sub < 4 ? F_C | F_O : F_ALL);
     if (need && (!by_imm || in->sub < 4)) { step(); return; }
-    if (memory && !part_of(rec.ea[T.i], true)) { step(); return; }
+    if (memory && !part_of(rec.ea[T.i], true) && !near_code()) { step(); return; }
     const int sh = in->sub == 4 ? SH_LSL : in->sub == 5 ? SH_LSR : SH_ASR;
     const bool tested = need && !(need & F_C) && in->sub != 4 && !(in->sub == 5 && n == 1u);        /* C is not wanted: V = 0 */
     const bool kept = need && must_keep(tested ? FLAGS & ~F_C : F_C | F_Z | F_S, tested ? HOST_SUB : HOST_ADD, F_ALL);

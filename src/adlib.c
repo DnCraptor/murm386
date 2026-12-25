@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include "pico/time.h"
 #include "adlib.h"
+#if FAST16_STATS
+#include "fdos/xlat/xlat.h"
+#endif
 #include "pc.h"
 #include "emu8950/emu8950.h"
 #include "audio_trace.h"
@@ -399,7 +402,13 @@ static bool __not_in_flash_func(adlib_timer_callback)(repeating_timer_t *rt)
     if (!pc || !pc->adlib_enabled)
         return true;
 
+#if FAST16_STATS
+    const uint32_t t0 = time_us_32();
+#endif
     adlib_service(s);
+#if FAST16_STATS
+    fast16_stats.synth_us += time_us_32() - t0;
+#endif
     return true;
 }
 
