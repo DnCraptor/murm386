@@ -37,7 +37,7 @@ Every firmware contains all the video profiles; there is no build option for the
 | `VGA256` | 256 KiB | VGA/VBE 1.2, 256 KiB (default) |
 | `VGA512` | 512 KiB | VGA/VBE 1.2, direct QSPI guest RAM only |
 
-`VGA512` adds VBE 101h (640×480, 256 colors); every other mode is the same as with `VGA256`. The first 256 KiB of video RAM are SRAM, the rest takes 302 KiB of PSRAM out of the shared native/XMS pool from boot on. No other profile takes PSRAM. The profile needs guest RAM in QSPI PSRAM: with guest-RAM paging Win+F11 does not offer it, and a stored `VGA512` works as `VGA256`. PIO HDMI shows every second pixel of 101h, as for VBE 100h.
+`VGA512` adds VBE 101h (640×480, 256 colors); every other mode is the same as with `VGA256`. The first 256 KiB of video RAM are SRAM, the rest takes 262 KiB of PSRAM out of the shared native/XMS pool from boot on. No other profile takes PSRAM. The profile needs guest RAM in QSPI PSRAM: with guest-RAM paging Win+F11 does not offer it, and a stored `VGA512` works as `VGA256`. PIO HDMI shows every second pixel of 101h, as for VBE 100h.
 
 When a program asks the BIOS for a video mode that the adapter does not have and does not set another graphics mode within a second, the guest is paused and a notice names the mode and, if there is one, the profile that has it. The same happens when a program finds no suitable VBE mode, sets none and still switches VBE banks (Heroes of Might and Magic). Any key closes it, otherwise it goes away after 5 seconds.
 

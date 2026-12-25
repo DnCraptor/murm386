@@ -189,7 +189,7 @@ The active adapter is selected at runtime with Win+F11 and persisted in `[murm-2
 | `VGA128` | 128 KiB | `gfx_buffer + 128K`, 128 KiB / 64 pages |
 | `VGA256` | 256 KiB | `RAM_4_EXT`, 40 KiB / 20 pages |
 
-`EGA256` uses the same 256 KiB physical SRAM layout as `VGA256`, but exposes EGA BIOS/INT 10h/BDA capabilities rather than VGA/VBE capabilities. `VGA512` is `VGA256` plus 302 KiB of PSRAM for VBE 101h and is not available while paging is active.
+`EGA256` uses the same 256 KiB physical SRAM layout as `VGA256`, but exposes EGA BIOS/INT 10h/BDA capabilities rather than VGA/VBE capabilities. `VGA512` is `VGA256` plus 262 KiB of PSRAM for VBE 101h and is not available while paging is active.
 
 The profile must be loaded from `config.ini` before the paging layout is configured. The paging implementation lives in `src/ega128_paging.c`; SD-backed paging uses `tmp/pagefile.sys`, and supported boards can use their PSRAM paging backend when available.
 

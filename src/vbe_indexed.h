@@ -28,18 +28,13 @@ vbe_indexed100_row(const VGAState *s, unsigned line)
 
 /* VBE 101h, 640x480x8, in 512 KiB of VRAM, half of which is SRAM: 300 KiB of
  * picture, the rest off-screen. The layout is that of the native indexed scanout
- * (compat/frank/scanout.h): guest rows 168..239 and 408 up live in PSRAM,
- * where core 1 copies each half's band into the SRAM rows 168..239 shortly
- * before it is shown. All other rows stay at their linear VRAM address.
- * PSRAM holds the two bands back to back, then the off-screen tail. */
+ * (compat/frank/frank_gfx.h): five rows of each band of six are packed in SRAM,
+ * the sixth is in PSRAM. PSRAM holds these rows, then the off-screen tail. */
 #define VBE_BANDED101_BANKS 8u
 #define VBE_BANDED101_BYTES (VBE_BANDED101_BANKS * 65536u)
-#define VBE_BANDED101_BAND0 (FRANK_GFX_BAND_START * 640u)
-#define VBE_BANDED101_HALF  (FRANK_GFX_HALF_ROWS * 640u)
-#define VBE_BANDED101_BAND1 (VBE_BANDED101_HALF + VBE_BANDED101_BAND0)
-#define VBE_BANDED101_PSRAM (FRANK_GFX_BAND_BYTES + VBE_BANDED101_BYTES - VBE_BANDED101_BAND1)
-_Static_assert(VBE_BANDED101_BAND1 == FRANK_GFX_INDEXED_SRAM &&
-               VBE_BANDED101_BAND1 <= 256u * 1024u &&
+#define VBE_BANDED101_PICTURE (480u * 640u)
+#define VBE_BANDED101_PSRAM (FRANK_GFX_FAR_BYTES + VBE_BANDED101_BYTES - VBE_BANDED101_PICTURE)
+_Static_assert(FRANK_GFX_INDEXED_SRAM <= 256u * 1024u &&
                VBE_BANDED101_PSRAM % 1024u == 0, "VBE 101h band layout");
 
 /* Storage of the linear display address off. *len is cut at the end of the
@@ -47,18 +42,24 @@ _Static_assert(VBE_BANDED101_BAND1 == FRANK_GFX_INDEXED_SRAM &&
 static inline __attribute__((always_inline)) uint8_t *
 vbe_banded101_span(uint8_t *vram, uint8_t *psram, uint32_t off, uint32_t *len)
 {
-    uint8_t *base = vram + off;
-    uint32_t end = VBE_BANDED101_BAND0;
-    if (off >= VBE_BANDED101_BAND1) {
-        end = VBE_BANDED101_BYTES;
-        if (off >= end) return 0;
-        base = psram + FRANK_GFX_BAND_BYTES + (off - VBE_BANDED101_BAND1);
-    } else if (off >= VBE_BANDED101_HALF) {
-        end = VBE_BANDED101_BAND1;
-    } else if (off >= VBE_BANDED101_BAND0) {
-        end = VBE_BANDED101_HALF;
-        base = psram + (off - VBE_BANDED101_BAND0);
+    const uint32_t sram = (FRANK_GFX_BAND_ROWS - 1u) * 640u; /* bytes of a band */
+    uint8_t *base;
+    uint32_t left;
+    if (off >= VBE_BANDED101_PICTURE) {
+        if (off >= VBE_BANDED101_BYTES) return 0;
+        base = psram + FRANK_GFX_FAR_BYTES + (off - VBE_BANDED101_PICTURE);
+        left = VBE_BANDED101_BYTES - off;
+    } else {
+        const uint32_t band = off / (FRANK_GFX_BAND_ROWS * 640u);
+        const uint32_t at = off - band * (FRANK_GFX_BAND_ROWS * 640u);
+        if (at < sram) {
+            base = vram + band * sram + at;
+            left = sram - at;
+        } else {
+            base = psram + band * 640u + (at - sram);
+            left = sram + 640u - at;
+        }
     }
-    if (*len > end - off) *len = end - off;
+    if (*len > left) *len = left;
     return base;
 }

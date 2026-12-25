@@ -1,86 +1,115 @@
-/* Host test of the actual scanout cache helpers, including IRQ preemption. */
+/* Host test of the actual scanout ring helpers: contents, IRQ preemption in
+ * the middle of a copy, and the slowest PSRAM they sustain.
+ * cc -Wall -Wextra -Werror -DPICO_RP2350=1 -I<pico.h stub> scanout_host_test.c */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static void *interruptible_copy(void *dst,const void *src,size_t n);
-#define memcpy interruptible_copy
+static void *timed_copy(void *dst,const void *src,size_t n);
+#define memcpy timed_copy
 #include "../../src/compat/frank/scanout.h"
 #undef memcpy
 volatile uint32_t frank_scanout_format=8;
-const uint8_t *frank_scanout_tail;
-uint32_t frank_scanout_reader, frank_scanout_next=FRANK_GFX_INDEXED_ROWS;
-uint32_t frank_scanout_tags[FRANK_GFX_INDEXED_CACHE_ROWS];
-#define FIRST FRANK_GFX_INDEXED_ROWS
-#define SLOTS FRANK_GFX_INDEXED_CACHE_ROWS
-static uint8_t vram[FRANK_GFX_INDEXED_SRAM], tail[(480-FIRST)*640];
-static unsigned copies, interrupt_y=480;
-static void *interruptible_copy(void *dst,const void *src,size_t n){
-    ++copies;
-    assert(n==640 && frank_scanout_reader);
-    memcpy(dst,src,n/2);
-    if(interrupt_y<480){
-        unsigned y=interrupt_y;interrupt_y=480;
-        assert(!frank_indexed_row(vram,y));
-        frank_indexed_row_done(y);
+const uint8_t *frank_scanout_bands;
+uint32_t frank_scanout_reader, frank_scanout_next, frank_scanout_ready;
+uint32_t frank_scanout_tags[FRANK_GFX_RING_ROWS];
+
+/* 640x480@60: 525 lines of 31.75 us, the first 480 are shown. Time runs only
+ * inside a row copy (row_ns) or between two batches. */
+#define LINE_NS 31746u
+#define LINES 525u
+static uint8_t vram[FRANK_GFX_INDEXED_SRAM], far[FRANK_GFX_FAR_BYTES];
+static uint64_t now;
+static unsigned line, shown, late, copies, row_ns, frame;
+static bool osd;
+
+static uint8_t pixel(unsigned y,unsigned x){return (uint8_t)(y*7u+x*3u+(y>>8));}
+static void scan_line(void)
+{
+    if(line<480u && !osd){
+        const uint8_t *r=frank_indexed_row(vram,line);
+        unsigned y=line;
+        assert(r);
+        if(r[0]!=pixel(y,0)){ /* only ever the SRAM row above */
+            assert(frank_indexed_far(y) && r==vram+frank_indexed_offset(y-1u));
+            --y;++late;
+        }
+        for(unsigned x=0;x<640u;++x)assert(r[x]==pixel(y,x));
+        frank_indexed_row_done(line);
+        ++shown;
     }
+    if(++line==LINES){line=0;++frame;}
+}
+static void run(uint64_t ns)
+{
+    for(uint64_t end=now+ns;now<end;){
+        const uint64_t next=(now/LINE_NS+1u)*LINE_NS;
+        if(next>end){now=end;break;}
+        now=next;scan_line();
+    }
+}
+static void *timed_copy(void *dst,const void *src,size_t n)
+{
+    assert(n==640u && frank_scanout_reader);
+    ++copies;
+    memcpy(dst,src,n/2);
+    run(row_ns);
     memcpy((uint8_t *)dst+n/2,(const uint8_t *)src+n/2,n-n/2);
     return dst;
 }
-static void prefetch(void){
-    unsigned old=copies;
+static void prefetch(void)
+{
+    const unsigned old=copies;
     frank_indexed_prefetch(vram);
     assert(copies-old<=FRANK_SCANOUT_COPY_BATCH && !frank_scanout_reader);
+    run(2000u);
 }
-static void consume(unsigned y){
-    const uint8_t *r=frank_indexed_row(vram,y);
-    assert(r && r>=vram+FIRST*640 && r+640<=vram+sizeof vram);
-    assert(!memcmp(r,tail+(y-FIRST)*640,640));
-    frank_indexed_row_done(y);
-    assert(!frank_indexed_row(vram,y));
+/* Late rows per 100 frames for a copy time per row. */
+static unsigned measure(unsigned ns)
+{
+    row_ns=ns;
+    for(unsigned end=frame+3u;frame<end;)prefetch();
+    late=shown=0;
+    for(unsigned end=frame+100u;frame<end;)prefetch();
+    assert(shown>=99u*480u);
+    return late;
 }
-static void reset(void){
-    frank_scanout_next=FIRST;
-    memset(frank_scanout_tags,0,sizeof frank_scanout_tags);
-    frank_scanout_tail=tail;
-}
-int main(void){
-    for(unsigned y=0;y<480-FIRST;++y)for(unsigned x=0;x<640;++x)tail[y*640+x]=(uint8_t)(y*17+x*3);
-    reset();
-    assert(FRANK_GFX_INDEXED_SRAM==408*640 && SLOTS==64);
-    assert(frank_indexed_row(vram,FIRST-1)==vram+(FIRST-1)*640);
-    assert(!frank_indexed_row(vram,FIRST) && !frank_indexed_row(vram,480));
-    for(unsigned frame=0;frame<5;++frame){
-        /* New published image every frame, so stale tags cannot pass. */
-        for(unsigned y=0;y<480-FIRST;++y)tail[y*640]=(uint8_t)(frame+3*y);
-        frank_indexed_row_done(0);
-        for(unsigned n=0;n<SLOTS/FRANK_SCANOUT_COPY_BATCH;++n)prefetch();
-        unsigned old=copies;prefetch();assert(copies==old);
-        /* A core1 scheduling gap of half a ring, then burst refill. */
-        for(unsigned y=FIRST;y<480;){
-            unsigned end=y+32<480?y+32:480;
-            while(y<end)consume(y++);
-            for(unsigned n=0;n<4 && y<480;++n)prefetch();
-        }
+int main(void)
+{
+    assert(FRANK_GFX_SRAM_ROWS==400u && FRANK_GFX_INDEXED_SRAM==409u*640u);
+    for(unsigned y=0;y<480u;++y)for(unsigned x=0;x<640u;++x)
+        (frank_indexed_far(y)?far:vram)[frank_indexed_offset(y)+x]=pixel(y,x);
+    assert(!frank_indexed_row(vram,480u));
+    frank_indexed_prefetch(vram);assert(!copies); /* no bands: nothing to do */
+    frank_scanout_bands=far;
+    static const unsigned good[]={20000u,67000u,120000u,160000u,197000u,205000u};
+    for(unsigned i=0;i<sizeof good/sizeof *good;++i)assert(!measure(good[i]));
+    /* Too slow: some rows are late, never wrong, and part of them still arrive. */
+    const unsigned slow=measure(300000u);
+    assert(slow && slow<100u*FRANK_GFX_BANDS*7u/10u);
+    /* A stall of core 1 as long as the ring lasts, once per frame. */
+    measure(67000u);late=0;
+    for(unsigned end=frame+100u;frame<end;){
+        const unsigned f=frame;
+        while(frame==f && line<200u)prefetch();
+        run(45u*LINE_NS);
+        while(frame==f)prefetch();
     }
-    /* Missed copy interrupted in its middle: no partial row is visible,
-       no late publication from the old frame can match the new epoch. */
-    reset();
-    frank_scanout_next=479u;interrupt_y=479u;
-    prefetch();
-    assert(frank_scanout_next==(FRANK_SCANOUT_EPOCH|FIRST));
-    assert(!frank_indexed_row(vram,479));
-    prefetch();assert(frank_indexed_row(vram,FIRST));
-    /* OSD or an aborted frame: restart, invalidating prior generation. */
-    consume(FIRST);frank_indexed_row_done(0);
-    assert(!frank_indexed_row(vram,FIRST+1));
-    prefetch();assert(frank_indexed_row(vram,FIRST));
+    assert(!late);
+    /* The OSD stops the scanout anywhere and gives it back anywhere. */
+    for(unsigned i=0;i<200u;++i){
+        run((i*97u%LINES)*(uint64_t)LINE_NS);osd=true;
+        prefetch();run((i*61u%(2u*LINES))*(uint64_t)LINE_NS);osd=false;
+        for(unsigned end=frame+2u;frame<end;)prefetch();
+        late=0;
+        for(unsigned end=frame+2u;frame<end;)prefetch();
+        assert(!late);
+    }
     /* RGB555 red low, blue high; VGA/PIO HDMI output red high. */
     for(unsigned c=0;c<32768;++c){
         unsigned r=c&31,g=(c>>5)&31,b=c>>10;
         assert(frank_rgb222(c)==((r>>3)<<4 | (g>>3)<<2 | (b>>3)));
         assert(frank_rgb332(c)==((r>>2)<<5 | (g>>2)<<2 | (b>>3)));
     }
-    frank_scanout_tail=NULL;
-    unsigned old=copies;prefetch();assert(copies==old);
-    puts("Frank scanline cache: batch, stalls, IRQ preemption and colour conversion OK");
+    printf("Frank scanout ring OK; at 300 us per row %u%% of the PSRAM rows are late\n",
+           slow/FRANK_GFX_BANDS);
 }
