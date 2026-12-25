@@ -4804,6 +4804,7 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
     if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
         video_profile_is_ega() || video_profile_is_mcga() ||
         pc->vga_mem_size < FRANK_GFX_BYTES) return NULL;
+    vga_whole(false);
     *capacity = (size_t)pc->vga_mem_size;
     return (uint8_t *)pc->vga_mem;
 #endif

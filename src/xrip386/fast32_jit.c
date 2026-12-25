@@ -679,18 +679,21 @@ static bool stays(unsigned g, int32_t *down, int32_t *up)
     return w->hi - w->lo + *down + *up < REACH - 0x100;
 }
 static void miss_if(int cond) { leave_if(cond, TO_MISS, rec.head); }
+/* t to the VGA's memory: vga_direct, so far (planes: what is never lent) */
+static bool planar(void) { return vga_direct.shift != 0; }
+static uint32_t video_size(void) { return planar() ? VGA_LENT_FROM / 4u : 0x10000u; }
 static void check_before(unsigned g, int32_t down, int32_t up, bool loose)
 {
     const want_t *const w = &T.want[g];
     room_t *const r = &T.room[g];
     if (w->where == VIDEO) {
         const int32_t lo = w->lo - down;
-        const uint32_t bound = (0x10000u - (uint32_t)(w->hi + up - lo)) & 0xFF00u;
+        const uint32_t bound = (video_size() - (uint32_t)(w->hi + up - lo)) & 0xFF00u;
         if (lo) add_imm(A_R12, R(g), lo);
         arm_dp_imm(E, DP_SUB, 0, A_R12, lo ? A_R12 : R(g), 0xA0000u);
         cmp_imm(A_R12, bound);
         miss_if(C_CS);
-        *r = (room_t){ VIDEO, loose, lo + down, lo + (int32_t)(0x10000u - bound) - up };
+        *r = (room_t){ VIDEO, loose, lo + down, lo + (int32_t)(video_size() - bound) - up };
         return;
     }
     const int32_t lo = down <= 256 && w->where != LOW ? w->lo : w->lo - down;
@@ -890,8 +893,6 @@ static void load(const pm32_insn_t *in, int kind, int t)
     const place_t p = locate(in, false, false);
     access(kind, t, &p);
 }
-/* t to the VGA's memory: vga_direct */
-static bool planar(void) { return vga_direct.shift != 0; }
 static void load_video_base(void)
 {
     arm_mov32(E, A_R0, (uint32_t)(uintptr_t)(planar() ? &vga_direct.planar : &vga_direct.linear));
@@ -940,7 +941,7 @@ static void store_video(int size, int t, int reg)       /* to register reg, if t
     stub_t *const s = &T.stub[T.n_stubs++];
     flags_lost();
     arm_dp_imm(E, DP_SUB, 0, A_R12, reg, 0xA0000u);
-    cmp_imm(A_R12, size == 8 ? 0x10000u : 0xFF00u);
+    cmp_imm(A_R12, size == 8 ? video_size() : video_size() - 0x100u);
     s->outside = (uint16_t)arm_branch_slot(E);
     load_video_base();
     cmp_imm(A_R0, 0);
@@ -2034,6 +2035,17 @@ void jit32_start(uint8_t *where, uint32_t size)
     n_traces = 0;
     reset();
 }
+/* The traces have their place elsewhere from here on; none is on the stack. */
+void jit32_move(uint8_t *where, uint32_t size)
+{
+    if (!J) return;
+    arena = where;
+    arena_size = size & ~3u;
+    if (stale) { reset(); return; }
+    forget_all();
+    J->soft_direct = 0;
+}
+bool jit32_full(void) { return J && 4u * start[n_traces] > arena_size / 4u * 3u; }
 void jit32_flush(void)
 {
     if (!J) return;

@@ -51,7 +51,8 @@ void fpu_delete(FPU *f) { (void)f; }
 bool fpu_exec1(FPU *f, void *c, int o, int g, unsigned i) { (void)f; (void)c; (void)o; (void)g; (void)i; return true; }
 bool fpu_exec2(FPU *f, void *c, bool z, int o, int g, int s, uint32_t a) { (void)f; (void)c; (void)z; (void)o; (void)g; (void)s; (void)a; return true; }
 
-struct { void *base; uint32_t shift; } vga_direct;      /* (vga.c: no direct writes) */
+#include "vga_lend.h"
+vga_direct_t vga_direct;      /* (vga.c: no direct writes) */
 /* VGA memory and ports: a hash of every access in order */
 static uint32_t bus_hash;
 static bool bus_trace;

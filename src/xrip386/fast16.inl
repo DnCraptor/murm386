@@ -383,6 +383,8 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 50: return JIT_STAT(flushes);
         case 51: return f16_ms(s->fast32_us);
         case 52: return f16_ms(s->fast32_insns);
+        case 53: return s->room_us / 1000u;
+        case 54: return s->rooms;
         case 64: return f16_ms(s->own_us);
         case 65: return f16_ms(s->own_insns);
         case 66: return f16_ms(s->far_us);
@@ -502,6 +504,7 @@ static const uint8_t no_code[F16_LIMIT >> 9];
 #endif
 
 #if FAST32
+#include "../vga.h"             /* VGA_LENDS */
 #include "fast32.inl"
 #else
 #define F32_ON 0
@@ -673,7 +676,12 @@ static __time_critical_func() void run_guest(uint32_t count)
     const bool may = !jit16_busy && !xlat_busy;
     if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick(count);
 #if FAST32
-    if (may && fast32_loaded) jit32_tick(count);
+    if (may && fast32_loaded) {
+#if VGA_LENDS
+        if (vga_lent_look) fast32_room();
+#endif
+        jit32_tick(count);
+    }
 #endif
 #endif
     /* Latched by a native caller that waits (request_terminate()): not one

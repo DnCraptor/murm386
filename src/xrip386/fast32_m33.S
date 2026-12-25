@@ -1304,6 +1304,8 @@ fast32_run:
     cmp     r3, #0x10000
     bhs     2f
     lsls    r3, r3, r12
+    cmp     r3, #0x31000        /* VGA_LENT_FROM */
+    bhs     2f
     strb    r2, [r1, r3]
     add     lr, r7, #T_EA
     pop     {r1, pc}

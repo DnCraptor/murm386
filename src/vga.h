@@ -53,6 +53,28 @@ void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len);
 uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
 #endif
 
+/* The last part of the display memory (planes: from C400h on, behind three
+ * pages of 320x200 or Wolfenstein's) is lent to the traces of fast32
+ * (xlat_cache.c) while nothing of it is shown. What the guest has there is
+ * in PSRAM then; the accesses in vga.c go there. */
+#if FAST16_JIT && FAST32 && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
+#define VGA_LENDS 1
+#define VGA_LENT_FROM 0x31000u
+#define VGA_LENT_BYTES (0x40000u - VGA_LENT_FROM)
+/* NULL if it cannot be. copy: VGA_LENT_BYTES in PSRAM */
+uint8_t *vga_lend(uint8_t *copy);
+void vga_take_back(void);
+bool vga_can_lend(void);
+extern uint32_t vga_lent_accesses;      /* since vga_lend() */
+extern volatile bool vga_lent_look;     /* vga_can_lend() may have changed: fast32_room() */
+/* For who uses the memory past vga.c: all is in its place. for_good: and
+ * stays there until the next start. */
+void vga_whole(bool for_good);
+#else
+#define VGA_LENDS 0
+#define vga_whole(for_good) ((void)0)
+#endif
+
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);
 uint8_t vga_mem_read(VGAState *s, uint32_t addr);
 void vga_mem_write16(VGAState *s, uint32_t addr, uint16_t val);

@@ -125,8 +125,8 @@ int main(int argc, char **argv)
             printf("\n");
         }
         if (traces)
-            printf("traces: %lu made, %lu now, %lu made room, %lu overwritten, %lu times none left\n", number(14),
-                   number(15), number(48), number(49), number(50));
+            printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; +60K %lu s, %lu times\n", number(14),
+                   number(15), number(48), number(49), number(53) / 1000, number(54));
         if (number(8))
             printf("compiling %lu ms, %lu regions now, %lu dropped; JIT entries %lu, misses %lu\n",
                    number(7), number(11), number(12), number(8), number(9));

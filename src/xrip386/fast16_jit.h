@@ -73,6 +73,8 @@ extern jit16_stats_t jit32_stats;
 /* Its code was put in place: the rest of the arena is for traces */
 void jit32_start(uint8_t *arena, uint32_t size);
 void jit32_stop(void);
+void jit32_move(uint8_t *arena, uint32_t size);
+bool jit32_full(void);
 void jit32_flush(void);                 /* forgets all, from anywhere */
 bool jit32_ready(uint32_t extended);    /* before fast32_run(): are there traces? */
 extern bool jit32_running;              /* fast32_run() is on the stack */
@@ -80,6 +82,7 @@ extern uint32_t jit32_killed;           /* the trace that waits for a helper mus
 uint32_t jit32_read(uint32_t address, uint32_t size);           /* fast32.inl */
 void jit32_write(uint32_t address, uint32_t value, uint32_t size);
 void jit32_tick(uint32_t count);
+void fast32_room(void);                 /* xlat_cache.c: more SRAM for the traces, or less */
 bool jit32_record_begin(uint32_t eip);
 bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8]);
 bool jit32_record_next(uint32_t eip);

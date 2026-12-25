@@ -22,5 +22,6 @@ or `JITMODE n`. On the left who ran the guest, with clocks per instruction. On t
 a stack segment that is not flat, protected-mode code left to XRIP because neither interpreter takes it,
 ports, native DOS and BIOS calls, the OPL synthesis (it interrupts all others; 0 when core 1 does it) and
 the service of the devices between two bursts, with the poll of keyboards, mice and USB in it. Below
-that the most expensive INTs with ms/calls. All of it takes 14 lines, so what the program wrote last
+that the most expensive INTs with ms/calls. `+60K` in the line of the traces: how long, and how many
+times, the end of the display memory was lent to the 32-bit traces. All of it takes 14 lines, so what the program wrote last
 stays on the screen.

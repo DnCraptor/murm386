@@ -56,8 +56,11 @@ static bool bus_trace;           /* BUS=1 */
 static void bus_note(uint32_t v) { if (bus_trace) printf("  bus %08x\n", v); bus_hash = (bus_hash ^ v) * 0x01000193u + 0x9e3779b9u; }
 /* In half of the programs a byte written to A0000-AFFFF goes to planes, for
  * the direct writes of fast32; XRIP's are in a list. */
-struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct;
+#include "vga_lend.h"
+vga_direct_t vga_direct;
 static uint8_t planes[0x40010], expected[1024];
+static uint8_t lent[0x40010];    /* the planes from C400h on: what vga.c may lend, for no direct writes */
+#define PLANES(at) (vga_direct.shift && (at) >= 0x31000u ? lent : planes)
 static uint32_t planes_at[1024];
 static unsigned n_planes;
 static bool with_xrip;
@@ -66,7 +69,7 @@ static bool to_planes(uint32_t a, uint32_t v, unsigned bytes)
     if (!vga_direct.base || a - 0xA0000u >= 0x10000u) return false;
     for (unsigned k = 0; k < bytes; ++k, v >>= 8) {
         const uint32_t at = (a - 0xA0000u + k) << vga_direct.shift;
-        planes[at] = (uint8_t)v;
+        PLANES(at)[at] = (uint8_t)v;
         if (with_xrip && n_planes < 1024) planes_at[n_planes++] = at;
     }
     return true;
@@ -566,8 +569,8 @@ static int program(uint32_t seed)
     with_xrip = true;
     run(false, 20000, t.ip);
     with_xrip = false;
-    for (unsigned k = 0; k < n_planes; ++k) expected[k] = planes[planes_at[k]];
-    for (unsigned k = 0; k < n_planes; ++k) planes[planes_at[k]] = (uint8_t)~expected[k];
+    for (unsigned k = 0; k < n_planes; ++k) expected[k] = PLANES(planes_at[k])[planes_at[k]];
+    for (unsigned k = 0; k < n_planes; ++k) PLANES(planes_at[k])[planes_at[k]] = (uint8_t)~expected[k];
     /* A program that changed its own code is not compared (fast16_test.c). */
     ended = halted && !stray && same_code(ram + t.ip) && !(shifts && halted_by);    /* (that stored AF) */
     get(&x);
@@ -588,8 +591,8 @@ static int program(uint32_t seed)
         x.flags &= mask; f.flags &= mask;
         bool memory = memcmp(after, ram, RAM_SIZE) != 0;
         for (unsigned k = 0; k < n_planes; ++k)
-            if (planes[planes_at[k]] != expected[k]) {
-                if (!memory) printf("planes: [%05x] xrip %02x fast32 %02x\n", planes_at[k], expected[k], planes[planes_at[k]]);
+            if (PLANES(planes_at[k])[planes_at[k]] != expected[k]) {
+                if (!memory) printf("planes: [%05x] xrip %02x fast32 %02x\n", planes_at[k], expected[k], PLANES(planes_at[k])[planes_at[k]]);
                 memory = true;
             }
         if (memcmp(&x, &f, sizeof(x)) || memory || !halted) {

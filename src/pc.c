@@ -1321,6 +1321,9 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
 #if XLAT
             pc_last_poll = pc_last_device_service;
 #endif
+#if VGA_LENDS
+            vga_lent_look = true;
+#endif
 #if FAST16_STATS
             const uint32_t t0 = get_uticks();
 #endif

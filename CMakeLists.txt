@@ -1015,7 +1015,7 @@ if(CORE0_DIRECT_PERIODIC)
 endif()
 # The 44.1-kHz mixer (timer_callback0) on an alarm pool core 1 owns, as in
 # frank-dos, instead of core 0's interrupts. Core 1's HSTX line IRQ keeps
-# priority 0 and preempts it. TSR0 and the OPL synth stay on core 0.
+# priority 0 and preempts it. TSR0 stays on core 0.
 option(AUDIO_MIXER_CORE1 "Run the audio mixer on core 1" ON)
 if(AUDIO_MIXER_CORE1)
     target_compile_definitions(${BUILD_NAME} PRIVATE AUDIO_MIXER_CORE1=1)
@@ -1023,7 +1023,13 @@ endif()
 # The OPL synth in core 1's main loop instead of a 200-us timer IRQ on
 # core 0 (frank-dos does this on NX: about 18% of Doom with music). Needs the
 # mixer on core 1 as well, so the PCM buffers have a single owner.
-option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" OFF)
+# Not on the EXT HOST by default: its core 1 serves the link too (untried).
+if(AUDIO_MIXER_CORE1 AND NOT HOST)
+    set(adlib_core1_default ON)
+else()
+    set(adlib_core1_default OFF)
+endif()
+option(ADLIB_CORE1 "Render AdLib (OPL) on core 1" ${adlib_core1_default})
 if(ADLIB_CORE1)
     if(NOT AUDIO_MIXER_CORE1)
         message(FATAL_ERROR "ADLIB_CORE1 requires AUDIO_MIXER_CORE1")

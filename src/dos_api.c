@@ -227,6 +227,7 @@ static uint8_t *__not_in_flash_func(dos_video_get_buffer)(uint32_t *size) {
 #else
     if (size)
         *size = pc ? (uint32_t)pc->vga_mem_size : 0u;
+    vga_whole(true);
     return pc ? pc->vga_mem : NULL;
 #endif
 }
@@ -256,6 +257,7 @@ static int native_raw_vram_read(uint32_t off, void *dst, size_t len) {
     if (!native_raw_vram_backed(off,len)) return 0;
     if (vga_vbe101_attached()) { vga_vbe101_read(pc->vga,off,dst,len); return 1; }
 #endif
+    vga_whole(false);
     murm_native_memcpy(dst,pc->vga_mem+off,len);
     return 1;
 #endif
@@ -270,6 +272,7 @@ static int native_raw_vram_write(uint32_t off, const void *src, size_t len) {
     if (!native_raw_vram_backed(off,len)) return 0;
     if (vga_vbe101_attached()) { vga_vbe101_write(pc->vga,off,src,len); return 1; }
 #endif
+    vga_whole(false);
     murm_native_memcpy(pc->vga_mem+off,src,len);
     return 1;
 #endif

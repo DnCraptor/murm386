@@ -99,13 +99,59 @@ static CPU *cpu;
 static bool only_xrip, tracing, no_ems, no_xms;
 static double mips = 10;
 
+#if XLAT
+#include "vga.h"
+#endif
+#if VGA_LENDS
+/* LEND=1: the last part of vga[] is lent to the traces, as in vga.c: they get
+ * another place, in reach of a BL here; what the guest has there is in
+ * vga_copy[] then, and vga[] keeps a pattern that nobody may touch. LEND=2: it is
+ * shown, off and on. */
+static uint8_t vga_copy[VGA_LENT_BYTES];
+static bool vga_is_lent;
+static unsigned lend, lends;
+uint32_t vga_lent_accesses;
+volatile bool vga_lent_look;
+#define VGA_AT(at) (*(vga_is_lent && (at) >= VGA_LENT_FROM ? (vga_lent_accesses++, vga_copy + (at) - VGA_LENT_FROM) : vga + (at)))
+bool vga_can_lend(void)
+{
+    static uint32_t some = 1;
+    static bool shown;
+    some = some * 1103515245u + 12345u;
+    if (lend == 2 && !(some >> 16 & 255u)) shown = !shown;
+    return lend && !shown;
+}
+uint8_t *vga_lend(uint8_t *copy)
+{
+    static uint8_t *place;
+    (void)copy;
+    if (vga_is_lent || !vga_can_lend()) return NULL;
+    if (!place) place = xlat_test_near(VGA_LENT_BYTES);
+    memcpy(vga_copy, vga + VGA_LENT_FROM, VGA_LENT_BYTES);
+    memset(vga + VGA_LENT_FROM, 0x5A, VGA_LENT_BYTES);
+    vga_is_lent = true;
+    vga_lent_accesses = 0;
+    lends++;
+    return place;
+}
+void vga_take_back(void)
+{
+    if (!vga_is_lent) return;
+    for (unsigned k = 0; k < VGA_LENT_BYTES; ++k) if (vga[VGA_LENT_FROM + k] != 0x5A) panic("a direct write to what is lent");
+    memcpy(vga + VGA_LENT_FROM, vga_copy, VGA_LENT_BYTES);
+    vga_is_lent = false;
+}
+#else
+#define VGA_AT(at) vga[at]
+#endif
+
 /* Mode 13h, and its unchained form (mode Y) with write modes 0 (no logic) and 1. */
 uint8_t iomem_read8(void *o, uint32_t a)
 {
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return 0xFF;
     if (!UNCHAINED) return vga[a];
-    for (unsigned k = 0; k < 4; ++k) latches[k] = vga[a << 2 | k];
+    for (unsigned k = 0; k < 4; ++k) latches[k] = VGA_AT(a << 2 | k);
     return latches[gc[4] & 3];
 }
 void iomem_write8(void *o, uint32_t a, uint8_t v)
@@ -113,10 +159,10 @@ void iomem_write8(void *o, uint32_t a, uint8_t v)
     (void)o;
     if ((a -= 0xA0000u) >= 0x10000u) return;
     if (!UNCHAINED) { vga[a] = v; return; }
-    for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) vga[a << 2 | k] = gc[5] & 1 ? latches[k] : v;
+    for (unsigned k = 0; k < 4; ++k) if (seq[2] >> k & 1) VGA_AT(a << 2 | k) = gc[5] & 1 ? latches[k] : v;
 }
 /* (vga.c) */
-struct { uint8_t *base; uint32_t shift; uintptr_t linear, planar; } vga_direct;
+vga_direct_t vga_direct;
 static void vga_direct_update(void)
 {
     const unsigned planes = seq[2] & 15;
@@ -531,7 +577,7 @@ static void screen(const char *name)
     const unsigned start = crtc[12] << 8 | crtc[13];
     for (unsigned k = 0; k < 64000; ++k)
         for (int j = 0; j < 3; ++j)
-            fputc(dac[vga[UNCHAINED ? ((start + k / 4) & 0xFFFF) << 2 | (k & 3) : k] * 3 + j] * 4, f);
+            fputc(dac[VGA_AT(UNCHAINED ? ((start + k / 4) & 0xFFFF) << 2 | (k & 3) : k) * 3 + j] * 4, f);
     fclose(f);
 }
 
@@ -541,7 +587,7 @@ static bool int10(CPU *c, void *o)
     if (tracing) fprintf(stderr, "[%lu] INT10 AX=%04X\n", retired, AX);
     if (AH == 0) {
         if (shot && ram[0x449] == 0x13) { screen(shot); shot_taken = true; }
-        ram[0x449] = AL & 0x7F; memset(vga, 0, sizeof(vga));
+        ram[0x449] = AL & 0x7F; for (uint32_t k = 0; k < sizeof(vga); ++k) VGA_AT(k) = 0;
         seq[2] = 15; seq[4] = 0x0E; memset(gc, 0, sizeof(gc)); vga_direct_update(); memset(crtc, 0, sizeof(crtc));
     }
     else if (AH == 0x0F) { AX = 80 << 8 | ram[0x449]; BX &= 0xFF; }
@@ -666,6 +712,10 @@ static void report(void)
 #endif
 #if FAST32
     fprintf(stderr, "fast32: loaded %u times, now %s\n", fast32_test_loads, fast32_loaded ? "in" : "out");
+#if VGA_LENDS
+    fprintf(stderr, "display memory: lent %u times, %s; %u accesses since\n", lends, vga_is_lent ? "now too" : "not now", vga_lent_accesses);
+    vga_take_back();
+#endif
 #endif
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
@@ -811,6 +861,9 @@ static bool load_program(int argc, char **argv, int a)
 #endif
 int main(int argc, char **argv)
 {
+#if VGA_LENDS
+    if (getenv("LEND")) lend = (unsigned)atoi(getenv("LEND"));
+#endif
     unsigned long limit = ~0ul, every = 0, next_shot = 0;
     int burst = 4096;
     const char *histogram = NULL, *image_file = NULL;
@@ -922,6 +975,9 @@ int main(int argc, char **argv)
         int n = burst;
         if (!n) { seed = seed * 1103515245u + 12345u; n = 1 + (seed >> 8 & (seed >> 28 & 1 ? 63u : 4095u)); }
 #if FAST16
+#if VGA_LENDS
+        vga_lent_look = true;
+#endif
         if (!only_xrip) xrip_step_cpu(cpu, n);      /* RUN_GUEST */
         else
 #endif

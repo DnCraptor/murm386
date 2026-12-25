@@ -25,6 +25,17 @@
 #include "xlat_internal.h"
 #if FAST16_JIT
 #include "../../xrip386/fast16_jit.h"
+#include "../../vga.h"
+#if VGA_LENDS
+#if defined(XLAT_HOST_TEST)
+#include "hardware/structs/timer.h"
+#else
+#include "hardware/timer.h"
+#endif
+#define ROOM_COPY VGA_LENT_BYTES        /* of the display memory lent to the traces */
+#else
+#define ROOM_COPY 0u
+#endif
 #endif
 #include <limits.h>
 #if XLAT_PM32
@@ -499,6 +510,81 @@ uint8_t *jit16_arena(uint32_t *size)
 void fast32_test_arena(bool in);        /* tools/fast16_test/stub/fast32_arena.h */
 #endif
 bool fast32_loaded;
+#if VGA_LENDS
+/* ---- the last part of the display memory instead of the L1 ----
+ * When the traces fill the L1 and nothing shows that part. It goes back when
+ * something does, or the guest is there so often that the copy in PSRAM costs
+ * more than the traces gain, then each time for longer. */
+#define ROOM_BUSY 200u                  /* accesses in a ms */
+#ifndef ROOM_WAIT
+#define ROOM_WAIT (1u << 20)            /* us */
+#define ROOM_WAIT_MAX (64u << 20)
+#endif
+static uint32_t room_next, room_wait, room_from;        /* us */
+#if FAST16_STATS
+static uint32_t room_at;
+#endif
+static bool room_lent, room_never;
+#if defined(XLAT_HOST_TEST)
+static uint8_t *room_copy(void) { return NULL; }
+#else
+static uint8_t *room_copy(void) { return (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size); }
+#endif
+static uint8_t *room_l1;                /* what the traces have otherwise */
+static uint32_t room_l1_size;
+static void fast32_room_back(void)
+{
+    if (!room_lent) return;
+    jit32_move(room_l1, room_l1_size);
+    vga_take_back();
+    room_lent = false;
+    room_next = timer_hw->timerawl + room_wait;
+    if (room_wait < ROOM_WAIT_MAX) room_wait *= 2u;
+}
+/* run_guest(), when vga_lent_look is set and no trace is on the stack */
+void fast32_room(void)
+{
+    vga_lent_look = false;
+    if (!fast32_loaded) return;
+    const uint32_t now = timer_hw->timerawl;
+    if (room_lent) {
+        bool busy = false;
+#if FAST16_STATS
+        fast16_stats.room_us += now - room_at;
+        room_at = now;
+#endif
+        if (now - room_from > 100000u) {
+            busy = vga_lent_accesses > (now - room_from) / 1000u * ROOM_BUSY;
+            vga_lent_accesses = 0;
+            room_from = now;
+        }
+        if (busy || room_never || !vga_can_lend()) fast32_room_back();
+        return;
+    }
+    if (room_never) return;
+    if (!vga_can_lend()) {              /* it is shown, maybe for each third frame only */
+        if ((int32_t)(room_next - now) < (int32_t)room_wait) room_next = now + room_wait;
+        return;
+    }
+    if ((int32_t)(now - room_next) < 0 || !jit32_full()) return;
+    uint8_t *const place = vga_lend(room_copy());
+    if (!place) return;
+    room_from = now;
+    room_lent = true;
+#if FAST16_STATS
+    room_at = now;
+    fast16_stats.rooms++;
+#endif
+    jit32_move(place, VGA_LENT_BYTES);
+}
+void vga_whole(bool for_good)
+{
+    room_never |= for_good;
+    vga_lent_look = true;
+    room_next = timer_hw->timerawl + room_wait;
+    if (!jit16_busy) fast32_room_back();        /* (else a trace may be on the stack, and it goes soon) */
+}
+#endif
 bool fast32_load(uint32_t now)
 {
     /* Real-mode programs that only visit protected mode keep the traces:
@@ -522,6 +608,10 @@ bool fast32_load(uint32_t now)
         static uint8_t *code;
         if (!code) code = xlat_test_near(JIT32_TEST_ARENA);
         jit32_start(code, xlat_policy == XLAT_POLICY_FASTER ? JIT32_TEST_ARENA : 0u);
+#if VGA_LENDS
+        room_l1 = code;
+        room_l1_size = JIT32_TEST_ARENA;
+#endif
     }
 #else
     extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
@@ -529,6 +619,14 @@ bool fast32_load(uint32_t now)
     xlat_memcpy(__fast32_start__, __fast32_source__, size);
     xlat_sync_code(__fast32_start__, size);
     jit32_start(sram_arena + ALIGN8(size), xlat_policy == XLAT_POLICY_FASTER ? XLAT_SRAM_ARENA_SIZE - ALIGN8(size) : 0u);
+#if VGA_LENDS
+    room_l1 = sram_arena + ALIGN8(size);
+    room_l1_size = XLAT_SRAM_ARENA_SIZE - ALIGN8(size);
+#endif
+#endif
+#if VGA_LENDS
+    room_wait = ROOM_WAIT;
+    room_next = timer_hw->timerawl + (room_wait >> 2);
 #endif
     return fast32_loaded = true;
 }
@@ -537,6 +635,9 @@ void fast32_unload(void)
 {
     if (!fast32_loaded)
         return;
+#if VGA_LENDS
+    fast32_room_back();
+#endif
     fast32_loaded = false;
     jit32_stop();
 #if defined(XLAT_HOST_TEST)
@@ -560,7 +661,7 @@ void *fast16_stats_memory(void) { return jit16_psram + sizeof(jit16_psram) - FAS
 static __attribute__((noinline)) bool ready(bool optional);
 void *jit16_memory(uint32_t size) { (void)size; return ready(false) ? st->jit16 : NULL; }
 #if FAST16_STATS
-void *fast16_stats_memory(void) { return st ? (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size) : NULL; }
+void *fast16_stats_memory(void) { return st ? (uint8_t *)st->jit16 + ALIGN8(jit16_memory_size) + ROOM_COPY : NULL; }
 #endif
 #endif
 #endif
@@ -1224,9 +1325,9 @@ static __attribute__((noinline)) bool ready(bool optional)
     size_t log_off;
 #if FAST16_JIT
 #if FAST16_STATS
-    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + FAST16_STATS_MEMORY;
+    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY;
 #else
-    const uint32_t jit16_size = ALIGN8(jit16_memory_size);
+    const uint32_t jit16_size = ALIGN8(jit16_memory_size) + ROOM_COPY;
 #endif
 #else
     const uint32_t jit16_size = 0;
