@@ -27,7 +27,7 @@
 #include <string.h>
 #if defined(__arm__) || defined(__thumb__) || defined(WINN_NE_HOST)
 #include "wincore.h"
-#include "pe_int.h"
+#include "pe_w32.h"
 #include "windll.h"
 #include "winreg.h"
 #include "commdlg.h"
@@ -120,10 +120,18 @@ static const struct { uint16_t ordinal; const char *types; } dde16[D_COUNT - D_D
 
 uint32_t win_pe_dll_proc(win_pe_image *img, int module, const char *name)
 {
+    int args, s = win_pe_dll_service(module, name, &args);
+    return s >= 0 ? win_pe_thunk(img, (uint16_t)s, args) : 0;
+}
+
+int win_pe_dll_service(int module, const char *name, int *args)
+{
     for (unsigned i = 0; i < D_COUNT; i++)
-        if (fns[i].module == module && !strcmp(fns[i].name, name))
-            return win_pe_thunk(img, (uint16_t)(WIN_PE_SERVICE_DLLS + i), fns[i].args);
-    return 0;
+        if (fns[i].module == module && !strcmp(fns[i].name, name)) {
+            *args = fns[i].args;
+            return (int)(WIN_PE_SERVICE_DLLS + i);
+        }
+    return -1;
 }
 
 const char *win_pe_dll_name(uint16_t service)
@@ -1084,7 +1092,7 @@ static __attribute__((noinline)) uint32_t version(pe_args *a, unsigned fn)
                 uint16_t c = pe_rd16(b + v.val + 2 * k);
                 if (!c)
                     break;
-                d[k] = c < 256 ? (char)c : '?';
+                d[k] = pe_narrow(c);
             }
             d[k] = 0;
             at = ansi;

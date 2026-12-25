@@ -565,6 +565,7 @@ the registry enumerated, the environment, a wallpaper), `OW95` (the stack
 switched, the visible area, Windows 95's KERNEL and USER for Win16),
 `OW95X` (old ordinals, priority queues and the spooler, Windows 95's
 structures, DrawEdge, DrawFrameControl, DrawState, Bézier curves),
+`OWCTL` (the controls' further styles and messages),
 `OWMIDI` (Windows 95's MIDI streams), `OWPRINT` (printing on EPSON9),
 `OWLAND` (a printer driver's ExtDeviceMode, DeviceCapabilities, DEVMODE,
 ResetDC), `OWMIXER` (the mixer API), `OWWAVE` (waveOut and MCI's
@@ -655,9 +656,29 @@ structures; CallNextHookEx), the clipboard (the program's HGLOBALs copied),
 the keyboard's functions, accelerator tables, icons from resources,
 GrayString, LoadMenuIndirect, MessageBoxIndirect; PolyPolygon,
 EnumFontFamilies, LineDDA, GetGlyphOutline, StartDoc, ExtCreateRegion ...
+The rest of Win32s (`core/pe_w32.c`, its list `core/pe_w32.h`): the
+Unicode functions of files, strings, resources, texts drawn and the registry,
+whose texts are converted and the ANSI ones called (those of windows, classes
+and messages, RegisterClassW, CreateWindowExW, SendMessageW ..., fail, as in
+Win32s: its programs' windows are ANSI); file mappings (CreateFileMapping, OpenFileMapping,
+MapViewOfFile: named ones shared between programs, a file's written back at
+FlushViewOfFile and at the end), named events, mutexes and semaphores,
+handles duplicated, CreateProcess's process, OVERLAPPED reads and writes
+(done at once), the serial ports (CreateFile "COM1", SetCommState,
+SetCommTimeouts, EscapeCommFunction, WaitCommEvent ...: USER's,
+`user/comm.c`); resources by their language (the one of WIN.INI's [intl]
+sLanguage, else what there is) and enumerated, FormatMessage with the
+system's texts, the locale's (`core/pe_nls.c`: GetLocaleInfo, dates, times,
+numbers, currencies, GetStringType, LCMapString, code pages); SCROLLINFO,
+MENUITEMINFO, EnumWindows' kin, MDI's; metafiles' records and bits,
+regions' data, PolyTextOut, outline metrics; WINSPOOL's OpenPrinter,
+EnumPrinters, DeviceCapabilities. What Win32s itself has not (consoles,
+pipes, security, paths, enhanced metafiles, world transformations, threads
+...: `core/pe_absent.h`) is there for a program linked to it and fails with
+ERROR_CALL_NOT_IMPLEMENTED, as in Win32s; GetProcAddress does not find it.
 `ShowWindow`'s SW_SHOWDEFAULT, which Win32 start-up code passes, is
-SW_SHOWNORMAL. A function WINN does
-not have ends it as it is called, named; a DLL that is not there is named
+SW_SHOWNORMAL. A function neither WINN nor Win32s
+has ends the program as it is called, named; a DLL that is not there is named
 before it starts. `host/mkpe_watcom.py` writes `OW32.EXE` and
 `OW32DLL.DLL` (Open Watcom's `nt_win` and `nt_dll`, their sources in the
 script; `scripts/ow32.txt`), and `OW32S.EXE`, Win32s' DLLs and functions
@@ -666,7 +687,24 @@ script; `scripts/ow32.txt`), and `OW32S.EXE`, Win32s' DLLs and functions
 `OW32H.EXE`, COMDLG32's hooks and templates (`scripts/ow32h.txt`),
 `OW32D.EXE`, USER32's DDEML (`scripts/ow32d.txt`), `OW32G.EXE`, GDI drawing
 into DIB sections (`scripts/ow32g.txt`), `OW32P.EXE`, printing (SetAbortProc,
-ResetDC, the spooler: `scripts/ow32p.txt`).
+ResetDC, the spooler: `scripts/ow32p.txt`), `OW32V.EXE`, the rest of Win32s
+(`scripts/ow32v.txt`), `OW32C.EXE`, the controls, as Win16's `OWCTL.EXE`
+(`scripts/ow32c.txt`, `scripts/owctl.txt`).
+
+## Controls
+
+BUTTON, STATIC, EDIT, LISTBOX, COMBOBOX and SCROLLBAR (`user/ctl_*.c`) are
+native for all programs, with Windows 3.1's styles and messages. The list
+box: single, multiple and extended selections (Shift, Ctrl, dragging,
+Shift+F8), columns, tab stops, a horizontal extent, the owner's items (of one
+height or of their own, with strings or data; WM_MEASUREITEM, WM_DRAWITEM,
+WM_COMPAREITEM, WM_DELETEITEM), WM_VKEYTOITEM and WM_CHARTOITEM, LB_DIR; as
+tall as the items it shows whole unless LBS_NOINTEGRALHEIGHT. The combo box:
+its three kinds, owner-drawn too, the extended interface, CB_DIR. The edit
+control: one line or more, passwords, centred and right-aligned lines, its
+rectangle, tab stops, soft line breaks, undo, its text's memory (EM_GETHANDLE,
+EM_SETHANDLE: a copy in the program's local heap). A word break procedure
+(EM_SETWORDBREAKPROC) is not called.
 
     WIN [:] [program [arguments]]
 
@@ -1189,6 +1227,9 @@ list the links.
     ./winhost scripts/owdde.txt PROGMAN      # DDEML: a server and a client of its own, DdeAccessData
     ./winhost scripts/owreal.txt PROGMAN     # spooler, AbortProc, events, LockWindowUpdate, COM1 looped back
     ./winhost scripts/ow32p.txt PROGMAN      # Win32 printing: SetAbortProc, ResetDC, the spooler
+    ./winhost scripts/ow32v.txt PROGMAN      # the rest of Win32s: Unicode, mappings, named objects, resources...
+    ./winhost scripts/owctl.txt PROGMAN      # list box, combo box, edit control: Windows 3.1's styles
+    ./winhost scripts/ow32c.txt PROGMAN      # the same from a Win32 program
     ./winhost scripts/owmisc.txt PROGMAN     # moveable local memory, KEYBOARD, OLECLI
     ./winhost scripts/owsnd.txt PROGMAN      # SOUND (tones on stderr), OLESVR
     ./winhost scripts/ow31.txt PROGMAN       # clipboard viewers, ClipCursor, bounds, EnumObjects...
@@ -1275,12 +1316,13 @@ Cyrillic; TrueType fonts map the characters to Unicode themselves.
 ## Not yet
 
 Win32: threads (CreateThread fails), access violations (no paging: a bad
-pointer reads what is there), the FPU's exceptions' own codes, the Unicode
-(W) functions, ADVAPI32 but the registry, WINMM's CALLBACK_EVENT and wave input,
-COMCTL32, OLE32, DDEML's
-Unicode functions; VxDs.
+pointer reads what is there), the FPU's exceptions' own codes, Unicode
+windows (Win32s has none either), ADVAPI32 but the registry, WINMM's
+CALLBACK_EVENT and wave input, COMCTL32, OLE32, OLEAUT32, WSOCK32, MPR,
+DDEML's Unicode functions, WM_NCCALCSIZE (never sent); VxDs. The Indeo
+codecs, and Windows' own codec drivers (MSVIDEO.DLL, MSACM.DLL as DLLs).
 Print Manager's own view of the queue (PRINTMAN.EXE's undocumented
-GetSpoolJob), Win32's comm functions (CreateFile "COM1"), printer drivers of Windows' own (.DRV files: WINN's are native DLLs), a
+GetSpoolJob), printer drivers of Windows' own (.DRV files: WINN's are native DLLs), a
 driver's private DEVMODE data, the mixer's inputs, `.GRP` files (`PROGMAN.INI` holds the groups as text), DLLs (`LoadLibrary`) of native applications;
 Windows 95's and NT's additions to Win16 (WOW, the thunks to Win32,
 paths, enhanced metafiles), BiDi, STRESS.DLL, the

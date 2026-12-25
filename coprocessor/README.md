@@ -786,3 +786,30 @@ was reported in the captured benchmark round.
 
 - [x] Restore Disk Manager navigation and Select/Eject hints in USB DEVICE
   mode on a separate line above the Esc/auto-exit hint (11.4c).
+
+## TODO: WINN programs, codecs and Win32s
+
+- [x] Win16 and Win32 programs under WINN run in the fast interpreters
+  (ring 3, IOPL 0) with the traces; JITMODE shows their statistics.
+- [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),
+  Cinepak.
+- [x] Win32s' functions (Unicode, file mappings, named objects, serial
+  ports, resources by language, printers) and Windows 3.1's list box, combo
+  box and edit control.
+- [ ] Try the above on a board: so far only the host build, the XRIP core
+  under qemu-arm and the ARM builds were run.
+- [ ] Indeo 3 (IV31, IV32): plays its sound only. The published decoders
+  are LGPL, their tables cannot be copied here. The other way is to run
+  Windows' own codec drivers (IR32.DLL, ICCVID.DRV) as Win16 DLLs through
+  MSVIDEO's ICOpen and ICDecompress.
+- [ ] MSVIDEO.DLL and MSACM.DLL for programs that call them (AVIFile,
+  DrawDib, acmStream ...).
+- [ ] Win32: COMCTL32, OLE32 and OLEAUT32, WSOCK32, MPR, WINMM's
+  CALLBACK_EVENT and wave input, threads.
+- [ ] WM_NCCALCSIZE is not sent: a program with a client area of its own
+  making gets the plain one.
+- [ ] A call of WINN's functions from a guest program takes about 60 guest
+  instructions through the gateway; the common ones could be shorter.
+- [ ] GetScrollRange after SetScrollInfo with a page gives the range less
+  the page; TPM_RETURNCMD works in TrackPopupMenuEx only;
+  EM_SETWORDBREAKPROC is not called.

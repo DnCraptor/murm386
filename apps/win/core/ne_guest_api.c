@@ -18,6 +18,8 @@ extern uint32_t GetSysColor(int);
 extern int MessageBox(uint16_t, const char *, const char *, unsigned int);
 extern int wsprintf(char *, const char *, ...);
 extern int WaitEvent(uint16_t);
+extern void *win_alloc(size_t);
+extern void win_free(void *);
 
 /* The segment of a selector: one of the program's, its PSP, a global block */
 static const win_ne_guest_segment *lookup_segment(
@@ -530,26 +532,45 @@ int win_ne_string(win_ne_guest_api_context *ctx, uint16_t sel, uint16_t off, cha
     return guest_copy_string(ctx, sel, off, dst, cap);
 }
 
+/* a program's string of any length, a copy (win_free); NULL if it has no end */
+static char *guest_string(win_ne_guest_api_context *ctx, uint16_t selector, uint16_t offset)
+{
+    uint32_t n = 0;
+    char c = 0;
+    if (selector || offset)
+        do {
+            if ((uint32_t)offset + n > 0xffffu || !read_segment(ctx, selector, offset + n, &c, 1))
+                return NULL;
+            n++;
+        } while (c);
+    char *s = (char *)win_alloc(n + 1u);
+    if (s && n)
+        read_segment(ctx, selector, offset, s, n);
+    return s;
+}
+
 /* MessageBox's strings: in a frame of its own, not in the dispatcher's
  * (which a program's nested window procedures stack up on its task) */
 static __attribute__((noinline)) uint32_t message_box(win_ne_guest_api_context *ctx,
                                                       win_ne_regs *cpu, uint32_t at)
 {
     uint16_t type, title_off, title_sel, text_off, text_sel, owner;
-    char title[128], message[512];
-    if (!read_stack_word(ctx, cpu, at, &type) ||
-        !read_stack_word(ctx, cpu, at + 2, &title_off) ||
-        !read_stack_word(ctx, cpu, at + 4, &title_sel) ||
-        !read_stack_word(ctx, cpu, at + 6, &text_off) ||
-        !read_stack_word(ctx, cpu, at + 8, &text_sel) ||
-        !read_stack_word(ctx, cpu, at + 10, &owner) ||
-        (title_sel ? !guest_copy_string(ctx, title_sel, title_off, title, sizeof(title)) :
-                     (memcpy(title, "Error", 6), 0)) ||     /* NULL: Windows' caption */
-        !guest_copy_string(ctx, text_sel, text_off, message, sizeof(message))) {
-        if (ctx) ctx->invalid_args = 1;
-        return 0;
-    }
-    return (uint16_t)MessageBox(owner, message, title, type);
+    char *title = NULL, *message = NULL;
+    uint32_t v = 0;
+    if (read_stack_word(ctx, cpu, at, &type) &&
+        read_stack_word(ctx, cpu, at + 2, &title_off) &&
+        read_stack_word(ctx, cpu, at + 4, &title_sel) &&
+        read_stack_word(ctx, cpu, at + 6, &text_off) &&
+        read_stack_word(ctx, cpu, at + 8, &text_sel) &&
+        read_stack_word(ctx, cpu, at + 10, &owner) &&
+        (!title_sel || (title = guest_string(ctx, title_sel, title_off)) != NULL) &&
+        (message = guest_string(ctx, text_sel, text_off)) != NULL)
+        v = (uint16_t)MessageBox(owner, message, title ? title : "Error", type);    /* NULL: Windows' caption */
+    else if (ctx)
+        ctx->invalid_args = 1;
+    win_free(title);
+    win_free(message);
+    return v;
 }
 
 int win_ne_guest_caller(void *opaque, win_ne_regs *cpu, uint16_t *cs, uint16_t *ip)

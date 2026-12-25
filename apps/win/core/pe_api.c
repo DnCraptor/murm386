@@ -15,7 +15,7 @@
 #include <string.h>
 #if defined(__arm__) || defined(__thumb__) || defined(WINN_NE_HOST)
 #include "wincore.h"
-#include "pe_int.h"
+#include "pe_w32.h"
 #include "x86bridge.h"
 #include "windll.h"
 
@@ -25,18 +25,6 @@
 /* WINN's modules as HMODULEs: where Windows 95 has KERNEL32 */
 #define NATIVE_HMODULE(m) (0xbff70000u + ((uint32_t)(m) << 16))
 #define IS_NATIVE_HMODULE(h) ((h) >= 0xbff70000u && (h) < NATIVE_HMODULE(PE_MODULES) && !((h) & 0xffffu))
-
-#define PE_HANDLE(i) (0x100u + (uint32_t)(i))
-#define CURRENT_PROCESS 0xffffffffu
-#define CURRENT_THREAD 0xfffffffeu
-
-enum {
-    ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_TOO_MANY_OPEN_FILES = 4,
-    ERROR_ACCESS_DENIED = 5, ERROR_INVALID_HANDLE = 6, ERROR_NOT_ENOUGH_MEMORY = 8,
-    ERROR_NO_MORE_FILES = 18, ERROR_NOT_SUPPORTED = 50, ERROR_FILE_EXISTS = 80,
-    ERROR_INVALID_PARAMETER = 87, ERROR_INSUFFICIENT_BUFFER = 122, ERROR_MOD_NOT_FOUND = 126,
-    ERROR_PROC_NOT_FOUND = 127, ERROR_ALREADY_EXISTS = 183, ERROR_ENVVAR_NOT_FOUND = 203
-};
 
 /* the last c in s, NULL none (strrchr: WINN's target has none) */
 static char *last_of(const char *s, char c)
@@ -368,7 +356,7 @@ static uint32_t heap_realloc(win_pe_ctx *ctx, uint32_t heap, uint32_t p, uint32_
     return q;
 }
 
-static int new_handle(win_pe_ctx *ctx, uint8_t kind, int32_t fd, uint32_t value)
+int pe_new_handle(win_pe_ctx *ctx, uint8_t kind, int32_t fd, uint32_t value)
 {
     for (int i = 0; i < PE_HANDLES; i++)
         if (!ctx->handle[i].kind) {
@@ -383,7 +371,7 @@ static int new_handle(win_pe_ctx *ctx, uint8_t kind, int32_t fd, uint32_t value)
 static uint32_t heap_create(win_pe_ctx *ctx)
 {
     pe_heap *h = (pe_heap *)calloc(1, sizeof(pe_heap));
-    int i = h ? new_handle(ctx, PE_H_HEAP, 0, (uint32_t)(uintptr_t)h) : -1;
+    int i = h ? pe_new_handle(ctx, PE_H_HEAP, 0, (uint32_t)(uintptr_t)h) : -1;
     if (i < 0) {
         free(h);
         return 0;
@@ -418,7 +406,7 @@ void win_pe_start(win_pe_ctx *ctx, const char *cmdline)
     /* the standard handles (the first three): what is written to them
      * goes nowhere */
     for (int i = 0; i < 3; i++)
-        new_handle(ctx, PE_H_STD, i, 0);
+        pe_new_handle(ctx, PE_H_STD, i, 0);
     ctx->heap = heap_create(ctx);
     char line[400];
     pe_fmt(line, sizeof(line), "%s%s%s", ctx->path, cmdline && *cmdline ? " " : "",
@@ -429,7 +417,7 @@ void win_pe_start(win_pe_ctx *ctx, const char *cmdline)
     if (ctx->cmdline_w) {
         uint8_t *w = (uint8_t *)win_pe_ptr(ctx->img, ctx->cmdline_w, 2u * n);
         for (uint32_t i = 0; i < n; i++)
-            pe_wr16(w + 2 * i, (uint8_t)line[i]);
+            pe_wr16(w + 2 * i, win_ansi_unicode((uint8_t)line[i]));
     }
     char *env = (char *)win_alloc(4096);
     int len = env ? win_file_environment(env, 4096) : 0;
@@ -449,11 +437,9 @@ void win_pe_end(win_pe_ctx *ctx)
 {
     win_pe_dlls_end(ctx);
     pe_user_end(ctx);
+    win_pe_w32_end(ctx);                    /* its files, objects, ports */
     for (int i = 0; i < PE_HANDLES; i++)
         switch (ctx->handle[i].kind) {
-        case PE_H_FILE:
-            _lclose((HFILE)ctx->handle[i].fd);
-            break;
         case PE_H_HEAP:
         case PE_H_FIND:
             free((void *)(uintptr_t)ctx->handle[i].value);
@@ -593,7 +579,7 @@ static void st_of(uint64_t ft, SYSTEMTIME_N *t)
 static uint64_t rd64(const uint8_t *p) { return pe_rd32(p) | (uint64_t)pe_rd32(p + 4) << 32; }
 static void wr64(uint8_t *p, uint64_t v) { pe_wr32(p, (uint32_t)v); pe_wr32(p + 4, (uint32_t)(v >> 32)); }
 
-static uint64_t ft_of_dos(WORD date, WORD time)
+uint64_t pe_ft_of_dos(uint16_t date, uint16_t time)
 {
     SYSTEMTIME_N t = { 0 };
     t.wYear = (WORD)(1980 + (date >> 9));
@@ -624,7 +610,7 @@ typedef struct {
     WINFIND_N e[1];
 } pe_find;
 
-static int handle_index(win_pe_ctx *ctx, uint32_t h, uint8_t kind)
+int pe_handle_index(win_pe_ctx *ctx, uint32_t h, uint8_t kind)
 {
     uint32_t i = h - PE_HANDLE(0);
     return i < PE_HANDLES && ctx->handle[i].kind == kind ? (int)i : -1;
@@ -633,7 +619,7 @@ static int handle_index(win_pe_ctx *ctx, uint32_t h, uint8_t kind)
 /* a std handle (GetStdHandle's: STD_INPUT -10 ...) */
 static int std_of(win_pe_ctx *ctx, uint32_t h)
 {
-    int i = handle_index(ctx, h, PE_H_STD);
+    int i = pe_handle_index(ctx, h, PE_H_STD);
     return i >= 0 ? ctx->handle[i].fd : -1;
 }
 
@@ -641,7 +627,7 @@ static void fill_find(uint8_t *d, const WINFIND_N *e)
 {
     memset(d, 0, 320);
     pe_wr32(d, e->attr ? e->attr : 0x80u);
-    uint64_t ft = ft_of_dos(e->date, e->time);
+    uint64_t ft = pe_ft_of_dos(e->date, e->time);
     wr64(d + 4, ft);
     wr64(d + 12, ft);
     wr64(d + 20, ft);
@@ -658,6 +644,9 @@ static __attribute__((noinline)) uint32_t create_file(pe_args *a, win_pe_ctx *ct
         return 0xffffffffu;
     if (!lstrcmpi(name, "CON") || !lstrcmpi(name, "CONOUT$") || !lstrcmpi(name, "CONIN$"))
         return PE_HANDLE(lstrcmpi(name, "CONIN$") ? 1 : 0);
+    const uint32_t port = pe_comm_open(ctx, name);
+    if (port)
+        return port;
     int exists = win_file_attr(name, 0, 0) >= 0;
     int mode = (access & 0xc0000000u) == 0xc0000000u ? OF_READWRITE :
                (access & 0x40000000u) ? OF_WRITE : OF_READ;
@@ -697,7 +686,7 @@ static __attribute__((noinline)) uint32_t create_file(pe_args *a, win_pe_ctx *ct
         ctx->last_error = exists ? ERROR_ACCESS_DENIED : ERROR_FILE_NOT_FOUND;
         return 0xffffffffu;
     }
-    int i = new_handle(ctx, PE_H_FILE, (int32_t)f, 0);
+    int i = pe_new_handle(ctx, PE_H_FILE, (int32_t)f, 0);
     if (i < 0) {
         _lclose(f);
         ctx->last_error = ERROR_TOO_MANY_OPEN_FILES;
@@ -709,7 +698,7 @@ static __attribute__((noinline)) uint32_t create_file(pe_args *a, win_pe_ctx *ct
 
 static int file_of(win_pe_ctx *ctx, uint32_t h)
 {
-    int i = handle_index(ctx, h, PE_H_FILE);
+    int i = pe_handle_index(ctx, h, PE_H_FILE);
     if (i < 0) {
         ctx->last_error = ERROR_INVALID_HANDLE;
         return -1;
@@ -812,7 +801,7 @@ static int env_set(win_pe_ctx *ctx, const char *name, const char *value)
 
 /* the module of an HMODULE: the program's, a DLL's, WINN's (NATIVE_HMODULE),
  * -1 none */
-static int module_index(win_pe_ctx *ctx, uint32_t h)
+int pe_module_index(win_pe_ctx *ctx, uint32_t h)
 {
     if (!h)
         return 0;
@@ -846,7 +835,7 @@ static __attribute__((noinline)) uint32_t module_file(pe_args *a, win_pe_ctx *ct
         lstrcat(path, win_pe_module_names[(h - NATIVE_HMODULE(0)) >> 16]);
         lstrcat(path, ".DLL");
     } else {
-        int m = module_index(ctx, h);
+        int m = pe_module_index(ctx, h);
         if (m < 0) {
             ctx->last_error = ERROR_MOD_NOT_FOUND;
             return 0;
@@ -861,7 +850,7 @@ static __attribute__((noinline)) uint32_t module_file(pe_args *a, win_pe_ctx *ct
     if (wide) {
         uint8_t *w = (uint8_t *)pe_buf(a, buf, 2u * (n + 1u));
         for (uint32_t i = 0; w && i <= n; i++)
-            pe_wr16(w + 2 * i, i < n ? (uint8_t)path[i] : 0);
+            pe_wr16(w + 2 * i, i < n ? win_ansi_unicode((uint8_t)path[i]) : 0);
     } else {
         char *p = (char *)pe_buf(a, buf, n + 1u);
         if (p) {
@@ -870,97 +859,6 @@ static __attribute__((noinline)) uint32_t module_file(pe_args *a, win_pe_ctx *ct
         }
     }
     return n;
-}
-
-static int ctype(int c)
-{
-    int t = 0;
-    if (c >= 'A' && c <= 'Z') t |= 0x101;
-    if (c >= 'a' && c <= 'z') t |= 0x102;
-    if (c >= 0xc0 && c <= 0xde && c != 0xd7) t |= 0x101;
-    if (c >= 0xdf && c <= 0xff && c != 0xf7) t |= 0x102;
-    if (c >= '0' && c <= '9') t |= 0x84;
-    if (c == ' ' || (c >= 9 && c <= 13)) t |= 0x08;
-    if (c == ' ' || c == 9) t |= 0x40;
-    if (c < 32 || c == 127) t |= 0x20;
-    if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) t |= 0x80;
-    if ((c > 32 && c < 127 && !(t & 0x104)) || (c >= 0xa1 && c < 0xc0) || c == 0xd7 || c == 0xf7)
-        t |= 0x10;
-    return t;
-}
-
-static int locale_info(uint32_t type, char *out, size_t cap)
-{
-    static const struct { uint32_t type; const char *value; } info[] = {
-        { 0x1004, "1252" }, { 0x000b, "437" }, { 0x000e, "." }, { 0x000f, "," },
-        { 0x001d, "/" }, { 0x001e, ":" }, { 0x1001, "English" }, { 0x0003, "ENU" },
-        { 0x0006, "United States" }, { 0x0005, "1" }, { 0x000c, "," }, { 0x000d, "1" },
-        { 0x0014, "$" }, { 0x0001, "0409" }, { 0x0002, "English (United States)" },
-        { 0x0007, "USA" }, { 0x001f, "M/d/yy" }, { 0x0020, "dddd, MMMM dd, yyyy" },
-        { 0x1003, "h:mm:ss tt" }, { 0x0028, "AM" }, { 0x0029, "PM" }, { 0x0021, "0" },
-        { 0x0023, "0" }, { 0x0025, "0" }, { 0x0010, "3;0" }, { 0x0011, "2" },
-        { 0x0012, "1" }, { 0x0019, "2" }, { 0x0015, "." }, { 0x0016, "," },
-    };
-    for (unsigned i = 0; i < sizeof(info) / sizeof(info[0]); i++)
-        if (info[i].type == (type & 0xffffu)) {
-            pe_fmt(out, cap, "%s", info[i].value);
-            return 1;
-        }
-    return 0;
-}
-
-static const char *const months[] = { "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December" };
-static const char *const days[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
-    "Friday", "Saturday" };
-
-/* GetDateFormat's and GetTimeFormat's pictures */
-static void format_time(const SYSTEMTIME_N *t, const char *pic, char *out, size_t cap)
-{
-    size_t n = 0;
-    while (*pic && n + 16 < cap) {
-        char c = *pic;
-        int run = 1;
-        while (pic[run] == c)
-            run++;
-        if (c == '\'') {
-            pic++;
-            while (*pic && *pic != '\'' && n + 1 < cap)
-                out[n++] = *pic++;
-            if (*pic)
-                pic++;
-            continue;
-        }
-        char v[32] = "";
-        switch (c) {
-        case 'd':
-            if (run >= 4) pe_fmt(v, sizeof(v), "%s", days[t->wDayOfWeek % 7]);
-            else if (run == 3) pe_fmt(v, sizeof(v), "%.3s", days[t->wDayOfWeek % 7]);
-            else pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", t->wDay);
-            break;
-        case 'M':
-            if (run >= 4) pe_fmt(v, sizeof(v), "%s", months[(t->wMonth + 11) % 12]);
-            else if (run == 3) pe_fmt(v, sizeof(v), "%.3s", months[(t->wMonth + 11) % 12]);
-            else pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", t->wMonth);
-            break;
-        case 'y':
-            pe_fmt(v, sizeof(v), run >= 3 ? "%u" : run == 2 ? "%02u" : "%u",
-                     run >= 3 ? t->wYear : t->wYear % 100u);
-            break;
-        case 'h': pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", (t->wHour + 11) % 12 + 1); break;
-        case 'H': pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", t->wHour); break;
-        case 'm': pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", t->wMinute); break;
-        case 's': pe_fmt(v, sizeof(v), run == 2 ? "%02u" : "%u", t->wSecond); break;
-        case 't': pe_fmt(v, sizeof(v), "%.*s", run == 1 ? 1 : 2, t->wHour < 12 ? "AM" : "PM"); break;
-        default:
-            pe_fmt(v, sizeof(v), "%.*s", run < 31 ? run : 31, pic);
-            break;
-        }
-        pic += run;
-        for (const char *p = v; *p && n + 1 < cap; p++)
-            out[n++] = *p;
-    }
-    out[n] = 0;
 }
 
 /* the calls with buffers of their own: not in kernel32()'s frame, which
@@ -1035,47 +933,6 @@ static __attribute__((noinline)) int kernel32_more(pe_args *a, uint16_t service,
             ctx->last_error = ERROR_FILE_NOT_FOUND;
         break;
     }
-    case PEF_GetLocaleInfoA: {
-        char s[64];
-        if (!locale_info(pe_arg(a, 1), s, sizeof(s))) {
-            ctx->last_error = ERROR_INVALID_PARAMETER;
-            break;
-        }
-        uint32_t n = (uint32_t)strlen(s) + 1u, size = pe_arg(a, 3);
-        if (!size)
-            v = n;
-        else if (size >= n && pe_buf(a, pe_arg(a, 2), n))
-            memcpy(pe_buf(a, pe_arg(a, 2), n), s, n), v = n;
-        else
-            ctx->last_error = ERROR_INSUFFICIENT_BUFFER;
-        break;
-    }
-    case PEF_FormatMessageA: {
-        uint32_t flags = pe_arg(a, 0), id = pe_arg(a, 2), buf = pe_arg(a, 4), size = pe_arg(a, 5);
-        char text[300];
-        if (flags & 0x400u) {               /* FORMAT_MESSAGE_FROM_STRING */
-            const char *s = pe_str(a, pe_arg(a, 1));
-            pe_fmt(text, sizeof(text), "%s", s ? s : "");
-        } else {
-            pe_fmt(text, sizeof(text), "Error %lu.\r\n", (unsigned long)id);
-        }
-        uint32_t n = (uint32_t)strlen(text);
-        if (flags & 0x100u) {               /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
-            uint8_t *pp = (uint8_t *)pe_buf(a, buf, 4);
-            uint32_t p = pe_strdup(ctx, text);
-            if (pp && p) {
-                pe_wr32(pp, p);
-                v = n;
-            }
-        } else if (size > n) {
-            char *p = (char *)pe_buf(a, buf, n + 1u);
-            if (p) {
-                memcpy(p, text, n + 1u);
-                v = n;
-            }
-        }
-        break;
-    }
     case PEF_CopyFileA: {
         const char *s = pe_str(a, pe_arg(a, 0)), *d = pe_str(a, pe_arg(a, 1));
         if (!s || !d)
@@ -1118,7 +975,7 @@ static __attribute__((noinline)) int kernel32_more(pe_args *a, uint16_t service,
     case PEF_GetDiskFreeSpaceA: {
         const char *root = pe_arg(a, 0) ? pe_str(a, pe_arg(a, 0)) : NULL;
         DWORD free_bytes = 0, total = 0;
-        if (!GetDiskFreeSpaceN(drive_of(root), &free_bytes, &total))
+        if (!GetDiskFreeSpaceN(drive_of(root) + 1, &free_bytes, &total))
             break;
         const uint32_t vals[4] = { 8, 512, free_bytes / 4096u, total / 4096u };
         for (unsigned k = 0; k < 4; k++) {
@@ -1425,34 +1282,6 @@ static int rtl_unwind(pe_args *a, uint32_t *eax)
 
 /* ---------------------------------------------------------------- Win32s' more */
 
-/* a handle waited for: 1 signaled (an auto-reset event reset, a
- * semaphore's count taken), 0 not yet, -1 none of the program's */
-static int signaled(win_pe_ctx *ctx, uint32_t h)
-{
-    uint32_t i = h - PE_HANDLE(0);
-    if (h == CURRENT_PROCESS || h == CURRENT_THREAD)
-        return 0;
-    if (i >= PE_HANDLES || !ctx->handle[i].kind)
-        return -1;
-    switch (ctx->handle[i].kind) {
-    case PE_H_EVENT:
-        if (!ctx->handle[i].value)
-            return 0;
-        if (!ctx->handle[i].fd)             /* auto-reset */
-            ctx->handle[i].value = 0;
-        return 1;
-    case PE_H_SEMAPHORE:
-        if (!ctx->handle[i].value)
-            return 0;
-        ctx->handle[i].value--;
-        return 1;
-    case PE_H_PROCESS:                      /* the task it started: gone */
-        return !ctx->handle[i].value || !IsTask((HTASK)ctx->handle[i].value);
-    default:
-        return 1;                           /* one thread: its mutexes are its own */
-    }
-}
-
 /* WaitForSingleObject, WaitForMultipleObjects: the handles' first one
  * signaled (all of them with all), the other tasks running meanwhile */
 static int wait_for(pe_args *a, const uint32_t *h, uint32_t n, int all, uint32_t ms,
@@ -1463,7 +1292,7 @@ static int wait_for(pe_args *a, const uint32_t *h, uint32_t n, int all, uint32_t
     for (;;) {
         uint32_t done = 0;
         for (uint32_t k = 0; k < n; k++) {
-            int s = signaled(ctx, h[k]);
+            int s = pe_signaled(ctx, h[k], !all);
             if (s < 0) {
                 ctx->last_error = ERROR_INVALID_HANDLE;
                 *v = 0xffffffffu;           /* WAIT_FAILED */
@@ -1475,7 +1304,9 @@ static int wait_for(pe_args *a, const uint32_t *h, uint32_t n, int all, uint32_t
             }
             done += (uint32_t)s;
         }
-        if (all && done == n) {
+        if (all && done == n) {             /* all at once are taken */
+            for (uint32_t k = 0; k < n; k++)
+                pe_signaled(ctx, h[k], 1);
             *v = 0;
             return 1;
         }
@@ -1483,11 +1314,9 @@ static int wait_for(pe_args *a, const uint32_t *h, uint32_t n, int all, uint32_t
             *v = 0x102u;                    /* WAIT_TIMEOUT */
             return 1;
         }
-        int waits = 0;                      /* only a task's end will come */
-        for (uint32_t k = 0; k < n; k++) {
-            uint32_t i = h[k] - PE_HANDLE(0);
-            waits |= i < PE_HANDLES && ctx->handle[i].kind == PE_H_PROCESS;
-        }
+        int waits = 0;                      /* a task's end, another program's object */
+        for (uint32_t k = 0; k < n; k++)
+            waits |= pe_shared(ctx, h[k]);
         if (!waits && ms == 0xffffffffu) {
             *v = 0;                         /* nothing else can set them */
             return 1;
@@ -1807,25 +1636,6 @@ static __attribute__((noinline)) int kernel32_win32s(pe_args *a, uint16_t servic
         }
         break;
     }
-    case PEF_CreateSemaphoreA: {
-        int i = new_handle(ctx, PE_H_SEMAPHORE, (int32_t)pe_arg(a, 2), pe_arg(a, 1));
-        v = i >= 0 ? PE_HANDLE(i) : 0;
-        break;
-    }
-    case PEF_ReleaseSemaphore: {
-        int i = handle_index(ctx, pe_arg(a, 0), PE_H_SEMAPHORE);
-        if (i < 0)
-            break;
-        uint8_t *prev = pe_arg(a, 2) ? (uint8_t *)pe_buf(a, pe_arg(a, 2), 4) : NULL;
-        if (prev)
-            pe_wr32(prev, ctx->handle[i].value);
-        if (ctx->handle[i].value + pe_arg(a, 1) > (uint32_t)ctx->handle[i].fd)
-            break;                          /* past its maximum */
-        ctx->handle[i].value += pe_arg(a, 1);
-        v = 1;
-        break;
-    }
-    case PEF_PulseEvent: v = handle_index(ctx, pe_arg(a, 0), PE_H_EVENT) >= 0; break;
     case PEF_WaitForMultipleObjects: {
         uint32_t n = pe_arg(a, 0), h[64];
         const uint8_t *p = n && n <= 64 ? (const uint8_t *)pe_buf(a, pe_arg(a, 1), 4u * n) : NULL;
@@ -1869,8 +1679,8 @@ static __attribute__((noinline)) int kernel32_win32s(pe_args *a, uint16_t servic
                               r == 8 ? ERROR_NOT_ENOUGH_MEMORY : 193;  /* ERROR_BAD_EXE_FORMAT */
             break;
         }
-        int ip = new_handle(ctx, PE_H_PROCESS, 0, IsTask((HTASK)r) ? r : 0);
-        int it = new_handle(ctx, PE_H_PROCESS, 0, IsTask((HTASK)r) ? r : 0);
+        int ip = pe_new_handle(ctx, PE_H_PROCESS, 0, IsTask((HTASK)r) ? r : 0);
+        int it = pe_new_handle(ctx, PE_H_PROCESS, 0, IsTask((HTASK)r) ? r : 0);
         pe_wr32(pi, ip >= 0 ? PE_HANDLE(ip) : 0);
         pe_wr32(pi + 4, it >= 0 ? PE_HANDLE(it) : 0);
         pe_wr32(pi + 8, r);
@@ -1956,7 +1766,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         if (IS_NATIVE_HMODULE(h))
             v = win_pe_native_proc(img, (int)((h - NATIVE_HMODULE(0)) >> 16), name, (uint16_t)p);
         else
-            v = win_pe_export(img, module_index(ctx, h), name, (uint16_t)p);
+            v = win_pe_export(img, pe_module_index(ctx, h), name, (uint16_t)p);
         if (!v)
             ctx->last_error = ERROR_PROC_NOT_FOUND;
         break;
@@ -1969,7 +1779,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         break;
     }
     case PEF_FreeLibrary: {
-        int m = module_index(ctx, pe_arg(a, 0));
+        int m = pe_module_index(ctx, pe_arg(a, 0));
         if (m > 0 && img->mod[m].refs)
             img->mod[m].refs--;
         v = 1;
@@ -2130,7 +1940,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     case PEF_DosDateTimeToFileTime: {
         uint8_t *f = (uint8_t *)pe_buf(a, pe_arg(a, 2), 8);
         if (f)
-            wr64(f, ft_of_dos((WORD)pe_arg(a, 0), (WORD)pe_arg(a, 1)));
+            wr64(f, pe_ft_of_dos((WORD)pe_arg(a, 0), (WORD)pe_arg(a, 1)));
         v = f != NULL;
         break;
     }
@@ -2157,11 +1967,14 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         }
         t.wDayOfWeek = (WORD)((days_of(t.wYear, t.wMonth, t.wDay) + 1) % 7);
         const char *p = pic ? pe_str(a, pic) : NULL;
-        if (!p)
-            p = service == PEF_GetTimeFormatA ? "h:mm:ss tt" :
-                (flags & 2u) ? "dddd, MMMM dd, yyyy" : "M/d/yy";
+        char own[64];
+        if (!p) {
+            pe_locale_info(service == PEF_GetTimeFormatA ? 0x1003 : (flags & 2u) ? 0x20 : 0x1f, own,
+                           sizeof(own));
+            p = own;
+        }
         char out[96];
-        format_time(&t, p, out, sizeof(out));
+        pe_format_time(&t, p, out, sizeof(out));
         uint32_t n = (uint32_t)strlen(out) + 1u;
         if (!size)
             v = n;
@@ -2169,173 +1982,6 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
             ctx->last_error = ERROR_INSUFFICIENT_BUFFER;
         else if ((p = (const char *)pe_buf(a, buf, n)) != NULL)
             memcpy((char *)p, out, n), v = n;
-        break;
-    }
-    case PEF_GetACP: v = 1252; break;
-    case PEF_GetOEMCP: v = 437; break;
-    case PEF_IsValidCodePage: {
-        uint32_t cp = pe_arg(a, 0);
-        v = cp == 437 || cp == 850 || cp == 866 || cp == 1252;
-        break;
-    }
-    case PEF_GetCPInfo: {
-        uint8_t *c = (uint8_t *)pe_buf(a, pe_arg(a, 1), 20);
-        if (c) {
-            memset(c, 0, 20);
-            pe_wr32(c, 1);
-            c[4] = '?';
-        }
-        v = c != NULL;
-        break;
-    }
-    case PEF_IsDBCSLeadByte: v = 0; break;
-    case PEF_MultiByteToWideChar: {
-        uint32_t src = pe_arg(a, 2), dst = pe_arg(a, 4);
-        int32_t len = (int32_t)pe_arg(a, 3), size = (int32_t)pe_arg(a, 5);
-        const char *s = len < 0 ? pe_str(a, src) : (const char *)pe_buf(a, src, (uint32_t)len);
-        if (!s && len)
-            break;
-        uint32_t n = len < 0 ? (uint32_t)strlen(s) + 1u : (uint32_t)len;
-        if (!size) {
-            v = n;
-            break;
-        }
-        if ((uint32_t)size < n) {
-            ctx->last_error = ERROR_INSUFFICIENT_BUFFER;
-            break;
-        }
-        uint8_t *d = (uint8_t *)pe_buf(a, dst, 2u * n);
-        for (uint32_t i = 0; d && i < n; i++)
-            pe_wr16(d + 2 * i, (uint8_t)s[i]);
-        v = d ? n : 0;
-        break;
-    }
-    case PEF_WideCharToMultiByte: {
-        uint32_t src = pe_arg(a, 2), dst = pe_arg(a, 4), used = pe_arg(a, 7);
-        int32_t len = (int32_t)pe_arg(a, 3), size = (int32_t)pe_arg(a, 5);
-        uint32_t n = 0;
-        if (len < 0) {
-            const uint8_t *w;
-            while ((w = (const uint8_t *)pe_buf(a, src + 2u * n, 2)) != NULL && pe_rd16(w))
-                n++;
-            n++;
-        } else {
-            n = (uint32_t)len;
-        }
-        const uint8_t *w = (const uint8_t *)pe_buf(a, src, 2u * n);
-        if (!w && n)
-            break;
-        if (!size) {
-            v = n;
-            break;
-        }
-        if ((uint32_t)size < n) {
-            ctx->last_error = ERROR_INSUFFICIENT_BUFFER;
-            break;
-        }
-        char *d = (char *)pe_buf(a, dst, n);
-        int missed = 0;
-        for (uint32_t i = 0; d && i < n; i++) {
-            uint16_t c = pe_rd16(w + 2 * i);
-            d[i] = c < 256 ? (char)c : '?';
-            missed |= c >= 256;
-        }
-        if (used) {
-            uint8_t *u = (uint8_t *)pe_buf(a, used, 4);
-            if (u)
-                pe_wr32(u, (uint32_t)missed);
-        }
-        v = d ? n : 0;
-        break;
-    }
-    case PEF_GetStringTypeA:
-    case PEF_GetStringTypeW: {
-        int w = service == PEF_GetStringTypeW;
-        uint32_t type = pe_arg(a, w ? 0 : 1), src = pe_arg(a, w ? 1 : 2);
-        int32_t len = (int32_t)pe_arg(a, w ? 2 : 3);
-        uint32_t out = pe_arg(a, w ? 3 : 4), n = 0;
-        if (len < 0) {
-            if (w) {
-                const uint8_t *c;
-                while ((c = (const uint8_t *)pe_buf(a, src + 2u * n, 2)) != NULL && pe_rd16(c))
-                    n++;
-            } else {
-                const char *s = pe_str(a, src);
-                n = s ? (uint32_t)strlen(s) : 0;
-            }
-            n++;
-        } else {
-            n = (uint32_t)len;
-        }
-        const uint8_t *s = (const uint8_t *)pe_buf(a, src, w ? 2u * n : n);
-        uint8_t *o = (uint8_t *)pe_buf(a, out, 2u * n);
-        if (type != 1 || !s || !o)
-            break;
-        for (uint32_t i = 0; i < n; i++)
-            pe_wr16(o + 2 * i, (uint16_t)ctype(w ? (pe_rd16(s + 2 * i) < 256 ? pe_rd16(s + 2 * i) : 'A')
-                                                : s[i]));
-        v = 1;
-        break;
-    }
-    case PEF_LCMapStringA:
-    case PEF_LCMapStringW: {
-        int w = service == PEF_LCMapStringW, sz = w ? 2 : 1;
-        uint32_t flags = pe_arg(a, 1), src = pe_arg(a, 2), dst = pe_arg(a, 4);
-        int32_t len = (int32_t)pe_arg(a, 3), size = (int32_t)pe_arg(a, 5);
-        uint32_t n = 0;
-        if (len < 0) {
-            const uint8_t *c;
-            while ((c = (const uint8_t *)pe_buf(a, src + (uint32_t)sz * n, (uint32_t)sz)) != NULL &&
-                   (w ? pe_rd16(c) : *c))
-                n++;
-            n++;
-        } else {
-            n = (uint32_t)len;
-        }
-        const uint8_t *s = (const uint8_t *)pe_buf(a, src, (uint32_t)sz * n);
-        if (!s)
-            break;
-        if (!size) {
-            v = n;
-            break;
-        }
-        if ((uint32_t)size < n)
-            break;
-        uint8_t *d = (uint8_t *)pe_buf(a, dst, (uint32_t)sz * n);
-        for (uint32_t i = 0; d && i < n; i++) {
-            unsigned c = w ? pe_rd16(s + 2 * i) : s[i];
-            if ((flags & 0x100u) && c < 256 && (ctype((int)c) & 1))
-                c += 32;
-            else if ((flags & 0x200u) && c < 256 && (ctype((int)c) & 2) && c != 0xdf && c != 0xff)
-                c -= 32;
-            if (w)
-                pe_wr16(d + 2 * i, (uint16_t)c);
-            else
-                d[i] = (uint8_t)c;
-        }
-        v = d ? n : 0;
-        break;
-    }
-    case PEF_CompareStringA: {
-        uint32_t flags = pe_arg(a, 1);
-        int32_t n1 = (int32_t)pe_arg(a, 3), n2 = (int32_t)pe_arg(a, 5);
-        const char *s1 = n1 < 0 ? pe_str(a, pe_arg(a, 2)) : (const char *)pe_buf(a, pe_arg(a, 2), (uint32_t)n1);
-        const char *s2 = n2 < 0 ? pe_str(a, pe_arg(a, 4)) : (const char *)pe_buf(a, pe_arg(a, 4), (uint32_t)n2);
-        if ((!s1 && n1) || (!s2 && n2))
-            break;
-        size_t l1 = n1 < 0 ? strlen(s1) : (size_t)n1, l2 = n2 < 0 ? strlen(s2) : (size_t)n2;
-        int r = 0;
-        for (size_t i = 0; !r && i < l1 && i < l2; i++) {
-            int c1 = (uint8_t)s1[i], c2 = (uint8_t)s2[i];
-            if (flags & 1u) {
-                if (ctype(c1) & 1) c1 += 32;
-                if (ctype(c2) & 1) c2 += 32;
-            }
-            r = c1 - c2;
-        }
-        if (!r)
-            r = l1 < l2 ? -1 : l1 > l2;
-        v = r < 0 ? 1 : r > 0 ? 3 : 2;
         break;
     }
     case PEF_GetStdHandle: {
@@ -2354,7 +2000,8 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     }
     case PEF_GetFileType: {
         uint32_t h = pe_arg(a, 0);
-        v = std_of(ctx, h) >= 0 ? 2 : handle_index(ctx, h, PE_H_FILE) >= 0 ? 1 : 0;
+        v = std_of(ctx, h) >= 0 || pe_handle_index(ctx, h, PE_H_COMM) >= 0 ? 2 :
+            pe_handle_index(ctx, h, PE_H_FILE) >= 0 ? 1 : 0;
         break;
     }
     case PEF_CreateFileA: v = create_file(a, ctx); break;
@@ -2365,15 +2012,24 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         void *p = n ? pe_buf(a, buf, n) : NULL;
         if (a->bad)
             break;
+        /* an OVERLAPPED: where in the file; it is done at once */
+        uint8_t *ov = pe_arg(a, 4) ? (uint8_t *)pe_buf(a, pe_arg(a, 4), 20) : NULL;
         uint32_t got = 0;
-        int s = std_of(ctx, h);
+        int s = std_of(ctx, h), port = pe_handle_index(ctx, h, PE_H_COMM);
         if (s >= 0) {
             got = service == PEF_WriteFile ? n : 0;     /* nowhere, nothing */
+            v = 1;
+        } else if (port >= 0) {
+            int r = pe_comm_io(ctx, port, service == PEF_WriteFile, ov != NULL, (uint8_t *)p, n, &got);
+            if (r != 1)
+                return r;
             v = 1;
         } else {
             int fd = file_of(ctx, h);
             if (fd < 0)
                 break;
+            if (ov)
+                _llseek((HFILE)fd, (LONG)pe_rd32(ov + 8), 0);
             LONG r = service == PEF_ReadFile ? _hread((HFILE)fd, p, (LONG)n)
                                              : _hwrite((HFILE)fd, p, (LONG)n);
             if (r < 0) {
@@ -2383,9 +2039,20 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
                 v = 1;
             }
             got = (uint32_t)r;
+            if (ov && n && !got && v && service == PEF_ReadFile) {      /* beyond its end */
+                ctx->last_error = ERROR_HANDLE_EOF;
+                v = 0;
+            }
         }
         if (dp)
             pe_wr32(dp, got);
+        if (ov) {
+            pe_wr32(ov, 0);
+            pe_wr32(ov + 4, got);
+            const uint32_t event = pe_rd32(ov + 16);
+            if (event)
+                pe_set_event(ctx, event);
+        }
         break;
     }
     case PEF_SetFilePointer: {
@@ -2441,38 +2108,13 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         }
         if (!win_file_time((HFILE)fd, 0, &date, &time))
             break;
-        uint64_t ft = ft_of_dos(date, time);
+        uint64_t ft = pe_ft_of_dos(date, time);
         for (unsigned k = 1; k <= 3; k++) {
             uint8_t *p = pe_arg(a, k) ? (uint8_t *)pe_buf(a, pe_arg(a, k), 8) : NULL;
             if (p)
                 wr64(p, ft);
         }
         v = 1;
-        break;
-    }
-    case PEF_CloseHandle: {
-        uint32_t i = pe_arg(a, 0) - PE_HANDLE(0);
-        if (i >= PE_HANDLES || !ctx->handle[i].kind) {
-            ctx->last_error = ERROR_INVALID_HANDLE;
-            break;
-        }
-        if (ctx->handle[i].kind == PE_H_STD) {
-            v = 1;
-            break;
-        }
-        if (ctx->handle[i].kind == PE_H_FILE)
-            _lclose((HFILE)ctx->handle[i].fd);
-        if (ctx->handle[i].kind == PE_H_FIND || ctx->handle[i].kind == PE_H_HEAP)
-            break;                          /* not theirs to close */
-        ctx->handle[i].kind = PE_H_FREE;
-        v = 1;
-        break;
-    }
-    case PEF_DuplicateHandle: {
-        uint8_t *d = (uint8_t *)pe_buf(a, pe_arg(a, 3), 4);
-        if (d)
-            pe_wr32(d, pe_arg(a, 1));
-        v = d != NULL;
         break;
     }
     case PEF_GetFileAttributesA: {
@@ -2502,7 +2144,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
             break;
         f->n = WinFindFilesN(spec, 0x16, f->e, 256);
         f->at = 0;
-        int i = f->n ? new_handle(ctx, PE_H_FIND, 0, (uint32_t)(uintptr_t)f) : -1;
+        int i = f->n ? pe_new_handle(ctx, PE_H_FIND, 0, (uint32_t)(uintptr_t)f) : -1;
         if (i < 0) {
             free(f);
             ctx->last_error = ERROR_FILE_NOT_FOUND;
@@ -2513,7 +2155,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         break;
     }
     case PEF_FindNextFileA: {
-        int i = handle_index(ctx, pe_arg(a, 0), PE_H_FIND);
+        int i = pe_handle_index(ctx, pe_arg(a, 0), PE_H_FIND);
         uint8_t *d = (uint8_t *)pe_buf(a, pe_arg(a, 1), 320);
         if (i < 0 || !d)
             break;
@@ -2527,7 +2169,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         break;
     }
     case PEF_FindClose: {
-        int i = handle_index(ctx, pe_arg(a, 0), PE_H_FIND);
+        int i = pe_handle_index(ctx, pe_arg(a, 0), PE_H_FIND);
         if (i < 0)
             break;
         free((void *)(uintptr_t)ctx->handle[i].value);
@@ -2840,24 +2482,6 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
             v = old;
         break;
     }
-    case PEF_CreateEventA:
-    case PEF_CreateMutexA: {
-        int i = new_handle(ctx, service == PEF_CreateEventA ? PE_H_EVENT : PE_H_MUTEX,
-                           service == PEF_CreateEventA ? (int32_t)pe_arg(a, 1) : 0,
-                           service == PEF_CreateEventA ? pe_arg(a, 2) : 1);
-        v = i < 0 ? 0 : PE_HANDLE(i);
-        break;
-    }
-    case PEF_SetEvent:
-    case PEF_ResetEvent: {
-        int i = handle_index(ctx, pe_arg(a, 0), PE_H_EVENT);
-        if (i >= 0) {
-            ctx->handle[i].value = service == PEF_SetEvent;
-            v = 1;
-        }
-        break;
-    }
-    case PEF_ReleaseMutex: v = handle_index(ctx, pe_arg(a, 0), PE_H_MUTEX) >= 0; break;
     case PEF_WaitForSingleObject: {
         uint32_t h = pe_arg(a, 0);
         int r = wait_for(a, &h, 1, 0, pe_arg(a, 1), &v);
@@ -2867,9 +2491,9 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     }
     case PEF_GetExitCodeProcess: {
         uint8_t *p = (uint8_t *)pe_buf(a, pe_arg(a, 1), 4);
-        int i = handle_index(ctx, pe_arg(a, 0), PE_H_PROCESS);
+        int i = pe_handle_index(ctx, pe_arg(a, 0), PE_H_PROCESS);
         if (p)                              /* STILL_ACTIVE; a task's end: 0 */
-            pe_wr32(p, i >= 0 && signaled(ctx, pe_arg(a, 0)) > 0 ? 0 : 259);
+            pe_wr32(p, i >= 0 && pe_signaled(ctx, pe_arg(a, 0), 0) > 0 ? 0 : 259);
         v = p != NULL;
         break;
     }
@@ -2885,7 +2509,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     case PEF_FindResourceA:
     case PEF_FindResourceExA: {
         int ex = service == PEF_FindResourceExA;
-        int m = module_index(ctx, pe_arg(a, 0));
+        int m = pe_module_index(ctx, pe_arg(a, 0));
         const char *name = res_name(a, pe_arg(a, ex ? 2 : 1));
         const char *type = res_name(a, pe_arg(a, ex ? 1 : 2));
         if (m >= 0 && !a->bad)
@@ -2895,7 +2519,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
         break;
     }
     case PEF_LoadResource: {
-        int m = module_index(ctx, pe_arg(a, 0));
+        int m = pe_module_index(ctx, pe_arg(a, 0));
         v = win_pe_resource_data(img, m >= 0 ? m : win_pe_module_of(img, pe_arg(a, 1)),
                                  pe_arg(a, 1), NULL);
         break;
@@ -2903,7 +2527,7 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     case PEF_LockResource: v = pe_arg(a, 0); break;
     case PEF_FreeResource: v = 0; break;
     case PEF_SizeofResource: {
-        int m = module_index(ctx, pe_arg(a, 0));
+        int m = pe_module_index(ctx, pe_arg(a, 0));
         if (!win_pe_resource_data(img, m >= 0 ? m : win_pe_module_of(img, pe_arg(a, 1)),
                                   pe_arg(a, 1), &v))
             v = 0;
@@ -2914,14 +2538,9 @@ static int kernel32(pe_args *a, uint16_t service, uint32_t *eax)
     case PEF_DebugBreak: v = 0; break;
     case PEF_SetErrorMode: v = 0; break;
     case PEF_SetHandleCount: v = pe_arg(a, 0); break;
-    case PEF_GetSystemDefaultLangID:
-    case PEF_GetUserDefaultLangID:
-    case PEF_GetSystemDefaultLCID:
-    case PEF_GetUserDefaultLCID:
-    case PEF_GetThreadLocale:
-        v = 0x409;
-        break;
     default:
+        if (pe_objects(a, service, &v) || pe_nls_api(a, service, &v))
+            break;
         return kernel32_more(a, service, eax);
     }
     *eax = v;
@@ -3212,7 +2831,7 @@ static int winmm(pe_args *a, unsigned i, uint32_t *eax)
         return 0;
     if (!strncmp(mm_fns[i].name, "PlaySound", 9) &&
         (pe_arg(a, 2) & SND_RESOURCE_) == SND_RESOURCE_) {      /* the module's: an image */
-        const int m = module_index(a->ctx, pe_arg(a, 1));
+        const int m = pe_module_index(a->ctx, pe_arg(a, 1));
         const char *name = res_name(a, pe_arg(a, 0));
         uint32_t size = 0;
         const uint32_t entry = m >= 0 && !a->bad ?
@@ -3316,6 +2935,16 @@ int win_pe_api(win_pe_ctx *ctx, uint32_t esp, uint16_t service, uint32_t *eax)
             ctx->unsupported = service;
             pe_fmt(ctx->undefined, sizeof(ctx->undefined), "WINMM.%s",
                    mm_fns[service - WIN_PE_SERVICE_MM].name);
+        }
+        return r;
+    }
+    if (IS_W32_SERVICE(service)) {
+        r = win_pe_w32_api(&a, service, eax);
+        if (a.bad)
+            ctx->invalid_args = 1;
+        if (r <= 0) {
+            ctx->unsupported = service;
+            win_pe_service_name(service, ctx->undefined, sizeof(ctx->undefined));
         }
         return r;
     }

@@ -198,6 +198,14 @@ HFONT   user_ctl_font(HWND h);
 int     user_ctl_line(HWND h);      /* its font's line height: 16 the system font's */
 HBRUSH  user_ctl_color(HWND h, HDC dc, int type);
 
+/* ctl_listbox.c: for the combo box whose list it is */
+extern HWND user_list_combo;        /* set before its list is created */
+const char *user_list_text(HWND list, int i);
+
+/* dialog.c: the files (directories, drives: attr's DDL_) of spec added to a
+ * list with message add; the last one's index, LB_ERR */
+int     user_dir_fill(HWND box, UINT add, LPCSTR spec, UINT attr);
+
 /* keyboard.c */
 int     user_vk_to_char(int vk, int sc, unsigned char *out);
 /* PeekMessage for USER's own loops, which idle themselves */

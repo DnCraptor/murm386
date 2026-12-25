@@ -20,15 +20,14 @@
 #include <string.h>
 #if defined(__arm__) || defined(__thumb__) || defined(WINN_NE_HOST)
 #include "wincore.h"
-#include "pe_int.h"
+#include "pe_w32.h"
 #include "x86bridge.h"
 
 
 void user_dialog_menu(HMENU menu);
+extern int user_keyboard_layout(void);      /* user/keyboard.c */
 
 /* Win16's messages WINN has no names for */
-#define WM_VKEYTOITEM 0x002e
-#define WM_CHARTOITEM 0x002f
 #define WM_MENUCHAR   0x0120
 
 #define PE_LENT 8
@@ -59,6 +58,9 @@ typedef struct pe_user {
     struct { uint32_t addr; void *native; UINT msg; } lent[PE_LENT];
     int lents;
     HACCEL accel[PE_ACCELS];
+    /* WM_MDICREATE's structure being used: WINN's, the program's */
+    const void *mdi_native;
+    uint32_t mdi_guest;
     /* its DIB sections (CreateDIBSection, WinGCreateBitmap): the bitmap,
      * its bits in its memory, their format; the DC it is selected into */
     struct pe_dib { HBITMAP h; uint32_t bits; HDC dc; uint8_t info[40 + 1024]; } dib[PE_DIBS];
@@ -199,7 +201,9 @@ static WNDPROC token_native(pe_user *u, uint32_t proc)
 /* ---------------------------------------------------------------- messages: the parameters */
 
 /* the kind of control a window is (its class): its messages' numbers */
-enum { CTL_NONE, CTL_BUTTON, CTL_EDIT, CTL_LISTBOX, CTL_COMBOBOX, CTL_STATIC };
+enum { CTL_NONE, CTL_BUTTON, CTL_EDIT, CTL_LISTBOX, CTL_COMBOBOX, CTL_STATIC, CTL_MDICLIENT };
+
+int pe_track_pos;
 
 static int ctl_kind(HWND h)
 {
@@ -209,7 +213,7 @@ static int ctl_kind(HWND h)
     return !lstrcmpi(cls, "BUTTON") ? CTL_BUTTON : !lstrcmpi(cls, "EDIT") ? CTL_EDIT :
            !lstrcmpi(cls, "LISTBOX") || !lstrcmpi(cls, "COMBOLBOX") ? CTL_LISTBOX :
            !lstrcmpi(cls, "COMBOBOX") ? CTL_COMBOBOX : !lstrcmpi(cls, "STATIC") ? CTL_STATIC :
-           CTL_NONE;
+           !lstrcmpi(cls, "MDICLIENT") ? CTL_MDICLIENT : CTL_NONE;
 }
 
 /* Win32's numbers of a control's messages and Win16's (WM_USER + n) */
@@ -217,8 +221,8 @@ static UINT ctl_to_native(int kind, UINT msg)
 {
     switch (kind) {
     case CTL_BUTTON: return msg >= 0xf0 && msg <= 0xf4 ? WM_USER + (msg - 0xf0) : msg;
-    case CTL_EDIT: return msg >= 0xb0 && msg <= 0xd2 ? WM_USER + (msg - 0xb0) : msg;
-    case CTL_LISTBOX: return msg >= 0x180 && msg <= 0x1a2 ? WM_USER + 1 + (msg - 0x180) : msg;
+    case CTL_EDIT: return msg >= 0xb0 && msg <= 0xd7 ? WM_USER + (msg - 0xb0) : msg;
+    case CTL_LISTBOX: return msg >= 0x180 && msg <= 0x1a9 ? WM_USER + 1 + (msg - 0x180) : msg;
     case CTL_COMBOBOX: return msg >= 0x140 && msg <= 0x158 ? WM_USER + (msg - 0x140) : msg;
     case CTL_STATIC: return msg >= 0x170 && msg <= 0x173 ? WM_USER + (msg - 0x170) : msg;
     }
@@ -232,8 +236,8 @@ static UINT ctl_to_guest(int kind, UINT msg)
     UINT n = msg - WM_USER;
     switch (kind) {
     case CTL_BUTTON: return n <= 4 ? 0xf0 + n : msg;
-    case CTL_EDIT: return n <= 0x22 ? 0xb0 + n : msg;
-    case CTL_LISTBOX: return n >= 1 && n <= 0x23 ? 0x180 + n - 1 : msg;
+    case CTL_EDIT: return n <= 0x27 ? 0xb0 + n : msg;
+    case CTL_LISTBOX: return n >= 1 && n <= 0x2a ? 0x180 + n - 1 : msg;
     case CTL_COMBOBOX: return n <= 0x18 ? 0x140 + n : msg;
     case CTL_STATIC: return n <= 3 ? 0x170 + n : msg;
     }
@@ -256,9 +260,29 @@ static void to_guest(int kind, UINT *msg, uint32_t *wp, uint32_t *lp)
     case WM_HSCROLL: case WM_VSCROLL:
         *wp = LONG2(w, LO(l));
         *lp = HI(l);
+        if (LO(w) == SB_THUMBTRACK || LO(w) == SB_THUMBPOSITION)
+            pe_track_pos = (int)(int16_t)LO(l);     /* GetScrollInfo's nTrackPos */
         break;
-    case WM_MENUSELECT: case WM_MENUCHAR:
+    case WM_MENUSELECT:                     /* a popup: its place in the menu, not its handle */
+        if ((LO(l) & MF_POPUP) && LO(l) != 0xffff && !(LO(l) & MF_SYSMENU))
+            for (int i = GetMenuItemCount((HMENU)HI(l)) - 1; i >= 0; i--)
+                if (GetSubMenu((HMENU)HI(l), i) == (HMENU)LO(w)) {
+                    w = (uint32_t)i;
+                    break;
+                }
+        /* fall through */
+    case WM_MENUCHAR:
         *wp = LONG2(w, LO(l));
+        *lp = HI(l);
+        break;
+    case WM_MDIACTIVATE:                    /* a child: (deactivated, activated) */
+        if (kind != CTL_MDICLIENT) {
+            *wp = HI(l);
+            *lp = LO(l);
+        }
+        break;
+    case WM_MDISETMENU:                     /* (frame's menu, Window menu) */
+        *wp = LO(l);
         *lp = HI(l);
         break;
     case WM_PARENTNOTIFY:
@@ -303,6 +327,14 @@ static void to_native(int kind, UINT *msg, uint32_t *wp, uint32_t *lp)
             *lp = LONG2(l, HI(w));
         }
         break;
+    case WM_MDIACTIVATE:
+        *wp = LO(w);
+        *lp = kind == CTL_MDICLIENT ? 0 : LONG2(l, w);  /* send_native: wParam */
+        break;
+    case WM_MDISETMENU:
+        *wp = 1;
+        *lp = LONG2(w, l);
+        break;
     default:
         if (*msg >= 0x132 && *msg <= 0x138) {           /* WM_CTLCOLOR* */
             *lp = LONG2(l, *msg - 0x132u);
@@ -328,7 +360,8 @@ static uint32_t create_to_guest(pe_user *u, const CREATESTRUCT *cs, uint32_t at,
                                 uint32_t cap)
 {
     memset(g, 0, 48);
-    pe_wr32(g, (uint32_t)(uintptr_t)cs->lpCreateParams);
+    pe_wr32(g, cs->lpCreateParams && cs->lpCreateParams == u->mdi_native ? u->mdi_guest :
+               (uint32_t)(uintptr_t)cs->lpCreateParams);
     pe_wr32(g + 4, cs->hInstance == (HINSTANCE)u->task ? u->ctx->img->mod[0].base : cs->hInstance);
     pe_wr32(g + 8, cs->hMenu);
     pe_wr32(g + 12, cs->hwndParent);
@@ -394,6 +427,13 @@ static void drawitem(const DRAWITEMSTRUCT *d, uint8_t *g)
     pe_wr32(g + 44, d->itemData);
 }
 
+/* memory of the program's own (its buffer, its string): its address, 0 */
+static uint32_t own_memory(win_pe_ctx *c, const void *p)
+{
+    uint32_t at = win_pe_addr(c->img, p);
+    return p && win_pe_mem_of(c->img, at) ? at : 0;
+}
+
 /* The program's window (dialog, subclass) procedure proc with a native
  * message: its parameters as Win32 has them, a copy where lParam points
  * to a structure it reads or fills. */
@@ -407,7 +447,7 @@ static LRESULT message(pe_user *u, uint32_t proc, HWND h, UINT msg, WPARAM wp, L
     uint32_t w = (uint32_t)wp, l = (uint32_t)lp;
     to_guest(ctl_kind(h), &m, &w, &l);
     uint8_t blob[256];
-    uint32_t len = 0, at = 0;
+    uint32_t len = 0, at = 0, big = 0;
     int lend = 0;
     void *nat = (void *)(uintptr_t)lp;
     switch (msg) {
@@ -422,9 +462,23 @@ static LRESULT message(pe_user *u, uint32_t proc, HWND h, UINT msg, WPARAM wp, L
         if (lp)
             memcpy(blob, nat, len = sizeof(MINMAXINFO));
         break;
-    case WM_NCCALCSIZE:
-        if (lp && !wp)
+    case WM_NCCALCSIZE:                     /* NCCALCSIZE_PARAMS: three RECTs, a WINDOWPOS */
+        if (lp) {
+            memset(blob, 0, sizeof(blob));
             memcpy(blob, nat, len = sizeof(RECT));
+            if (wp) {
+                memcpy(blob + 16, blob, 16);
+                memcpy(blob + 32, blob, 16);
+                len = 80;
+                pe_wr32(blob + 48, win_pe_blob(c, len) + 52u);
+                pe_wr32(blob + 52, h);
+                pe_wr32(blob + 60, pe_rd32(blob));
+                pe_wr32(blob + 64, pe_rd32(blob + 4));
+                pe_wr32(blob + 68, pe_rd32(blob + 8) - pe_rd32(blob));
+                pe_wr32(blob + 72, pe_rd32(blob + 12) - pe_rd32(blob + 4));
+            }
+            lend = 1;
+        }
         break;
     case WM_WINDOWPOSCHANGING: case WM_WINDOWPOSCHANGED:
         if (lp) {
@@ -440,22 +494,56 @@ static LRESULT message(pe_user *u, uint32_t proc, HWND h, UINT msg, WPARAM wp, L
             lend = 1;
         }
         break;
+    case WM_MEASUREITEM:                    /* six dwords, as WINN's */
+        if (lp) {
+            memcpy(blob, nat, len = sizeof(MEASUREITEMSTRUCT));
+            lend = 1;
+        }
+        break;
+    case WM_DELETEITEM:
+        if (lp) {
+            const DELETEITEMSTRUCT *d = (const DELETEITEMSTRUCT *)nat;
+            const uint32_t v[5] = { d->CtlType, d->CtlID, d->itemID, d->hwndItem, d->itemData };
+            memcpy(blob, v, len = sizeof(v));
+            lend = 1;
+        }
+        break;
+    case WM_COMPAREITEM:                    /* and the locale to compare for */
+        if (lp) {
+            const COMPAREITEMSTRUCT *ci = (const COMPAREITEMSTRUCT *)nat;
+            const uint32_t v[8] = { ci->CtlType, ci->CtlID, ci->hwndItem, ci->itemID1,
+                                    ci->itemData1, ci->itemID2, ci->itemData2, 0x400 };
+            memcpy(blob, v, len = sizeof(v));
+            lend = 1;
+        }
+        break;
+    case WM_MDICREATE:
+        if (nat && nat == u->mdi_native)
+            l = u->mdi_guest;
+        break;
     case WM_SETTEXT: case WM_WININICHANGE: {
         const char *s = (const char *)nat;
-        size_t n = 0;
-        while (s && n + 1 < sizeof(blob) && s[n])
-            n++;
-        if (s) {
+        size_t n = s ? strlen(s) : 0;
+        if (!s || (l = own_memory(c, s)) != 0)
+            break;
+        if (n < sizeof(blob)) {
             memcpy(blob, s, n);
             blob[n] = 0;
             len = (uint32_t)((n + 4) & ~3u);
+        } else if ((big = pe_heap_alloc(c, c->heap, (uint32_t)n + 1u, 0)) != 0) {
+            memcpy(win_pe_ptr(c->img, big, (uint32_t)n + 1u), s, n + 1);
+            l = big;
         }
         break;
     }
     case WM_GETTEXT:
-        if (lp && wp) {
-            len = wp < sizeof(blob) ? (uint32_t)((wp + 3) & ~3u) : sizeof(blob);
+        if (!lp || !wp || (l = own_memory(c, nat)) != 0)
+            break;
+        if (wp <= sizeof(blob)) {
+            len = (uint32_t)((wp + 3) & ~3u);
             memset(blob, 0, len);
+        } else {
+            l = big = pe_heap_alloc(c, c->heap, (uint32_t)wp, 1);
         }
         break;
     }
@@ -481,9 +569,24 @@ static LRESULT message(pe_user *u, uint32_t proc, HWND h, UINT msg, WPARAM wp, L
     uint32_t r = win_pe_call(c, proc, args, 4, len ? blob : NULL, len, NULL);
     if (lend)
         u->lents--;
+    if (big) {
+        const char *s = msg == WM_GETTEXT ? (const char *)win_pe_ptr(c->img, big, (uint32_t)wp) : NULL;
+        if (s) {
+            uint32_t n = r < wp ? r : (uint32_t)wp - 1u;
+            memcpy(nat, s, n);
+            ((char *)nat)[n] = 0;
+        }
+        pe_heap_free(c, c->heap, big);
+    }
     if (!len)
         return (LRESULT)r;
     switch (msg) {                          /* what it set in its copy */
+    case WM_MEASUREITEM: {
+        MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)nat;
+        mi->itemWidth = pe_rd32(blob + 12);
+        mi->itemHeight = pe_rd32(blob + 16);
+        break;
+    }
     case WM_GETMINMAXINFO: memcpy(nat, blob, sizeof(MINMAXINFO)); break;
     case WM_NCCALCSIZE: memcpy(nat, blob, sizeof(RECT)); break;
     case WM_WINDOWPOSCHANGING: windowpos((WINDOWPOS *)nat, blob, 0); break;
@@ -536,11 +639,83 @@ static int ctl_pointer(HWND h, int kind, UINT msg)
     return 0;
 }
 
+/* EM_GETHANDLE, EM_SETHANDLE: an edit control's text in a block of the
+ * program's heap, copied there at each EM_GETHANDLE */
+static __attribute__((noinline)) uint32_t edit_handle(pe_args *a, HWND h, int set, uint32_t mem)
+{
+    win_pe_ctx *c = a->ctx;
+    static const char lo[] = "WINN.TextLo", hi[] = "WINN.TextHi";
+    if (set) {
+        const char *s = mem ? pe_str(a, mem) : NULL;
+        if (s) {
+            SetProp(h, lo, (HANDLE)LO(mem));
+            SetProp(h, hi, (HANDLE)HI(mem));
+            SendMessage(h, WM_SETTEXT, 0, (LPARAM)(uintptr_t)s);
+        }
+        return 0;
+    }
+    uint32_t n = (uint32_t)SendMessage(h, WM_GETTEXTLENGTH, 0, 0) + 1u;
+    mem = LONG2(GetProp(h, lo), GetProp(h, hi));
+    uint32_t size = mem ? pe_heap_size(c, c->heap, mem) : 0;
+    if (size == 0xffffffffu || size < n) {
+        if (size && size != 0xffffffffu)
+            pe_heap_free(c, c->heap, mem);
+        mem = pe_heap_alloc(c, c->heap, n + 256u, 1);
+        SetProp(h, lo, (HANDLE)LO(mem));
+        SetProp(h, hi, (HANDLE)HI(mem));
+    }
+    char *s = mem ? (char *)win_pe_ptr(c->img, mem, n) : NULL;
+    if (s)
+        SendMessage(h, WM_GETTEXT, n, (LPARAM)(uintptr_t)s);
+    return mem;
+}
+
 /* The program's message for a native procedure (fn; NULL: SendMessage,
  * DefWindowProc ...: call) with its parameters converted: a copy lent
  * back to the native structure, a pointer of the program's to WINN's
  * where the message has one. */
 typedef LRESULT (WINAPI *native_fn)(HWND, UINT, WPARAM, LPARAM);
+
+/* WM_MDICREATE: Win32's MDICREATESTRUCT (36 bytes: class, title, owner, x,
+ * y, cx, cy, style, lParam) as WINN's */
+static __attribute__((noinline)) LRESULT mdi_create(pe_args *a, native_fn fn, WNDPROC proc,
+                                                    HWND h, uint32_t lp)
+{
+    pe_user *u = a->ctx->user;
+    const uint8_t *g = (const uint8_t *)pe_buf(a, lp, 36);
+    if (!g || !u)
+        return 0;
+    char cls[64];
+    MDICREATESTRUCT m;
+    uint32_t c = pe_rd32(g), t = pe_rd32(g + 4);
+    m.szClass = c >= 0x10000u ? pe_str(a, c) : GetAtomName((ATOM)c, cls, sizeof(cls)) ? cls : NULL;
+    m.szTitle = t ? pe_str(a, t) : "";
+    m.hOwner = pe_instance(a->ctx, pe_rd32(g + 8));
+    m.x = (int)pe_rd32(g + 12);
+    m.y = (int)pe_rd32(g + 16);
+    m.cx = (int)pe_rd32(g + 20);
+    m.cy = (int)pe_rd32(g + 24);
+    m.style = (LONG)pe_rd32(g + 28);
+    m.lParam = (LPARAM)pe_rd32(g + 32);
+    if (!m.szClass || a->bad)
+        return 0;
+    const void *was = u->mdi_native;
+    uint32_t was_guest = u->mdi_guest;
+    u->mdi_native = &m;
+    u->mdi_guest = lp;
+    LRESULT r = proc ? CallWindowProc(proc, h, WM_MDICREATE, 0, (LPARAM)(uintptr_t)&m)
+                     : fn(h, WM_MDICREATE, 0, (LPARAM)(uintptr_t)&m);
+    u->mdi_native = was;
+    u->mdi_guest = was_guest;
+    return r;
+}
+
+/* DefFrameProc with its client window */
+static HWND frame_client;
+static LRESULT WINAPI def_frame(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    return DefFrameProc(h, frame_client, msg, wp, lp);
+}
 
 static __attribute__((noinline)) LRESULT send_native(pe_args *a, native_fn fn, WNDPROC proc, HWND h, UINT msg,
                            uint32_t wp, uint32_t lp)
@@ -549,7 +724,17 @@ static __attribute__((noinline)) LRESULT send_native(pe_args *a, native_fn fn, W
     int kind = ctl_kind(h);
     UINT m = msg;
     uint32_t w = wp, l = lp;
+    if (msg == WM_MDICREATE && kind == CTL_MDICLIENT && lp)
+        return mdi_create(a, fn, proc, h, lp);
+    if (msg == 0xf5 && kind == CTL_BUTTON) {        /* BM_CLICK */
+        SendMessage(h, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+        return SendMessage(h, WM_LBUTTONUP, 0, 0);
+    }
+    if ((msg == 0xbc || msg == 0xbd) && kind == CTL_EDIT)   /* EM_SETHANDLE, EM_GETHANDLE */
+        return (LRESULT)edit_handle(a, h, msg == 0xbc, wp);
     to_native(kind, &m, &w, &l);
+    if (msg == WM_MDIACTIVATE && kind != CTL_MDICLIENT)
+        w = lp == (uint32_t)h;                      /* a child's: whether it is it */
     int lent = u ? lent_of(u, lp, m) : -1;
     LPARAM nl = (LPARAM)l;
     if (lent >= 0) {
@@ -558,6 +743,10 @@ static __attribute__((noinline)) LRESULT send_native(pe_args *a, native_fn fn, W
             uint8_t *g = (uint8_t *)pe_buf(a, lp, 28);
             if (g)
                 windowpos((WINDOWPOS *)u->lent[lent].native, g, 0);
+        } else if (m == WM_NCCALCSIZE) {
+            const uint8_t *g = (const uint8_t *)pe_buf(a, lp, sizeof(RECT));
+            if (g)
+                memcpy(u->lent[lent].native, g, sizeof(RECT));
         }
     } else if (l && (m == WM_SETTEXT || m == WM_GETTEXT || m == WM_WININICHANGE ||
                      m == WM_GETMINMAXINFO || (m == WM_NCCALCSIZE && !w) ||
@@ -571,6 +760,17 @@ static __attribute__((noinline)) LRESULT send_native(pe_args *a, native_fn fn, W
         uint8_t *g = (uint8_t *)pe_buf(a, lp, 28);
         if (g)
             windowpos((WINDOWPOS *)u->lent[lent].native, g, 1);
+    }
+    if (lent >= 0 && m == WM_NCCALCSIZE) {
+        uint8_t *g = (uint8_t *)pe_buf(a, lp, sizeof(RECT));
+        if (g)
+            memcpy(g, u->lent[lent].native, sizeof(RECT));
+    }
+    if (kind == CTL_MDICLIENT && msg == WM_MDIGETACTIVE) {
+        uint8_t *g = lp ? (uint8_t *)pe_buf(a, lp, 4) : NULL;   /* BOOL *: maximized */
+        if (g)
+            pe_wr32(g, HI(r));
+        return (LRESULT)LO(r);
     }
     /* EM_GETSEL's and CB_GETEDITSEL's: the start and the end where wParam
      * and lParam point */
@@ -720,7 +920,7 @@ static const char *ustr(const uint8_t **p, const uint8_t *end, char *out, size_t
             return out;
         }
         if (n + 1 < cap)
-            out[n++] = c < 256 ? (char)c : '?';
+            out[n++] = pe_narrow(c);
     }
     return NULL;
 }
@@ -907,7 +1107,7 @@ static __attribute__((noinline)) uint32_t load_string(pe_args *a, int m, uint32_
             len = (uint32_t)max - 1u;
         for (uint32_t i = 0; i < len; i++) {
             uint16_t c = pe_rd16(d + at + 2 + 2 * i);
-            out[i] = c < 256 ? (char)c : '?';
+            out[i] = pe_narrow(c);
         }
     }
     out[len] = 0;
@@ -1062,8 +1262,10 @@ done:
 /* ---------------------------------------------------------------- wsprintf */
 
 /* wvsprintf: the arguments dwords (a double two), %s a string of the
- * program's, %S (%ls) a Unicode one */
-static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t cap, const char *fmt, uint32_t list)
+ * program's, %S (%ls) a Unicode one; the other way round in wvsprintfW
+ * (wide; %hs an ANSI one in both) */
+__attribute__((noinline)) uint32_t pe_format(pe_args *a, char *out, uint32_t cap, const char *fmt,
+                                             uint32_t list, int wide_fn)
 {
     win_pe_image *img = a->ctx->img;
     uint32_t n = 0;
@@ -1091,7 +1293,7 @@ static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t
             while (*fmt >= '0' && *fmt <= '9')
                 if (s < 20) spec[s++] = *fmt++; else fmt++;
         }
-        int wide = 0;
+        int wide = -1;
         while (*fmt == 'l' || *fmt == 'h' || *fmt == 'L' || *fmt == 'w') {
             wide = *fmt == 'l' || *fmt == 'w';
             fmt++;
@@ -1106,7 +1308,8 @@ static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t
             spec[s++] = conv == 'i' ? 'd' : conv;
             spec[s] = 0;
             if (conv == 'c')
-                pe_fmt(piece, sizeof(piece), spec, (int)(char)v);
+                pe_fmt(piece, sizeof(piece), spec, (int)(wide > 0 || wide_fn ? pe_narrow((uint16_t)v)
+                                                                               : (char)v));
             else if (conv == 'd')
                 pe_fmt(piece, sizeof(piece), spec, (int)v);
             else
@@ -1115,7 +1318,7 @@ static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t
             break;
         case 's': case 'S': {
             char str[256];
-            int uni = conv == 'S' || wide;
+            int uni = wide >= 0 ? wide : (conv == 'S') != wide_fn;
             size_t k = 0;
             if (!v) {
                 pe_fmt(str, sizeof(str), "(null)");
@@ -1126,7 +1329,7 @@ static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t
                     unsigned ch = c ? (uni ? pe_rd16(c) : *c) : 0;
                     if (!ch)
                         break;
-                    str[k] = ch < 256 ? (char)ch : '?';
+                    str[k] = uni ? pe_narrow((uint16_t)ch) : (char)ch;
                 }
                 str[k] = 0;
             }
@@ -1150,7 +1353,7 @@ static __attribute__((noinline)) uint32_t format(pe_args *a, char *out, uint32_t
 /* ---------------------------------------------------------------- GDI's structures */
 
 /* Win32's TEXTMETRICA: 11 LONGs, then its characters and bytes */
-static void textmetric(const TEXTMETRIC *t, uint8_t *g)
+void pe_textmetric(const TEXTMETRIC *t, uint8_t *g)
 {
     memset(g, 0, 56);
     const int v[11] = { t->tmHeight, t->tmAscent, t->tmDescent, t->tmInternalLeading,
@@ -1495,8 +1698,16 @@ static __attribute__((noinline)) uint32_t create_window(pe_args *a, pe_user *u)
         else if (u->cls[k].menu_name[0])
             menu = load_menu(a, u->cls[k].module, u->cls[k].menu_name);
     }
+    void *params = (void *)(uintptr_t)param;
+    CLIENTCREATESTRUCT cc;
+    if (!lstrcmpi(c, "MDICLIENT")) {        /* its own: the Window menu, the first child's id */
+        const uint8_t *g = param ? (const uint8_t *)pe_buf(a, param, 8) : NULL;
+        cc.hWindowMenu = g ? (HMENU)pe_rd32(g) : 0;
+        cc.idFirstChild = g ? pe_rd32(g + 4) & 0xffffu : 0;
+        params = g ? &cc : NULL;
+    }
     return CreateWindowEx(exstyle, c, t ? t : "", style, x, y, cx, cy, parent, menu,
-                          pe_instance(u->ctx, inst ? inst : 1u), (LPVOID)(uintptr_t)param);
+                          pe_instance(u->ctx, inst ? inst : 1u), params);
 }
 
 /* SetWindowLong(GWL_WNDPROC): the program's procedure for a window of
@@ -1918,7 +2129,7 @@ static int CALLBACK enum_font(const LOGFONT *lf, const TEXTMETRIC *tm, int type,
     memset(blob, 0, sizeof(blob));
     memcpy(blob, lf, sizeof(LOGFONT) < 60 ? sizeof(LOGFONT) : 60);
     memcpy(blob + 60, lf->lfFaceName, 32);
-    textmetric(tm, blob + 156);
+    pe_textmetric(tm, blob + 156);
     uint32_t at = win_pe_blob(cb.c, sizeof(blob));
     if (!at)
         return 0;
@@ -2056,11 +2267,11 @@ static __attribute__((noinline)) int user_win32s(pe_args *a, pe_user *u, uint16_
         break;
     }
     case PEF_GetKBCodePage: v = 866; break;
-    case PEF_GetKeyboardLayout: v = 0x04090409u; break;
+    case PEF_GetKeyboardLayout: v = user_keyboard_layout() ? 0x04190419u : 0x04090409u; break;
     case PEF_GetKeyboardLayoutNameA: {
         char *d = (char *)pe_buf(a, pe_arg(a, 0), 9);
         if (d) {
-            memcpy(d, "00000409", 9);
+            memcpy(d, user_keyboard_layout() ? "00000419" : "00000409", 9);
             v = 1;
         }
         break;
@@ -2463,19 +2674,35 @@ static __attribute__((noinline)) int user_more(pe_args *a, pe_user *u, uint16_t 
         uint8_t *g = (uint8_t *)pe_buf(a, pe_arg(a, 1), 56);
         TEXTMETRIC tm;
         if (g && GetTextMetrics((HDC)pe_arg(a, 0), &tm)) {
-            textmetric(&tm, g);
+            pe_textmetric(&tm, g);
             v = 1;
         }
         break;
     }
     case PEF_MsgWaitForMultipleObjects: {
-        /* none of its objects is ever set here: input, or its time */
+        /* (count, handles, all, time, events): an object set, or input */
+        const uint32_t n = pe_arg(a, 0), all = pe_arg(a, 2);
+        const uint8_t *hs = n && n < 64 ? (const uint8_t *)pe_buf(a, pe_arg(a, 1), 4u * n) : NULL;
         uint32_t ms = pe_arg(a, 3);
         DWORD start = GetTickCount();
         MSG m;
         for (;;) {
-            if (PeekMessage(&m, 0, 0, 0, PM_NOREMOVE)) {
-                v = pe_arg(a, 0);           /* WAIT_OBJECT_0 + n: input */
+            uint32_t set = 0;
+            v = n;                          /* WAIT_OBJECT_0 + k, + n: input */
+            for (uint32_t k = 0; hs && k < n; k++)
+                if (pe_signaled(ctx, pe_rd32(hs + 4 * k), !all) > 0) {
+                    set++;
+                    if (!all) {
+                        v = k;
+                        break;
+                    }
+                }
+            const int input = PeekMessage(&m, 0, 0, 0, PM_NOREMOVE);
+            if (all ? input && set == n : v < n || input) {
+                for (uint32_t k = 0; hs && all && k < n; k++)
+                    pe_signaled(ctx, pe_rd32(hs + 4 * k), 1);
+                if (all)
+                    v = 0;
                 break;
             }
             if (ms != 0xffffffffu && GetTickCount() - start >= ms) {
@@ -2548,6 +2775,15 @@ int pe_user_api(pe_args *a, uint16_t service, uint32_t *eax)
     case PEF_CreateWindowExA: v = create_window(a, u); break;
     case PEF_DefWindowProcA:
         v = (uint32_t)send_native(a, DefWindowProc, NULL, (HWND)pe_arg(a, 0), pe_arg(a, 1),
+                                  pe_arg(a, 2), pe_arg(a, 3));
+        break;
+    case PEF_DefFrameProcA:                 /* (frame, client, message, wParam, lParam) */
+        frame_client = (HWND)pe_arg(a, 1);
+        v = (uint32_t)send_native(a, def_frame, NULL, (HWND)pe_arg(a, 0), pe_arg(a, 2),
+                                  pe_arg(a, 3), pe_arg(a, 4));
+        break;
+    case PEF_DefMDIChildProcA:
+        v = (uint32_t)send_native(a, DefMDIChildProc, NULL, (HWND)pe_arg(a, 0), pe_arg(a, 1),
                                   pe_arg(a, 2), pe_arg(a, 3));
         break;
     case PEF_DefDlgProcA:
@@ -2794,7 +3030,7 @@ int pe_user_api(pe_args *a, uint16_t service, uint32_t *eax)
         char out[1025];
         if (!fmt)
             break;
-        v = format(a, out, sizeof(out), fmt, list);
+        v = pe_format(a, out, sizeof(out), fmt, list, 0);
         char *p = (char *)pe_buf(a, buf, v + 1u);
         if (p)
             memcpy(p, out, v + 1u);

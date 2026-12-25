@@ -29,9 +29,9 @@
 
 /* WINN's modules: KERNEL32, USER32, GDI32 its own; WINMM the native
  * MMSYSTEM.DLL's (core/pe_api.c's table); WING32 pe_user.c's; Win32s'
- * others pe_dlls.c's */
+ * others pe_dlls.c's, WINSPOOL pe_w32.c's */
 enum { PE_KERNEL32, PE_USER32, PE_GDI32, PE_WINMM, PE_WING32, PE_ADVAPI32, PE_COMDLG32,
-       PE_SHELL32, PE_LZ32, PE_VERSION, PE_MODULES };
+       PE_SHELL32, PE_LZ32, PE_VERSION, PE_WINSPOOL, PE_MODULES };
 extern const char *const win_pe_module_names[PE_MODULES];
 
 /* a function of WINN's: sig NULL for those with code of their own */
@@ -186,7 +186,7 @@ static inline uint32_t win_pe_addr(const win_pe_image *img, const void *p)
 
 /* the kernel objects of the program's (its HANDLEs: 100h + the slot) */
 enum { PE_H_FREE, PE_H_FILE, PE_H_FIND, PE_H_EVENT, PE_H_MUTEX, PE_H_STD, PE_H_PROCESS,
-       PE_H_THREAD, PE_H_HEAP, PE_H_SEMAPHORE };
+       PE_H_THREAD, PE_H_HEAP, PE_H_SEMAPHORE, PE_H_MAPPING, PE_H_COMM, PE_H_PRINTER };
 
 typedef struct win_pe_ctx {
     win_pe_image *img;
@@ -213,8 +213,11 @@ typedef struct win_pe_ctx {
     uint32_t seh_code;          /* the exceptions' dispatcher (its code, made
                                  * at the first one) */
     int filtering;              /* in UnhandledExceptionFilter */
+    /* a file's fd; an object's (event, mutex, semaphore, mapping:
+     * pe_w32.c's pe_object) address in value */
     struct { uint8_t kind; int32_t fd; uint32_t value; } handle[PE_HANDLES];
     struct pe_user *user;       /* pe_user.c's */
+    struct pe_w32 *w32;         /* pe_w32.c's */
 } win_pe_ctx;
 
 /* the arguments of a call: the program's ESP at its call (the return

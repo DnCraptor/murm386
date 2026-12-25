@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../core/ne_guest_api.h"
 #include "../core/ne_boot.h"
@@ -32,6 +33,8 @@ static void put16(size_t at, uint16_t n)
     mem[at+1] = (uint8_t)(n >> 8);
 }
 
+void *win_alloc(size_t n) { return calloc(1, n); }
+void win_free(void *p) { free(p); }
 uint32_t GetVersion(void) { return 0x07000A03UL; }
 uint16_t GetCurrentTask(void) { return 0x1234; }
 unsigned int GetNumTasks(void) { return 2; }

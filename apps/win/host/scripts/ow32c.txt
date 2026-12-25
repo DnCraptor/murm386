@@ -1,0 +1,42 @@
+# OWCTL as a Win32 program (OW32C): the same lines and pictures
+#     ./winhost scripts/ow32c.txt PROGMAN
+wait 100
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OW32C
+key RETURN
+wait 500
+snap o32c_main.ppm
+key RIGHT
+keydown SHIFT
+key DOWN
+key DOWN
+keyup SHIFT
+click 550 60
+key E
+click 80 137
+wait 20
+snap o32c_drop.ppm
+key DOWN
+key RETURN
+wait 10
+click 300 250
+wait 20
+snap o32c_keys.ppm
+keydown ALT
+key F4
+keyup ALT
+wait 20
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OW32C box
+key RETURN
+wait 100
+snap o32c_box.ppm
+exit
