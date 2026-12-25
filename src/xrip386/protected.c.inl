@@ -18,22 +18,31 @@ static uint16_t ldtr_selector, tr_selector;
 static table_register_t ldtr, tr;
 static bool tss32; // TR holds a 386 TSS (else a 286 TSS)
 
-// Descriptor tables and the TSS are read at privilege 0, also from CPL 3 (for the paging checks)
-static uint8_t supervisor_access;
-
-// ---- Paging (chapter 5.2): page walk with a small direct-mapped TLB -------------------------
-// While CR0.PG is set, read86..writedw86 point to the paged_ functions below; they translate the
-// linear address and call the physical functions that were there before.
+// ---- Paging (chapter 5.2): page walk with two direct-mapped TLBs -------------------------------
+// While CR0.PG is set, read86..writedw86 point to the paged_ functions below. A page in plain guest
+// memory gets an entry in tlb[], which leads from the linear address straight to the host's; all
+// others (VGA, the EMS frame, no memory) are in device_tlb[] and go on to the physical functions
+// that were there before.
 
 #define TLB_SIZE 64
+#define DEVICE_TLB_SIZE 16 /* the VGA window */
+#define PAGE_MASK 0xFFFFF000u
+#define TLB_NONE 0xFFFu    /* no page */
+
+typedef struct {
+    uint32_t read, write; // linear page, + 1 for CPL 3, whose accesses of this kind need no page walk
+    uint32_t host; // host address of linear address 0, as this page is mapped
+} tlb_entry_t;
 
 typedef struct {
     uint32_t page; // linear address >> 12; ~0 = empty
     uint32_t frame; // physical address of the page
     bool user, writable, dirty; // U/S and R/W of directory and table together, D set
-} tlb_entry_t;
+} device_tlb_entry_t;
 
 static tlb_entry_t tlb[TLB_SIZE];
+static device_tlb_entry_t device_tlb[DEVICE_TLB_SIZE];
+static uint32_t fast_size, extended_size; // what is direct memory without paging
 static read86_t physical_read8;
 static read86w_t physical_read16;
 static read86dw_t physical_read32;
@@ -41,22 +50,31 @@ static write86_t physical_write8;
 static write86w_t physical_write16;
 static write86dw_t physical_write32;
 
-static __time_critical_func() void flush_tlb(void) {
-    for (int i = 0; i < TLB_SIZE; i++) tlb[i].page = ~0u;
+static void flush_tlb(void) {
+    for (int i = 0; i < TLB_SIZE; i++) tlb[i].read = tlb[i].write = TLB_NONE;
+    for (int i = 0; i < DEVICE_TLB_SIZE; i++) device_tlb[i].page = ~0u;
 }
 
-static __time_critical_func() __attribute__((noreturn)) void page_fault(uint32_t linear, uint8_t error_code) {
+static __attribute__((noreturn)) void page_fault(uint32_t linear, uint8_t error_code) {
     cr2 = linear;
     raise_fault(14, error_code);
 }
 
-static __time_critical_func() __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write) {
-    const bool user = cpl == 3 && !supervisor_access;
+// The host's address of a whole page of plain guest memory, or NULL
+static uint8_t *direct_frame(uint32_t frame) {
+    if (frame < fast_size) return fast_memory + frame;
+    if (frame - HMA_START < extended_size && extended_size - (frame - HMA_START) >= 0x1000u)
+        return extended_memory + (frame - HMA_START);
+    return NULL;
+}
+
+static __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write) {
+    const bool user = USER_ACCESS;
     const uint8_t error_code = (write ? 2 : 0) | (user ? 4 : 0);
-    const uint32_t directory_address = (cr3 & 0xFFFFF000u) + (linear >> 22) * 4;
+    const uint32_t directory_address = (cr3 & PAGE_MASK) + (linear >> 22) * 4;
     const uint32_t directory = physical_read32(directory_address);
     if (!(directory & 1)) page_fault(linear, error_code);
-    const uint32_t table_address = (directory & 0xFFFFF000u) + ((linear >> 12) & 0x3FF) * 4;
+    const uint32_t table_address = (directory & PAGE_MASK) + ((linear >> 12) & 0x3FF) * 4;
     const uint32_t table = physical_read32(table_address);
     if (!(table & 1)) page_fault(linear, error_code);
     const bool user_page = directory & table & 4, writable = directory & table & 2;
@@ -65,54 +83,97 @@ static __time_critical_func() __attribute__((noinline)) uint32_t page_walk(uint3
     if (!(directory & 0x20)) physical_write32(directory_address, directory | 0x20);
     const uint32_t new_table = table | 0x20 | (write ? 0x40 : 0);
     if (new_table != table) physical_write32(table_address, new_table);
-    tlb_entry_t *entry = &tlb[(linear >> 12) & (TLB_SIZE - 1)];
-    *entry = (tlb_entry_t) {linear >> 12, new_table & 0xFFFFF000u, user_page, writable, new_table & 0x40};
-    return entry->frame | (linear & 0xFFF);
+    const uint32_t frame = new_table & PAGE_MASK, page = linear & PAGE_MASK;
+    uint8_t *const host = direct_frame(frame);
+    if (host) { // for this level; the other one comes here for itself
+        tlb_entry_t *entry = &tlb[(linear >> 12) & (TLB_SIZE - 1)];
+        entry->read = page | user;
+        entry->write = new_table & 0x40 && (writable || !user) ? page | user : TLB_NONE;
+        entry->host = (uint32_t) (uintptr_t) host - page;
+    } else {
+        device_tlb[(linear >> 12) & (DEVICE_TLB_SIZE - 1)] =
+            (device_tlb_entry_t) {linear >> 12, frame, user_page, writable, new_table & 0x40};
+    }
+    return frame | (linear & 0xFFF);
 }
 
-static __time_critical_func() INLINE uint32_t translate(uint32_t linear, bool write) {
-    const tlb_entry_t *entry = &tlb[(linear >> 12) & (TLB_SIZE - 1)];
-    const bool user = cpl == 3 && !supervisor_access;
+static __attribute__((noinline)) uint32_t translate(uint32_t linear, bool write) {
+    const device_tlb_entry_t *entry = &device_tlb[(linear >> 12) & (DEVICE_TLB_SIZE - 1)];
     if (entry->page == linear >> 12 && (!write || entry->dirty) &&
-        (!user || (entry->user && (!write || entry->writable)))) {
+        (!USER_ACCESS || (entry->user && (!write || entry->writable)))) {
         return entry->frame | (linear & 0xFFF);
     }
     return page_walk(linear, write);
 }
 
-// A word or dword that crosses a page goes in parts
-static __time_critical_func() uint8_t paged_read8(uint32_t a) { return physical_read8(translate(a, false)); }
+// What tlb[] does not have. A word or dword that crosses a page goes in parts; both pages are
+// looked up before the first part is written.
+static __attribute__((noinline)) uint32_t paged_read_slow(uint32_t a, uint32_t width) {
+    if ((a & 0xFFF) + width > 0x1000u) {
+        uint32_t value = 0;
+        for (uint32_t i = 0; i < width; i++) value |= (uint32_t) physical_read8(translate(a + i, false)) << i * 8;
+        return value;
+    }
+    const uint32_t physical = translate(a, false);
+    return width == 1 ? physical_read8(physical) : width == 2 ? physical_read16(physical) : physical_read32(physical);
+}
+static __attribute__((noinline)) void paged_write_slow(uint32_t a, uint32_t v, uint32_t width) {
+    if ((a & 0xFFF) + width > 0x1000u) {
+        (void) translate(a, true);
+        (void) translate(a + width - 1, true);
+        for (uint32_t i = 0; i < width; i++) physical_write8(translate(a + i, true), (uint8_t) (v >> i * 8));
+        return;
+    }
+    const uint32_t physical = translate(a, true);
+    if (width == 1) physical_write8(physical, (uint8_t) v);
+    else if (width == 2) physical_write16(physical, (uint16_t) v);
+    else physical_write32(physical, v);
+}
+
+// The page of the last byte is what has to match: another one than the first byte's never does.
+#define TLB_HIT(entry, kind, a, width) \
+    likely((entry)->kind == ((((a) + (width) - 1u) & PAGE_MASK) | USER_ACCESS))
+#define TLB_ENTRY(a) (&tlb[((a) >> 12) & (TLB_SIZE - 1)])
+#define TLB_HOST(entry, a) ((void *) (uintptr_t) ((entry)->host + (a)))
+
+static __time_critical_func() uint8_t paged_read8(uint32_t a) {
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    return TLB_HIT(entry, read, a, 1) ? *(uint8_t *) TLB_HOST(entry, a) : (uint8_t) paged_read_slow(a, 1);
+}
 static __time_critical_func() uint16_t paged_read16(uint32_t a) {
-    if ((a & 0xFFF) == 0xFFF) return paged_read8(a) | paged_read8(a + 1) << 8;
-    return physical_read16(translate(a, false));
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    if (!TLB_HIT(entry, read, a, 2)) return (uint16_t) paged_read_slow(a, 2);
+    uint16_t value;
+    __builtin_memcpy(&value, TLB_HOST(entry, a), 2);
+    return value;
 }
 static __time_critical_func() uint32_t paged_read32(uint32_t a) {
-    if ((a & 0xFFF) > 0xFFC) return paged_read16(a) | (uint32_t) paged_read16(a + 2) << 16;
-    return physical_read32(translate(a, false));
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    if (!TLB_HIT(entry, read, a, 4)) return paged_read_slow(a, 4);
+    uint32_t value;
+    __builtin_memcpy(&value, TLB_HOST(entry, a), 4);
+    return value;
 }
-static __time_critical_func() void paged_write8(uint32_t a, uint8_t v) { physical_write8(translate(a, true), v); }
+static __time_critical_func() void paged_write8(uint32_t a, uint8_t v) {
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    if (TLB_HIT(entry, write, a, 1)) *(uint8_t *) TLB_HOST(entry, a) = v;
+    else paged_write_slow(a, v, 1);
+}
 static __time_critical_func() void paged_write16(uint32_t a, uint16_t v) {
-    if ((a & 0xFFF) == 0xFFF) {
-        paged_write8(a, (uint8_t) v);
-        paged_write8(a + 1, v >> 8);
-    } else {
-        physical_write16(translate(a, true), v);
-    }
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    if (TLB_HIT(entry, write, a, 2)) __builtin_memcpy(TLB_HOST(entry, a), &v, 2);
+    else paged_write_slow(a, v, 2);
 }
 static __time_critical_func() void paged_write32(uint32_t a, uint32_t v) {
-    if ((a & 0xFFF) > 0xFFC) {
-        paged_write16(a, (uint16_t) v);
-        paged_write16(a + 2, v >> 16);
-    } else {
-        physical_write32(translate(a, true), v);
-    }
+    const tlb_entry_t *const entry = TLB_ENTRY(a);
+    if (TLB_HIT(entry, write, a, 4)) __builtin_memcpy(TLB_HOST(entry, a), &v, 4);
+    else paged_write_slow(a, v, 4);
 }
 
 /* Mode transitions and system instructions are cold relative to the
  * real-mode execution path. Keep them in flash rather than the startup
  * heap's RAM region; noinline below keeps cold bodies out of RAM callers. */
 static void set_paging(bool on) {
-    static uint32_t fast_size, extended_size; // the direct memory paths are only right without paging
     if (on == (read86 == paged_read8)) return;
 #if XLAT
     xlat_flush();  /* direct backing / paging transition */
