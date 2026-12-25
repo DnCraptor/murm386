@@ -651,11 +651,18 @@ static void bios10_mode_refused(uint16_t mode)
     bios10_refused_last_us = now;
 }
 
+extern PC *pc;
 uint16_t bios_10h_take_refused_mode(void)
 {
     if (!bios10_refused_mode || bios10_refused_taken ||
         get_uticks() - bios10_refused_first_us < 1000000u)
         return 0;
+    /* Hercules graphics is set in the registers. FRACTINT asks the BIOS for
+     * mode 08h just before that. */
+    if (video_profile_is_hercules() && vga_get_mode(pc->vga) == 2) {
+        bios10_refused_mode = 0;
+        return 0;
+    }
     bios10_refused_taken = true;
     return bios10_refused_mode;
 }
