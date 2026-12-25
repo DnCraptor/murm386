@@ -393,7 +393,11 @@ static __time_critical_func() __attribute__((noinline)) bool run_left(CPU *c, ui
 #if FAST32
 static __attribute__((noinline)) uint32_t f32_run(uint32_t count, CPU *c, bool traces)
 {
+    const uint32_t ss = F32_SS, sm = F32_SM, base = segment_base[regss], mask = stack32 ? UINT32_MAX : 0xFFFFu;
+    if (ss != base || sm != mask) f32_stack(base, mask);
 #if FAST16_JIT
+    const bool within = jit32_running;          /* guest code of a port handler */
+    traces = traces && jit32_traces();
     F32_TABLE = traces ? (uint32_t)(uintptr_t)jit32_slots() : 0u;
     F32_WINDOW = jit32_window;
     F32_WINDOW_SIZE = jit32_window_size;
@@ -404,7 +408,10 @@ static __attribute__((noinline)) uint32_t f32_run(uint32_t count, CPU *c, bool t
     F32_WINDOW_SIZE = extended_memory_size - 0x4000u;
 #endif
     const uint32_t ran = fast32_run(count, c, extended_memory_size, cpl <= iopl);
-    F16_JIT(jit32_running = false;)
+#if FAST16_JIT
+    jit32_running = within;
+    if (within && (ss != base || sm != mask)) f32_stack(ss, sm);
+#endif
     retired += ran;
     return ran;
 }

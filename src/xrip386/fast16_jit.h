@@ -92,6 +92,8 @@ extern uint32_t jit32_range[2];         /* from where, how much */
 /* Where a store needs no such look */
 extern uint32_t jit32_window, jit32_window_size, jit32_extended;
 void *jit32_slots(void);
+void jit32_stack(uint32_t base, uint32_t mask);         /* another stack segment for fast32 */
+bool jit32_traces(void);                /* does it have traces? */
 /* A write by anyone but fast32 */
 static inline void jit32_note_write(uint32_t address, uint32_t size)
 {

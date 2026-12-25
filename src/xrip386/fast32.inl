@@ -20,6 +20,8 @@ extern uint32_t fast32_tables[];
 #define F32_WINDOW_SIZE (fast32_tables[-11])
 #define F32_TABLE (fast32_tables[-13])          /* the traces, or 0 */
 #define F32_CUT (fast32_tables[-14])            /* one should start here */
+#define F32_SS (fast32_tables[-16])             /* the stack segment: its base, */
+#define F32_SM (fast32_tables[-17])             /* and FFFFFFFFh with ESP or FFFFh with SP */
 
 /* JITMODE 0 has the PM32 translator instead */
 #if XLAT
@@ -36,15 +38,31 @@ extern uint32_t fast32_tables[];
 #define f32_here() fast32_test_here()
 #endif
 
-/* May it run now? 32-bit code and stack, flat, no paging, no single step, no
- * interrupt shadow, all memory direct. */
+/* May it run now? 32-bit code, flat but for the stack, no paging, no single
+ * step, no interrupt shadow, all memory direct. */
 static inline __attribute__((always_inline)) bool f32_ready(const CPU *c)
 {
-    return code32 && stack32 && protected_mode &&
+    return code32 && protected_mode &&
            !(v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
-           !(segment_base[regcs] | segment_base[regss] | segment_base[regds] | segment_base[reges]) &&
+           !(segment_base[regcs] | segment_base[regds] | segment_base[reges]) &&
            fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
+}
+
+/* Another stack segment for fast32: with base 0 and ESP, or the handlers of
+ * fast32_own_stack, and other traces. */
+static __attribute__((noinline)) void f32_stack(uint32_t base, uint32_t mask)
+{
+    extern const uint32_t fast32_own_stack[][3], fast32_own_stack_end[][3];
+    const bool own = base || !(mask + 1u == 0u), was = F32_SS || F32_SM + 1u != 0u;
+    if (own != was)
+        for (const uint32_t (*e)[3] = fast32_own_stack; e != fast32_own_stack_end; ++e)
+            fast32_tables[(*e)[0]] = (*e)[own ? 2 : 1];
+    F32_SS = base;
+    F32_SM = mask;
+#if FAST16_JIT
+    jit32_stack(base, mask);
+#endif
 }
 
 /* The same for fast16 on 16-bit protected-mode code. I/O and CLI need no

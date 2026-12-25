@@ -15,6 +15,9 @@
  * rest goes to jit32_access(). Code that patches the 32-bit constants of
  * instructions (id's drawing loops) does not kill their traces: they read
  * such a constant from where it is.
+ *
+ * A stack segment that is not flat (jit32_stack()) has traces of its own,
+ * with its base in them.
  */
 #if FAST16_JIT && FAST32
 #include "platform.h"
@@ -32,6 +35,7 @@
 #define LOW_DATA    0x9F000u    /* conventional memory, as in fast32_m33.S */
 #define REACH       0x3000      /* one check is good for so many bytes on */
 #define SOFT        16u
+#define STACKS      8u
 
 /* The frame of fast32_run(), and its state below fast32_tables */
 #define K_NZ  0
@@ -148,7 +152,7 @@ static unsigned flags_read_at(uint32_t ip, unsigned depth)
  * instruction, and how many the trace has left */
 typedef struct { uint16_t off; uint8_t rest; uint32_t ip; } site_t;
 typedef struct {
-    uint32_t base, ip;          /* base: 0 */
+    uint32_t base, ip;          /* base: stack_key when it was made */
     uint16_t len;
     uint8_t live, n, n_sites, n_ranges;
     struct { uint32_t lo, hi; } range[12];
@@ -164,13 +168,13 @@ static uint32_t arena_size;
 
 /* In PSRAM */
 struct rec {
-    uint32_t head_cs, head;     /* head_cs: 0 */
+    uint32_t head_cs, head;     /* head_cs: stack_key */
     unsigned n;
     uint32_t jumps;
     bool refused, on, spoiled;
     pm32_insn_t in[JIT16_MAX];
     uint32_t ea[JIT16_MAX];     /* the address it had */
-    uint32_t sp[JIT16_MAX];     /* ESP before it (LEAVE: EBP) */
+    uint32_t sp[JIT16_MAX];     /* where the stack is before it (LEAVE: EBP) */
     uint32_t next[JIT16_MAX];
 };
 typedef struct { uint16_t pos; uint8_t link; uint32_t to; } call_t;
@@ -200,6 +204,8 @@ struct translation {
     uint8_t p;                  /* r0 is the host address of register p + p_d, or p_d */
     int32_t p_d;
     unsigned quiet_from;        /* the one that set the host's flags */
+    bool sp_sure;               /* ESP is far from both ends of 64 KB, */
+    int32_t sp_went;            /* and has moved by so much since */
     uint8_t fixed, low, went;   /* registers that a loop can check before; the low byte was written; it moved, */
     int32_t by[8];              /* by so much */
     bool open;                  /* vga_direct has the base that this trace uses */
@@ -228,6 +234,8 @@ static struct jit32_memory {
     uint32_t soft[SOFT];        /* constants that the program patches */
     unsigned n_soft, soft_direct;       /* bits: a trace writes it without a look at the others */
     uint32_t code_lo, code_hi;  /* that was translated since the last reset */
+    struct { uint32_t base, mask; } stack[STACKS];      /* the segments that are not flat, from 1 */
+    unsigned n_stacks;
 } *J;
 _Static_assert(sizeof(struct jit32_memory) <= JIT32_MEMORY, "");
 #define rec (J->path)
@@ -243,7 +251,12 @@ static uint32_t helper(void (*f)(void)) { return (uint32_t)(uintptr_t)f & ~1u; }
 #define SKIP(hw2, to) ((to) - (uint32_t)(uintptr_t)arena < arena_size || ((to) & ~1u) == helper(f32j_link) || \
                        ((to) & ~1u) == helper(f32j_again) || ((to) & ~1u) == helper(f32j_step) || \
                        ((to) & ~1u) == helper(f32j_miss) ? 2u : 0u)
-static uint32_t tag_of(uint32_t base, uint32_t ip) { (void)base; return ip; }
+/* Of each stack segment only its own traces can be found: the others have
+ * their key and that of now in the upper bits of the tag. */
+static uint32_t stack_key, stack_base;
+static bool stack_narrow;       /* SP, not ESP */
+#define NO_KEY (STACKS << 28)   /* one too many: no traces */
+static uint32_t tag_of(uint32_t base, uint32_t ip) { return ip ^ base ^ stack_key; }
 static uint32_t branch_bits(uint32_t at, uint32_t to, bool link);
 
 #include "jit_traces.inl"
@@ -339,7 +352,7 @@ static void kill(unsigned k)
 {
     trace_t *const t = &trace[number[k]];
     const uint32_t at = (uint32_t)(uintptr_t)arena + 4u * start[k] + HEAD;
-    slot_t *const s = slot_of(0, t->ip);
+    slot_t *const s = slot_of(t->base, t->ip);
     if (s && (s->code & ~1u) == at) s->tag = GONE;
     put_exit(at, t->ip);
     t->live = 0;
@@ -402,7 +415,7 @@ void __attribute__((used)) jit32_missed(uint32_t ret)
 }
 
 /* ---- recording ---- */
-bool jit32_record_begin(uint32_t eip) { return record_begin(0, eip); }
+bool jit32_record_begin(uint32_t eip) { return record_begin(stack_key, eip); }
 
 static bool translatable(const pm32_insn_t *in)
 {
@@ -431,10 +444,16 @@ static const pm32_operand_t *memory_operand(const pm32_insn_t *in)
     return in->a.kind == PM32_MEM ? &in->a : in->b.kind == PM32_MEM ? &in->b : NULL;
 }
 
+/* An operand on the stack: its linear address, but for LEA */
+static void own_address(pm32_insn_t *in)
+{
+    if (in->ea.seg == PM32_SS && in->op != PM32_LEA) in->ea.disp += stack_base;
+}
+
 bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8])
 {
     pm32_insn_t *const in = &rec.in[rec.n];
-    if (rec.n >= JIT16_MAX || (rec.n && slot_of(0, eip))) return false;
+    if (rec.n >= JIT16_MAX || (rec.n && slot_of(stack_key, eip))) return false;
     rec.refused = true;
     if (!code_at(eip) || !pm32_decode(fast_memory + eip, 15, eip, in) || !translatable(in)) return false;
     rec.refused = false;
@@ -442,7 +461,9 @@ bool jit32_record_insn(uint32_t eip, const uint32_t gpr[8])
     if (in->ea.base != PM32_NO_REG) ea += gpr[in->ea.base];
     if (in->ea.index != PM32_NO_REG) ea += gpr[in->ea.index] << in->ea.scale;
     rec.ea[rec.n] = ea;
-    rec.sp[rec.n] = gpr[in->op == PM32_LEAVE ? BP : SP];
+    rec.sp[rec.n] = gpr[in->op == PM32_LEAVE ? BP : SP] + stack_base;
+    own_address(in);
+    if (in->ea.seg == PM32_SS) rec.ea[rec.n] += stack_base;
     cover(eip, eip + in->len);
     rec.on = true;
     return true;
@@ -500,11 +521,13 @@ static void forget_registers(void)
     memset(T.is, 0, sizeof(T.is));
     memset(T.max, 0xFF, sizeof(T.max));
     T.p = NOWHERE;
+    T.sp_sure = false;
     T.fixed = 0;
     T.open = false;
 }
 static void wrote(unsigned g)           /* it has another value */
 {
+    if (g == SP) T.sp_sure = false;
     T.fixed &= (uint8_t)~(1u << g);
     T.is[g].known = false;
     T.room[g].where = UNKNOWN;
@@ -516,6 +539,7 @@ static void moved(unsigned g, int32_t by)       /* the same and by */
     room_t *const r = &T.room[g];
     T.went |= (uint8_t)(1u << g);
     T.by[g] += by;
+    if (g == SP) T.sp_went += by;
     T.is[g].value += (uint32_t)by;
     T.max[g] = UINT32_MAX;
     r->lo -= by;
@@ -1569,33 +1593,55 @@ static void extend(const pm32_insn_t *in)
 }
 
 /* ---- the stack ---- */
-/* Is ESP + d known to be in memory, from now on at least? */
-static bool stack_known(int32_t d, bool store)
+/* A stack segment with SP is as one with ESP as long as ESP is within it. */
+#define SP_FAR 0x200
+static void sure(void)
 {
-    const uint32_t at = rec.sp[T.i] + (uint32_t)d;
+    if (!stack_narrow || (T.sp_sure && T.sp_went > -(SP_FAR - 64) && T.sp_went < SP_FAR - 64)) return;
+    flags_lost();
+    T.p = NOWHERE;
+    arm_dp_imm(E, DP_SUB, 0, A_R0, R(SP), SP_FAR);
+    cmp_imm(A_R0, 0x10000u - 2u * SP_FAR);
+    again_if(C_CS);
+    T.sp_sure = true;
+    T.sp_went = 0;
+}
+/* Is ESP (EBP) + d there, a linear address with stack_base in d? */
+static bool stack_known(unsigned g, int32_t d, bool store)
+{
+    const uint32_t at = rec.sp[T.i] - stack_base + (uint32_t)d;
     unsigned where = part_of(at, store);
-    if (where) wanted(SP, d, 0, where);
-    if (known(SP, d, store)) return true;
+    if (where) wanted(g, d, 0, where);
+    if (known(g, d, store)) return true;
     if (!where) return false;
     bool stores = false;
-    used_again(SP, &stores);
+    if (g == SP) used_again(g, &stores);
     if (stores && where == EXTENDED && in_window(at)) where = WINDOW;
-    check(SP, d, where);
+    check(g, d, where);
     return true;
+}
+static place_t on_stack(unsigned g, bool ok)
+{
+    if (!stack_base) return (place_t){ ok ? AT_CHECKED : AT_LINEAR, (uint8_t)R(g), 0, 0, 0 };
+    if (ok) { const int32_t off = point(g, (int32_t)stack_base, false); return (place_t){ AT_HOST, A_R0, 0, 0, off }; }
+    T.p = NOWHERE;
+    add_imm(A_R0, R(g), (int32_t)stack_base);
+    return (place_t){ AT_LINEAR, A_R0, 0, 0, 0 };
 }
 static void push(int h)
 {
-    const bool ok = stack_known(-4, true);
+    const bool ok = stack_known(SP, (int32_t)stack_base - 4, true);
     add_imm(R(SP), R(SP), -4);
     moved(SP, -4);
-    const place_t p = { ok ? AT_CHECKED : AT_LINEAR, (uint8_t)R(SP), 0, 0, 0 };
+    const place_t p = on_stack(SP, ok);
     access(S32, h, &p);
 }
 static void pop(int h, uint32_t more)
 {
-    const bool ok = stack_known(0, false);
-    const place_t p = { ok ? AT_CHECKED : AT_LINEAR, (uint8_t)R(SP), 0, 0, 0 };
+    const bool ok = stack_known(SP, (int32_t)stack_base, false);
+    const place_t p = on_stack(SP, ok);
     access(L32, h, &p);
+    if (h == A_R0) T.p = NOWHERE;
     add_imm(R(SP), R(SP), (int32_t)(4u + more));
     moved(SP, (int32_t)(4u + more));
 }
@@ -1673,6 +1719,7 @@ static void translate_insn(const pm32_insn_t *in)
     }
     case PM32_PUSH: {
         int h;
+        sure();
         if (in->a.kind == PM32_REG && in->a.reg == SP) { arm_mov(E, A_LR, R(SP)); h = A_LR; }
         else h = value(in, &in->a, 32, A_LR, false);
         push(h);
@@ -1680,14 +1727,14 @@ static void translate_insn(const pm32_insn_t *in)
     }
     case PM32_POP:
         if (in->a.kind != PM32_REG || in->a.reg == SP) { step(); break; }
+        sure();
         pop(R(in->a.reg), 0);
         wrote(in->a.reg);
         break;
     case PM32_LEAVE: {
-        bool ok = known(BP, 0, false);
-        const unsigned where = part_of(rec.sp[T.i], false);
-        if (!ok && where) { check(BP, 0, where); ok = true; }
-        const place_t p = { ok ? AT_CHECKED : AT_LINEAR, (uint8_t)R(BP), 0, 0, 0 };
+        if (stack_narrow) { step(); break; }
+        const bool ok = stack_known(BP, (int32_t)stack_base, false);
+        const place_t p = on_stack(BP, ok);
         access(L32, A_LR, &p);
         add_imm(R(SP), R(BP), 4);
         wrote(SP);
@@ -1701,20 +1748,31 @@ static void translate_insn(const pm32_insn_t *in)
         const int32_t low = all ? -32 : 0;
         const unsigned where = part_of(rec.sp[T.i] + (uint32_t)low, all);
         if ((!all && in->sub != 0x61) || !where) { step(); break; }     /* (ENTER) */
-        if (!known(SP, low, all) || !known(SP, low + 28, all)) check(SP, low, where);
-        point(SP, low, true);
+        sure();
+        const int32_t d = low + (int32_t)stack_base;
+        if (!known(SP, d, all) || !known(SP, d + 28, all)) check(SP, d, where);
+        point(SP, d, true);
         for (unsigned g = 0; g < 8; ++g)
             if (all || g != SP) encode(all ? S32 : L32, R(g), &(place_t){ AT_HOST, A_R0, 0, 0, 4 * (int32_t)(7u - g) });
         if (!all) for (unsigned g = 0; g < 8; ++g) if (g != SP) wrote(g);
+        const bool high = !all && stack_narrow;         /* the high half of ESP comes from there */
+        if (high) encode(L32, A_LR, &(place_t){ AT_HOST, A_R0, 0, 0, 12 });
         add_imm(R(SP), R(SP), all ? -32 : 32);
         moved(SP, all ? -32 : 32);
+        if (high) {
+            arm_bfi(E, A_LR, R(SP), 0, 16);
+            arm_mov(E, R(SP), A_LR);
+            wrote(SP);
+        }
         break;
     }
     case PM32_CALL:
+        sure();
         arm_mov32(E, A_LR, fall);
         push(A_LR);
         break;
     case PM32_CALL_IND: {
+        sure();
         const int h = value(in, &in->a, 32, A_LR, false);
         arm_mov(E, A_R0, h);
         T.p = NOWHERE;
@@ -1732,7 +1790,7 @@ static void translate_insn(const pm32_insn_t *in)
         break;
     }
     case PM32_RET:
-        T.p = NOWHERE;
+        sure();
         pop(A_R0, in->a.imm);
         if (last && rec.next[T.i] != rec.head) {
             call_out(f32j_goto, false);
@@ -1870,6 +1928,7 @@ bool jit32_record_end(bool stuck)
         if (is_soft(rec.in[i].ip + rec.in[i].len - 4u)) {
             const uint32_t ip = rec.in[i].ip;
             if (!pm32_decode(fast_memory + ip, 15, ip, &rec.in[i])) return false;
+            own_address(&rec.in[i]);
         }
     live_flags();
     memset(T.loud, 0, sizeof(T.loud));
@@ -1905,7 +1964,7 @@ bool jit32_record_end(bool stuck)
         else return false;
         mark(lo, hi);
     }
-    t->base = 0;
+    t->base = rec.head_cs;
     t->ip = rec.head;
     t->len = (uint16_t)len;
     t->n = (uint8_t)T.n;
@@ -1925,7 +1984,7 @@ bool jit32_record_end(bool stuck)
     n_traces++;
     const uint32_t heat = rec.jumps * T.n * JIT16_WORTH / 128u;
     table.heat[id] = (uint16_t)(heat < 0x9000u ? heat : 0x9000u);
-    enter(0, rec.head, at | 1u);
+    enter(rec.head_cs, rec.head, at | 1u);
     jit32_stats.traces++;
     jit32_stats.insns += T.n;
     jit32_stats.bytes += len;
@@ -1948,6 +2007,8 @@ static void reset(void)
 void jit32_start(uint8_t *where, uint32_t size)
 {
     J = size >= 2048u ? jit16_memory(JIT32_MEMORY) : NULL;
+    stack_key = stack_base = 0;
+    stack_narrow = false;
     if (!J) return;
     memset(J, 0, sizeof(*J));
     arena = where;
@@ -1991,6 +2052,30 @@ void jit32_tick(void)
     if (!ticks) for (unsigned k = 0; k < JIT16_TRACES; ++k) J->misses[k] >>= 1;
 }
 void *jit32_slots(void) { return table.slot; }
+/* fast32 has another stack segment from here on (often twice for each
+ * interrupt: the traces stay). */
+void jit32_stack(uint32_t base, uint32_t mask)
+{
+    if (!J) return;
+    uint32_t key = 0;
+    if (base || mask + 1u) {
+        unsigned k = 0;
+        while (k < J->n_stacks && (J->stack[k].base != base || J->stack[k].mask != mask)) ++k;
+        if (k == J->n_stacks && k + 1u < STACKS) {
+            J->stack[k].base = base;
+            J->stack[k].mask = mask;
+            J->n_stacks++;
+        }
+        key = (k + 1u) << 28;
+    }
+    const uint32_t change = key ^ stack_key;
+    for (slot_t *s = table.slot; s != table.slot + sizeof(table.slot) / sizeof(*table.slot); ++s)
+        if (s->tag < GONE) s->tag ^= change;
+    stack_key = key;
+    stack_base = base;
+    stack_narrow = mask + 1u != 0u;
+}
+bool jit32_traces(void) { return stack_key != NO_KEY; }
 
 #if defined(XLAT_HOST_TEST)
 #include <stdio.h>
@@ -2000,7 +2085,7 @@ void jit32_dump(const char *name)
     for (unsigned k = 0; k < n_traces; ++k) {
         const trace_t *const t = &trace[number[k]];
         fprintf(f, "%x %x %08X %u insns heat %u%s", (unsigned)(uintptr_t)arena + 4u * start[k] + HEAD, t->len, t->ip, t->n,
-                table.heat[number[k]], t->live ? "" : " dead");
+                table.heat[number[k]], !t->live ? " dead" : t->base ? " stack" : "");
         for (unsigned r = 0; r < t->n_ranges; ++r) fprintf(f, " %X-%X", (unsigned)t->range[r].lo, (unsigned)t->range[r].hi);
         fputc('\n', f);
     }

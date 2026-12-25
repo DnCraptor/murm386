@@ -363,7 +363,7 @@ static void set(const struct state *t)
 {
     x86_flags.value = 2;
     set_cr0(cr0 | CR0_PE);      /* (a triple fault or V86 mode before) */
-    gdtr.base = TABLES; gdtr.limit = 0x17;
+    gdtr.base = TABLES; gdtr.limit = 0x37;
     idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
     a20_enabled = 1;
     cpu->intr = false;
@@ -394,7 +394,9 @@ static void show(const char *name, const struct state *t)
 {
     printf("%s:", name);
     for (int k = 0; k < 8; ++k) printf(" %08x", t->gpr[k]);
-    printf(" fl %05x ip %08x bus %08x\n", t->flags, t->ip, t->hash);
+    printf(" fl %05x ip %08x bus %08x", t->flags, t->ip, t->hash);
+    if (t->seg[regss] != 0x10) printf(" ss %02x (%x)", t->seg[regss], t->base[regss]);
+    printf("\n");
 }
 static void show_code(uint32_t ip)
 {
@@ -431,6 +433,14 @@ static int program(uint32_t seed)
     t.gpr[4] = below(8) ? 0x120000u + (rnd() & 0xFFFC) : 0x20000u + below(0x10000u);
     t.flags = (rnd() & 0x0CD5u) | 0x0202u;
     for (int k = 0; k < 6; ++k) t.seg[k] = k == regcs ? 8 : 0x10;
+    if (!below(3)) {                                /* another stack segment */
+        static const uint8_t selector[] = { 0x18, 0x18, 0x20, 0x20, 0x28, 0x30 };
+        t.seg[regss] = selector[below(6)];
+        t.gpr[4] = below(8) ? 0x800u + below(0x800u) * 4u : below(2) ? below(0x40u) : 0xFFC0u + below(0x40u);
+        if (!below(8) && t.seg[regss] != 0x20) t.gpr[4] |= rnd() << 16;
+        else if (t.seg[regss] == 0x20) t.gpr[4] += 0x4000u;
+        if (rnd() & 1) t.gpr[5] = t.gpr[4] + below(0x100u);
+    }
     t.ip = below(8) ? 0x102000u + below(0x30000u) : 0x2000u + below(0x30000u);
 
     code_len = n_jumps = n_insns = n_soft = n_soft_writes = 0;
@@ -569,7 +579,9 @@ int main(int argc, char **argv)
     rng = 12345;
     for (uint32_t i = 0; i < RAM_SIZE; i += 4) { const uint32_t v = rnd(); memcpy(ram + i, &v, 4); }
     /* GDT: 8 code, 10h data, flat; every vector: HLT */
-    static const uint32_t gdt[] = { 0, 0, 0x0000FFFF, 0x00CF9B00, 0x0000FFFF, 0x00CF9300 };
+    /* and for the stack: 16-bit at 21230h, 32-bit at 104560h, 16-bit at 0, 16-bit at 110000h */
+    static const uint32_t gdt[] = { 0, 0, 0x0000FFFF, 0x00CF9B00, 0x0000FFFF, 0x00CF9300, 0x1230FFFF, 0x00009302,
+                                    0x4560FFFF, 0x00CF9310, 0x0000FFFF, 0x00009300, 0x0000FFFF, 0x00009311 };
     memcpy(ram + TABLES, gdt, sizeof(gdt));
     for (unsigned v = 0; v < 256; ++v) {
         const uint32_t gate[2] = { 0x00080000u | (TABLES + 0x1000), (TABLES & 0xFFFF0000u) | 0x8E00u };

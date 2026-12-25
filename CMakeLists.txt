@@ -497,8 +497,9 @@ endif()
 #=============================================================================
 set(CPU_SOURCES src/xrip386/cpu.c)
 set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-fno-strict-aliasing")
-# They run seldom, from flash: what does not fit into its cache costs more than the instructions.
-set_source_files_properties(src/xrip386/fast16_jit.c src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
+# They run seldom, from flash: what does not fit into its cache costs more than the
+# instructions. (fast16_jit.c is small enough with -O2.)
+set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
 set(EMU_CORE_SOURCES
     # CPU and core
     ${CPU_SOURCES}

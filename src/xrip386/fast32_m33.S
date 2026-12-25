@@ -4,9 +4,11 @@
  * Cortex-M33 (docs/FDOS-JIT-architecture.md, section 77; the C side is
  * fast32.inl). fast16_m33.S is its model.
  *
- * It runs only while CS, DS, ES and SS have base 0 (f32_ready()), so an
- * offset is a linear address and a segment override of these four does
- * nothing. The firmware keeps the code, the tables and the state in flash
+ * It runs only while CS, DS and ES have base 0 (f32_ready()), so an
+ * offset is a linear address and a segment override of these does nothing.
+ * With another stack segment (sound libraries have a stack of their own in
+ * their interrupt handlers) f32_stack() puts other handlers into the tables:
+ * fast32_own_stack. The firmware keeps the code, the tables and the state in flash
  * and copies them over the SRAM of the translators (memmap.ld.in, .fast32)
  * when a program first gets there.
  *
@@ -61,6 +63,10 @@
 #define X_WSIZE   -44           /* so many bytes */
 #define X_TABLE   -52           /* the traces (jit16_tables.slot), or 0 */
 #define X_CUT     -56           /* a trace should start at EIP */
+#define X_SS      -64           /* the base of the stack segment */
+#define X_SM      -68           /* the part of ESP that is the stack pointer */
+#define X_SR      -72           /* for the handlers of such a stack: r2, */
+#define X_SK      -76           /* and X_SS while LEA has it at 0 */
 /* the frame: what a trace has there */
 #define K_NZ      0             /* r9 and r10; bit 3: the operands for AF are in the frame */
 #define K_DST     8
@@ -1716,10 +1722,24 @@ fast32_run:
     strh    r12, [r5, #C_AX]
     NEXT_
 
+/* LEA wants the offset */
+.macro NO_BASE
+    ldr     r3, [r7, #X_SS]
+    str     r3, [r7, #X_SK]
+    movs    r3, #0
+    str     r3, [r7, #X_SS]
+.endm
+.macro BASE_AGAIN
+    ldr     r3, [r7, #X_SK]
+    str     r3, [r7, #X_SS]
+.endm
 .Lw_8d:
+    NO_BASE
     MODRM   .Lv_8d
+    BASE_AGAIN
     GO      fallback_start
 .Lv_8d:
+    BASE_AGAIN
     GREG    r1
     strh    r0, [r5, r1, lsl #2]
     NEXT_
@@ -2361,6 +2381,193 @@ fast32_run:
     str     r3, [r5, #C_FLAGS]
     NEXT_
 
+.Lo_8f:                         /* POP; ESP in the address is the new one */
+    ldrb    r1, [r4]
+    tst     r1, #0x38
+    GO      fallback, bne
+    ldr     r0, [r5, #C_SP]
+    GO      read32, bl
+    ldr     r0, [r5, #C_SP]
+    adds    r0, r0, #4
+    str     r0, [r5, #C_SP]
+    str     r12, [r7, #X_SR]
+    MODRM   .Lm_8f
+    EREG    r0
+    str     r12, [r5, r0, lsl #2]
+    NEXT_
+.Lm_8f:
+    ldr     r2, [r7, #X_SR]
+    GO      write32, bl
+    NEXT_
+
+/* ---- a stack segment that is not flat: base X_SS, SP or ESP by X_SM ---- */
+.macro OWN_PUSH                 /* r2; r0, r3 and r12 are lost */
+    ldr     r0, [r5, #C_SP]
+    ldr     r12, [r7, #X_SM]
+    subs    r3, r0, #4
+    and     r3, r3, r12
+    bic     r0, r0, r12
+    orrs    r0, r0, r3
+    str     r0, [r5, #C_SP]
+    ldr     r12, [r7, #X_SS]
+    add     r0, r3, r12
+    GO      write32, bl
+.endm
+.macro OWN_POP                  /* to r12, r1 more bytes go; r0 and r3 are lost */
+    ldr     r0, [r5, #C_SP]
+    ldr     r3, [r7, #X_SM]
+    ands    r0, r0, r3
+    ldr     r3, [r7, #X_SS]
+    add     r0, r0, r3
+    GO      read32, bl
+    ldr     r0, [r5, #C_SP]
+    ldr     r3, [r7, #X_SM]
+    adds    r1, r1, r0
+    adds    r1, r1, #4
+    ands    r1, r1, r3
+    bics    r0, r0, r3
+    orrs    r0, r0, r1
+    str     r0, [r5, #C_SP]
+.endm
+.Ls_push_reg:
+    and     r2, r2, #7
+    ldr     r2, [r5, r2, lsl #2]
+.Ls_push2:
+    OWN_PUSH
+    NEXT_
+.Ls_push_iv:
+    ldr     r2, [r4], #4
+    b       .Ls_push2
+.Ls_push_ib:
+    ldrsb   r2, [r4], #1
+    b       .Ls_push2
+.Ls_pop_reg:
+    movs    r1, #0
+    and     r2, r2, #7
+    OWN_POP
+    str     r12, [r5, r2, lsl #2]
+    NEXT_
+.Ls_leave:
+    ldr     r0, [r5, #C_SP]
+    ldr     r2, [r5, #C_BP]
+    ldr     r3, [r7, #X_SM]
+    bics    r0, r0, r3
+    ands    r2, r2, r3
+    orrs    r0, r0, r2
+    str     r0, [r5, #C_SP]
+    movs    r2, #5
+    b       .Ls_pop_reg
+.Ls_call:
+    ldr     r1, [r4], #4
+    sub     r2, r4, r11
+    add     r1, r1, r2
+.Ls_call_to:                    /* to r1, r2 is pushed */
+    OWN_PUSH
+    mov     r0, r1
+    GO      goto
+.Ls_ret_iw:
+    ldrh    r1, [r4]
+    b       1f
+.Ls_ret:
+    movs    r1, #0
+1:  OWN_POP
+    mov     r0, r12
+    GO      goto
+.Ls_ff:                         /* CALL and PUSH; the others as ever */
+    ldrb    r1, [r4]
+    ubfx    r1, r1, #3, #3
+    cmp     r1, #2
+    beq     1f
+    cmp     r1, #6
+    bne.w   .Lo_ff
+1:  MODRM   .Lms_ff
+    EREG    r0
+    ldr     r3, [r5, r0, lsl #2]
+2:  lsls    r2, r1, #26         /* bit 5: PUSH */
+    mov     r2, r3
+    bmi     .Ls_push2
+    mov     r1, r3
+    sub     r2, r4, r11
+    b       .Ls_call_to
+.Lms_ff:
+    RD32    r3
+    b       2b
+.Ls_pushad:
+    ldr     r1, [r5, #C_SP]
+    str     r1, [r7, #X_SR]
+    movs    r1, #0
+1:  cmp     r1, #C_SP
+    ite     eq
+    ldreq   r2, [r7, #X_SR]
+    ldrne   r2, [r5, r1]
+    OWN_PUSH
+    adds    r1, r1, #4
+    cmp     r1, #32
+    bne     1b
+    NEXT_
+.Ls_popad:                      /* with SP the high half of ESP comes from there */
+    movs    r2, #28
+1:  movs    r1, #0
+    OWN_POP
+    cmp     r2, #C_SP
+    ite     ne
+    strne   r12, [r5, r2]
+    streq   r12, [r7, #X_SR]
+    subs    r2, r2, #4
+    bpl     1b
+    ldr     r0, [r5, #C_SP]
+    ldr     r1, [r7, #X_SR]
+    ldr     r3, [r7, #X_SM]
+    ands    r0, r0, r3
+    bics    r1, r1, r3
+    orrs    r0, r0, r1
+    str     r0, [r5, #C_SP]
+    NEXT_
+.Ls_8d:
+    NO_BASE
+    MODRM   .Lms_8d
+    BASE_AGAIN
+    GO      undo_modrm          /* #UD */
+.Lms_8d:
+    BASE_AGAIN
+    GREG    r1
+    str     r0, [r5, r1, lsl #2]
+    NEXT_
+.Ls_ea5_1:
+    ldr     r3, [r5, #C_BP]
+    ldrsb   r0, [r4], #1
+    b       1f
+.Ls_ea5_2:
+    ldr     r3, [r5, #C_BP]
+    ldr     r0, [r4], #4
+1:  add     r0, r0, r3
+    ldr     r3, [r7, #X_SS]
+    add     r0, r0, r3
+    bx      r2
+.macro EA_OWN m                 /* SIB: base ESP, EBP */
+.Ls_ea4_\m:
+    ldrb    r3, [r4]
+    and     r3, r3, #7
+    cmp     r3, #4
+    .if \m
+    it      ne
+    cmpne   r3, #5
+    .endif
+    GO      ea4_\m, bne
+    str     r2, [r7, #X_SR]
+    adr.w   r2, .Ls_add + 1
+    GO      ea4_\m
+.endm
+    EA_OWN  0
+    EA_OWN  1
+    EA_OWN  2
+    .balign 4
+.Ls_add:
+    ldr     r2, [r7, #X_SR]
+    ldr     r3, [r7, #X_SS]
+    add     r0, r0, r3
+    bx      r2
+
 /* ports: (port, size, EIP) */
 .Lw_in:
 .Lw_out:
@@ -2403,6 +2610,7 @@ fast32_run:
     .endr
 .endm
     TO      batch, fallback, fallback_start, leave, goto, flags_in, flags_out, push2, taken, undo_modrm
+    TO      ea4_0, ea4_1, ea4_2
 .Lcold_next:
     NEXT
     .ltorg
@@ -2416,7 +2624,9 @@ fast32_run:
     .section fast32_data, "aw", %progbits
 #endif
     .balign 8
-    .space  28                  /* the state */
+    .space  8                   /* the state */
+    .word   0xFFFFFFFF, 0       /* X_SM, X_SS: flat */
+    .space  28
     .word   cpu_state
     .space  28
 .macro T l:vararg
@@ -2450,7 +2660,7 @@ fast32_tables:
 /* 70 */ T o_j0, o_j1, o_j2, o_j3, o_j4, o_j5, o_j6, o_j7
          T o_j8, o_j9, o_jp, o_jp, o_jc, o_jd, o_je, o_jf
 /* 80 */ T o_80, o_81, o_80, o_83, o_84, o_85, o_86, o_87
-         T o_88, o_89, o_8a, o_8b, F, o_8d, F, F
+         T o_88, o_89, o_8a, o_8b, F, o_8d, F, o_8f
 /* 90 */ T o_nop
          TN 7, o_xchg
          T o_cwde, o_cdq, F, F, F, F, F, F
@@ -2484,6 +2694,43 @@ fast32_tables:
     .endif
     .endr
 .endr
+/* What f32_stack() changes for another stack segment: { entry, flat, own } */
+.macro OWN at, n, flat, own
+    .set    own_k, 0
+    .rept   \n
+    .word   \at + 8 * own_k, .L\flat + 1, .L\own + 1
+    .set    own_k, own_k + 1
+    .endr
+.endm
+    .section .rodata.fast32_own_stack, "a", %progbits
+    .balign 4
+    .global fast32_own_stack, fast32_own_stack_end
+    .type fast32_own_stack, %object
+fast32_own_stack:
+.irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    OWN     0x50 + \n, 1, o_push\n, s_push_reg
+    OWN     0x58 + \n, 1, o_pop\n, s_pop_reg
+.endr
+    OWN     0x26, 4, p_flat, fallback
+    OWN     0x60, 1, o_pushad, s_pushad
+    OWN     0x61, 1, o_popad, s_popad
+    OWN     0x68, 1, o_push_iv, s_push_iv
+    OWN     0x6A, 1, o_push_ib, s_push_ib
+    OWN     0x8D, 1, o_8d, s_8d
+    OWN     0x8F, 1, o_8f, fallback
+    OWN     0xC2, 1, o_ret_iw, s_ret_iw
+    OWN     0xC3, 1, o_ret, s_ret
+    OWN     0xC8, 1, o_enter, fallback
+    OWN     0xC9, 1, o_leave, s_leave
+    OWN     0xE8, 1, o_call, s_call
+    OWN     0xFF, 1, o_ff, s_ff
+    OWN     T_EA / 4 + 0x04, 8, ea4_0, s_ea4_0
+    OWN     T_EA / 4 + 0x44, 8, ea4_1, s_ea4_1
+    OWN     T_EA / 4 + 0x84, 8, ea4_2, s_ea4_2
+    OWN     T_EA / 4 + 0x45, 8, ea5_1, s_ea5_1
+    OWN     T_EA / 4 + 0x85, 8, ea5_2, s_ea5_2
+fast32_own_stack_end:
+    .size fast32_own_stack, . - fast32_own_stack
 /* after 66h, in flash */
     .section .rodata.fast32_table_66, "a", %progbits
     .balign 4

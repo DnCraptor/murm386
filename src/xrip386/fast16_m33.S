@@ -1112,6 +1112,15 @@ fast16_run:
     and     r2, r2, #7
     strh    r12, [r5, r2, lsl #2]
     NEXT
+.Lm_8f:
+    tst     r1, #0x38
+    bne.w   .Lfallback_m
+    mov     r2, r0
+    POPV    r12
+    mov     r0, r2
+    mov     r2, r12
+    WR16
+    NEXT_
 .Lo_enter:                      /* without nested frames */
     ldrb    r3, [r4, #2]
     tst     r3, #0x1F
@@ -2596,8 +2605,7 @@ fast16_tables:
          T  o_push_iv, M, o_push_ib, M, F, F, F, F
 /* 70 */ T  o_jo, o_jno, o_jb, o_jnb, o_jz, o_jnz, o_jbe, o_ja
          T  o_js, o_jns, o_jp, o_jp, o_jl, o_jge, o_jle, o_jg
-/* 80 */ TN 15, M
-         T  F
+/* 80 */ TN 16, M
 /* 90 */ T  o_nop
          TN 7, o_xchg_ax
          T  o_cbw, o_cwd, o_callf, F, F, F, F, F
@@ -2630,7 +2638,7 @@ fast16_tables:
     T       \p\()_69, F, \p\()_6b
     TN      0x14, F             /* 6C-7F */
     T       \p\()_80, \p\()_81, \p\()_80, \p\()_83, \p\()_84, \p\()_85, \p\()_86, \p\()_87
-    T       \p\()_88, \p\()_89, \p\()_8a, \p\()_8b, \p\()_8c, \p\()_8d, \p\()_8e, F
+    T       \p\()_88, \p\()_89, \p\()_8a, \p\()_8b, \p\()_8c, \p\()_8d, \p\()_8e, \p\()_8f
     TN      0x30, F             /* 90-BF */
     T       \p\()_c0, \p\()_c1, F, F, \p\()_c4, \p\()_c5, \p\()_c6, \p\()_c7
     TN      8, F
@@ -2666,5 +2674,6 @@ fast16_tables:
 /* without a register form */
     .section .time_critical.fast16, "ax", %progbits
 .set .Lr_8d, .Lfallback_m
+.set .Lr_8f, .Lfallback_m
 .set .Lr_c4, .Lfallback_m
 .set .Lr_c5, .Lfallback_m

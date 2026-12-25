@@ -1345,7 +1345,14 @@ static void translate_insn(const x86_insn_t *in)
         break;
     case XO_PUSH: push(operand(in, &in->b, 16, true)); break;
     case XO_POP:
-        if (in->a.kind != OPD_REG) { step(); break; }
+        if (in->a.kind != OPD_REG) {    /* (no address has SP in it) */
+            const int h = pop();
+            T.locked = 0;
+            use(h);
+            address(in);
+            store(16, h);
+            break;
+        }
         put16(in->a.reg, pop(), false);
         break;
     case XO_STK:

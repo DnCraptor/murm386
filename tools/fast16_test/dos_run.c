@@ -195,7 +195,7 @@ static u8 in8(void *o, int p)
         case 0xA0: return 0;
         case 0xA1: return slave_imr;
         case 0x92: return 2;
-        case 0x40: return (u8)((pit_count - (uint32_t)((pit_next - guest_us()) * 1.193182)) >> (pit_latch++ & 1 ? 8 : 0));
+        case 0x40: return (u8)((uint32_t)((pit_next - guest_us()) * 1.193182) >> (pit_latch++ & 1 ? 8 : 0));
         case 0x61: return port61 ^= 0x10;
         case 0x3C5: return seq[seq_at];
         case 0x3CF: return gc[gc_at];
@@ -327,6 +327,7 @@ static bool int21(CPU *c, void *o)
     carry(false);
     switch (AH) {
         case 0x02: putchar(DX & 0xFF); break;
+        case 0x06: if ((DX & 0xFF) != 0xFF) putchar(DX & 0xFF); break;
         case 0x09: for (uint32_t a = dsdx; ram[a] != '$'; ++a) putchar(ram[a]); break;
         case 0x0E: AL = 26; break;
         case 0x19: AL = 2; break;
