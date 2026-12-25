@@ -267,7 +267,7 @@ void config_set_soundblaster(int enabled) {
 
 int config_get_tandy(void) { return cfg_tandy; }
 void config_set_tandy(int enabled) {
-    if (pc) pc->tandy_enabled = enabled;
+    if (pc) pc->tandy_enabled = enabled || video_profile_is_tga();
     if (cfg_tandy != enabled) {
         cfg_tandy = enabled;
         cfg_changed = true;

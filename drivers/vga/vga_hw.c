@@ -19,6 +19,7 @@
 #include "vga_hw.h"
 #include "vga_text_attr.h"
 #include "vga_osd.h"
+#include "vga_tga.h"
 #include "font8x16.h"
 #include "font8x8.h"
 #include "debug.h"
@@ -802,9 +803,25 @@ static void __time_critical_func(out16_2x_per_pixel)(uint16_t **pp, uint16_t v) 
     *pp = p;
 }
 
+/* Every mode of the Tandy adapter. The pairs of colours stand in the second
+ * half of the 640 bytes and spread from there to all of them. */
+static void TGA_CODE(vga_render_tga)(uint32_t line, uint8_t *out) {
+    const uint8_t *pairs = out + 640u - TGA_PAIRS;
+    vga_tga_render_line(vga_state, line >> 1, out + 640u - TGA_PAIRS);
+    for (unsigned i = 0; i < TGA_PAIRS; ++i, out += 2) {
+        const unsigned pair = pairs[i];
+        out[0] = (uint8_t)vga_text_attr_colors[pair >> 4];
+        out[1] = (uint8_t)vga_text_attr_colors[pair & 15u];
+    }
+}
+
 // Helper function to render a single text line
 static void __time_critical_func(render_text_line)(uint32_t line, uint32_t *output_buffer) {
     uint16_t *out16 = (uint16_t *)((uint8_t *)output_buffer + SHIFT_PICTURE);
+    if (video_profile_is_tga()) {
+        vga_render_tga(line, (uint8_t *)out16);
+        return;
+    }
 
     const bool cga_font = vga_state && vga_state->cga_text_cols;
     int char_height = cga_font ? 8 : vga_get_char_height(vga_state);
@@ -1037,7 +1054,7 @@ static int last_vga_mode = -1;
  * when it is gone. */
 static void HERCULES_CODE(vga_hw_new_frame_hercules)(void) {
     int cx, cy, cs, ce;
-    if (vga_hercules_cursor_info(vga_state, &cx, &cy, &cs, &ce)) {
+    if (vga_6845_cursor_info(vga_state, &cx, &cy, &cs, &ce)) {
         vga_hw_set_cursor(cx, cy, cs, ce, 0);
         cursor_blink_state = vga_get_cursor_blink_phase(vga_state);
     } else {
@@ -1054,10 +1071,33 @@ static void HERCULES_CODE(vga_hw_new_frame_hercules)(void) {
     video_phys_request(want);
 }
 
+/* Text for the outputs, its graphics modes, too: 640 dots of the 16 colours,
+ * which the text renderers get from vga_tga.c. */
+static void TGA_CODE(vga_hw_new_frame_tga)(void) {
+    int cx, cy, cs, ce;
+    if (vga_6845_cursor_info(vga_state, &cx, &cy, &cs, &ce)) {
+        vga_hw_set_cursor(cx, cy, cs, ce, 0);
+        cursor_blink_state = vga_get_cursor_blink_phase(vga_state);
+    } else {
+        vga_hw_set_cursor(-1, -1, 0, 0, 0);
+    }
+    vga_text_blink_state = vga_text_attr_state(vga_state->ar[0x10], time_us_32());
+    if (last_vga_mode != 1) {
+        vga_hw_set_mode(1);
+        last_vga_mode = 1;
+    }
+    const int lines = (int)vga_tga_lines(vga_state) * 2;
+    active_start = (N_LINES_VISIBLE - lines) / 2;
+    active_end = active_start + lines;
+}
+
 static void vga_hw_new_frame_deferred(void) {
     if (!vga_state) return;
-    if (video_profile_is_hercules()) {
-        vga_hw_new_frame_hercules();
+    if (video_profile_has_6845()) {
+        if (video_profile_is_tga())
+            vga_hw_new_frame_tga();
+        else
+            vga_hw_new_frame_hercules();
         return;
     }
     // Update cursor
