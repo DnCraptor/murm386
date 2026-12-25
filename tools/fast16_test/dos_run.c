@@ -513,7 +513,7 @@ static const char *directory = ".";
 static int files[20];
 #define PSP 0x1000u
 static uint32_t top_paragraph = 0x9FFFu;
-static struct { uint16_t at, size; } blocks[64];    /* owned, sorted */
+static struct { uint16_t at, size; } blocks[1024];    /* owned, sorted */
 static unsigned n_blocks;
 
 static void carry(bool set) { flags_now()->bits.CF = set; }
