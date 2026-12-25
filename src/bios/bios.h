@@ -13,6 +13,7 @@ bool bios_08h(CPU*); // IRQ0 timer tick
 bool bios_09h(CPU*); // IRQ1 keyboard
 bool bios_10h(CPU*); // VIDEO
 void bios_10h_reserve_vram(void); /* PSRAM of the VGA512 profile */
+uint32_t bios_10h_vram_bytes(void); /* single board: VRAM of the adapter, all modes */
 /* The video mode a program wanted and did not get, reported once, or 0. Bit
  * 14 of a VBE mode number: with a linear frame buffer. */
 #define BIOS_10H_NO_VBE_MODE 0xFFFFu    /* it did not even ask for the mode */

@@ -24,10 +24,11 @@ static unsigned display_probe_hardware(uint32_t *size)
         { 0x103, 800, 600, 800, 8, 1, 4, DISPLAY_VBE103 },
     };
     *size = 0;
-    if (!dos_video_get_buffer(size)) {
-        const dos_video_raw_api *api = dos_video_raw();
-        *size = api && api->size && api->write ? api->size() : 0;
-    }
+    if (!dos_video_get_buffer(size)) *size = 0;
+    /* EXT HOST has no local buffer; VGA 512K has more VRAM than that. */
+    const dos_video_raw_api *api = dos_video_raw();
+    if (api && api->size && api->write && api->size() > *size)
+        *size = api->size();
     if (!*size) return 0;
 
     union REGS r = { 0 };

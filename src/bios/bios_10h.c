@@ -1627,6 +1627,17 @@ void bios_10h_reserve_vram(void)
 #endif
 }
 
+extern PC *pc;
+
+uint32_t bios_10h_vram_bytes(void)
+{
+#ifdef VGA_VBE101_BANDED
+    if (bios10_vbe101_psram())
+        return VBE_BANDED101_BYTES;
+#endif
+    return pc ? (uint32_t)pc->vga_mem_size : 0u;
+}
+
 static bool bios10_vbe_mode_available(uint16_t mode)
 {
 #if defined(MURM_EXT_HOST)

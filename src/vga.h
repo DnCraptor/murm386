@@ -44,6 +44,9 @@ uint32_t vbe_read(VGAState *s, uint32_t offset);
  * bytes, cleared here. Leaving the mode through DISPI detaches it. */
 void vga_vbe101_attach(uint8_t *psram);
 bool vga_vbe101_attached(void);
+/* Linear 512 KiB VRAM of the attached mode; off + len within it. */
+void vga_vbe101_read(VGAState *s, uint32_t off, void *data, size_t len);
+void vga_vbe101_write(VGAState *s, uint32_t off, const void *data, size_t len);
 #endif
 
 void vga_mem_write(VGAState *s, uint32_t addr, uint8_t val);

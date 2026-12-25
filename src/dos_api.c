@@ -237,15 +237,25 @@ static uint32_t native_raw_vram_size(void) {
 #ifdef MURM_EXT_HOST
     return HOST_REMOTE_VRAM_BYTES;
 #else
-    return (uint32_t)pc->vga_mem_size;
+    return bios_10h_vram_bytes();
 #endif
 }
+#ifdef VGA_VBE101_BANDED
+/* Above 256 KiB there is VRAM only while VBE 101h is set. */
+static bool native_raw_vram_backed(uint32_t off, size_t len) {
+    return vga_vbe101_attached() || off + len <= (uint32_t)pc->vga_mem_size;
+}
+#endif
 static int native_raw_vram_read(uint32_t off, void *dst, size_t len) {
     uint32_t size=native_raw_vram_size();
     if (!dst || !len || off>=size || len>size-off) return 0;
 #ifdef MURM_EXT_HOST
     return ext_host_vram_read(off,dst,len);
 #else
+#ifdef VGA_VBE101_BANDED
+    if (!native_raw_vram_backed(off,len)) return 0;
+    if (vga_vbe101_attached()) { vga_vbe101_read(pc->vga,off,dst,len); return 1; }
+#endif
     murm_native_memcpy(dst,pc->vga_mem+off,len);
     return 1;
 #endif
@@ -256,6 +266,10 @@ static int native_raw_vram_write(uint32_t off, const void *src, size_t len) {
 #ifdef MURM_EXT_HOST
     return ext_host_vram_write(off,src,len);
 #else
+#ifdef VGA_VBE101_BANDED
+    if (!native_raw_vram_backed(off,len)) return 0;
+    if (vga_vbe101_attached()) { vga_vbe101_write(pc->vga,off,src,len); return 1; }
+#endif
     murm_native_memcpy(pc->vga_mem+off,src,len);
     return 1;
 #endif
