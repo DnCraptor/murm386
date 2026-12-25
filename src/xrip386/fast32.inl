@@ -64,18 +64,21 @@ static inline __attribute__((always_inline)) bool f32_ready(const CPU *c)
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
 }
 
+#include "../fpu_state.h"
 /* x87 instructions run in fast32 while no exception waits for them (CR0.EM,
  * CR0.TS) and there is an FPU: its place, and the handlers, in the tables. */
 extern const uint32_t fast32_x87[8];
 static __attribute__((noinline)) void f32_x87_tables(uint32_t *tables, const uint32_t *handlers, uint32_t fpu)
 {
+    static const uint32_t none[] = { [FPU_WIDE / 4] = UINT32_MAX };
     tables[-20] = fpu;
+    tables[-29] = fpu ? fpu : (uint32_t)(uintptr_t)none;        /* (traces) */
     for (unsigned k = 0; k < 8u; ++k) tables[0xD8u + k] = fpu ? handlers[k] : tables[0x06];
 }
 static inline void f32_x87(uint32_t *tables, const uint32_t *handlers)
 {
     const uint32_t fpu = cr0 & 0x0Cu ? 0u : (uint32_t)(uintptr_t)active_cpu->fpu;
-    if (tables[-20] != fpu) f32_x87_tables(tables, handlers, fpu);
+    if (tables[-20] != fpu || !tables[-29]) f32_x87_tables(tables, handlers, fpu);
 }
 /* One that needs more than the host's single precision, by fpu.c: D8 to DF
  * less D8. False: XRIP does it (#UD, or it uses EFLAGS). */
@@ -238,7 +241,11 @@ void F32_CODE(f16_write32)(uint32_t address, uint32_t value) { mem_write32(addre
 
 #if FAST16_JIT
 /* What a trace leaves to C: memory other than that it knows (fast32_jit.c) */
-uint32_t jit32_read(uint32_t address, uint32_t size) { return read_sized(address, (uint8_t)size); }
+static uint32_t f32p_base;
+uint32_t jit32_read(uint32_t address, uint32_t size)
+{
+    return read_sized(jit32_paged ? f32p_base + address : address, (uint8_t)size);
+}
 /* Code that patches code often writes what is there. */
 static bool f32_same(uint32_t address, uint32_t value, uint32_t size)
 {
@@ -249,6 +256,7 @@ static bool f32_same(uint32_t address, uint32_t value, uint32_t size)
 }
 void jit32_write(uint32_t address, uint32_t value, uint32_t size)
 {
+    if (jit32_paged) { write_sized(f32p_base + address, value, (uint8_t)size); return; }
     if (f32_same(address, value, size)) return;
     if (size == 1u && address - 0xA0000u < 0x20000u) iomem_write8(g_pc, address, (uint8_t)value);
     else write_sized(address, value, (uint8_t)size);    /* (tells jit32_note_write() of code) */

@@ -79,6 +79,24 @@ static uint8_t *direct_frame(uint32_t frame) {
     return NULL;
 }
 
+/* Pages with the code of traces have no entry for writes: paged_write_slow()
+ * tells of those. */
+#if FAST16_JIT && FAST32
+#define HAS_CODE(frame) jit32_has_code(frame, 0x1000u)
+static __attribute__((noinline)) bool unchanged_code(uint32_t physical, uint32_t v, uint32_t width)
+{
+    if (!HAS_CODE(physical & PAGE_MASK)) return false;
+    uint32_t was = v;
+    __builtin_memcpy(&was, fast_memory + physical, width);
+    if (was == v) return true;
+    jit32_note_write(physical, width);
+    return false;
+}
+#define SAME_CODE(physical, v, width) (jit32_code_size && unchanged_code(physical, v, width))
+#else
+#define HAS_CODE(frame) false
+#define SAME_CODE(physical, v, width) false
+#endif
 static __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write) {
     const bool user = USER_ACCESS;
     const uint8_t error_code = (write ? 2 : 0) | (user ? 4 : 0);
@@ -99,7 +117,7 @@ static __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write)
     if (host) { // for this level; the other one comes here for itself
         tlb_entry_t *entry = &tlb[(linear >> 12) & (TLB_SIZE - 1)];
         entry->read = page | user;
-        entry->write = new_table & 0x40 && (writable || !user) ? page | user : TLB_NONE;
+        entry->write = new_table & 0x40 && (writable || !user) && !HAS_CODE(frame) ? page | user : TLB_NONE;
         entry->host = (uint32_t) (uintptr_t) host - page;
     } else {
         device_tlb[(linear >> 12) & (DEVICE_TLB_SIZE - 1)] =
@@ -132,10 +150,15 @@ static __attribute__((noinline)) void paged_write_slow(uint32_t a, uint32_t v, u
     if ((a & 0xFFF) + width > 0x1000u) {
         (void) translate(a, true);
         (void) translate(a + width - 1, true);
-        for (uint32_t i = 0; i < width; i++) physical_write8(translate(a + i, true), (uint8_t) (v >> i * 8));
+        for (uint32_t i = 0; i < width; i++) {
+            const uint32_t physical = translate(a + i, true);
+            const uint8_t byte = (uint8_t) (v >> i * 8);
+            if (!SAME_CODE(physical, byte, 1)) physical_write8(physical, byte);
+        }
         return;
     }
     const uint32_t physical = translate(a, true);
+    if (SAME_CODE(physical, v, width)) return;
     if (width == 1) physical_write8(physical, (uint8_t) v);
     else if (width == 2) physical_write16(physical, (uint16_t) v);
     else physical_write32(physical, v);
@@ -187,7 +210,7 @@ static __time_critical_func() void paged_write32(uint32_t a, uint32_t v) {
 static void set_paging(bool on) {
     if (on == (read86 == paged_read8)) return;
 #if XLAT
-    xlat_flush();  /* direct backing / paging transition */
+    xlat_paging();      /* direct backing / paging transition */
 #endif
     if (on) {
         fast_size = fast_memory_size;

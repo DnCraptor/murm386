@@ -480,6 +480,7 @@ bool fast32_load(uint32_t now);         /* now: instructions run so far */
 /* The interpreter of flat code with its traces, or that for paging and
  * segments with a base (fast32p_m33.S): is that one there? */
 bool fast32_variant(bool paged);
+#define F32P_TABLE_BYTES 8192u          /* the last of the arena, for fast32p */
 void fast32p_start(void);               /* fast32p.inl: it is in place */
 void fast32_unload(void);
 #else
@@ -488,6 +489,7 @@ void fast32_unload(void);
 
 /* Drop every translation; defer recycling while a trampoline is active. */
 void xlat_flush(void);
+void xlat_paging(void);                 /* CR0.PG has another value */
 /* DOS process termination: also return the PM32 tail to the RM16 ring. */
 void xlat_process_exit(void);
 

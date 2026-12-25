@@ -55,10 +55,16 @@
 #define f32_fpu f32p_fpu
 #define f32_in f32p_in
 #define f32_out f32p_out
-#define F32_TRACES 0
-#else
-#define F32_TRACES FAST16_JIT
+#define f32j_refill f32pj_refill
+#define f32j_link f32pj_link
+#define f32j_goto f32pj_goto
+#define f32j_again f32pj_again
+#define f32j_step f32pj_step
+#define f32j_slow f32pj_slow
+#define f32j_miss f32pj_miss
+#define f32j_compared f32pj_compared
 #endif
+#define F32_TRACES FAST16_JIT
     .syntax unified
     .thumb
 #if defined(__ARM_ARCH_8M_MAIN__)
@@ -103,13 +109,17 @@
 #define X_CSIZE   -88           /* so many bytes the code may be */
 #define X_AT      -100          /* for a page fault: r6, r8, */
 #define X_NZ      -108          /* r9, r10 */
+#define X_FRAME   -112          /* sp, for K_RET */
+/* both */
+#define X_FPT     -116          /* struct FPU for traces, or something with another word at FPU_WIDE */
 /* the frame: what a trace has there */
 #define K_NZ      0             /* r9 and r10; bit 3: the operands for AF are in the frame */
 #define K_DST     8
 #define K_CPU     16
 #define K_RET     20            /* the interpreter runs one instruction for a trace: its return address */
 #define K_KEPT    24            /* r8 meanwhile */
-#define FRAME     28
+#define K_FPU     28            /* X_FPT */
+#define FRAME     36
 
 #define LOW_DATA  0x9F000       /* conventional memory, read and written directly */
 #define LOW_CODE  0x9C000
@@ -508,17 +518,74 @@ fast32_cold:
     NEXT
 .endm
 
+.macro ENTER                    /* (traces have x87 registers and more in s16 to s31) */
+    push    {r4-r11, lr}
+#if F32_TRACES
+    vpush   {s16-s31}
+#endif
+    sub     sp, sp, #FRAME
+.endm
+.macro RETURN
+    add     sp, sp, #FRAME
+#if F32_TRACES
+    vpop    {s16-s31}
+#endif
+    pop     {r4-r11, pc}
+.endm
+.macro NO_TRACE                 /* r2 and r3 are lost */
+    movs    r3, #0
+    str     r3, [r7, #X_CUT]
+    str     r3, [sp, #K_RET]
+    ldr     r3, [r7, #X_FPT]
+    str     r3, [sp, #K_FPU]
+.endm
+.macro LOOK                     /* is there a trace for EIP r0, at host address r4? */
+.Llook:
+    ldr     r1, [r7, #X_TABLE]
+    cbz     r1, .Lnext
+    ubfx    r2, r0, #0, #JIT16_BITS
+    add     r1, r1, r2, lsl #3
+    .rept JIT16_PROBES
+    ldrd    r2, r12, [r1], #8
+    cmp     r2, r0
+    beq.w   .Lj_enter
+    adds    r2, r2, #1          /* EMPTY */
+    beq     2f
+    .endr
+2:  ldr     r1, [r7, #X_TABLE]  /* no: how often is there a jump to it? */
+    ubfx    r2, r0, #0, #JIT16_COUNT_BITS
+    subs    r2, r2, #(1 << JIT16_COUNT_BITS)
+    ldrb    r3, [r1, r2]
+    adds    r3, r3, #1
+    strb    r3, [r1, r2]
+    lsls    r3, r3, #24
+    beq.w   .Lj_cut
+.endm
+.macro TRACE_LEFT               /* the interpreter ran an instruction for a trace, and stops: r8 */
+#if F32_TRACES
+    ldr     r0, [sp, #K_RET]
+    cbz     r0, 1f
+    adds    r0, r0, #4
+    bl      jit32_rest          /* the trace had so many instructions left */
+    ldr     r1, [sp, #K_KEPT]
+    add     r0, r0, r1
+    add     r8, r8, r0
+1:
+#endif
+.endm
+
 #ifdef F32_PAGED
 /* ---- entry: r0 = instructions, r1 = CPU, r2 = the table, r3 = ports ---- */
 fast32_run:
-    push    {r4-r11, lr}
-    sub     sp, sp, #FRAME
+    ENTER
     mov     r5, r1
     mov     r11, r2
     ldr     r7, =fast32_tables
     str     r0, [r7, #X_LIMIT]
     str     r0, [r7, #X_LEFT]
     str     r3, [r7, #X_PORTS]
+    str     sp, [r7, #X_FRAME]
+    NO_TRACE
     bl      .Lflags_in
     add     lr, r7, #T_EA
     mov     r8, #0
@@ -531,6 +598,9 @@ fast32_run:
     subs    r2, r4, r2
     cmp     r2, r12
     bhs     .Lgo_far
+#if F32_TRACES
+    LOOK
+#endif
 .Lnext:
     NEXT
 .Lgo_out:
@@ -541,12 +611,21 @@ fast32_run:
     mov     r4, r0
     pop     {r0, lr}
     cbz     r4, .Lleave
+#if F32_TRACES
+    b       .Llook
+#else
     NEXT
+#endif
 
 .Lbatch:
     ldr     r1, [r7, #X_LEFT]
     mov     r8, #0
     EIP     r0
+#if F32_TRACES
+    ldr     r3, [sp, #K_RET]
+    cmp     r3, #0
+    bne.w   .Lj_stepped
+#endif
     cbz     r1, .Lleave
     ldrd    r2, r12, [r7, #X_CLO]
     subs    r2, r4, r2
@@ -572,18 +651,17 @@ fast32_run:
 .Lleave:                        /* EIP in r0 */
     ldr     r3, [r7, #X_STATE]
     str     r0, [r3, #S_IP]
+    TRACE_LEFT
     bl      .Lflags_out
     ldr     r0, [r7, #X_LIMIT]
     ldr     r1, [r7, #X_LEFT]
     subs    r0, r0, r1
     sub     r0, r0, r8
-    add     sp, sp, #FRAME
-    pop     {r4-r11, pc}
+    RETURN
 #else
 /* ---- entry: r0 = instructions, r1 = CPU, r2 = extended memory, r3 = ports ---- */
 fast32_run:
-    push    {r4-r11, lr}
-    sub     sp, sp, #FRAME
+    ENTER
     mov     r5, r1
     sub     r6, r2, #0x4000
     ldr     r7, =fast32_tables
@@ -591,9 +669,7 @@ fast32_run:
     str     r0, [r7, #X_LIMIT]
     str     r0, [r7, #X_LEFT]
     str     r3, [r7, #X_PORTS]
-    movs    r3, #0
-    str     r3, [r7, #X_CUT]
-    str     r3, [sp, #K_RET]
+    NO_TRACE
     bl      .Lflags_in
     add     lr, r7, #T_EA
     mov     r8, #0
@@ -605,26 +681,7 @@ fast32_run:
     bhs     1f
     add     r4, r11, r0
 #if F32_TRACES
-.Llook:                         /* r4 = r11 + r0: is there a trace? */
-    ldr     r1, [r7, #X_TABLE]
-    cbz     r1, .Lnext
-    ubfx    r2, r0, #0, #JIT16_BITS
-    add     r1, r1, r2, lsl #3
-    .rept JIT16_PROBES
-    ldrd    r2, r12, [r1], #8
-    cmp     r2, r0
-    beq.w   .Lj_enter
-    adds    r2, r2, #1          /* EMPTY */
-    beq     2f
-    .endr
-2:  ldr     r1, [r7, #X_TABLE]  /* no: how often is there a jump to it? */
-    ubfx    r2, r0, #0, #JIT16_COUNT_BITS
-    subs    r2, r2, #(1 << JIT16_COUNT_BITS)
-    ldrb    r3, [r1, r2]
-    adds    r3, r3, #1
-    strb    r3, [r1, r2]
-    lsls    r3, r3, #24
-    beq.w   .Lj_cut
+    LOOK
 #endif
 .Lnext:
     NEXT
@@ -677,23 +734,13 @@ fast32_run:
 .Lleave:                        /* EIP in r0 */
     ldr     r3, [r7, #X_STATE]
     str     r0, [r3, #S_IP]
-#if F32_TRACES
-    ldr     r0, [sp, #K_RET]
-    cbz     r0, 1f
-    adds    r0, r0, #4
-    bl      jit32_rest          /* the trace had so many instructions left */
-    ldr     r1, [sp, #K_KEPT]
-    add     r0, r0, r1
-    add     r8, r8, r0
-1:
-#endif
+    TRACE_LEFT
     bl      .Lflags_out
     ldr     r0, [r7, #X_LIMIT]
     ldr     r1, [r7, #X_LEFT]
     subs    r0, r0, r1
     sub     r0, r0, r8
-    add     sp, sp, #FRAME
-    pop     {r4-r11, pc}
+    RETURN
 #endif
     .ltorg
 
@@ -1167,7 +1214,12 @@ fast32p_sync:
     subs    r2, r4, r2
     cmp     r2, r12
     bhs.w   .Lgo_out
+#if F32_TRACES
+    EIP     r0
+    b.w     .Llook
+#else
     NEXT
+#endif
 #else
     sub     r0, r4, r11
     b.w     .Lgoto
@@ -1565,6 +1617,8 @@ fast32p_sync:
     ldr     r12, [sp, #K_CPU]
     stm     r12, GUEST
     mov     r5, r12
+    mov     r12, #0             /* (traces have the rounding of the x87) */
+    vmsr    fpscr, r12
     ldr     r7, =fast32_tables
     ldrd    r9, r10, [sp, #K_NZ]
     tst     r9, #8
@@ -1580,7 +1634,12 @@ fast32p_sync:
     ldr     r0, [lr, #-1]
 .Lj_interpreter:
     TO_INTERPRETER
+#ifdef F32_PAGED
+    ldr     r4, [r7, #X_CODE]
+    add     r4, r4, r0
+#else
     add     r4, r11, r0
+#endif
     NEXT
 
 /* To EIP r0 */
@@ -1668,6 +1727,25 @@ fast32p_sync:
     pop     {r1-r3, lr}
     b       f32j_again
 
+/* C0, C2, C3 after VCMP; r12 is lost */
+    FN      f32j_compared
+    push    {r0, r1}
+    vmrs    apsr_nzcv, fpscr
+    mov     r0, #0
+    it      eq
+    moveq   r0, #0x4000
+    it      mi
+    movmi   r0, #0x100
+    it      vs
+    movvs   r0, #0x4500
+    ldr     r12, [sp, #8 + K_FPU]
+    ldrh    r1, [r12, #FPU_SW]
+    bic     r1, r1, #0x4500
+    orr     r1, r1, r0
+    strh    r1, [r12, #FPU_SW]
+    pop     {r0, r1}
+    bx      lr
+
 /* The interpreter runs the instruction at the EIP behind the call. */
     FN      f32j_step
     ldr     r0, [lr, #-1]
@@ -1697,6 +1775,65 @@ fast32p_sync:
     add     lr, r7, #T_EA
     NEXT
 
+#ifdef F32_PAGED
+/* These are rare, in flash. The registers of the trace are where jit32_access()
+ * has them. */
+    FN      f32pj_look          /* the word r0 of the table is 0 or 1: the page of the register that USAT had */
+    ldr     pc, =.Ltrace_look + 1
+    FN      f32j_slow           /* the access before the call: C does it */
+    ldr     pc, =.Ltrace_slow + 1
+    FN      f32pj_leave         /* the interpreter runs on with this instruction (site_t) */
+    ldr     pc, =.Ltrace_leave + 1
+    .ltorg
+    COLD
+.Ltrace_look:
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    vpush   {s8-s15}
+    vmrs    r4, fpscr
+    add     r0, sp, #32
+    mov     r1, lr
+    bl      jit32_look
+    vpop    {s8-s15}
+    cmp     r0, #1
+    bls     .Ltrace_leaves
+    vmsr    fpscr, r4
+    ldr     r1, [sp]            /* (lr, if the trace needs it) */
+    str     r1, [sp, #40]
+    str     r0, [sp]
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    pop     {pc}
+.Ltrace_slow:
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    vpush   {s8-s15}
+    vmrs    r4, fpscr
+    add     r0, sp, #32
+    mov     r1, lr
+    bl      jit32_access
+    vpop    {s8-s15}
+    cbnz    r0, .Ltrace_leaves
+    vmsr    fpscr, r4
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    pop     {pc}
+.Ltrace_leave:
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+.Ltrace_leaves:
+    ldr     r1, [sp, #44]
+    ldr     r2, [sp, #48 + K_FPU]
+    vpush   {s8-s23}
+    mov     r0, sp
+    bl      jit32_leave
+    add     sp, sp, #64
+    add     r8, r8, r0
+    str     r1, [sp]
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    add     sp, sp, #4
+    ldr     pc, =.Lj_interpreter + 1
+    .ltorg
+    HOT
+#else
 /* C: may a store to r0 not go there directly? r12 is lost. */
     FN      f32j_clean
     push    {r1, r2}
@@ -1741,14 +1878,22 @@ fast32p_sync:
 2:  pop     {r0-r12}
     push    {lr}
     push    {r0-r5, r7, r9, r10, r12, lr}
+    vmrs    r4, fpscr
     mov     r0, sp
     mov     r1, lr
     bl      jit32_access
     cbnz    r0, 1f
+    vmsr    fpscr, r4
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
 1:  add     r8, r8, r0          /* the trace is gone */
     sub     r8, r8, #1
+    ldr     r1, [sp, #40]
+    ldr     r2, [sp, #48 + K_FPU]
+    vpush   {s8-s23}
+    mov     r0, sp
+    bl      jit32_leave
+    add     sp, sp, #64
     pop     {r0-r5, r7, r9, r10, r12, lr}
     add     sp, sp, #4
     b       .Lj_none
@@ -1762,14 +1907,27 @@ fast32p_sync:
 .endr
 1:  mov     r1, r12
     mov     r3, lr
+    vmrs    r12, fpscr
+    push    {r12, lr}
     bl      jit32_store
+    pop     {r12, lr}
     cbnz    r0, 1f
+    vmsr    fpscr, r12
     pop     {r1-r3, pc}
 1:  add     r8, r8, r0          /* the trace is gone */
     sub     r8, r8, #1
+    push    {r0, r1}
+    ldr     r1, [sp, #20]
+    ldr     r2, [sp, #24 + K_FPU]
+    vpush   {s8-s23}
+    mov     r0, sp
+    bl      jit32_leave
+    add     sp, sp, #64
+    pop     {r0, r1}
     mov     r0, r1
     pop     {r1-r3, r12}
     b       .Lj_none
+#endif
     .ltorg
 #endif
     .subsection 2
@@ -3361,7 +3519,7 @@ fast32p_sync:
 /* ---- tables ---- */
     .section HOT_DATA, "aw", %progbits
     .balign 8
-    .space  36                  /* the state, from X_NZ on */
+    .space  44                  /* the state, from X_FPT on */
     .space  8                   /* the state */
     .word   0xFFFFFFFF, 0       /* X_SM, X_SS: flat */
     .space  28

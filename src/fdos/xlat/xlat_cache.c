@@ -611,6 +611,14 @@ void vga_whole(bool for_good)
     if (!jit16_busy) fast32_room_back();        /* (else a trace may be on the stack, and it goes soon) */
 }
 #endif
+static void fast32_traces(uint8_t *l1, uint32_t size, bool paged)
+{
+    jit32_start(l1, xlat_policy == XLAT_POLICY_FASTER ? size : 0u, paged);
+#if VGA_LENDS
+    room_l1 = l1;
+    room_l1_size = size;
+#endif
+}
 /* The traces have what the interpreter leaves of the L1. */
 static void fast32_flat(void)
 {
@@ -628,11 +636,7 @@ static void fast32_flat(void)
     xlat_memcpy(__fast32_own__, __fast32f_source__, size);
     xlat_sync_code(__fast32_own__, size);
 #endif
-    jit32_start(l1, xlat_policy == XLAT_POLICY_FASTER ? l1_size : 0u);
-#if VGA_LENDS
-    room_l1 = l1;
-    room_l1_size = l1_size;
-#endif
+    fast32_traces(l1, l1_size, false);
 }
 static bool fast32_paged;
 bool fast32_variant(bool paged)
@@ -655,12 +659,20 @@ bool fast32_variant(bool paged)
 #endif
     jit32_stop();
 #if defined(XLAT_HOST_TEST)
+#ifndef JIT32_TEST_PAGED
+#define JIT32_TEST_PAGED JIT32_TEST_ARENA
+#endif
+    static uint8_t *code;
+    if (!code) code = xlat_test_near(JIT32_TEST_PAGED);
     fast32_test_arena(2);
+    fast32_traces(code, JIT32_TEST_PAGED, true);
 #else
-    extern uint8_t __fast32_own__[], __fast32p_end__[], __fast32p_source__[];
+    extern uint8_t __fast32_start__[], __fast32_own__[], __fast32p_end__[], __fast32p_source__[], __xlat_arena_end__[];
     const uint32_t size = (uint32_t)(__fast32p_end__ - __fast32_own__);
     xlat_memcpy(__fast32_own__, __fast32p_source__, size);
     xlat_sync_code(__fast32_own__, size);
+    uint8_t *const l1 = sram_arena + ALIGN8((uint32_t)(__fast32p_end__ - __fast32_start__));
+    fast32_traces(l1, (uint32_t)(__xlat_arena_end__ - F32P_TABLE_BYTES - l1), true);    /* (f32p_pages is there) */
 #endif
     fast32p_start();
     return true;
@@ -1488,6 +1500,15 @@ void xlat_release(void)
     disabled = false;
 }
 
+/* Paging goes on or off. What is translated here counts on physical
+ * addresses, but for the traces of fast32p: those stay (jit32_piece()). */
+void xlat_paging(void)
+{
+#if FAST16_JIT && FAST32
+    if (!st && fast32_loaded && fast32_paged) return;
+#endif
+    xlat_flush();
+}
 void xlat_flush(void)
 {
 #if XLAT_PM32

@@ -197,7 +197,7 @@ static __time_critical_func() __attribute__((noinline)) uint32_t mem_read32_far(
 #define XLAT_NOTE_FAR(address, width) \
     do { \
         if ((address) < (XLAT_CODE_MAP_BYTES * 8u << XLAT_CODE_BLOCK_SHIFT)) xlat_note_write_n(address, width); \
-        JIT32_NOTE(address, width); \
+        if (extended_memory_size) JIT32_NOTE(address, width); /* (else paging is on: protected.c.inl) */ \
     } while (0)
 #else
 #define XLAT_NOTE_FAR(address, width) ((void)0)

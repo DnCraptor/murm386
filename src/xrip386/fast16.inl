@@ -566,16 +566,16 @@ static uint32_t F32_FLAT(f32_run)(uint32_t count, CPU *c, bool traces)
 
 #if FAST16_JIT
 /* As jit16_record() */
-static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count)
+static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count, bool paged)
 {
     uint32_t done = 0;
     if (xlat_stack_free() < XLAT_STACK_NEEDED + 512u || !jit32_record_begin(XRIP_IP))
         return 0;
     bool stuck = false;
-    while (done < count && !(c->intr && ifl) && !c->native_done && f32_ready(c)) {
-        if (!jit32_record_insn(XRIP_IP, dwordregs))
+    while (done < count && !(c->intr && ifl) && !c->native_done && (paged ? f32p_ready(c) && f32p_seen == paging_changes : f32_ready(c))) {
+        if (!jit32_record_insn(XRIP_IP, dwordregs, cr0 & 0x0Cu ? NULL : c->fpu))
             break;
-        if (!f32_run(1, c, false)) {
+        if (!(paged ? f32p_run(1, c, false) : f32_run(1, c, false))) {
             stuck = !(c->intr && ifl);
             break;
         }
@@ -623,14 +623,25 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
         ran = f32_run(count, c, traces);
         if (traces && F32_CUT && ran < count && !(c->intr && ifl)) {
             F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
-            ran += jit32_record(c, count - ran);
+            ran += jit32_record(c, count - ran, false);
             F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
             again = true;
         }
 #endif
     } else if (paged) {
-        F16_JIT(f32p_was_busy = busy;)
-        ran = f32p_run(count, c);
+#if !FAST16_JIT
+        ran = f32p_run(count, c, false);
+#else
+        f32p_was_busy = busy;
+        const bool traces = jit32_ready(jit32_extended);
+        ran = f32p_run(count, c, traces);
+        if (traces && F32P_CUT && ran < count && !(c->intr && ifl)) {
+            F16_STAT(const uint32_t t1 = timer_hw->timerawl;)
+            ran += jit32_record(c, count - ran, true);
+            F16_STAT(fast16_stats.record_us += timer_hw->timerawl - t1;)
+            again = true;
+        }
+#endif
     } else {
         if (!f16_tables_changed) f16_tables();
         cpu_state.f16.sreg = segregs;

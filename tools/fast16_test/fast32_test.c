@@ -258,8 +258,38 @@ static void rare_instruction(void)
     }
 }
 static bool with_fpu;
+/* Most of the others soon have NaNs or registers that are no floats: here
+ * the operands are numbers of a usual size (CALM), and most instructions
+ * are of the x87. */
+static bool calm_fpu;
+#define CALM 0x139000u          /* 32 floats, 16 integers, 4 control words */
+static void calm_x87(void)
+{
+    const uint32_t number = CALM + 4u * below(32), integer = CALM + 128u + 4u * below(16);
+    const uint8_t sti = below(3) ? (uint8_t)below(4) : (uint8_t)below(8), what = ANY(0, 1, 4, 5, 6, 7);
+#define ABSOLUTE_OPERAND(op, group, at) do { put(op); put((uint8_t)((group) << 3 | 5)); put32(at); } while (0)
+    switch (below(20)) {
+        case 0: case 1: case 2: ABSOLUTE_OPERAND(0xD9, 0, number); return;
+        case 3: ABSOLUTE_OPERAND(0xD9, ANY(2, 3, 3), number); return;
+        case 4: case 5: case 6: ABSOLUTE_OPERAND(0xD8, what, number); return;
+        case 7: ABSOLUTE_OPERAND(0xDB, 0, integer); return;
+        case 8: ABSOLUTE_OPERAND(0xDB, ANY(2, 3), integer); return;
+        case 9: put(0xD9); put((uint8_t)(0xC0 | sti)); return;
+        case 10: case 11: put(0xD9); put((uint8_t)(0xC8 | sti)); return;
+        case 12: case 13: put(0xD8); put((uint8_t)(0xC0 | what << 3 | sti)); return;
+        case 14: put(ANY(0xDC, 0xDE)); put((uint8_t)(0xC0 | what << 3 | sti)); return;
+        case 15: put(0xDD); put((uint8_t)(0xD0 | (below(2) << 3) | sti)); return;
+        case 16: put(0xD9); put(ANY(0xE0, 0xE1, 0xE8, 0xEE)); return;
+        case 17:
+            if (below(4)) { put(0xD8); put((uint8_t)(0xD0 | (below(2) << 3) | sti)); } else { put(ANY(0xDE, 0xDA)); put(code[code_len - 1] == 0xDE ? 0xD9 : 0xE9); }
+            return;
+        case 18: put(0xDF); put(0xE0); return;
+        default: ABSOLUTE_OPERAND(0xD9, 5, CALM + 192u + 2u * below(4)); return;
+    }
+}
 static void x87(void)
 {
+    if (calm_fpu && below(12)) { calm_x87(); return; }
     if (!below(30)) put(0x66);
     if (!below(40)) put(0x26);
     if (!below(40)) { put(0x9B); return; }
@@ -282,7 +312,7 @@ static void x87(void)
 }
 static void instruction(void)
 {
-    if (with_fpu && !below(3)) { x87(); return; }
+    if (with_fpu && (calm_fpu ? below(4) != 0 : !below(3))) { x87(); return; }
     if (!below(100)) { copy_to_screen(); return; }
     if (!below(40)) { rare_instruction(); return; }
     if (!below(14)) {                           /* transfers through a register or memory */
@@ -620,11 +650,12 @@ static int program(uint32_t seed)
         if (!below(6)) t.gpr[4] = (t.gpr[4] & ~0xFFFu) + 4u * below(8);
     }
     with_fpu = below(3) != 0;
+    calm_fpu = with_fpu && below(2);
     cr0_bits = below(20) ? 0 : ANY(4, 8);
     memset(t.x87, 0, sizeof(t.x87));
     if (with_fpu) {                                 /* as setcw() */
         uint32_t *const f = (uint32_t *)t.x87;
-        const uint32_t cw = 0x7Fu | (below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
+        const uint32_t cw = 0x7Fu | (calm_fpu || below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
         *(uint16_t *)(t.x87 + FPU_CW) = (uint16_t)cw;
         t.x87[FPU_WIDE + 1] = cw >> 8 & 3u;
         f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;
@@ -633,7 +664,7 @@ static int program(uint32_t seed)
         for (int k = 0; k < 8; ++k) {
             const float v = (float)((int32_t)rnd() >> below(31)) / (float)(1u << below(20));
             memcpy(&f[FPU_F / 4 + k], &v, 4);
-            if (!below(24)) f[FPU_F / 4 + k] = below(3) ? rnd() : below(2) ? 0x80000000u : 0x7F800000u;
+            if (!calm_fpu && !below(24)) f[FPU_F / 4 + k] = below(3) ? rnd() : below(2) ? 0x80000000u : 0x7F800000u;
         }
     }
 
@@ -687,6 +718,14 @@ static int program(uint32_t seed)
 #if FAST16_JIT
     ram[memory(t.ip + code_len)] = (uint8_t)times;
 #endif
+    if (calm_fpu) {
+        union { float f[52]; uint32_t w[52]; uint16_t h[104]; } data;
+        for (unsigned k = 0; k < 32; ++k) data.f[k] = (float)((int32_t)rnd() >> below(24)) / (float)(1u << below(16));
+        for (unsigned k = 0; k < 32; k += 1u + below(24)) data.w[k] = (rnd() & 0x807FFFFFu) | (below(2) ? 20u + below(40) : 200u + below(50)) << 23;
+        for (unsigned k = 32; k < 48; ++k) data.w[k] = (uint32_t)((int32_t)rnd() >> (4u + below(20)));
+        for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(10) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
+        poke(CALM, (const uint8_t *)&data, 200);
+    }
     memcpy(before, ram, RAM_SIZE);
     if (getenv("SHOW")) { show("start ", &t); show_code(t.ip); }
     const struct state t0 = t;
@@ -724,7 +763,7 @@ static int program(uint32_t seed)
     memcpy(ram, before, RAM_SIZE);
     if (ended) {
 #if FAST16_JIT
-        if (written && !paged) jit32_note_write(t.ip, code_len);
+        if (written) for (unsigned k = 0; k < code_len; ++k) jit32_note_write(memory(t.ip + k), 1);
 #endif
         set(&t);
         const unsigned long r0 = retired, f0 = fast16_retired;
@@ -739,7 +778,21 @@ static int program(uint32_t seed)
                 if (*q & ~*p & 0x60u) { printf("page table: %08x, xrip %08x\n", *p, *q); break; }
                 *p = *q;
             }
-        const uint32_t mask = shifts ? ~0x10u : ~0u;
+        uint32_t mask = shifts ? ~0x10u : ~0u;
+#if FAST16_JIT
+        if (paged && halted_by) {                   /* a trace does not store flags that nothing reads */
+            mask &= ~0x8D5u;
+            const uint32_t stack = x.base[regss] + x.gpr[4] + (halted_by == 8 || halted_by > 9 ? 12u : 8u);     /* (an error code) */
+            for (unsigned k = 0; k < 4; ++k) {
+                const uint32_t linear = stack + k;
+                if (paging && !(((uint32_t *)(ram + DIRECTORY))[linear >> 22] & 1u)) break;
+                const uint32_t at = (paging ? *entry_of(linear) & 0xFFFFF000u : linear & 0xFFFFF000u) | (linear & 0xFFFu);
+                if (at >= RAM_SIZE) break;
+                const uint8_t keep = (uint8_t)(mask >> 8 * k);
+                after[at] &= keep; ram[at] &= keep;
+            }
+        }
+#endif
         x.flags &= mask; f.flags &= mask;
         bool memory = memcmp(after, ram, RAM_SIZE) != 0;
         for (unsigned k = 0; k < n_planes; ++k)
@@ -773,6 +826,10 @@ static void crash(int signal, siginfo_t *info, void *context)
 {
     const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
     fprintf(stderr, "signal %d, address %p, at %lx, lr %lx\n", signal, info->si_addr, m->arm_pc, m->arm_lr);
+#if FAST16_JIT
+    if (getenv("TRACES")) jit32_dump(getenv("TRACES"));
+#endif
+    printf("program %u\n", now); show_code(0);
     panic("crash");
 }
 int main(int argc, char **argv)
