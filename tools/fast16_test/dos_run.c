@@ -40,6 +40,7 @@
 #include <stdint.h>
 static void left_note(void *cpu, uint32_t *n);
 static void report_opcodes(void);
+static unsigned long left_why[128];
 #define F32_LEFT(c, n) left_note(c, n)
 #endif
 #include "../../src/xrip386/cpu.c"
@@ -517,6 +518,10 @@ static void report(void)
 {
 #ifdef F32_PROFILE
     report_opcodes();
+    for (unsigned k = 0; k < 128; ++k)
+        if (left_why[k]) fprintf(stderr, "16-bit, %s%s%s%s%s%s%s: %lu\n", k & 1 ? "CS above 640 KB " : "", k & 2 ? "CPL > IOPL " : "",
+                                 k & 4 ? "32-bit stack " : "", k & 8 ? "shadow " : "", k & 16 ? "V86 " : "", k & 32 ? "A20 off " : "",
+                                 k & 64 ? "TF " : "", left_why[k]);
 #endif
     const xlat_stats_t *x = &xlat_stats;
     fprintf(stderr, "translator: %.1f M insns, entries %.2f M + links %.2f M, cuts %.2f M (entered %.2f M), interp %.2f M (side %.2f M)\n"
@@ -561,6 +566,10 @@ static void left_note(void *c, uint32_t *n)
     (void)c;
     *n = 1;
     note_opcode(CS_BASE + XRIP_IP);
+    if (protected_mode && !code32) {        /* why */
+        ++left_why[(CS_BASE >= 0xA0000u) | (cpl > iopl) << 1 | (stack32 != 0) << 2 | (active_cpu->i286_irq_shadow != 0) << 3 |
+                   (v86 != 0) << 4 | (!a20_enabled) << 5 | (tf != 0) << 6];
+    }
 }
 #endif
 static void report_opcodes(void)

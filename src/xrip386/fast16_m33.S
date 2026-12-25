@@ -76,7 +76,8 @@
 #define S_TABLE   164
 #define S_KILLED  168
 #define S_MAPH    172
-#define S_SEG     176           /* the selectors */
+#define S_EXT     176
+#define S_SEG     180           /* the selectors */
 
 #include "fast16_jit.h"
 
@@ -411,7 +412,12 @@ fast16_run:
     ldr     r8, [r6, #S_KEPT]
 1:  ldr     r1, [r6, #S_CS]
     rsbs    r2, r1, #0xA0000
+#if FAST32
+    bls.w   .Lrebase_high
+.Lrebased:
+#else
     bls     .Lleave             /* code above conventional memory */
+#endif
     cmp     r2, #0x10000
     it      hi
     movhi   r2, #0x10000
@@ -1872,17 +1878,33 @@ fast16_run:
     NEXT_
 
 /* ---- calls of the C side ---- */
+.macro HIGH ls, v, limit        /* 16-bit protected mode: extended memory */
+#if FAST32
+    push    {r1, lr}
+    ldr     r1, [r6, #S_EXT]
+    sub     lr, r0, #0x100000
+    cmp     lr, r1
+    bhs     1f
+    \ls     \v, [r11, r0]
+    add     lr, r7, #T_EA
+    pop     {r1, pc}
+1:  pop     {r1, lr}
+#endif
+.endm
 .Lread8:                        /* r12 = [r0], the others stay */
+    HIGH    ldrb, r12
     push    {r0-r3, r12, lr}
     bl      f16_read8
     str     r0, [sp, #16]
     b       .Lpop_call
 .Lread16:
+    HIGH    ldrh, r12
     push    {r0-r3, r12, lr}
     bl      f16_read16
     str     r0, [sp, #16]
     b       .Lpop_call
 .Lwrite8:
+    HIGH    strb, r2
     push    {r0-r3, r12, lr}
     uxtb    r1, r2
     bl      f16_write8
@@ -1890,10 +1912,63 @@ fast16_run:
     add     lr, r7, #T_EA
     pop     {r0-r3, r12, pc}
 .Lwrite16:
+    HIGH    strh, r2
     push    {r0-r3, r12, lr}
     uxth    r1, r2
     bl      f16_write16
     b       .Lpop_call
+
+#if FAST32
+/* ---- 16-bit protected mode ----
+ * Whatever loads a segment register goes to f16_protected() then; what that
+ * does not take is XRIP's. This lies with fast32, in the SRAM of the traces. */
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+    .section .fast32.text.fast16, "ax", %progbits
+#endif
+    .balign 4
+.Lrebase_high:                  /* CS above conventional memory, IP in r0 */
+    ldr     r2, [r6, #S_EXT]
+    cmp     r2, #0x10000
+    bls.w   .Lleave
+    subs    r2, r2, #0x10000
+    sub     r3, r1, #0x100000
+    cmp     r3, r2
+    bhs.w   .Lleave
+    mov     r2, #0x10000
+    b.w     .Lrebased
+    .thumb_func
+    .global f16_protected_ff
+f16_protected_ff:               /* CALL and JMP far, or anything else of FF */
+    ubfx    r3, r1, #3, #3
+    cmp     r3, #3
+    it      ne
+    cmpne   r3, #5
+    bne.w   .Lm_ff
+    .thumb_func
+    .global f16_protected_op
+f16_protected_op:               /* the operand's address in r0, IP after it */
+    push    {r1, r2}
+    ldr     r3, [r6, #S_CBASE]
+    subs    r3, r4, r3
+    bl      f16_protected
+    pop     {r1, r2}
+    add     lr, r7, #T_EA
+    cbz     r0, 1f
+    ldr     r0, [r6, #S_IP]
+    b.w     .Lrebase
+1:  cmp     r2, #0x8E           /* with ModR/M: 8E C4 C5 FF */
+    it      ne
+    cmpne   r2, #0xFF
+    beq.w   .Lfallback_m
+    bic     r3, r2, #1
+    cmp     r3, #0xC4
+    beq.w   .Lfallback_m
+    b.w     .Lfallback
+    .ltorg
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+    .section .time_critical.fast16, "ax", %progbits
+#endif
+#endif
 
 #if FAST16_JIT
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
@@ -2463,9 +2538,10 @@ fast16_run:
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
     .section .time_critical.fast16_tables, "a", %progbits
 #else
-    .section .rodata.fast16_tables, "a", %progbits
+    .data
 #endif
     .balign 4
+    .global fast16_tables       /* f16_tables() changes some of it */
 .macro T l:vararg
     .irp x, \l
     .word   .L\x + 1

@@ -4,6 +4,7 @@
 #   tools/fast16_test/run.sh [programs per CPU] [seed]
 #   tools/fast16_test/run.sh --jit [programs per CPU] [seed]     with its traces (fast16_jit.c)
 #   tools/fast16_test/run.sh --32 [programs per CPU] [seed]      fast32 (fast32_m33.S), flat protected mode
+#   tools/fast16_test/run.sh --protected [programs per CPU] [seed]      fast16 in 16-bit protected mode
 #   tools/fast16_test/run.sh --bench     ARM instructions per x86 instruction
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -11,12 +12,14 @@ out="${TMPDIR:-/tmp}/fast16_test"
 flags=(-g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie -fno-stack-protector -w
     -DNO_PAGING -DFAST16=1 -DFAST16_COUNT -Istub -I../../src)
 sources=(fast16_test.c ../../src/xrip386/fast16_m33.S)
-if [[ "${1:-}" == --32 ]]; then
-    arm-linux-gnueabihf-gcc "${flags[@]}" -DFAST32=1 fast32_test.c ../../src/xrip386/fast16_m33.S \
+if [[ "${1:-}" == --32 || "${1:-}" == --protected ]]; then
+    test=fast32_test.c
+    [[ "$1" == --32 ]] || { test=fast16_test.c; flags+=(-DPROTECTED); }
+    arm-linux-gnueabihf-gcc "${flags[@]}" -DFAST32=1 "$test" ../../src/xrip386/fast16_m33.S \
         ../../src/xrip386/fast32_m33.S -Wl,-z,noexecstack -o "$out-32"
     pids=()
     for k in $(seq "$(nproc)"); do
-        qemu-arm "$out-32" "${2:-12000}" $((${3:-1} + k * 10000000)) & pids+=($!)
+        qemu-arm "$out-32" "${2:-12000}" $((${3:-1} + k * 10000000)) | grep -v '^\[op_' & pids+=($!)
     done
     for p in "${pids[@]}"; do wait "$p"; done
     exit

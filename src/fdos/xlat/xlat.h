@@ -458,9 +458,10 @@ void fast16_stats_reset(void);
 #if FAST32 && !defined(XLAT_HOST_TEST)
 /* The interpreter of flat protected-mode code (fast32_m33.S) shares SRAM with
  * the traces of fast16 and the L1 of the older translator: fast32_load()
- * puts it there; it stays until the DOS program ends or JITMODE 0 comes. */
+ * puts it there when a program runs enough protected-mode code; it stays
+ * until the DOS program ends or JITMODE 0 comes. */
 extern bool fast32_loaded;
-bool fast32_load(void);
+bool fast32_load(uint32_t now);         /* now: instructions run so far */
 void fast32_unload(void);
 #else
 #define fast32_unload() ((void)0)

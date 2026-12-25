@@ -25,7 +25,7 @@ uint32_t fast32_run(uint32_t limit, CPU *cpu, uint32_t extended, uint32_t ports)
 /* Its code is in place: over the SRAM of the translators, from the first
  * time to the end of the program (xlat_cache.c). */
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
-#define f32_here() (fast32_loaded || fast32_load())
+#define f32_here() (fast32_loaded || fast32_load((uint32_t)retired))
 #else
 #define f32_here() true
 #endif
@@ -39,6 +39,112 @@ static inline __attribute__((always_inline)) bool f32_ready(const CPU *c)
            !(segment_base[regcs] | segment_base[regss] | segment_base[regds] | segment_base[reges]) &&
            fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
            extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
+}
+
+/* The same for fast16 on 16-bit protected-mode code. I/O and CLI need no
+ * check. */
+static inline __attribute__((always_inline)) bool f16_protected_ready(const CPU *c)
+{
+    return !(code32 | stack32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
+           cpl <= iopl && fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
+           extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
+}
+
+/* In protected mode what loads a segment register (07 1F 9A CA CB EA, with
+ * ModR/M 8E C4 C5 FF) goes to f16_protected(): change fast16's tables. */
+extern uint32_t fast16_tables[1024];
+void f16_protected_op(void);
+void f16_protected_ff(void);
+static bool f16_tables_changed;
+static __attribute__((noinline)) void f16_tables(void)
+{
+    static const uint16_t at[] = { 0x07, 0x1F, 0x9A, 0xCA, 0xCB, 0xEA, 0x100 + 0x8E,
+                                   0x200 + 0x8E, 0x200 + 0xC4, 0x200 + 0xC5, 0x200 + 0xFF };
+    static uint32_t kept[sizeof(at) / sizeof(*at)];
+    f16_tables_changed = !f16_tables_changed;
+    for (unsigned k = 0; k < sizeof(at) / sizeof(*at); ++k) {
+        uint32_t *const entry = &fast16_tables[at[k]];
+        if (f16_tables_changed) {
+            kept[k] = *entry;
+            *entry = (uint32_t)(uintptr_t)(at[k] == 0x200 + 0xFF ? f16_protected_ff : f16_protected_op);
+        } else {
+            *entry = kept[k];
+        }
+    }
+}
+
+/* A code segment for a direct transfer at the same level, 16-bit */
+static __attribute__((always_inline)) inline bool f16_code(uint16_t selector, uint16_t offset, bool from_stack)
+{
+    descriptor_t d;
+    if (!read_descriptor(selector, &d) || !is_code(d) || !is_present(d) || is_conforming(d) || is_big(d) ||
+        descriptor_dpl(d) != cpl || (from_stack ? (selector & 3u) != cpl : (selector & 3u) > cpl))
+        return false;
+    set_code_segment(selector, d, cpl, offset);
+    return true;
+}
+
+/* An instruction that loads a segment register other than SS; ip: after its
+ * ModR/M and displacement. False: nothing is done, XRIP runs it. */
+uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opcode, uint32_t ip)
+{
+    uint8_t segment = opcode == 0x07 || opcode == 0xC4 ? reges : regds;
+    uint32_t offset = 0, target;
+    uint16_t selector;
+    const uint32_t field = modrm >> 3 & 7u;
+    switch (opcode) {
+        case 0x07: case 0x1F:
+            selector = mem_read16(SS_BASE + XRIP_SP);
+            break;
+        case 0x8E:
+            if (field > 5u || field == regcs || field == regss) return false;
+            segment = (uint8_t)field;
+            selector = modrm >= 0xC0u ? (uint16_t)dwordregs[modrm & 7u] : mem_read16(address);
+            break;
+        case 0xC4: case 0xC5:
+            offset = mem_read16(address);
+            selector = mem_read16(address + 2u);
+            break;
+        case 0xCA: case 0xCB: {
+            const uint16_t sp = XRIP_SP;
+            const uint32_t release = opcode == 0xCA ? mem_read16(CS_BASE + ip) : 0u;
+            offset = mem_read16(SS_BASE + sp);
+            if (!f16_code(mem_read16(SS_BASE + (uint16_t)(sp + 2u)), (uint16_t)offset, true)) return false;
+            XRIP_SP = (uint16_t)(sp + 4u + release);
+            return true;
+        }
+        default:
+            if (opcode == 0xFF) {
+                target = mem_read32(address);
+            } else {
+                target = mem_read32(CS_BASE + ip);
+                ip += 4u;
+            }
+            {
+                const uint16_t cs = XRIP_CS;
+                if (!f16_code((uint16_t)(target >> 16), (uint16_t)target, false)) return false;
+                if (opcode == 0x9A || (opcode == 0xFF && field == 3u)) {
+                    const uint16_t sp = (uint16_t)(XRIP_SP - 2u);
+                    mem_write16(SS_BASE + sp, cs);
+                    XRIP_SP = (uint16_t)(sp - 2u);
+                    mem_write16(SS_BASE + XRIP_SP, (uint16_t)ip);
+                }
+            }
+            return true;
+    }
+    if (selector & ~3u) {
+        descriptor_t d;
+        if (!read_descriptor(selector, &d) || !segment_load_allowed(segment, selector, d) || !is_present(d))
+            return false;
+        install_segment(segment, selector, d);
+    } else {
+        segregs[segment] = selector;
+        segment_base[segment] = 0;
+    }
+    if (opcode < 0x20u) XRIP_SP += 2u;
+    else if (opcode != 0x8Eu) putreg16(field, (uint16_t)offset);
+    XRIP_IP = ip;
+    return true;
 }
 
 /* Memory that is not conventional or extended RAM */

@@ -496,9 +496,20 @@ uint8_t *jit16_arena(uint32_t *size)
 }
 #if FAST32 && !defined(XLAT_HOST_TEST)
 bool fast32_loaded;
-bool fast32_load(void)
+bool fast32_load(uint32_t now)
 {
     extern uint8_t __fast32_start__[], __fast32_end__[], __fast32_source__[];
+    /* Real-mode programs that only visit protected mode keep the traces:
+     * of the instructions since the first of 64 calls (up to 1024 each)
+     * a quarter must be protected-mode code. */
+    static uint32_t from, calls;
+    if (!calls++)
+        from = now;
+    if (calls < 64u)
+        return false;
+    calls = 0;
+    if (now - from > 4u * 64u * 1024u)
+        return false;
     if (gap_rt || jit16_busy)           /* code there is still on the stack */
         return false;
     jit16_lent = true;

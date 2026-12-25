@@ -51,7 +51,7 @@
 #define X_KIND    -24
 #define X_PORTS   -28           /* I/O without a look at the permission map */
 #define X_STATE   -32           /* &cpu_state */
-#define X_FLAT    -36           /* the byte after the last segment override */
+#define X_FLAT    -40           /* the byte after the last segment override of this batch, and r8 there */
 
 #define LOW_DATA  0x9F000       /* conventional memory, read and written directly */
 #define LOW_CODE  0x9C000
@@ -410,6 +410,7 @@ fast32_run:
     sub     r0, r4, r11
     mov     r8, #0
     cbz     r1, .Lleave
+    str     r8, [r7, #X_FLAT]
     sub     r3, r0, #EXT
     cmp     r3, r6
     blo     2f
@@ -431,9 +432,11 @@ fast32_run:
 .Lfallback_start:               /* after 0F or 66h */
     ldr     r4, [r7, #X_START]
 .Lfallback:                     /* the opcode is read */
-    ldr     r3, [r7, #X_FLAT]
+    ldrd    r3, r12, [r7, #X_FLAT]
     subs    r4, r4, #1
     cmp     r3, r4
+    it      eq
+    cmpeq   r12, r8             /* (not of an earlier instruction) */
     it      eq
     subeq   r4, r4, #1          /* with its override: a fault pushes this EIP */
     add     r8, r8, #1          /* counted, not run */
@@ -512,7 +515,7 @@ fast32_run:
 
 /* ---- prefixes ---- */
 .Lp_flat:                       /* ES CS SS DS: base 0 */
-    str     r4, [r7, #X_FLAT]
+    strd    r4, r8, [r7, #X_FLAT]
     ldrb    r2, [r4], #1
     ldr     pc, [r7, r2, lsl #2]
 .Lp_66:
