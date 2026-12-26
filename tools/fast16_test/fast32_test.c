@@ -273,12 +273,25 @@ static bool with_fpu;
  * are of the x87. */
 static bool calm_fpu;
 #define CALM 0x139000u          /* 32 floats, 16 integers, 4 control words, 8 doubles, 8 long doubles (16 bytes each), 4 64-bit integers */
+static void x87_operand(uint8_t op, uint8_t group, uint32_t at)
+{
+    if (below(4)) { put(op); put((uint8_t)(group << 3 | 5)); put32(at); return; }
+    const uint8_t base = ANY(0, 1, 2, 3, 6, 7), index = ANY(0, 1, 2, 3, 6, 7);
+    const int8_t d = (int8_t)rnd();
+    const bool indexed = base != index && !below(3);
+    put((uint8_t)(0xB8 | base)); put32(at - (uint32_t)d - (indexed ? 24u : 0u));
+    if (indexed) { put((uint8_t)(0xB8 | index)); put32(3u); }
+    put(op);
+    if (indexed) { put((uint8_t)(0x44 | group << 3)); put((uint8_t)(3 << 6 | index << 3 | base)); }
+    else put((uint8_t)(0x40 | group << 3 | base));
+    put((uint8_t)d);
+}
 static void calm_x87(void)
 {
     const uint32_t number = CALM + 4u * below(32), integer = CALM + 128u + 4u * below(16);
     const uint32_t real = CALM + 200u + 8u * below(8), wide = CALM + 264u + 16u * below(8), large = CALM + 392u + 8u * below(4);
     const uint8_t sti = below(3) ? (uint8_t)below(4) : (uint8_t)below(8), what = ANY(0, 1, 4, 5, 6, 7);
-#define ABSOLUTE_OPERAND(op, group, at) do { put(op); put((uint8_t)((group) << 3 | 5)); put32(at); } while (0)
+#define ABSOLUTE_OPERAND(op, group, at) x87_operand(op, (uint8_t)(group), at)
     if (!below(4)) switch (below(12)) {
         case 0: case 1: ABSOLUTE_OPERAND(0xDD, 0, real); return;
         case 2: ABSOLUTE_OPERAND(0xDD, ANY(2, 3), real); return;
@@ -679,10 +692,10 @@ static int program(uint32_t seed)
     memset(t.x87, 0, sizeof(t.x87));
     if (with_fpu) {                                 /* as setcw() */
         uint32_t *const f = (uint32_t *)t.x87;
-        const uint32_t cw = 0x7Fu | (calm_fpu || below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
+        const uint32_t cw = 0x7Fu | (calm_fpu ? 3u * !below(3) : below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
         *(uint16_t *)(t.x87 + FPU_CW) = (uint16_t)cw;
         t.x87[FPU_WIDE + 1] = cw >> 8 & 3u;
-        f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;
+        f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 | (cw & 0x300u ? 0 : FPU_INEXACT);
         t.x87[FPU_TOP] = below(8);
         t.x87[FPU_TOP + 1] = cw >> 10 & 3u;
         for (int k = 0; k < 8; ++k) {
@@ -747,7 +760,7 @@ static int program(uint32_t seed)
         for (unsigned k = 0; k < 32; ++k) data.f[k] = (float)((int32_t)rnd() >> below(24)) / (float)(1u << below(16));
         for (unsigned k = 0; k < 32; k += 1u + below(24)) data.w[k] = (rnd() & 0x807FFFFFu) | (below(2) ? 20u + below(40) : 200u + below(50)) << 23;
         for (unsigned k = 32; k < 48; ++k) data.w[k] = (uint32_t)((int32_t)rnd() >> (4u + below(20)));
-        for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(10) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
+        for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(3) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
         for (unsigned k = 25; k < 33; ++k) {
             data.d[k] = below(8) ? data.f[k - 25u] : (double)data.f[k - 25u] * 1.1;
             if (!below(24)) data.h[4u * k + 3u] = below(2) ? 0x8000u : (uint16_t)rnd();

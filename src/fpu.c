@@ -157,7 +157,8 @@ static void setcw(FPU *fpu, u16 cw)
 	fpu->cw = cw;
 	fpu->precise = cw >> 8 & 3;
 	fpu->rounding = cw >> 10 & 3;
-	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;	/* down is 2 there, up is 1 */
+	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 |	/* down is 2 there, up is 1 */
+		    (fpu->precise ? 0 : FPU_INEXACT);
 }
 
 static u16 getsw(FPU *fpu)
@@ -331,7 +332,8 @@ static double round24(double val, int rc)
 static int rounding(const FPU *fpu) { return fpu->cw >> 10 & 3; }
 
 /* The host's a op b with the rounding of CW. False: another way must do it
- * (overflow, underflow, division by 0, an invalid operation). */
+ * (overflow, underflow, division by 0, an invalid operation; with more than
+ * 24 bits: a result that is not exact). */
 #if defined(__ARM_FP)
 static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 {
@@ -350,7 +352,7 @@ static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 	}
 #undef HOST
 	*res = c;
-	return !(flags & 15);
+	return !((flags ^ fpu->mode) & (15 | FPU_INEXACT));
 }
 static bool host_sqrt(const FPU *fpu, float a, float *res)
 {
@@ -377,7 +379,7 @@ static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 	}
 	fesetround(FE_TONEAREST);
 	*res = c;
-	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | (fpu->precise ? FE_INEXACT : 0));
 }
 static bool host_sqrt(const FPU *fpu, float a, float *res)
 {
@@ -609,7 +611,7 @@ static void fparith(FPU *fpu, int group, unsigned int d, double a, double b)
 {
 	double c;
 	float x, y, z;
-	if (!fpu->precise && (group < 2 || group > 3) && as_float(a, &x) && as_float(b, &y) &&
+	if ((group < 2 || group > 3) && as_float(a, &x) && as_float(b, &y) &&
 	    host_arith(fpu, group, x, y, &z)) {
 		const unsigned int idx = (fpu->top + d) & 7;
 		fpu->f[idx] = z;
