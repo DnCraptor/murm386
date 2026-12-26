@@ -1164,6 +1164,7 @@ static void numpad_mouse_tick(void)
         step_q = NUMPAD_MOUSE_STEP_MIN;
     }
 
+    pc_input_seen();
     uint8_t buttons = 0;
     if (bits & NPM_BTN_L) buttons |= 0x01;
     if (bits & NPM_BTN_R) buttons |= 0x02;
@@ -1182,6 +1183,7 @@ static void poll_keyboard(void) {
 #ifdef BOARD_HAS_PS2
     // Drain PS/2 events. Raw PS/2 input is serviced by the core0 timer.
     while (ps2kbd_get_key(&is_down, &keycode)) {
+        pc_input_seen();
         if (process_keycode(is_down, keycode)) {
             if (pc && pc->kbd) {
                 ps2_put_keycode(pc->kbd, is_down, keycode);
@@ -1198,6 +1200,7 @@ static void poll_keyboard(void) {
         bool mouse_event = ps2_mouse_get_state(&dx, &dy, &dz, &buttons);
         const int mouse_joy_mode = config_get_mouse_joystick();
         static MouseScaleState mouse_scale = { .setting = -1 };
+        if (mouse_event) pc_input_seen();
         int16_t my = config_get_mouse_invert_y() ? -dy : dy;
         if (mouse_event && mouse_joy_mode != MOUSE_JOYSTICK_DISABLED)
             mouse_joystick_event(dx, my, buttons);
@@ -1215,6 +1218,7 @@ static void poll_keyboard(void) {
     usbkbd_tick();
 
     while (usbkbd_get_key(&is_down, &keycode)) {
+        pc_input_seen();
         if (process_keycode(is_down, keycode)) {
             if (pc && pc->kbd) {
                 ps2_put_keycode(pc->kbd, is_down, keycode);
@@ -1228,6 +1232,7 @@ static void poll_keyboard(void) {
         int8_t dz;
         uint8_t buttons;
         if (usbmouse_get_event(&dx, &dy, &dz, &buttons)) {
+            pc_input_seen();
             const int mouse_joy_mode = config_get_mouse_joystick();
             static MouseScaleState mouse_scale = { .setting = -1 };
             if (mouse_joy_mode != MOUSE_JOYSTICK_DISABLED)
@@ -1248,8 +1253,11 @@ static void poll_keyboard(void) {
      * to hold its position for as long as the button is held.
      */
 #ifdef NESPAD_GPIO_CLK
+    if (config_get_nes_joystick() || config_get_nes_mouse()) {
+        nespad_poll();
+        if (nespad_state | nespad_state2) pc_input_seen();
+    }
     if (pc && !pc->paused && config_get_nes_joystick()) {
-        nespad_read();
         const uint32_t pad1 = nespad_state;
         const uint32_t pad2 = nespad_state2;
         int ax = 0, ay = 0, bx = 0, by = 0;
@@ -1286,6 +1294,7 @@ static void poll_keyboard(void) {
         uint8_t ab = 0, bb = 0;
         (void)usbgamepad_get(0, &ax, &ay, &ab);
         const int b_present = usbgamepad_get(1, &bx, &by, &bb);
+        if (ax | ay | bx | by | ab | bb) pc_input_seen();
         gameport_set_pair(ax, ay, ab, b_present, bx, by, bb);
     }
 #endif
@@ -1295,7 +1304,6 @@ static void poll_keyboard(void) {
     if (pc && pc->mouse && !pc->paused && config_get_nes_mouse()) {
         static uint8_t prev_buttons = 0;
         static uint64_t next_move_us = 0;
-        nespad_read();
         uint32_t pad = nespad_state;
         int16_t dx = 0, dy = 0;
         uint8_t buttons = 0;
@@ -2693,12 +2701,13 @@ static bool __not_in_flash_func(timer_callback_core0)(repeating_timer_t *rt)
     return true;
 }
 
-static bool __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
+static bool __attribute__((noinline, noclone)) __not_in_flash_func(timer_callback0)(repeating_timer_t *rt) {
     timer_callback(rt);
 #ifdef BOARD_HAS_PS2
     if (++ps2_timer_poll_div >= PS2_TIMER_POLL_DIV) {
         ps2_timer_poll_div = 0;
-        ps2kbd_tick();
+        if (ps2_kbd_has_data()) /* the decoder is in flash */
+            ps2kbd_tick();
     }
 #endif
     vga_hw_process_deferred();
@@ -2808,6 +2817,52 @@ static void core0_periodic_start_audio(void)
 }
 #endif
 
+#if AUDIO_MIXER_CORE1
+/* The mixer's own alarm on core 1. The SDK's pool gives the same deadlines,
+ * but its handler is some 100 cache lines of flash, 44100 times a second, and
+ * the XIP cache is the guest's too: core 1 took it from core 0. */
+static struct {
+    repeating_timer_t rt;
+    volatile uint32_t *alarm;
+    uint32_t mask, deadline;
+} core1_mixer;
+
+static void __not_in_flash_func(core1_mixer_isr)(void)
+{
+    do {
+        timer_hw->armed = core1_mixer.mask;
+        timer_hw->intr = core1_mixer.mask;
+        while (periodic_due(timer_hw->timerawl, core1_mixer.deadline)) {
+            timer_callback0(&core1_mixer.rt);
+            core1_mixer.deadline += 0u - (uint32_t)core1_mixer.rt.delay_us;
+        }
+        /* A deadline that passed while it was written is never compared
+         * again (see core0_periodic_arm): take it here. */
+        *core1_mixer.alarm = core1_mixer.deadline;
+    } while (periodic_due(timer_hw->timerawl, core1_mixer.deadline));
+}
+
+/* On core 1: the interrupt is taken where it is enabled. */
+static bool __noinline core1_mixer_start(void)
+{
+    const int alarm = hardware_alarm_claim_unused(false);
+    if (alarm < 0)
+        return false;
+    const unsigned irq = hardware_alarm_get_irq_num((unsigned)alarm);
+    core1_mixer.rt.user_data = pc;
+    core1_mixer.rt.delay_us = -(1000000 / SOUND_FREQUENCY);     /* (the callback sets the next one) */
+    core1_mixer.alarm = &timer_hw->alarm[alarm];
+    core1_mixer.mask = 1u << alarm;
+    hw_clear_bits(&timer_hw->intf, core1_mixer.mask);
+    irq_set_exclusive_handler(irq, core1_mixer_isr);
+    hw_set_bits(&timer_hw->inte, core1_mixer.mask);
+    core1_mixer.deadline = timer_hw->timerawl + 1000000u / SOUND_FREQUENCY;
+    irq_set_enabled(irq, true);
+    irq_set_pending(irq); /* arms the first deadline */
+    return true;
+}
+#endif
+
 void __not_in_flash_func(tsr1_dispatch)(void)
 {
     tsr_callback_t cb = __atomic_load_n(&tsr1_callback, __ATOMIC_ACQUIRE);
@@ -2858,15 +2913,11 @@ static void __not_in_flash_func(core1_entry)(void) {
     __dmb();  /* observe the periodic-source choice published by core 0 */
 #if AUDIO_MIXER_CORE1
     {
-        /* As frank-dos does: a pool of core 1's own. The default pool and
-         * core0_periodic_isr run the mixer in core 0's interrupts. The HSTX
-         * line IRQ (DMA_IRQ_1, priority 0) preempts this alarm (default
-         * priority). Without a free hardware alarm, fall back below. */
-        static repeating_timer_t c1_timer = { 0 };
-        alarm_pool_t *pool = alarm_pool_create_with_unused_hardware_alarm(4);
-        audio_mixer_core1 = pool &&
-            alarm_pool_add_repeating_timer_us(pool, -1000000 / SOUND_FREQUENCY,
-                                              timer_callback0, pc, &c1_timer);
+        /* The default pool and core0_periodic_isr run the mixer in core 0's
+         * interrupts. The HSTX line IRQ (DMA_IRQ_1, priority 0) preempts this
+         * alarm (default priority). Without a free hardware alarm, fall back
+         * below. */
+        audio_mixer_core1 = core1_mixer_start();
     }
 #endif
 #if CORE0_DIRECT_PERIODIC
@@ -2898,7 +2949,11 @@ static void __not_in_flash_func(core1_entry)(void) {
 #ifdef DIAG_ENABLED
         diag_core1_poll();  /* reports if core0's heartbeat stopped */
 #endif
-        sleep_us(1);
+        /* To the next microsecond. sleep_us() lies in flash, and its lines
+         * would stay in the cache that the guest's memory needs. */
+        const uint32_t since = timer_hw->timerawl;
+        while (timer_hw->timerawl == since)
+            tight_loop_contents();
     }
     __unreachable();
 }

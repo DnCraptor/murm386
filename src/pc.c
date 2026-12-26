@@ -1249,7 +1249,14 @@ static uint32_t pc_last_full_service;
  * pc_service() from native code always polls. */
 #define PC_POLL_US 4000u
 static uint32_t pc_last_poll;
+static uint32_t pc_last_input;          /* a second without: half as often */
 #endif
+void pc_input_seen(void)
+{
+#if XLAT
+    pc_last_input = get_uticks();
+#endif
+}
 
 /* One shared token bucket, including reentrant BIOS/DOS pc_step calls.
  * Credit is in thousandths of an instruction; milli-MIPS = tokens/us.
@@ -1367,13 +1374,15 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
 #endif
 }
 
-static void __not_in_flash_func(pc_service_due)(PC *pc)
+static void __no_inline_not_in_flash_func(pc_service_due)(PC *pc)
 {
 #if XLAT
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
-    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US)
-        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= PC_POLL_US);
+    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US) {
+        const uint32_t every = (uint32_t)(now - pc_last_input) < 1000000u ? PC_POLL_US : 2u * PC_POLL_US;
+        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= every);
+    }
 #else
     pc_service_impl(pc, true, true);
 #endif
