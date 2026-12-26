@@ -31,7 +31,11 @@ static uint32_t requested_baud = 1200;
 static uint32_t applied_baud = 1200;
 static bool baud_pending;
 static uint8_t baud_retries;
-static bool programmer_active;
+static uint32_t com1_baud = 1200;
+
+/* Whose the bridge is */
+enum { OWNER_COM1 = 0, OWNER_NET, OWNER_FLASHER };
+static uint8_t owner = OWNER_COM1;
 
 /* One-shot physical reset for the CH340C-connected ZiModem.  This is kept
  * completely separate from the guest 8250 MCR. */
@@ -43,6 +47,7 @@ enum {
 };
 static uint8_t modem_reset_state = MODEM_RESET_IDLE;
 static uint32_t modem_reset_deadline;
+static uint32_t modem_start_ms;
 
 /* ---- Data path -------------------------------------------------------- */
 
@@ -266,7 +271,7 @@ static bool usbserial_iface_ready(void)
 
 bool usbserial_connected(void)
 {
-    return usbserial_iface_ready() && !programmer_active;
+    return owner == OWNER_COM1 && usbserial_iface_ready();
 }
 
 bool usbserial_read_byte(uint8_t *value)
@@ -306,14 +311,21 @@ bool usbserial_write_byte(uint8_t value)
     return usbserial_connected() && ring_write(&value, 1) == 1;
 }
 
+static void request_baud(uint32_t baudrate)
+{
+    requested_baud = baudrate;
+    baud_pending = (requested_baud != applied_baud);
+    baud_retries = 0;
+}
+
 void usbserial_set_baudrate(uint32_t baudrate)
 {
     if (baudrate == 0)
         return;
 
-    requested_baud = baudrate;
-    baud_pending = (requested_baud != applied_baud);
-    baud_retries = 0;
+    com1_baud = baudrate;
+    if (owner != OWNER_NET)
+        request_baud(baudrate);
 }
 
 void tuh_cdc_mount_cb(uint8_t idx)
@@ -330,8 +342,7 @@ void tuh_cdc_mount_cb(uint8_t idx)
         if (tuh_cdc_itf_get_info(idx, &info))
             bridge_wait = info.daddr;
         applied_baud = 1200; /* CFG_TUH_CDC_LINE_CODING_ON_ENUM */
-        baud_pending = (requested_baud != applied_baud);
-        baud_retries = 0;
+        request_baud(requested_baud);
         modem_reset_state = MODEM_RESET_ASSERT;
     }
 }
@@ -345,6 +356,10 @@ void tuh_cdc_umount_cb(uint8_t idx)
         bridge.tx_len = 0;
         tx_head = tx_tail;
         modem_reset_state = MODEM_RESET_IDLE;
+        if (owner == OWNER_NET) {
+            owner = OWNER_COM1;
+            requested_baud = com1_baud;
+        }
     }
 }
 
@@ -360,7 +375,7 @@ static bool tx_drained(void)
 
 void usbserial_task(void)
 {
-    if (!usbserial_iface_ready() || programmer_active)
+    if (!usbserial_iface_ready() || owner == OWNER_FLASHER)
         return;
 
     /*
@@ -385,8 +400,10 @@ void usbserial_task(void)
     }
 
     if (modem_reset_state == MODEM_RESET_RELEASE) {
-        if (tuh_cdc_set_control_line_state((uint8_t)cdc_idx, 0x00, NULL, 0))
+        if (tuh_cdc_set_control_line_state((uint8_t)cdc_idx, 0x00, NULL, 0)) {
             modem_reset_state = MODEM_RESET_IDLE;
+            modem_start_ms = to_ms_since_boot(get_absolute_time());
+        }
         return;
     }
 
@@ -401,9 +418,80 @@ void usbserial_task(void)
             ++baud_retries >= 25u) {
             applied_baud = requested_baud;
             baud_pending = false;
-            usbserial_discard_input();
+            ring_discard();
         }
     }
+}
+
+/* ---- Interface to the network driver ----------------------------------- */
+
+bool usbserial_net_begin(void)
+{
+    if (!usbserial_connected())
+        return false;
+    owner = OWNER_NET;
+    ring_discard();
+    return true;
+}
+
+void usbserial_net_end(void)
+{
+    if (owner != OWNER_NET)
+        return;
+    owner = OWNER_COM1;
+    request_baud(com1_baud);
+    usbserial_modem_reset();
+}
+
+bool usbserial_net_link(void)
+{
+    return owner == OWNER_NET && usbserial_iface_ready();
+}
+
+bool usbserial_net_ready(void)
+{
+    return !baud_pending && modem_reset_state == MODEM_RESET_IDLE;
+}
+
+void usbserial_net_set_baudrate(uint32_t baudrate)
+{
+    if (owner == OWNER_NET)
+        request_baud(baudrate);
+}
+
+uint32_t usbserial_net_rx(const uint8_t **data)
+{
+    const uint32_t offset = rx_tail & (rx_size - 1u);
+    uint32_t len = rx_head - rx_tail;
+    if (!usbserial_net_link() || baud_pending)
+        return 0;
+    if (len > rx_size - offset)
+        len = rx_size - offset;
+    *data = rx_ring + offset;
+    return len;
+}
+
+void usbserial_net_rx_done(uint32_t count)
+{
+    rx_tail += count;
+    rx_resume();
+}
+
+uint32_t usbserial_net_write(const uint8_t *data, uint32_t len)
+{
+    return usbserial_net_link() && !baud_pending ? ring_write(data, len) : 0;
+}
+
+void usbserial_modem_reset(void)
+{
+    if (bridge.daddr)
+        modem_reset_state = MODEM_RESET_ASSERT;
+}
+
+uint32_t usbserial_modem_uptime(void)
+{
+    return modem_reset_state == MODEM_RESET_IDLE
+        ? to_ms_since_boot(get_absolute_time()) - modem_start_ms : 0;
 }
 
 static void usbserial_program_pump_once(void)
@@ -430,22 +518,21 @@ bool usbserial_program_begin(uint32_t wait_ms)
         sleep_ms(1);
     }
 
-    programmer_active = true;
+    owner = OWNER_FLASHER;
     modem_reset_state = MODEM_RESET_IDLE;
     return true;
 }
 
 void usbserial_program_end(void)
 {
-    programmer_active = false;
-    baud_pending = (requested_baud != applied_baud);
-    baud_retries = 0;
+    owner = OWNER_COM1;
+    request_baud(com1_baud);
     ring_discard();
 }
 
 bool usbserial_program_set_baudrate(uint32_t baudrate)
 {
-    if (!programmer_active || !usbserial_iface_ready() || baudrate == 0)
+    if (owner != OWNER_FLASHER || !usbserial_iface_ready() || baudrate == 0)
         return false;
 
     if (!tuh_cdc_set_baudrate((uint8_t)cdc_idx, baudrate, NULL, 0))
@@ -457,7 +544,7 @@ bool usbserial_program_set_baudrate(uint32_t baudrate)
 
 bool usbserial_program_set_control_lines(uint8_t line_state)
 {
-    if (!programmer_active || !usbserial_iface_ready())
+    if (owner != OWNER_FLASHER || !usbserial_iface_ready())
         return false;
 
     if (!tuh_cdc_set_control_line_state((uint8_t)cdc_idx, line_state & 0x03, NULL, 0))
@@ -468,7 +555,7 @@ bool usbserial_program_set_control_lines(uint8_t line_state)
 
 void usbserial_program_flush_input(void)
 {
-    if (!programmer_active || !usbserial_iface_ready())
+    if (owner != OWNER_FLASHER || !usbserial_iface_ready())
         return;
 
     uint8_t scratch;
@@ -485,7 +572,7 @@ void usbserial_program_flush_input(void)
 
 bool usbserial_program_write(const uint8_t *data, size_t len, uint32_t timeout_ms)
 {
-    if (!programmer_active || !usbserial_iface_ready() || (!data && len))
+    if (owner != OWNER_FLASHER || !usbserial_iface_ready() || (!data && len))
         return false;
 
     absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
@@ -510,7 +597,7 @@ bool usbserial_program_write(const uint8_t *data, size_t len, uint32_t timeout_m
 
 bool usbserial_program_read_byte(uint8_t *value, uint32_t timeout_ms)
 {
-    if (!programmer_active || !usbserial_iface_ready() || !value)
+    if (owner != OWNER_FLASHER || !usbserial_iface_ready() || !value)
         return false;
 
     absolute_time_t deadline = make_timeout_time_ms(timeout_ms);
@@ -534,6 +621,16 @@ bool usbserial_tx_ready(void) { return true; }
 bool usbserial_write_byte(uint8_t value) { (void)value; return false; }
 void usbserial_set_baudrate(uint32_t baudrate) { (void)baudrate; }
 void usbserial_task(void) {}
+bool usbserial_net_begin(void) { return false; }
+void usbserial_net_end(void) {}
+bool usbserial_net_link(void) { return false; }
+bool usbserial_net_ready(void) { return false; }
+void usbserial_net_set_baudrate(uint32_t baudrate) { (void)baudrate; }
+uint32_t usbserial_net_rx(const uint8_t **data) { (void)data; return 0; }
+void usbserial_net_rx_done(uint32_t count) { (void)count; }
+uint32_t usbserial_net_write(const uint8_t *data, uint32_t len) { (void)data; (void)len; return 0; }
+void usbserial_modem_reset(void) {}
+uint32_t usbserial_modem_uptime(void) { return 0; }
 bool usbserial_program_begin(uint32_t wait_ms) { (void)wait_ms; return false; }
 void usbserial_program_end(void) {}
 bool usbserial_program_set_baudrate(uint32_t baudrate) { (void)baudrate; return false; }
