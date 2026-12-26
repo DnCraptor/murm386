@@ -66,6 +66,7 @@
 #include "usbhid.h"
 #endif
 #include "usbserial.h"
+#include "netdrv.h"
 #ifdef NESPAD_GPIO_CLK
 #include "nespad.h"
 #endif
@@ -1472,14 +1473,15 @@ bool xlat_platform_callbacks_safe(const PC *p)
 static void configure_guest_ram(void) {
     // Guest RAM follows the usable PSRAM. The optional
     // Lo-tech EMS board reserves its fixed 2 MiB backing store at the top.
-    // The modem's receive ring is above both; what it takes must not cost
-    // a 4 MiB board its EMS.
-    size_t serial_ring = 0;
+    // The modem's receive ring and the network driver are above both; what
+    // they take must not cost a 4 MiB board its EMS.
+    size_t modem_memory = 0;
     if (config.enable_serial && psram_usable_size() >= (1u << 20)) {
-        serial_ring = USBSERIAL_RX_BUFFER_SIZE;
-        psram_reserve_top(serial_ring);
-        usbserial_set_rx_buffer((void *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size()),
-                                serial_ring);
+        modem_memory = USBSERIAL_RX_BUFFER_SIZE + NETDRV_MEMORY_SIZE;
+        psram_reserve_top(modem_memory);
+        uint8_t *const place = (uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size());
+        usbserial_set_rx_buffer(place, USBSERIAL_RX_BUFFER_SIZE);
+        netdrv_set_memory(place + USBSERIAL_RX_BUFFER_SIZE);
     }
     size_t detected_psram = psram_usable_size();
 #if !defined(NO_PAGING)
@@ -1487,7 +1489,7 @@ static void configure_guest_ram(void) {
         detected_psram = ega128_paging_active() ? EGA128_VIRTUAL_RAM_SIZE : ram_pages_size;
 #endif
 #if EMULATE_LTEMS
-    if (detected_psram + serial_ring >= (4u << 20)) {
+    if (detected_psram + modem_memory >= (4u << 20)) {
         config.mem_size = detected_psram - (2u << 20);
         ems_backing_linear_base = (uint32_t)config.mem_size;
 #if !defined(NO_PAGING)

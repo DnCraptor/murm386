@@ -6,6 +6,7 @@
 #include "dss.h"
 #include "csm.h"
 #include "misc.h"
+#include "netdrv.h"
 #include "profile_subsys.h"
 #include "codeprofile.h"
 #include "gameport.h"
@@ -1317,6 +1318,8 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
     int refresh = vga_step(pc->vga);
     if (pc->enable_serial)
         u8250_update(pc->serial);
+    if (netdrv_active)
+        netdrv_service();
     if (full)
         kbd_step(pc->i8042);
     pc_dev_enter();
@@ -2942,6 +2945,7 @@ void load_bios_and_reset(PC *pc)
 #if XLAT
     xlat_flush();  /* ROM images / guest backing can be replaced here */
 #endif
+	netdrv_reset();
 	pcspk_xt_reset(pc->pcspk);
 	i8042_xt_mode(pc->i8042, 0);
 	pc->vga->cga_text_cols = 0;

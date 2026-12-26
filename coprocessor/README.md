@@ -812,8 +812,31 @@ was reported in the captured benchmark round.
   avoids that.
 - [ ] Nothing here can stop the ESP32: the bridge's RTS is its reset. A
   sender faster than the guest for longer than 16 KB of data loses bytes.
-- [ ] An idea: a packet driver (INT 60h) in the firmware, with PPP or SLIP
-  behind it. DOS programs would need no UART and no resident EPPPDD.
+- [x] The shell's `WIFI` command joins a network and starts a packet driver
+  at INT 60h (`netdrv.c`). It speaks PPP with the modem past COM1, at
+  230400 baud by default, and answers ARP and DHCP itself. It takes no DOS
+  memory.
+- [x] Verified on hardware with a CH340: `WIFI` with and without a stored
+  network, after a cold start and after a reset of the machine; 230400
+  baud; DHCP, FTP and HTGET; `WIFI OFF` and then a terminal on COM1; the
+  public DNS server 1.1.1.1 when the router does not answer.
+- [ ] To verify on hardware: the second try at joining a network (a weak
+  signal); 230400 baud through a CP2102 and an FT232; the driver under
+  EMM386 and in a DOS box of Windows.
+- [x] ZiModem 4.0.3.4 tells the DNS server that the router gave it (IPCP
+  options 129 and 131, RFC 1877), and `WIFI` asks that one first. With an
+  older version `WIFI` tries the first and the last address of the network.
+  1.1.1.1 and 8.8.8.8 are the fallback in both cases.
+- [x] ZiModem 4.0.3.4 answers an LCP echo (the codes are 9 and 10, it had 8
+  and 9). `WIFI` still tests the link with an IPCP request: that works with
+  older versions, too, and tells whether the modem has lost the Wi-Fi.
+- [x] Verified on hardware: `WIFI` with ZiModem 4.0.3.4.
+- [x] `WIFI /T`, also `WIFI ON /T`, sets the DOS clock: SNTP to pool.ntp.org,
+  the time zone from `TZ` (`timezone.c`). Without `/T` the clock stays as it
+  is.
+- [ ] To verify on hardware: `WIFI ON /T` and `WIFI /T`, then `DATE` and
+  `TIME`.
+- [ ] Native network programs: ping, HTTPS download through ZiModem.
 
 ## TODO: OSD
 

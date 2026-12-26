@@ -24,6 +24,25 @@ bool usbserial_write_byte(uint8_t value);
 void usbserial_set_baudrate(uint32_t baudrate);
 void usbserial_task(void);
 
+/* The bridge for the firmware's own network driver (src/netdrv.c). COM1 has no
+ * modem meanwhile. The session is over when usbserial_net_link() is false: the
+ * bridge was unplugged, or the flasher took it. */
+bool usbserial_net_begin(void);
+/* COM1 gets the modem back, reset */
+void usbserial_net_end(void);
+bool usbserial_net_link(void);
+/* false until the bridge works at the speed that was set last */
+bool usbserial_net_ready(void);
+void usbserial_net_set_baudrate(uint32_t baudrate);
+/* Received bytes that lie in one piece, and how many of them were used */
+uint32_t usbserial_net_rx(const uint8_t **data);
+void usbserial_net_rx_done(uint32_t count);
+/* Returns how many bytes there was room for */
+uint32_t usbserial_net_write(const uint8_t *data, uint32_t len);
+void usbserial_modem_reset(void);
+/* Milliseconds since the last reset of the modem */
+uint32_t usbserial_modem_uptime(void);
+
 /* Exclusive raw access used by the on-device ESP32 ROM flasher. While this
  * session is active the emulated 8250 sees the USB serial transport as
  * disconnected, so guest traffic cannot corrupt the bootloader protocol. */

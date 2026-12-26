@@ -22,6 +22,7 @@ The authoritative GPIO map is `src/board_config.h`. Board-specific Pico SDK head
 - Both Windows and Unix build wrappers support 286 and 386 CPU targets.
 - The DOS environment uses the RP2350 port of the FreeDOS kernel in `src/fdos/`.
 - The native command shell is FCOM (`src/fdos/fcom/`).
+- `WIFI` in the shell connects DOS programs to the network through a USB modem (ESP32 with ZiModem): it starts a packet driver at INT 60h, for mTCP and others. `/T` sets the clock from the Internet; the variable `TZ` is the time zone, `SET TZ=EET-2EEST` for example. `WIFI /?` shows the parameters; the modem has to be set to COM1 in the settings (Win+F11).
 - BIOS and DOS services are integrated into the firmware; the project is no longer the old “SeaBIOS + external VGA BIOS” layout described by earlier versions of this README.
 
 ## Video profiles

@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 #include "guest_ref.hpp"
+#include "netdrv.h"
 #include "sdcard.h"
 
 #if XLAT
@@ -472,6 +473,10 @@ extern "C" COUNT DosMemCheck(void)
 extern "C" COUNT FreeProcessMem(UWORD ps)
 {
   COUNT rc = SUCCESS;
+
+  /* Packets must not go to receivers in memory that is free */
+  netdrv_process_end(ps);
+
   BYTE oldumbstate = (UBYTE)guest_lol.uppermem_link() & 1;
 
   DosUmbLink(1);

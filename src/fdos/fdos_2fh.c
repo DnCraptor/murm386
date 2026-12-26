@@ -367,7 +367,8 @@ typedef struct umb {
  *                and SeaBIOS also puts its tables / option ROM copies there
  *   F0000-FFFFF  BIOS ROM (fake one in native mode) - never UMB.
  *                Fake BIOS layout: F0000 strings, FA000-FC5FF ROM fonts,
- *                FC600/FE000 strings, FC700-FC9FF native BIOS escape stubs,
+ *                FC600/FE000 strings, FC650-FC68B packet driver entry (netdrv.c),
+ *                FC700-FC9FF native BIOS escape stubs,
  *                FEFC7 DPT, FFEFF callback sentinel (0F FF FF),
  *                FFF06 IRET, FFF10 INT15/C0h table, FFF30-FFF6F DPT/DPTE,
  *                FFF70-FFF82 executable stubs, FFFF0/FFFF5-FFFFF reset+date.
