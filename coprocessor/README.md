@@ -818,15 +818,19 @@ was reported in the captured benchmark round.
   memory.
 - [x] Verified on hardware with a CH340: `WIFI` with and without a stored
   network, after a cold start and after a reset of the machine; 230400
-  baud; DHCP, FTP and HTGET; `WIFI OFF` and then a terminal on COM1.
-- [ ] To verify on hardware: the second try at joining a network and the
-  public DNS servers; 230400 baud through a CP2102 and an FT232; the
-  driver under EMM386 and in a DOS box of Windows.
-- [ ] ZiModem takes LCP code 8 for an echo request and answers with 9; the
-  codes are 9 and 10. `WIFI` asks with an IPCP request instead.
-- [ ] ZiModem tells the PC neither the router nor the DNS server. `WIFI`
-  tries the first and the last address of the network, then 1.1.1.1 and
-  8.8.8.8; IPCP options 129 and 131 would tell.
+  baud; DHCP, FTP and HTGET; `WIFI OFF` and then a terminal on COM1; the
+  public DNS server 1.1.1.1 when the router does not answer.
+- [ ] To verify on hardware: the second try at joining a network (a weak
+  signal); 230400 baud through a CP2102 and an FT232; the driver under
+  EMM386 and in a DOS box of Windows.
+- [x] ZiModem 4.0.3.4 tells the DNS server that the router gave it (IPCP
+  options 129 and 131, RFC 1877), and `WIFI` asks that one first. With an
+  older version `WIFI` tries the first and the last address of the network.
+  1.1.1.1 and 8.8.8.8 are the fallback in both cases.
+- [x] ZiModem 4.0.3.4 answers an LCP echo (the codes are 9 and 10, it had 8
+  and 9). `WIFI` still tests the link with an IPCP request: that works with
+  older versions, too, and tells whether the modem has lost the Wi-Fi.
+- [ ] To verify on hardware: the DNS server from ZiModem 4.0.3.4.
 - [ ] Native network programs: ping, HTTPS download through ZiModem, time.
 
 ## TODO: OSD
