@@ -99,6 +99,13 @@ SECTIONS
         *fast32_jit.c.obj(.text* .rodata*)
         *fast32_jit.c.o(.text* .rodata*)
 
+        /* The network: packet driver, WIFI, PING, WGET. The shell's part of
+         * it is marked with __hfa_func in fcom.c. */
+        *netdrv.c.obj(.text* .rodata*)
+        *netdrv.c.o(.text* .rodata*)
+        *timezone.c.obj(.text* .rodata*)
+        *timezone.c.o(.text* .rodata*)
+
         /* Diagnostics and XRIP's loop beside fast16 (a fallback then). */
         *hang_dump.c.obj(.text* .rodata*)
         *hang_dump.c.o(.text* .rodata*)

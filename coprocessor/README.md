@@ -833,10 +833,14 @@ was reported in the captured benchmark round.
 - [x] Verified on hardware: `WIFI` with ZiModem 4.0.3.4.
 - [x] `WIFI /T`, also `WIFI ON /T`, sets the DOS clock: SNTP to pool.ntp.org,
   the time zone from `TZ` (`timezone.c`). Without `/T` the clock stays as it
-  is.
-- [ ] To verify on hardware: `WIFI ON /T` and `WIFI /T`, then `DATE` and
-  `TIME`.
-- [ ] Native network programs: ping, HTTPS download through ZiModem.
+  is. Verified on hardware.
+- [x] The shell's `PING` and `WGET` need no DOS program. `WGET` takes HTTPS,
+  too: ZiModem leaves PPP, opens the TLS connection itself (`ATCS`) and hands
+  the data over in packets with a CRC-8 that are asked for one by one. About
+  20 KB/s at 230400 baud. DOS programs have no network in that time.
+- [ ] To verify on hardware: `PING` by name and by address, a lost network;
+  `WGET` from GitHub (redirects), a file of a megabyte or more, ESC in
+  every phase, a packet driver program after a download.
 
 ## TODO: OSD
 

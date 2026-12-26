@@ -528,6 +528,37 @@ static const char fcom_text_cmdhelp_wifi[] =
   "Programs find the network as a packet driver at INT 60h, and their address\n"
   "with DHCP. ERRORLEVEL is 0 when the network is there.\n";
 
+static const char fcom_text_cmdhelp_ping[] =
+  "Shows whether a computer in the network answers. WIFI has to be connected.\n"
+  "\n"
+  "PING [-t] [-n count] [-l size] [-w timeout] name|address\n"
+  "\n"
+  " -t         Until ESC is pressed.\n"
+  " -n         How many packets, 4 by default.\n"
+  " -l         Bytes of data in a packet, 32 by default and 1472 at most.\n"
+  " -w         How long to wait for an answer, in milliseconds, 2000 by default.\n"
+  "\n"
+  "ERRORLEVEL is 0 when at least one answer has come. PING.EXE with the extension\n"
+  "starts the program of that name.\n";
+
+static const char fcom_text_cmdhelp_wget[] =
+  "Downloads a file from a web server. WIFI has to be connected.\n"
+  "\n"
+  "WGET address [file] [/Y]\n"
+  "WGET @text [file] [/Y]\n"
+  "\n"
+  " address    https://host/path or http://host/path. Without the first part it\n"
+  "            is https.\n"
+  " file       Name for the file, or a directory with \\ at the end. Without it\n"
+  "            the name is the end of the address, shortened to 8.3.\n"
+  " /Y         Overwrites a file that exists.\n"
+  " @text      A text file with the address: for one that is too long for the\n"
+  "            command line, or has % in it.\n"
+  "\n"
+  "ESC stops. The modem encrypts HTTPS, but it does not check who the server is.\n"
+  "While WGET runs, no other program has the network.\n"
+  "ERRORLEVEL is 0 when the file is complete.\n";
+
 static const char fcom_text_msg_showcmd_internal_commands[] =
   "Internal commands available:\n";
 
@@ -601,6 +632,8 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"FDDEBUG", fcom_text_cmdhelp_fddebug},
   {"WHICH", fcom_text_cmdhelp_which},
   {"WIFI", fcom_text_cmdhelp_wifi},
+  {"PING", fcom_text_cmdhelp_ping},
+  {"WGET", fcom_text_cmdhelp_wget},
   {"COMMAND", fcom_text_cmdhelp_command},
   {"COMMAND.COM", fcom_text_cmdhelp_command},
   {NULL, NULL}
