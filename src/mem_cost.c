@@ -11,10 +11,11 @@
 #include "hardware/timer.h"
 #include "hardware/xip_cache.h"
 #include "fdos/xlat/xlat.h"
+#include "xrip386/past_cache.h"
 
 #define PAST (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)
 #define CARE (XIP_MAINTENANCE_BASE - XIP_BASE)
-#define COUNT 2048u
+#define COUNT 8192u                     /* lines: 64 KB, four times the cache, or the next run finds them there */
 #define LOOP_BYTES 64u
 
 typedef struct {
@@ -22,7 +23,9 @@ typedef struct {
 } loop_t;
 
 /* r0 base, r1 how many, r2 step, r3 mask, r4 and r5 the maintenance
- * addresses of base, r6 turns of 3 clocks between two accesses, ip offset */
+ * addresses of base, r6 turns of 3 clocks between two accesses, ip offset.
+ * The low bits of a maintenance address are the operation: 7 pins the line,
+ * so only offsets of whole lines may be added there. */
 #define LOOP(name, what) \
 static void __attribute__((naked, noinline, aligned(4))) name(const loop_t *l) \
 { \
@@ -39,8 +42,9 @@ LOOP(read32, "ldr.w r7, [r0, ip]\n")
 LOOP(write32, "str.w r1, [r0, ip]\n")
 LOOP(write8, "strb.w r1, [r0, ip]\n")
 LOOP(write64, "add.w r7, r0, ip\n strd r1, r1, [r7]\n")
-LOOP(drop, "strb.w r1, [r4, ip]\n strb.w r1, [r5, ip]\n")
-LOOP(drop_write32, "strb.w r1, [r4, ip]\n strb.w r1, [r5, ip]\n str.w r1, [r0, ip]\n")
+#define DROP "bic r7, ip, #7\n strb.w r1, [r4, r7]\n strb.w r1, [r5, r7]\n"
+LOOP(drop, DROP)
+LOOP(drop_write32, DROP "str.w r1, [r0, ip]\n")
 
 enum { CACHED, UNCACHED, FLASH, LET_GO };
 #define RANDOM 0x5A48u                  /* 8 * odd: each line once, none after the one before */
@@ -69,6 +73,8 @@ static const struct { void (*loop)(const loop_t *); int32_t step; uint16_t mask;
     { read32, 8, ALL, 0, FLASH },               /* 20 */
     { read32, RANDOM, ALL, 0, LET_GO },
     { read32, 8, ALL, 32, LET_GO },
+    { write32, 4, ALL, 8, UNCACHED },
+    { write32, 4, ALL, 32, UNCACHED },
 };
 
 static uint32_t best_us(void (*loop)(const loop_t *), const loop_t *l, bool let_go)
@@ -93,9 +99,44 @@ static uint32_t best_us(void (*loop)(const loop_t *), const loop_t *l, bool let_
     return best;
 }
 
+/* past_cache.h against the same done through the cache, on the board: blocks
+ * in the first 32 KB, some lines of them dirty before; how it should be is in
+ * the other 32 KB. How many words differ, by the cache or in the PSRAM. */
+#define CHECKED 0x2000u         /* words */
+static uint32_t past_cache_check(uint32_t base)
+{
+    uint32_t *const is = (uint32_t *)(uintptr_t)base, *const want = is + CHECKED;
+    uint32_t seed = timer_hw->timerawl | 1u, wrong = 0;
+#define NEXT() (seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5)
+    for (uint32_t k = 0; k < CHECKED; ++k) is[k] = want[k] = NEXT();
+    for (unsigned turn = 0; turn < 2000u; ++turn) {
+        const uint32_t n = 16u + (NEXT() >> 8) % 100u, d = (NEXT() >> 8) % (CHECKED - n), s = (NEXT() >> 8) % (CHECKED - n);
+        for (unsigned k = 0; k < 8u; ++k) {             /* lines in and around it are dirty */
+            const uint32_t at = (d + (NEXT() >> 8) % (n + 8u)) % CHECKED;
+            is[at] = want[at] = NEXT();
+        }
+        const uint32_t v = NEXT();
+        if (turn & 1u) {
+            if (past_fill((uint8_t *)&is[d], v, 4u * n)) for (uint32_t k = 0; k < n; ++k) want[d + k] = v;
+        } else if (past_copy((uint8_t *)&is[d], (const uint8_t *)&is[s], 4u * n)) {
+            for (uint32_t k = 0; k < n; ++k) want[d + k] = want[s + k];
+        }
+        for (uint32_t k = d > 4u ? d - 4u : 0u; k < d + n + 4u && k < CHECKED; ++k) wrong += is[k] != want[k];
+    }
+    for (uint32_t k = 0; k < CHECKED; ++k) wrong += is[k] != want[k];
+    xip_cache_clean_range(base - XIP_BASE, 0x10000u);
+    xip_cache_invalidate_range(base - XIP_BASE, 0x10000u);
+    for (uint32_t k = 0; k < CHECKED; ++k) wrong += is[k] != want[k];
+    return wrong;
+}
+
 /* 64 KB at `at` are overwritten. */
 bool mem_cost(unsigned idx, uint8_t *at, uint32_t *tenths)
 {
+    if (idx == sizeof(test) / sizeof(test[0])) {
+        *tenths = 10u * past_cache_check((uint32_t)(uintptr_t)at & ~7u);
+        return true;
+    }
     if (idx >= sizeof(test) / sizeof(test[0])) return false;
     const uint32_t base = test[idx].where == FLASH ? XIP_BASE : (uint32_t)(uintptr_t)at & ~7u;
     const loop_t l = {

@@ -60,7 +60,9 @@ static const char *const costs[] = {
     "write, random", "write, random, wait", "write, in a row", "write, backwards", "write 8 bytes, random",
     "past: read, random", "past: write, random", "past: write, random, wait", "past: write, in a row",
     "past: write, backwards", "past: write bytes", "drop a line", "drop, past: random, wait",
-    "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait"
+    "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait",
+    "past: in a row, wait 24", "past: in a row, wait",
+    "past: WRONG words (0 = ok)"
 };
 static int memory(void)
 {

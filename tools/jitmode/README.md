@@ -37,9 +37,11 @@ stays on the screen.
 there were is the time that the guest waited for memory.
 
 `JITMODE /M` measures that (INT 2Fh AX=E30Eh, `src/mem_cost.c`; only with the counters): clocks of the
-CPU for one access, without the loop around it, of 2048 with the interrupts off, the best of three.
+CPU for one access, without the loop around it, of 8192 with the interrupts off, the best of three.
 It overwrites 64 KB of memory that it gets from DOS. `random` never finds the line in the cache, `in a row`
 goes through memory 8 bytes (reads) or 4 bytes (writes) at a time, `backwards` down 4 bytes at a time;
 with `wait` there are 96 clocks of other work between two accesses, which shows how much of the time a write
 goes on without the CPU. `past` is the alias of PSRAM that does not use the cache, `drop` writes a line
 back and forgets it. `CS off` has the PSRAM deselected at once after each access (COOLDOWN 0).
+The last line is no time: 2000 blocks are filled and copied past the cache (`src/xrip386/past_cache.h`), and
+it is how many words were wrong then. Anything but 0.0 means that this must stay switched off (`F32_PAST_CACHE`).
