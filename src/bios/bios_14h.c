@@ -1,5 +1,8 @@
 #include "286/cpu.h"
 #include "bios.h"
+#include "pc.h"
+
+extern PC *pc;
 
 #define LSR_DATA_READY      0x01
 #define LSR_OVERRUN_ERROR   0x02
@@ -91,39 +94,41 @@ static bool serial_init(CPU* cpu, uint16_t base)
     return true;
 }
 
+/* Devices run meanwhile. The unit is 40:7C (1 unless a program changed it). */
+static bool serial_wait(CPU* cpu, uint16_t base, uint8_t bit, uint32_t unit_us)
+{
+    const uint32_t start = get_uticks();
+    const uint32_t limit = pload8(0x47C + (CPU_DX & 3)) * unit_us;
+
+    while (!(cpu_portin8(base + 5) & bit)) {
+        if (get_uticks() - start >= limit)
+            return false;
+        pc_service(pc);
+    }
+    return true;
+}
+
 static bool serial_send(CPU* cpu, uint16_t base)
 {
-    uint8_t timeout = 0xFF;
-
-    while (timeout--) {
-        uint8_t lsr = cpu_portin8(base + 5);
-
-        if (lsr & LSR_THR_EMPTY) {
-            cpu_portout8(base + 0, CPU_AL);
-            CPU_AH = cpu_portin8(base + 5);
-            return true;
-        }
+    /* The transmitter always gets ready, after a change of speed at the latest */
+    if (serial_wait(cpu, base, LSR_THR_EMPTY, 1000000u)) {
+        cpu_portout8(base + 0, CPU_AL);
+        CPU_AH = cpu_portin8(base + 5);
+    } else {
+        CPU_AH = cpu_portin8(base + 5) | LSR_TIMEOUT;
     }
-
-    CPU_AH = cpu_portin8(base + 5) | LSR_TIMEOUT;
     return true;
 }
 
 static bool serial_recv(CPU* cpu, uint16_t base)
 {
-    uint8_t timeout = 0xFF;
-
-    while (timeout--) {
-        uint8_t lsr = cpu_portin8(base + 5);
-
-        if (lsr & LSR_DATA_READY) {
-            CPU_AL = cpu_portin8(base + 0);
-            CPU_AH = cpu_portin8(base + 5);
-            return true;
-        }
+    /* One timer tick: programs call again, and their clock must not stand */
+    if (serial_wait(cpu, base, LSR_DATA_READY, 55000u)) {
+        CPU_AL = cpu_portin8(base + 0);
+        CPU_AH = cpu_portin8(base + 5);
+    } else {
+        CPU_AH = cpu_portin8(base + 5) | LSR_TIMEOUT;
     }
-
-    CPU_AH = cpu_portin8(base + 5) | LSR_TIMEOUT;
     return true;
 }
 

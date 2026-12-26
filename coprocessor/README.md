@@ -787,17 +787,60 @@ was reported in the captured benchmark round.
   at 70 Hz would avoid that.
 - [ ] INT 33h draws no pointer in Hercules graphics. The Microsoft driver
   does when the program writes 6 (page 0) or 5 (page 1) to 0040:0049.
-- [ ] TGA (`video=TGA`): to verify on hardware, on HDMI, HSTX and VGA:
-  text in 40 and 80 columns, modes 04h-06h and 08h-0Ah, page flipping
-  through 3DFh, games that look for a Tandy, and the sound chip. In the
-  modes 640 dots wide PIO HDMI approximates pairs of color 11 with 12-15,
-  as it does for the EGA.
+- [x] TGA (`video=TGA`) works on hardware. In the modes 640 dots wide PIO
+  HDMI approximates pairs of color 11 with 12-15, as it does for the EGA.
 - [ ] TGA: 640x200x16 of the Tandy 1000 SL/TL (array registers 5 and 8) is
   not there, and INT 33h draws no pointer in modes 04h-06h and 08h-0Ah.
 - [ ] TGA: the video RAM is not part of the 640 KiB. Games that draw into
   the page at the top of conventional RAM (int 12h size and up) show
   nothing.
 - [ ] EXT HOST/SLAVE has no Hercules and no TGA profile.
+
+## TODO: modem on COM1 (USB-UART bridge, ZiModem on an ESP32)
+
+- [x] COM1 is a 16550A at the guest's end of a byte channel. The USB
+  interrupt runs the bridge's bulk endpoints (`usbserial.c`), received
+  bytes wait in a 16 KB ring at the top of PSRAM, and nothing gets lost
+  while the guest works on the disk.
+- [ ] To verify on hardware: PPP at 115200 (EPPPDD and mTCP: HTGET, FTP of
+  a few megabytes each way, with disk activity), the bridge behind a hub
+  and plugged in later, the ESP32 flasher, a terminal that uses INT 14h,
+  EMS on a 4 MB board with the modem on.
+- [ ] ZiModem before the change of its PPP header drops full-size packets:
+  it sends FF 03 00 21 although EPPPDD asked for the short header, and
+  EPPPDD has no room for more than 1503 bytes. `mtu 1496` in MTCP.CFG
+  avoids that.
+- [ ] Nothing here can stop the ESP32: the bridge's RTS is its reset. A
+  sender faster than the guest for longer than 16 KB of data loses bytes.
+- [x] The shell's `WIFI` command joins a network and starts a packet driver
+  at INT 60h (`netdrv.c`). It speaks PPP with the modem past COM1, at
+  230400 baud by default, and answers ARP and DHCP itself. It takes no DOS
+  memory.
+- [x] Verified on hardware with a CH340: `WIFI` with and without a stored
+  network, after a cold start and after a reset of the machine; 230400
+  baud; DHCP, FTP and HTGET; `WIFI OFF` and then a terminal on COM1; the
+  public DNS server 1.1.1.1 when the router does not answer.
+- [ ] To verify on hardware: the second try at joining a network (a weak
+  signal); 230400 baud through a CP2102 and an FT232; the driver under
+  EMM386 and in a DOS box of Windows.
+- [x] ZiModem 4.0.3.4 tells the DNS server that the router gave it (IPCP
+  options 129 and 131, RFC 1877), and `WIFI` asks that one first. With an
+  older version `WIFI` tries the first and the last address of the network.
+  1.1.1.1 and 8.8.8.8 are the fallback in both cases.
+- [x] ZiModem 4.0.3.4 answers an LCP echo (the codes are 9 and 10, it had 8
+  and 9). `WIFI` still tests the link with an IPCP request: that works with
+  older versions, too, and tells whether the modem has lost the Wi-Fi.
+- [x] Verified on hardware: `WIFI` with ZiModem 4.0.3.4.
+- [x] `WIFI /T`, also `WIFI ON /T`, sets the DOS clock: SNTP to pool.ntp.org,
+  the time zone from `TZ` (`timezone.c`). Without `/T` the clock stays as it
+  is. Verified on hardware.
+- [x] The shell's `PING` and `WGET` need no DOS program. `WGET` takes HTTPS,
+  too: ZiModem leaves PPP, opens the TLS connection itself (`ATCS`) and hands
+  the data over in packets with a CRC-8 that are asked for one by one. About
+  20 KB/s at 230400 baud. DOS programs have no network in that time.
+- [ ] To verify on hardware: `PING` by name and by address, a lost network;
+  `WGET` from GitHub (redirects), a file of a megabyte or more, ESC in
+  every phase, a packet driver program after a download.
 
 ## TODO: OSD
 

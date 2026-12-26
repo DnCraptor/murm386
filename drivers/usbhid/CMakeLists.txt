@@ -31,4 +31,11 @@ target_link_libraries(usbhid INTERFACE
     tinyusb_board
 )
 
+# usbserial.c runs the bulk endpoints of the USB-UART bridge itself
+target_link_options(usbhid INTERFACE
+    LINKER:--wrap=hcd_edpt_open
+    LINKER:--wrap=hcd_edpt_xfer
+    LINKER:--wrap=hcd_event_handler
+)
+
 message(STATUS "USB runtime roles enabled: HOST HID+CDC / DEVICE MSC")

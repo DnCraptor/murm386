@@ -6,6 +6,8 @@
 #include "dss.h"
 #include "csm.h"
 #include "misc.h"
+#include "core0_periodic.h"
+#include "netdrv.h"
 #include "profile_subsys.h"
 #include "codeprofile.h"
 #include "gameport.h"
@@ -250,8 +252,10 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	case 0x3f8: case 0x3f9: case 0x3fa: case 0x3fb:
 	case 0x3fc: case 0x3fd: case 0x3fe: case 0x3ff:
 		val = 0xff;
-		if (pc->enable_serial)
+		if (pc->enable_serial) {
+			pc_input_seen();
 			val = u8250_reg_read(pc->serial, addr - 0x3f8);
+		}
 		return val;
 	case 0x2f8: case 0x2f9: case 0x2fa: case 0x2fb:
 	case 0x2fc: case 0x2fd: case 0x2fe: case 0x2ff:
@@ -356,6 +360,7 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		return 0xff;
 	case 0x00: case 0x01: case 0x02: case 0x03:
 	case 0x04: case 0x05: case 0x06: case 0x07:
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_dma);
 		val = i8257_read_chan(pc->isa_dma, addr - 0x00, 1);
 		return val;
 	case 0xf1f4: {
@@ -378,10 +383,12 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		/* SN76489 is write-only; return 0xFF on read when Tandy active */
 		if (pc->tandy_enabled)
 			return 0xff;
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_hdma);
 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
 		return val;
 	case 0xc2: case 0xc4: case 0xc6:
 	case 0xc8: case 0xca: case 0xcc: case 0xce:
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_hdma);
 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
 		return val;
 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
@@ -461,7 +468,8 @@ static inline __attribute__((always_inline)) void pc_dev_leave(void)
 }
 
 /* The VGA's own ports: a program that draws in planes selects one for each
- * column, millions of times. From SRAM, past the list of all ports. */
+ * column, millions of times. From SRAM, past the list of all ports; and so
+ * is the status of the AdLib. */
 #define PC_VGA_PORT(addr) (((addr) & ~0x1F) == 0x3C0)
 
 static __attribute__((noinline)) u8 pc_io_read_any(void *o, int addr) {
@@ -476,7 +484,10 @@ static __attribute__((noinline)) u8 pc_io_read_any(void *o, int addr) {
 }
 
 static u8 __not_in_flash_func(pc_io_read)(void *o, int addr) {
-	if (PC_VGA_PORT(addr)) return vga_ioport_read(((PC *)o)->vga, addr);
+	PC *const pc = o;
+	if (PC_VGA_PORT(addr)) return vga_ioport_read(pc->vga, addr);
+	if (addr == 0x388 && pc->adlib_enabled && !COVOX_IS_SOUND_MASTER(pc->covox_enabled))
+		return adlib_read(pc->adlib, addr);
 	return pc_io_read_any(o, addr);
 }
 
@@ -868,8 +879,10 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		return;
 	case 0x3f8: case 0x3f9: case 0x3fa: case 0x3fb:
 	case 0x3fc: case 0x3fd: case 0x3fe: case 0x3ff:
-		if (pc->enable_serial)
+		if (pc->enable_serial) {
+			pc_input_seen();
 			u8250_reg_write(pc->serial, addr - 0x3f8, val);
+		}
 		return;
 #if EMULATE_LTEMS
     case 0x260: case 0x261: case 0x262: case 0x263:
@@ -885,9 +898,13 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		return;
 	case 0x40: case 0x41: case 0x42: case 0x43:
 		i8254_ioport_write(pc->pit, addr, val);
+		if (addr == 0x40)
+			core0_tick_soon();
 		return;
 	case 0x70: case 0x71:
 		cmos_ioport_write(pc->cmos, addr, val);
+		if (addr == 0x71 && cmos_periodic(pc->cmos))
+			core0_tick_soon();
 		return;
 	/* IDE ports */
 	case 0x1f0: case 0x1f1: case 0x1f2: case 0x1f3:
@@ -1249,7 +1266,14 @@ static uint32_t pc_last_full_service;
  * pc_service() from native code always polls. */
 #define PC_POLL_US 4000u
 static uint32_t pc_last_poll;
+static uint32_t pc_last_input;          /* a second without: half as often */
 #endif
+void pc_input_seen(void)
+{
+#if XLAT
+    pc_last_input = get_uticks();
+#endif
+}
 
 /* One shared token bucket, including reentrant BIOS/DOS pc_step calls.
  * Credit is in thousandths of an instruction; milli-MIPS = tokens/us.
@@ -1299,24 +1323,37 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
         pc_last_full_service = pc_last_device_service;
 #endif
 
+    /* What has nothing to do is not called: this code is in SRAM, most of the
+     * functions are in flash, and what they read of it pushes the lines of the
+     * guest out of the XIP cache, 2500 times a second. */
     if (full) {
         /* Завершение отложенного INT 15h/AH=83h (см. bios_15h.c). */
         extern void bios_15h_event_wait_tick(void);
-        bios_15h_event_wait_tick();
+        extern bool event_wait_armed;
+        if (event_wait_armed)
+            bios_15h_event_wait_tick();
     }
 
     PROF_T(t_dev);
     /* reset_request is handled in main.c via load_bios_and_reset() */
     int refresh = vga_step(pc->vga);
-    if (full) {
-        if (pc->enable_serial)
+    if (pc->enable_serial) {
+        const bool busy = u8250_busy(pc->serial);
+        if (busy)
+            pc_input_seen();
+        if (busy || poll)
             u8250_update(pc->serial);
-        kbd_step(pc->i8042);
     }
+    if (netdrv_active)
+        netdrv_service();
+    if (full)
+        kbd_step(pc->i8042);
     pc_dev_enter();
-    i8257_dma_run(pc->isa_dma);
-    i8257_dma_run(pc->isa_hdma);
-    sb16_service(pc->sb16, get_uticks());
+    const unsigned later = sb16_later(pc->sb16, get_uticks(), SB16_SERVICE_US);
+    i8257_dma_run_but(pc->isa_dma, later);
+    i8257_dma_run_but(pc->isa_hdma, later >> 4);
+    if (!later)
+        sb16_service(pc->sb16, get_uticks());
     csm_service();
     if (full && pc->fdc) fdc_tick(pc->fdc);
     pc_dev_leave();
@@ -1367,13 +1404,18 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
 #endif
 }
 
-static void __not_in_flash_func(pc_service_due)(PC *pc)
+static void __no_inline_not_in_flash_func(pc_service_due)(PC *pc)
 {
 #if XLAT
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
-    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US)
-        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= PC_POLL_US);
+    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US) {
+        /* (the poll also sets the speed of the USB modem: a use of COM1 is
+         * input too) */
+        const bool often = netdrv_active || (uint32_t)(now - pc_last_input) < 1000000u;
+        const uint32_t every = often ? PC_POLL_US : 2u * PC_POLL_US;
+        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= every);
+    }
 #else
     pc_service_impl(pc, true, true);
 #endif
@@ -1685,7 +1727,7 @@ bool __not_in_flash_func(iomem_write_string)(void *iomem, uint32_t addr, uint32_
     return iomem_write_string_ptr(iomem, addr, PC_RAM + buf, len);
 }
 
-uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+uint32_t __not_in_flash_func(pc_guest_video_write)(uint32_t src, const uint8_t *data, uint32_t dst, uint32_t len)
 {
     if (src >= phys_mem_size || len > phys_mem_size - src ||
         (src < 0xc0000u && src + len > 0xa0000u))
@@ -1707,12 +1749,14 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
         return 0;
 #endif
 
-    uint32_t span;
-    const uint8_t *data = guest_span_ptr_read(src, &span);
-    if (span < len)
-        len = span & ~3u;
-    if (!len)
-        return 0;
+    if (!data) {
+        uint32_t span;
+        data = guest_span_ptr_read(src, &span);
+        if (span < len)
+            len = span & ~3u;
+        if (!len)
+            return 0;
+    }
 
 #ifdef MURM_EXT_HOST
     if (!ext_host_vga_write_string(pc->vga, dst - 0xa0000u, (uint8_t *)data, len))
@@ -1729,6 +1773,10 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
     cp_vga_w += len / 4u;
 #endif
     return len;
+}
+uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+{
+    return pc_guest_video_write(src, NULL, dst, len);
 }
 
 static void pc_reset_request(void *p)
@@ -2926,6 +2974,7 @@ void load_bios_and_reset(PC *pc)
 #if XLAT
     xlat_flush();  /* ROM images / guest backing can be replaced here */
 #endif
+	netdrv_reset();
 	pcspk_xt_reset(pc->pcspk);
 	i8042_xt_mode(pc->i8042, 0);
 	pc->vga->cga_text_cols = 0;

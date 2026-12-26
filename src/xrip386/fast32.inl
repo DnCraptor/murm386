@@ -13,10 +13,12 @@
 #define F32_HOT(name) __attribute__((noinline, used, section(".fast32.both"))) name
 #define F32_FLAT(name) __attribute__((noinline, used, section(".fast32.text"))) name     /* only in this variant */
 #define F32_PAGED(name) __attribute__((noinline, used, section(".fast32p.text"))) name
+#define F32_PAGED_DATA __attribute__((section(".fast32p.data")))
 #else
 #define F32_HOT(name) F32_CODE(name)
 #define F32_FLAT(name) F32_CODE(name)
 #define F32_PAGED(name) F32_CODE(name)
+#define F32_PAGED_DATA
 #endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
@@ -48,8 +50,14 @@ extern uint32_t fast32_tables[];
  * time to the end of the program (xlat_cache.c). */
 #if XLAT
 #define f32_here() (fast32_loaded || fast32_load((uint32_t)retired))
+#define f32_there() fast32_loaded
 #else
 #define f32_here() fast32_test_here()
+#define f32_there() true
+#define fast32_keeps() true
+#endif
+#if XLAT && !FAST16_JIT
+#define fast32_keeps() false
 #endif
 
 /* May it run now? 32-bit code, flat but for the stack and ES (an interrupt
@@ -119,19 +127,6 @@ static __attribute__((noinline)) void f32_stack(uint32_t base, uint32_t mask)
 #endif
 }
 
-/* The same for fast16 on 16-bit protected-mode code. I/O and CLI: see
- * f16_tables(). With a 32-bit stack (DOS extenders: the way of an IRQ) it still
- * counts in SP, from f16.stack, and SP must not leave the 64 KB: not near
- * their ends, F16_STACK_BATCH instructions at a time. */
-#define F16_STACK_BATCH 64u
-static inline __attribute__((always_inline)) bool f16_protected_ready(const CPU *c)
-{
-    return !(code32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
-           (!stack32 || XRIP_SP - 0x1000u < 0xE000u) &&
-           fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u &&
-           extended_memory == fast_memory + 0x100000u && !(cr0 & CR0_PG);
-}
-
 /* In protected mode what loads a segment register goes to f16_protected(),
  * and more instructions run there than in real mode: change fast16's tables.
  * Without the I/O privilege (Win16 programs under WINN: CPL 3, IOPL 0) ports,
@@ -150,12 +145,16 @@ static __attribute__((noinline)) void f16_tables(uint8_t what)
     f16_tables_are = what;
 }
 
+/* With paging fast16 has conventional memory only (f32p_low_there()): nothing
+ * it does may fault. 0: a segment here is all in it; more can be ORed. */
+static inline __attribute__((always_inline)) uint32_t f16_beyond(uint32_t base) { return (base | (base + 0x70000u)) >> 20; }
 /* A code segment for a direct transfer at the same level, 16-bit */
 static __attribute__((always_inline)) inline bool f16_code(uint16_t selector, uint16_t offset, bool from_stack)
 {
     descriptor_t d;
     if (!read_descriptor(selector, &d) || !is_code(d) || !is_present(d) || is_conforming(d) || is_big(d) ||
-        descriptor_dpl(d) != cpl || (from_stack ? (selector & 3u) != cpl : (selector & 3u) > cpl))
+        descriptor_dpl(d) != cpl || (from_stack ? (selector & 3u) != cpl : (selector & 3u) > cpl) ||
+        (cr0 & CR0_PG && f16_beyond(descriptor_base(d))))
         return false;
     set_code_segment(selector, d, cpl, offset);
     return true;
@@ -219,7 +218,8 @@ uint32_t F32_CODE(f16_protected)(uint32_t address, uint32_t modrm, uint32_t opco
     }
     if (selector & ~3u) {
         descriptor_t d;
-        if (!read_descriptor(selector, &d) || !segment_load_allowed(segment, selector, d) || !is_present(d))
+        if (!read_descriptor(selector, &d) || !segment_load_allowed(segment, selector, d) || !is_present(d) ||
+            (cr0 & CR0_PG && f16_beyond(descriptor_base(d))))
             return false;
         install_segment(segment, selector, d);
     } else {
@@ -306,6 +306,13 @@ uint32_t F32_HOT(f32_out)(uint16_t port, uint32_t size, uint32_t ip)
     return XRIP_IP != ip || !f32_ready(active_cpu) || active_cpu->native_done;
 }
 
+/* For the traces (f32j_in8): ports that neither look at the CPU nor change it */
+uint32_t F32_HOT(jit32_in8)(uint32_t port) { return port_read_sized((uint16_t)port, 1); }
+void F32_HOT(jit32_out)(uint32_t port, uint32_t value, uint32_t size)
+{
+    port_write_sized((uint16_t)port, size == 1 ? (uint8_t)value : (uint16_t)value, (uint8_t)size);
+}
+
 /* RCL and RCR by more than one: XRIP's own, on EFLAGS. */
 uint32_t F32_CODE(f32_rotate)(uint32_t field, uint32_t count, uint32_t value, uint32_t bits)
 {
@@ -316,10 +323,10 @@ uint32_t F32_CODE(f32_rotate)(uint32_t field, uint32_t count, uint32_t value, ui
     return op_grp2_16((uint8_t)count);
 }
 
-/* EDX:EAX by a dword; false: #DE. */
-uint32_t F32_CODE(f32_divide)(uint32_t by, uint32_t is_signed)
+/* EDX:EAX by a dword; false: #DE. r32: EAX, ECX, EDX */
+static inline __attribute__((always_inline)) uint32_t f32_quotient(uint32_t by, uint32_t is_signed, uint32_t *r32)
 {
-    const uint64_t n = (uint64_t)dwordregs[regdx] << 32 | dwordregs[regax];
+    const uint64_t n = (uint64_t)r32[2] << 32 | r32[0];
     if (!by) return false;
     const bool minus = is_signed && (int64_t)n < 0, other = is_signed && (int32_t)by < 0;
     const uint64_t a = minus ? 0u - n : n;
@@ -357,10 +364,13 @@ uint32_t F32_CODE(f32_divide)(uint32_t by, uint32_t is_signed)
         if (minus != other) q = 0u - q;
         if (minus) r = 0u - r;
     }
-    dwordregs[regax] = q;
-    dwordregs[regdx] = r;
+    r32[0] = q;
+    r32[2] = r;
     return true;
 }
+/* (fast32p has little room for traces: from flash there) */
+uint32_t F32_CODE(f32p_divide)(uint32_t by, uint32_t is_signed, uint32_t *r32) { return f32_quotient(by, is_signed, r32); }
+uint32_t F32_FLAT(f32_divide)(uint32_t by, uint32_t is_signed, uint32_t *r32) { return f32_quotient(by, is_signed, r32); }
 
 /* n bytes at a linear address that are RAM */
 static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t address, uint32_t n)
@@ -370,23 +380,67 @@ static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t addres
     return address < F16_LIMIT && n <= F16_LIMIT - address ? fast_memory + address : NULL;
 }
 
+#if F32_PAST_CACHE
+#include "past_cache.h"
+#ifndef PAST_ALLOWED    /* no IRQ reads the guest's memory then (pc_audio_pump()) */
+extern volatile unsigned char arm_native_app_depth;
+#define PAST_ALLOWED() (!arm_native_app_depth)
+#endif
+/* 64 bytes or more. Not where the last block was: that is in the cache still. */
+static bool f32_new_place(const uint8_t *d)
+{
+    static const uint8_t *last;
+    const bool is = d != last && PAST_ALLOWED();
+    last = d;
+    return is;
+}
+static uint32_t F32_CODE(f32_fill_blocks)(uint8_t *d, uint32_t v, uint32_t bytes)
+{
+    return f32_new_place(d) ? past_fill(d, v, bytes) : 0u;
+}
+#endif
+static inline __attribute__((always_inline)) void f32_fill(uint8_t *d, uint32_t v, uint32_t bytes)
+{
+    uint32_t k = 0;
+#if F32_PAST_CACHE
+    if (bytes >= 64u) {
+        if ((uintptr_t)d & 4u && !((uintptr_t)d & 3u)) { __builtin_memcpy(d, &v, 4); d += 4; bytes -= 4u; }
+        k = f32_fill_blocks(d, v, bytes);
+    }
+#endif
+    for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
+    for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
+}
+
 /* PSRAM gives the lines of the cache twice as fast one behind the other as
  * here and there: from it to it 64 bytes at once, not a word from here and one
  * to there. How many bytes that were: */
 static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t bytes)
 {
     uint32_t v[16], k = 0;
+#if F32_PAST_CACHE
+    if (f32_new_place(d)) {
+        const uint32_t head = -(uintptr_t)d & 7u;
+        for (; k < head; ++k) d[k] = s[k];
+        k += past_copy(d + k, s + k, bytes - k);
+    }
+#endif
     for (; k + sizeof(v) <= bytes; k += sizeof(v)) {
         for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(&v[i], s + k + 4u * i, 4);
         for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(d + k + 4u * i, &v[i], 4);
     }
     return k;
 }
+#if F32_PAST_PAGES      /* (memory by either address) */
+#define F32_SAME_CHIP(d, s) (PHYSICAL(d) < 0x1000000u && ((uintptr_t)(d) >> 24 == (uintptr_t)(s) >> 24 || (uintptr_t)(d) - (uintptr_t)(s) + 0x1000000u - PAST_ALIAS < 0x2000000u || (uintptr_t)(s) - (uintptr_t)(d) + 0x1000000u - PAST_ALIAS < 0x2000000u))
+#else
+#define F32_SAME_CHIP(d, s) ((uintptr_t)(d) >> 24 == (uintptr_t)(s) >> 24)
+#endif
 /* MOVS of a block that does not start within what it is copied from */
 static inline __attribute__((always_inline)) void f32_copy(uint8_t *d, const uint8_t *s, uint32_t bytes)
 {
     uint32_t k = 0;
-    if (bytes >= 64u && (uintptr_t)d >> 24 == (uintptr_t)s >> 24)
+    if (bytes >= 64u && F32_SAME_CHIP(d, s))
         k = f32_copy_blocks(d, s, bytes);
     if (!(d < s && d + 4 > s))
         for (; k + 4u <= bytes; k += 4u) {
@@ -397,9 +451,10 @@ static inline __attribute__((always_inline)) void f32_copy(uint8_t *d, const uin
     for (; k < bytes; ++k) d[k] = s[k];
 }
 
+static bool f32_elements(uint32_t opcode, uint32_t rep, uint32_t size, uint32_t count, uint32_t n);
 /* MOVS, STOS, LODS, CMPS, SCAS with ESI, EDI, ECX: up to max elements. True
  * when the instruction is complete. */
-bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t max)
+static inline __attribute__((always_inline)) bool f32_blocks(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t max)
 {
     CPU *const c = active_cpu;
 #define active_cpu c
@@ -409,8 +464,7 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
     if (!count)
         return true;
     const uint32_t ds = DS_BASE, es = ES_BASE;      /* (DS has one only in 16-bit code) */
-    const int32_t step = df ? -(int32_t)size : (int32_t)size;
-    uint32_t si = ds + dwordregs[regsi], di = es + dwordregs[regdi];     /* (linear) */
+    const uint32_t si = ds + dwordregs[regsi], di = es + dwordregs[regdi];     /* (linear) */
     const uint32_t n = count < max ? count : max;
     const uint32_t bytes = n * size;
 
@@ -422,11 +476,7 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
             uint32_t v = accumulator((uint8_t)size);
             if (size == 1u) v *= 0x01010101u;
             else if (size == 2u) v *= 0x00010001u;
-            uint32_t k = 0;
-            for (; k + 4u <= bytes; k += 4u)
-                __builtin_memcpy(d + k, &v, 4);
-            for (; k < bytes; ++k, v >>= 8)
-                d[k] = (uint8_t)v;
+            f32_fill(d, v, bytes);
             moved = bytes;
         } else if (d && !(di > si && di < si + bytes) && (s = f32_direct(si, bytes))) {
             f32_copy(d, s, bytes);
@@ -444,7 +494,19 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
             return moved == count * size;
         }
     }
-
+    return f32_elements(opcode, rep, size, count, n);
+#undef active_cpu
+}
+bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t max) { return f32_blocks(opcode, rep, wide, max); }  /* fast16 */
+bool F32_FLAT(f32_string_near)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t max) { return f32_blocks(opcode, rep, wide, max); }
+/* n of count elements, one by one */
+static bool F32_CODE(f32_elements)(uint32_t opcode, uint32_t rep, uint32_t size, uint32_t count, uint32_t n)
+{
+    CPU *const c = active_cpu;
+#define active_cpu c
+    const uint32_t kind = opcode & 0xFEu, ds = DS_BASE, es = ES_BASE;
+    const int32_t step = df ? -(int32_t)size : (int32_t)size;
+    uint32_t si = ds + dwordregs[regsi], di = es + dwordregs[regdi];     /* (linear) */
     bool stop = false;
     uint32_t a = 0, b = 0, done = 0;
     while (done < n && !stop) {
@@ -489,11 +551,13 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
 /* One instruction that neither fast32 nor fast16 takes, as run_instructions()
  * does it, but without that loop: it is in flash, and a handler of an
  * interrupt with its DOS extender has dozens of these. exec386() has the most
- * of them. False: nothing is done. */
-static bool F32_HOT(f32_step)(CPU *c)
+ * of them. How many it did: 0, 1, or up to max elements of REP MOVS and STOS. */
+#define F32_REP 256u            /* (an IRQ waits for them) */
+uint32_t f32_rep(CPU *c, uint32_t opcode, uint32_t max);
+static uint32_t F32_HOT(f32_step)(CPU *c, uint32_t max)
 {
     const bool shadow = c->i286_irq_shadow;
-    if (c->native_done || halted || tf || XLAT_CUT_PENDING() || (c->intr && ifl && !shadow)) return false;
+    if (c->native_done || halted || tf || XLAT_CUT_PENDING() || (c->intr && ifl && !shadow)) return 0;
     const uint32_t ip = XRIP_IP;
     firstip = ip;                               /* (with paging the opcode can fault) */
     first_esp = dwordregs[regsp];
@@ -515,6 +579,7 @@ static bool F32_HOT(f32_step)(CPU *c)
         case 0x3E: segment = regds; break;
         case 0x64: segment = regfs; break;
         case 0x65: segment = reggs; break;
+        case 0xF2: case 0xF3: reptype = opcode - 0xF1u; continue;
         default: goto decoded;
         }
         useseg = segment_base[segment];
@@ -524,43 +589,61 @@ decoded:
     c->i286_irq_shadow = false;
     pending_trap = false;
     ++retired;                                  /* (a fault does not come back) */
+    if (reptype) {
+        const uint8_t kind = opcode & 0xFEu;
+        if (kind != 0xA4 && kind != 0xAA) goto not_here;
+        max = f32_rep(c, opcode, max < F32_REP ? max : F32_REP);
+        retired += max - 1u;
+        return max;
+    }
     switch (opcode) {
     case 0x0F: {
         const uint8_t second = getmem8(CS_BASE, XRIP_IP);
-        if ((second & 0xF6u) != 0xA0u) break;   /* PUSH and POP of FS and GS */
+        if (second == 0xFFu || (second == 0x22u && !fast32_keeps())) break;     /* what may take this code away */
+        if ((second & 0xF6u) != 0xA0u) {
+            if (!((opsize32 | addrsize32) && exec386(opcode, 1))) op_0f();
+            return 1u;
+        }
+        /* PUSH and POP of FS and GS */
         StepIP(1);
         const unsigned segment = second & 8u ? reggs : regfs;
         if (second & 1u) load_segment(segment, opsize32 ? (uint16_t)pop32() : pop());
         else if (opsize32) push32(segregs[segment]);
         else push(segregs[segment]);
-        return true;
+        return 1u;
     }
+    case 0x8C:
+        if (opsize32) break;
+        modregrm();
+        if (reg > reggs) cpu_fault(6);
+        else writerm16(rm, segregs[reg]);
+        return 1u;
     case 0x8E:
         modregrm();
         if (reg > reggs || reg == regcs) {
             cpu_fault(6);
-            return true;
+            return 1u;
         }
         load_segment(reg, readrm16(rm));
         if (reg == regss) c->i286_irq_shadow = true;
-        return true;
-    case 0x90: return true;
+        return 1u;
+    case 0x90: return 1u;
     case 0xFA: case 0xFB:
         if (cpl > iopl) raise_fault(13, 0);
         if (opcode == 0xFB && !ifl) c->i286_irq_shadow = true;
         ifl = opcode & 1u;
-        return true;
+        return 1u;
     case 0x6C: case 0x6D: case 0x6E: case 0x6F:
-    case 0xF0: case 0xF2: case 0xF3: break;
+    case 0xF0: break;
     default:
         if (!(opsize32 | addrsize32)) break;
-        if (exec386(opcode, 1)) return true;
+        if (exec386(opcode, 1)) return 1u;
         /* 16-bit operands behind 32-bit addresses, or the other way round */
         if (opcode == 0x89 || opcode == 0x8B) {
             modregrm();
             if (opcode == 0x89) writerm16(rm, getreg16(reg));
             else putreg16(reg, readrm16(rm));
-            return true;
+            return 1u;
         }
         if ((opcode & 0xFEu) == 0xF6u && !(getmem8(CS_BASE, XRIP_IP) & 0x38u)) {
             modregrm();                         /* TEST */
@@ -573,13 +656,33 @@ decoded:
                 logic_flags(8, value & getmem8(CS_BASE, XRIP_IP));
                 StepIP(1);
             }
-            return true;
+            return 1u;
         }
     }
+not_here:
     --retired;
     c->i286_irq_shadow = shadow;
     XRIP_IP = ip;
-    return false;
+    return 0;
 }
 
 #include "fast32p.inl"
+
+/* The same for fast16 on 16-bit protected-mode code. I/O and CLI: see
+ * f16_tables(). With a 32-bit stack (DOS extenders: the way of an IRQ) it still
+ * counts in SP, from f16.stack, and SP must not leave the 64 KB: not near
+ * their ends, F16_STACK_BATCH instructions at a time. */
+#define F16_STACK_BATCH 64u
+static bool f16_all_low(void)
+{
+    const uint32_t *const base = segment_base;
+    return !(f16_beyond(base[regcs]) | f16_beyond(base[regds]) | f16_beyond(base[reges]) | f16_beyond(base[regfs]) |
+             f16_beyond(base[reggs]) | f16_beyond(f16_stack()) | f16_beyond(gdtr.base) | f16_beyond(ldtr.base)) && f32p_low_there();
+}
+static inline __attribute__((always_inline)) bool f16_protected_ready(const CPU *c)
+{
+    return !(code32 | v86 | tf | halted | pending_trap | c->i286_irq_shadow) && a20_enabled &&
+           (!stack32 || XRIP_SP - 0x1000u < 0xE000u) &&
+           extended_memory == fast_memory + 0x100000u &&
+           (cr0 & CR0_PG ? f16_all_low() : fast_memory_size == F16_LIMIT && extended_memory_size > 0x10000u);
+}

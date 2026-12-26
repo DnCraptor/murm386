@@ -16,4 +16,8 @@ static inline bool periodic_audio_first(uint32_t tsr, uint32_t audio, bool activ
     return active && !periodic_due(audio, tsr);
 }
 
+/* Core 0's tick comes when the PIT or the RTC need it (main.c): after a
+ * write that may bring that nearer. */
+void core0_tick_soon(void);
+
 #endif

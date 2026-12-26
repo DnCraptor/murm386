@@ -17,6 +17,9 @@ out="${TMPDIR:-/tmp}/xlat_test"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc \
     tools/xlat_test/periodic_test.c -o "$out-periodic"
 "$out-periodic"
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -Wno-sign-compare -Wno-unused-parameter \
+    -Isrc -Itools/fast16_test/stub tools/xlat_test/pit_idle_test.c src/i8254.c -o "$out-pit-idle"
+"$out-pit-idle"
 ${CC:-cc} -std=c99 -O2 -Wall -Wextra -Werror -Isrc/fdos/xlat \
     tools/xlat_test/pm32_decode_test.c src/fdos/xlat/pm32_decode.c -o "$out-pm32-decode"
 "$out-pm32-decode"

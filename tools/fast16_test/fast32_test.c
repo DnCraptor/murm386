@@ -17,6 +17,9 @@
 #include <string.h>
 #include "../../src/fpu_state.h"
 #define CHECK_RAM_BOARDER_ENABLED 1      /* a wild address must not reach this program */
+#if F32_PAST_PAGES
+#include "past_stand.h"
+#endif
 #include "../../src/xrip386/cpu.c"
 
 #define RAM_SIZE 0x140000u
@@ -27,7 +30,7 @@ unsigned long phys_mem_size = RAM_SIZE;
 static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
 static uint8_t *ram;
-static unsigned now;
+static unsigned now, past_begun, past_inside;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 #if FAST16_JIT
@@ -85,17 +88,22 @@ static bool to_planes(uint32_t a, uint32_t v, unsigned bytes)
 IOMEM(8, uint8_t) IOMEM(16, uint16_t) IOMEM(32, uint32_t)
 /* Like VBE 101h (vga.c): a copy ends with a band, here of 64 bytes, also in the
  * middle of an element. */
-uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
+uint32_t pc_guest_video_write(uint32_t s, const uint8_t *data, uint32_t d, uint32_t n)
 {
     if (!vga_direct.base || vga_direct.shift || d - 0xA0000u >= 0x10000u || n > 0xB0000u - d ||
         s >= phys_mem_size || n > phys_mem_size - s || (s < 0x100000u && s + n > 0xA0000u)) return 0;
     if (n > 64u - (d & 63u)) n = 64u - (d & 63u);
-    for (uint32_t k = 0; k < n; ++k) to_planes(d + k, ram[s + k], 1);
+    for (uint32_t k = 0; k < n; ++k) to_planes(d + k, data[k], 1);
     return n;
 }
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { return pc_guest_video_write(s, ram + s, d, n); }
 /* A native program that waits for some ports (WINN's bridge): the CPU stops
- * right after the instruction, and the answer changes registers. */
-static void port_waits(int p) { if ((p & 0x1F) == 6) active_cpu->native_done = true; }
+ * right after the instruction, and the answer changes registers. The ports
+ * that a trace has without the interpreter never do this. */
+static void port_waits(int p)
+{
+    if ((p & 0x1F) == 6 && (p & ~0x1F) != 0x3C0 && (p & ~3) != 0x388) active_cpu->native_done = true;
+}
 static void answer(void)
 {
     if (!active_cpu->native_done) return;
@@ -115,7 +123,7 @@ static uint32_t rng;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
 static uint32_t below(uint32_t n) { return rnd() % n; }
 
-static uint8_t code[1024];
+static uint8_t code[2048];
 static unsigned code_len;
 static void put(uint8_t b) { code[code_len++] = b; }
 static void put16(uint32_t v) { put((uint8_t)v); put((uint8_t)(v >> 8)); }
@@ -156,7 +164,7 @@ static void modrm(int field, bool memory_only)
 
 struct jump { unsigned at, size, insn; };
 static struct jump jumps[128];
-static unsigned n_jumps, starts[64], n_insns;
+static unsigned n_jumps, starts[256], n_insns;
 static bool shifts;             /* AF is not compared: nothing may store it */
 static void jump_field(unsigned size)
 {
@@ -168,7 +176,7 @@ static void target(void) { jump_field(5); }     /* the address of a later instru
 static unsigned soft_at[64], n_soft, soft_writes[16], n_soft_writes;
 static unsigned same[8], same_next[8], n_same;      /* its own bytes read and written */
 static bool soft_place[64], soft_write_place[16];       /* it is an address; the value written is one */
-static bool soft[1024];
+static bool soft[sizeof(code)];
 static void soft32(uint32_t v, bool address)
 {
     if (RUNS > 1 && n_soft < 64 && !below(4)) { soft_place[n_soft] = address; soft_at[n_soft++] = code_len; }
@@ -273,12 +281,25 @@ static bool with_fpu;
  * are of the x87. */
 static bool calm_fpu;
 #define CALM 0x139000u          /* 32 floats, 16 integers, 4 control words, 8 doubles, 8 long doubles (16 bytes each), 4 64-bit integers */
+static void x87_operand(uint8_t op, uint8_t group, uint32_t at)
+{
+    if (below(4)) { put(op); put((uint8_t)(group << 3 | 5)); put32(at); return; }
+    const uint8_t base = ANY(0, 1, 2, 3, 6, 7), index = ANY(0, 1, 2, 3, 6, 7);
+    const int8_t d = (int8_t)rnd();
+    const bool indexed = base != index && !below(3);
+    put((uint8_t)(0xB8 | base)); put32(at - (uint32_t)d - (indexed ? 24u : 0u));
+    if (indexed) { put((uint8_t)(0xB8 | index)); put32(3u); }
+    put(op);
+    if (indexed) { put((uint8_t)(0x44 | group << 3)); put((uint8_t)(3 << 6 | index << 3 | base)); }
+    else put((uint8_t)(0x40 | group << 3 | base));
+    put((uint8_t)d);
+}
 static void calm_x87(void)
 {
     const uint32_t number = CALM + 4u * below(32), integer = CALM + 128u + 4u * below(16);
     const uint32_t real = CALM + 200u + 8u * below(8), wide = CALM + 264u + 16u * below(8), large = CALM + 392u + 8u * below(4);
     const uint8_t sti = below(3) ? (uint8_t)below(4) : (uint8_t)below(8), what = ANY(0, 1, 4, 5, 6, 7);
-#define ABSOLUTE_OPERAND(op, group, at) do { put(op); put((uint8_t)((group) << 3 | 5)); put32(at); } while (0)
+#define ABSOLUTE_OPERAND(op, group, at) x87_operand(op, (uint8_t)(group), at)
     if (!below(4)) switch (below(12)) {
         case 0: case 1: ABSOLUTE_OPERAND(0xDD, 0, real); return;
         case 2: ABSOLUTE_OPERAND(0xDD, ANY(2, 3), real); return;
@@ -333,11 +354,36 @@ static void x87(void)
     if (shifts && code[from] >= 0xC0 && (op == 0xDA || op == 0xDB || op == 0xDF)) code[from] = 0xE0;    /* (no #UD, that stores AF) */
     else if (shifts && code[from] >= 0xC0) code[from] &= 0xDF;
 }
+/* MOV DX, a port of the display, of the AdLib, or beside them; IN or OUT */
+static void port(void)
+{
+    static const uint16_t beside[] = { 0x3BF, 0x3E0, 0x387, 0x38C, 0x3E6, 0x386, 0x13C5 };
+    const bool half = rnd() & 1;                /* the rest of EDX stays */
+    if (half) put(0x66);
+    put(0xBA); put16((uint16_t)(below(3) ? 0x3C0u + below(0x20) : below(2) ? 0x388u + below(4) : beside[below(7)]));
+    if (!half) put16(rnd());
+    if (!below(4)) put(0x66);
+    put((uint8_t)(0xEC | (rnd() & 3)));
+}
+/* DIV or IDIV by a register that mostly has a quotient */
+static void division(void)
+{
+    const uint8_t r = ANY(1, 3, 5, 6, 7);
+    const uint32_t by = !below(12) ? 0xFFFFFFFFu : value32() | 1u;
+    const bool sign = rnd() & 1;
+    put((uint8_t)(0xB8 | r)); put32(by);
+    if (below(3)) { put(0xB8); put32(rnd() >> below(32)); }
+    if (sign && below(4)) put(0x99);
+    else { put(0xBA); put32(below(3) ? 0 : (sign && by >> 31 ? 0u - by : by) >> (2 + below(20))); }
+    put(0xF7); put((uint8_t)(0xF0 | sign << 3 | r));
+}
 static void instruction(void)
 {
     if (with_fpu && (calm_fpu ? below(4) != 0 : !below(3))) { x87(); return; }
     if (!below(100)) { copy_to_screen(); return; }
     if (!below(40)) { rare_instruction(); return; }
+    if (!below(40)) { port(); return; }
+    if (!below(40)) { division(); return; }
     if (!below(14)) {                           /* transfers through a register or memory */
         const unsigned r = ANY(0, 1, 2, 3, 5, 6, 7);
         const uint32_t at = 0x101000u + below(0x3A000u);
@@ -397,8 +443,9 @@ static void instruction(void)
             case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5D: case 0x5E: case 0x5F:
             case 0x60: case 0x61: case 0x90: case 0x91: case 0x92: case 0x93: case 0x95:
             case 0x96: case 0x97: case 0x98: case 0x99: case 0xD7: case 0xF5: case 0xF8:
-            case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD: case 0xEC: case 0xED: case 0xEE: case 0xEF:
+            case 0xF9: case 0xFA: case 0xFB: case 0xFC: case 0xFD:
                 put(op); return;
+            case 0xEC: case 0xED: case 0xEE: case 0xEF: put(op); return;
             case 0x1F: case 0x07: case 0x17:    /* POP sreg */
                 if (w) continue;
                 put(0x6A); put(op == 0x07 && below(2) ? 0x20 : 0x10); put(op); return;
@@ -504,6 +551,28 @@ static void loop_load(const uint8_t *pointer, const uint8_t *value)
         default: put(0x8A); near_address((int)below(8), base); return;
     }
 }
+/* A port or a division; the results go to memory, the registers stay */
+static void loop_helper(uint32_t counter)
+{
+    const uint32_t to = 0x13B100u + 8u * below(16);
+    for (uint8_t r = 0; r < 3; ++r) { begin(); put(0x50 + r); }
+    begin(); put(0xA1); put32(counter);
+    begin(); put(0x69); put(0xC0); put32(rnd() | 1u);
+    begin();
+    if (rnd() & 1) port();
+    else {
+        const uint32_t by = !below(8) ? 1u : rnd() >> below(31) | 1u;
+        const bool sign = rnd() & 1;
+        put(0xB9); put32(sign && rnd() & 1 ? 0u - by : by);
+        begin();
+        if (sign && rnd() & 1) put(0x99);
+        else { put(0xBA); put32((sign && rnd() & 1 ? ~0u : 0u) ^ (below(3) ? by >> (2 + below(20)) : 0u)); }
+        begin(); put(0xF7); put((uint8_t)(0xF1 | sign << 3));
+    }
+    begin(); put(0xA3); put32(to);
+    begin(); put(0x89); put(0x15); put32(to + 4u);
+    for (uint8_t r = 3; r--;) { begin(); put(0x58 + r); }
+}
 static void a_loop(void)
 {
     uint8_t seven[7] = { 0, 1, 2, 3, 5, 6, 7 };           /* four pointers, three values */
@@ -521,6 +590,7 @@ static void a_loop(void)
         const unsigned p = pointer[below(4)], v = value[below(3)], w = value[below(3)];
         const bool half = !below(4);
         if (!below(3)) { loop_load(pointer, value); continue; }
+        if (!below(8)) { loop_helper(counter); continue; }
         begin();
         switch (below(14)) {
             case 0: put(0x88); near_address((int)below(8), p); break;
@@ -679,10 +749,10 @@ static int program(uint32_t seed)
     memset(t.x87, 0, sizeof(t.x87));
     if (with_fpu) {                                 /* as setcw() */
         uint32_t *const f = (uint32_t *)t.x87;
-        const uint32_t cw = 0x7Fu | (calm_fpu || below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
+        const uint32_t cw = 0x7Fu | (calm_fpu ? 3u * !below(3) : below(5) ? 0 : 1u + below(3)) << 8 | below(4) << 10;
         *(uint16_t *)(t.x87 + FPU_CW) = (uint16_t)cw;
         t.x87[FPU_WIDE + 1] = cw >> 8 & 3u;
-        f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;
+        f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 | (cw & 0x300u ? 0 : FPU_INEXACT);
         t.x87[FPU_TOP] = below(8);
         t.x87[FPU_TOP + 1] = cw >> 10 & 3u;
         for (int k = 0; k < 8; ++k) {
@@ -747,7 +817,7 @@ static int program(uint32_t seed)
         for (unsigned k = 0; k < 32; ++k) data.f[k] = (float)((int32_t)rnd() >> below(24)) / (float)(1u << below(16));
         for (unsigned k = 0; k < 32; k += 1u + below(24)) data.w[k] = (rnd() & 0x807FFFFFu) | (below(2) ? 20u + below(40) : 200u + below(50)) << 23;
         for (unsigned k = 32; k < 48; ++k) data.w[k] = (uint32_t)((int32_t)rnd() >> (4u + below(20)));
-        for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(10) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
+        for (unsigned k = 96; k < 104; ++k) data.h[k] = (uint16_t)(0x7Fu | (below(3) ? 0 : 0x300u) | (below(3) ? 0 : below(4)) << 10);
         for (unsigned k = 25; k < 33; ++k) {
             data.d[k] = below(8) ? data.f[k - 25u] : (double)data.f[k - 25u] * 1.1;
             if (!below(24)) data.h[4u * k + 3u] = below(2) ? 0x8000u : (uint16_t)rnd();
@@ -821,6 +891,21 @@ static int program(uint32_t seed)
 #endif
         set(&t);
         const unsigned long r0 = retired, f0 = fast16_retired;
+#if F32_PAST_PAGES                                  /* some memory is past the cache; or fast32p finds some */
+        if (paging && below(4)) {
+            static const uint8_t parts[3][2] = { { 0, 0x4F }, { 0x50, 0x9F }, { 0x100 - 0xA0, 0x140 - 0xA0 } };  /* (no VGA) */
+            const unsigned n = 1u + below(2), first = below(4u - n);
+            for (unsigned k = 0; k < n; ++k) {
+                const uint8_t *const p = parts[first + k];
+                const uint32_t from = p[0] + below(p[1] - p[0]), most = p[1] - from, other = first + k == 2u ? 0xA0u : 0u;
+                const uint32_t many = 1u + below(below(2) && most > 4u ? 4u : most);
+                past_range[k].lo = (from + other) << 12;
+                past_range[k].hi = (from + other + many) << 12;
+            }
+            if (past_touched) past_settle();
+            past_begun += past_begin(n);
+        }
+#endif
         run(true, 5000, t.ip);
         fast_ran += fast16_retired - f0;
         slow_ran += retired - r0 - (fast16_retired - f0);
@@ -878,6 +963,15 @@ static int program(uint32_t seed)
 
 static void crash(int signal, siginfo_t *info, void *context)
 {
+#if F32_PAST_PAGES
+    if (signal == SIGSEGV && past_stand_fault((uint32_t)(uintptr_t)info->si_addr)) {
+        if (past_touched && f32p_running) {                         /* C has a way there that does not know of these pages */
+            const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
+            if (!past_inside++) fprintf(stderr, "program %u: %p from %lx, lr %lx\n", now, info->si_addr, m->arm_pc, m->arm_lr);
+        }
+        return;
+    }
+#endif
     const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
     fprintf(stderr, "signal %d, address %p, at %lx, lr %lx\n", signal, info->si_addr, m->arm_pc, m->arm_lr);
 #if FAST16_JIT
@@ -886,13 +980,47 @@ static void crash(int signal, siginfo_t *info, void *context)
     printf("program %u\n", now); show_code(0);
     panic("crash");
 }
+#if F32_PAST_CACHE
+/* f32_fill() and f32_copy() alone: any address, length and overlap */
+static bool block_test(void)
+{
+    enum { SIZE = 4096 };
+    static uint8_t want[SIZE];
+    uint8_t *const is = ram + 0x10000;
+    for (unsigned turn = 0; turn < 200000u; ++turn) {
+        const uint32_t bytes = 1u + rnd() % (turn & 7u ? 300u : 1500u), v = rnd();
+        const uint32_t d = rnd() % (SIZE - bytes);
+        uint32_t s = rnd() % (SIZE - bytes);
+        if (turn & 8u) s = (d & ~7u) + rnd() % 64u;                     /* near it */
+        if (s + bytes > SIZE || (d > s && d < s + bytes)) continue;     /* (nobody calls it for these) */
+        if (!(turn & 1023u)) for (unsigned k = 0; k < SIZE; ++k) is[k] = (uint8_t)rnd();
+        memcpy(want, is, SIZE);
+        if (turn & 16u) {
+            for (uint32_t k = 0; k < bytes; ++k) want[d + k] = (uint8_t)(v >> 8u * (k & 3u));
+            f32_fill(is + d, v, bytes);
+        } else {
+            memmove(want + d, is + s, bytes);
+            f32_copy(is + d, is + s, bytes);
+        }
+        if (!memcmp(want, is, SIZE)) continue;
+        printf("%s of %u bytes from %x to %x differs\n", turn & 16u ? "fill" : "copy", bytes, s, d);
+        return false;
+    }
+    return true;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const struct sigaction to_crash = { .sa_sigaction = crash, .sa_flags = SA_SIGINFO };
     sigaction(SIGSEGV, &to_crash, NULL);
     sigaction(SIGILL, &to_crash, NULL);
     setvbuf(stdout, NULL, _IOLBF, 0);
+#if F32_PAST_PAGES
+    ram = past_stand_memory(RAM_SIZE + 0x1000);
+#else
     ram = mmap((void *)0x11000000, RAM_SIZE + 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+#endif
     if (ram != (uint8_t *)0x11000000) { perror("mmap"); return 2; }
     before = malloc(RAM_SIZE); after = malloc(RAM_SIZE);
     CPU_CB *cb;
@@ -918,6 +1046,10 @@ int main(int argc, char **argv)
         else if (v % 5u == 2) { const float f = (float)((int32_t)v >> 8) / 256.0f; memcpy(&v, &f, 4); }
         memcpy(ram + i, &v, 4);
     }
+#if F32_PAST_CACHE
+    if (!block_test()) return 1;
+    past_stand_blocks = 0;
+#endif
     /* GDT: 8 code, 10h data, flat; every vector: HLT */
     /* and for the stack: 16-bit at 21230h, 32-bit at 104560h, 16-bit at 0, 16-bit at 110000h */
     static const uint32_t gdt[] = { 0, 0, 0x0000FFFF, 0x00CF9B00, 0x0000FFFF, 0x00CF9300, 0x1230FFFF, 0x00009302,
@@ -938,6 +1070,10 @@ int main(int argc, char **argv)
     }
     printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
+#if F32_PAST_PAGES
+    printf("past the cache: %u sets of pages by the test, %u by fast32p; %u touched, %u of them within fast32p; %u pieces moved; %u accesses timed; %u blocks\n",
+           past_begun, past_stats.begun - past_begun, past_stats.touched, past_inside, past_stats.moved, past_stats.timed, past_stand_blocks / 2u);
+#endif
 #if FAST16_JIT
     printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions, %u flushes\n", jit32_stats.traces,
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,

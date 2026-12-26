@@ -24,6 +24,11 @@ SB16State *sb16_new(
     void (*set_irq)(void *pic, int irq, int level));
 
 void sb16_service(SB16State *s, uint32_t now_us);
+unsigned sb16_later(const SB16State *s, uint32_t now_us, uint32_t most_us);
+#define SB16_SERVICE_US 1200u           /* of the 16 ms that the output is late */
+#define SB16_LOOK_US 400u
+struct I8257State;
+void sb16_look(SB16State *s, const struct I8257State *d);
 void sb16_sync(SB16State *s);
 void sb16_pump(SB16State *s);
 #if AUDIO_TRACE

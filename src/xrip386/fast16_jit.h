@@ -67,20 +67,25 @@ void *jit16_table(void);                /* cpu_state.f16.table */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
 #ifndef JIT32_MEMORY
-#define JIT32_MEMORY 98304u             /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
+#define JIT32_MEMORY 122880u            /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
 #endif
 /* With so much room in SRAM (jit32_move()) the tables are larger ones. */
 #ifndef JIT32_BIG
-#define JIT32_BIG 0x18000u
+#define JIT32_BIG 0xE000u
 #endif
 #ifndef JIT32_TRACES
-#define JIT32_TRACES 704u
+#define JIT32_TRACES 900u
 #endif
 #ifndef JIT32_SLOTS
 #define JIT32_SLOTS 1024u
 #endif
+/* As JIT16_HOT, JIT16_BATCH. 60 KB (JIT32_TIGHT and less) are full soon: a
+ * trace must be worth more there. */
 #ifndef JIT32_HOT
-#define JIT32_HOT 100u                  /* as JIT16_HOT, JIT16_BATCH */
+#define JIT32_HOT (arena_size < JIT32_TIGHT ? 120u : 64u)
+#endif
+#ifndef JIT32_TIGHT
+#define JIT32_TIGHT 0x18000u
 #endif
 #ifndef JIT32_BATCH
 #define JIT32_BATCH 2048u
@@ -117,8 +122,14 @@ uint32_t jit32_rest(uint32_t ret);      /* of a trace, after the call that retur
 void *jit32_piece(uint32_t host, uint32_t offset, uint32_t size, uint32_t epoch);
 bool jit32_has_code(uint32_t physical, uint32_t size);          /* pages */
 uint32_t f32p_look(uint32_t offset);    /* fast32p.inl */
+uint8_t *f32p_direct_edge(uint32_t offset, uint32_t size, bool store);
 uint32_t f32p_plain(uint32_t offset, bool *writable);
 bool f32p_known(uint32_t k, uint32_t plain, bool store);
+bool f32p_watched(uint32_t offset);     /* past_watch.inl: C is to do the accesses to its page */
+bool f32p_sampled(uint32_t offset, uint32_t *value, uint32_t size, bool store);         /* did it? */
+struct jit32_score { int16_t sum; uint16_t n; };
+struct jit32_score *jit32_scores(void); /* of the physical pages; or NULL */
+void jit32_known(uint32_t *pages);
 void f32p_used(uint32_t offset, bool store);            /* accessed, dirty */
 bool f32p_there(uint32_t offset, uint32_t size, bool write);
 void f32p_protect(uint32_t physical);
@@ -129,7 +140,7 @@ extern uint32_t jit32_range[2];         /* from where, how much */
 #define jit32_code_size (jit32_range[1])
 /* Where a store needs no such look */
 extern uint32_t jit32_window, jit32_window_size, jit32_extended;
-void *jit32_slots(void);
+static inline void *jit32_slots(void) { return jit32_place.slot; }
 void jit32_stack(uint32_t base, uint32_t mask);         /* another stack segment for fast32 */
 bool jit32_traces(void);                /* does it have traces? */
 /* A write by anyone but fast32 */

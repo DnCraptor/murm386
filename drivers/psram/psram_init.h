@@ -50,6 +50,14 @@ bool psram_test(void);
  */
 void psram_reset_init(uint cs_pin);
 
+/**
+ * Boot only, before core 1 runs: try the clocks of flash and PSRAM that the
+ * settings ask for. Flash has its clock then; PSRAM gets one above 133 MHz
+ * from psram_use_tuned(), after psram_init_with_freq().
+ */
+void qspi_tune(int flash_mhz, int psram_mhz);
+void psram_use_tuned(void);
+
 /** MF ID and KGD read by psram_reset_init() (0x0D, 0x5D on APS6404). */
 void psram_get_id(uint8_t *mfid, uint8_t *kgd);
 

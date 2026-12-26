@@ -364,7 +364,8 @@ typedef struct umb {
  *                and SeaBIOS also puts its tables / option ROM copies there
  *   F0000-FFFFF  BIOS ROM (fake one in native mode) - never UMB.
  *                Fake BIOS layout: F0000 strings, FA000-FC5FF ROM fonts,
- *                FC600/FE000 strings, FC700-FC9FF native BIOS escape stubs,
+ *                FC600/FE000 strings, FC650-FC68B packet driver entry (netdrv.c),
+ *                FC700-FC9FF native BIOS escape stubs,
  *                FEFC7 DPT, FFEFF callback sentinel (0F FF FF),
  *                FFF06 IRET, FFF10 INT15/C0h table, FFF30-FFF6F DPT/DPTE,
  *                FFF70-FFF82 executable stubs, FFFF0/FFFF5-FFFFF reset+date.
@@ -1106,7 +1107,8 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
 
 #if XLAT
 /*
- * INT 2Fh AH=E3h: JIT memory (tools/jitmem/README.md).
+ * INT 2Fh AH=E3h: the JIT, for programs (docs/JIT-commands.md); the commands
+ * JITMODE and JITMEM of the shell do the same (fcom/jit_shell.c).
  *   AX=E300h  installation check: AL=FFh, BX=4A54h ('JT'), CX=version
  *   AX=E301h  query, KiB: BX=arena, CX=PM32 cap (configured),
  *             DX=arena, SI=PM32 (allocated now), DI=largest free block of
@@ -1119,25 +1121,19 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
  *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
  *             their own loop (tools/dhry16).
- *   AX=E30Ah  when translated real-mode code runs (tools/jitmode): BX=0
+ *   AX=E30Ah  when translated real-mode code runs: BX=0
  *             always, 1 never, 2 only where it is faster than the
  *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
  *             CX=4650h ('PF') if the build has fast16 (0 if not),
  *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
  *             CF=1 for another BX.
- *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
- *             BX=0..95 a number in DX:AX (fast16_stats_live(), fast16.inl),
- *             from 16 on also an opcode in BX and from 80 on an INT, in
- *             order; of the last DOS program that ran for 3 s or more, if
- *             any. BX=FFFFh starts anew.
- *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
  *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
  *             older translator's arena only, which is JITMODE 0), SI = what
  *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
  *             JITMODE, DX=5452h ('RT') if 2 means the traces. CF=0.
  *   AX=E30Dh  from a native program that runs guest programs itself (WINN):
  *             BX=1 it does from here on, and the traces and the counters of
- *             E30Bh may have memory while it runs; BX=2 it wrote code into
+ *             JITMODE may have memory while it runs; BX=2 it wrote code into
  *             the guest's memory: nothing translated is good any more.
  *             AX=0, CF=0; CF=1 for another BX.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
@@ -1236,26 +1232,6 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
-    case 0x0B:
-#if FAST16_STATS
-        {
-            uint32_t v = 0;
-            unsigned code = CPU_BX;
-            if (CPU_BX == 0xFFFFu) fast16_stats_reset(true);
-            else if (!fast16_stats_number(CPU_BX, &v, &code)) {
-                cf = 1;
-                return;
-            }
-            CPU_BX = (UWORD)code;
-            CPU_AX = (UWORD)v;
-            CPU_DX = (UWORD)(v >> 16);
-            CPU_CX = 0x5354;
-            cf = 0;
-        }
-#else
-        cf = 1;
-#endif
-        break;
     case 0x0A:
         if (CPU_BX < XLAT_POLICIES) {
             xlat_set_policy((uint8_t)CPU_BX);
@@ -1331,7 +1307,7 @@ static void jit_2fh(CPU *cpu)
 #if XLAT_PM32
     case 0x04: {
         /* Read cumulative counters between runs, with no reset or new
-         * instrumentation in the dispatcher. See tools/jitmem/README.md. */
+         * instrumentation in the dispatcher. See docs/JIT-commands.md. */
         uint32_t value;
         switch (CPU_BX) {
         case 0: value = pm32_stats.translations; break;

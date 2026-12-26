@@ -18,7 +18,7 @@ uint32_t get_uticks(void);
 
 static uint32_t event_wait_flag_lin;
 static uint32_t event_wait_deadline;
-static bool     event_wait_armed;
+bool            event_wait_armed;
 
 void bios_15h_event_wait_arm(uint32_t flag_lin, uint32_t usec)
 {

@@ -51,7 +51,8 @@
 #define fast32_cold fast32p_cold
 #define fast32_tables fast32p_tables
 #define fast32_x87 fast32p_x87
-#define f32_string f32p_string
+#define f32_string_near f32p_string
+#define f32_divide f32p_divide
 #define f32_fpu f32p_fpu
 #define f32_in f32p_in
 #define f32_out f32p_out
@@ -60,9 +61,18 @@
 #define f32j_goto f32pj_goto
 #define f32j_again f32pj_again
 #define f32j_step f32pj_step
+#define f32j_in8 f32pj_in8
+#define f32j_out8 f32pj_out8
+#define f32j_out16 f32pj_out16
+#define f32j_div f32pj_div
+#define f32j_idiv f32pj_idiv
 #define f32j_slow f32pj_slow
 #define f32j_miss f32pj_miss
 #define f32j_compared f32pj_compared
+#define f32j_fld64 f32pj_fld64
+#define f32j_fld80 f32pj_fld80
+#define f32j_fst64 f32pj_fst64
+#define f32j_fst80 f32pj_fst80
 #endif
 #define F32_TRACES FAST16_JIT
     .syntax unified
@@ -110,6 +120,8 @@
 #define X_AT      -100          /* for a page fault: r6, r8, */
 #define X_NZ      -108          /* r9, r10 */
 #define X_FRAME   -112          /* sp, for K_RET */
+#define X_MEMORY  -120          /* where address 0 is */
+#define X_EDGES   -184          /* f32p_edges */
 /* both */
 #define X_FPT     -116          /* struct FPU for traces, or something with another word at FPU_WIDE */
 /* the frame: what a trace has there */
@@ -1486,8 +1498,39 @@ fast32p_sync:
     NEXT
 /* ---- calls of the C side ---- */
 #ifdef F32_PAGED
+/* f32p_edge() for four bytes at r0; r3 = 2 to read, 0 to write. EQ: they are
+ * at r12 + r0. r1 and r3 are lost. */
+.macro EDGE
+    lsrs    r1, r0, #12
+    eor     r12, r1, r1, lsr #4
+    and     r12, r12, #15
+    add     r12, r7, r12, lsl #2
+    ldr     r12, [r12, #X_EDGES]
+    eor     r1, r12, r1, lsl #2
+    orrs    r1, r1, r3
+    uxth    r1, r1
+    ubfx    r3, r0, #0, #12
+    adds    r3, r3, #3
+    subs    r1, r1, #3
+    orrs    r1, r1, r3, lsr #12
+    lsr     r12, r12, #16
+    ldr     r3, [r7, #X_MEMORY]
+    sub     r12, r12, r0, lsr #12
+    add     r12, r3, r12, lsl #12
+    bx      lr
+.endm
 .macro READER where, name, ld
 .L\where\()read\name:          /* r12 = [r0], the others stay */
+    .if \name == 32
+    push    {r1, r3, lr}
+    movs    r3, #2
+    bl      .Ledge
+    bne     1f
+    ldr     r12, [r12, r0]
+    add     lr, r7, #T_EA
+    pop     {r1, r3, pc}
+1:  pop     {r1, r3, lr}
+    .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
     bl      f32p_read\name
@@ -1495,7 +1538,17 @@ fast32p_sync:
     b       .L\where\()pop_call
 .endm
 .macro WRITER where, name, st, ext
-.L\where\()write\name:         /* [r0] = r2 */
+.L\where\()write\name:         /* [r0] = r2; r12 stays, too (XCHG) */
+    .if \name == 32
+    push    {r1, r3, r12, lr}
+    movs    r3, #0
+    bl      .Ledge
+    bne     1f
+    str     r2, [r12, r0]
+    add     lr, r7, #T_EA
+    pop     {r1, r3, r12, pc}
+1:  pop     {r1, r3, r12, lr}
+    .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
     \ext    r1, r2
@@ -1579,15 +1632,25 @@ fast32p_sync:
 .macro CALLS where              /* (lr is ea_tab again) */
     READER  \where, 8, ldrb
     READER  \where, 16, ldrh
-    READER  \where, 32, ldr
     WRITER  \where, 8, strb, uxtb
     WRITER  \where, 16, strh, uxth
+#ifdef F32_PAGED
+    .ifb    \where
+#endif
+    READER  \where, 32, ldr
     WRITER  \where, 32, str, mov
+#ifdef F32_PAGED
+    .endif
+#endif
 .L\where\()pop_call:
     add     lr, r7, #T_EA
     pop     {r0-r3, r12, pc}
 .endm
     CALLS
+#ifdef F32_PAGED
+.Ledge:
+    EDGE
+#endif
 .Lhot_rotate:
     ldr     pc, =.Lrotate + 1
 .irp n, c1, d1, d3
@@ -1751,6 +1814,165 @@ fast32p_sync:
     pop     {r0, r1}
     bx      lr
 
+/* r12 = the float that the operand at the host's address r0 is; NE: it is
+ * none. lr is lost. */
+    FN      f32j_fld64
+    push    {r1, lr}
+    ldr     r12, [r0]
+    ldr     r1, [r0, #4]
+    lsls    lr, r12, #3
+    bne     9f
+    bic     lr, r1, #0x80000000
+    sub     lr, lr, #(896 << 20)
+    sub     lr, lr, #(1 << 20)
+    cmp     lr, #(254 << 20)
+    bhs     2f
+    add     lr, lr, #(1 << 20)
+    lsr     r12, r12, #29
+    orr     r12, r12, lr, lsl #3
+    and     r1, r1, #0x80000000
+    orrs    r12, r12, r1
+1:  cmp     r1, r1
+9:  pop     {r1, pc}
+2:  orrs    lr, r12, r1, lsl #1 /* 0 */
+    bne     9b
+    mov     r12, r1
+    b       9b
+    FN      f32j_fld80
+    push    {r1, r2, lr}
+    ldr     r12, [r0]
+    ldr     r1, [r0, #4]
+    ldrh    r2, [r0, #8]
+    orrs    r12, r12, r1, lsl #24
+    bne     9f
+    ubfx    lr, r2, #0, #15
+    lsrs    r2, r2, #15
+    lsls    r12, r2, #31
+    cmp     r1, #0
+    bpl     2f
+    sub     lr, lr, #(16383 - 127)
+    subs    r2, lr, #1
+    cmp     r2, #254
+    bhs     3f
+    orr     r12, r12, lr, lsl #23
+    ubfx    r1, r1, #8, #23
+    orr     r12, r12, r1
+    cmp     r1, r1
+9:  pop     {r1, r2, pc}
+2:  orrs    lr, lr, r1          /* 0 */
+    b       9b
+3:  movs    r1, #1
+    b       9b
+/* The float r12 there; NE: C must do it. r12 and lr are lost. */
+    FN      f32j_fst64
+    push    {r1, lr}
+    lsls    lr, r12, #1
+    beq     3f
+    sub     r1, lr, #0x01000000
+    cmp     r1, #0xFE000000
+    bhs     2f                  /* a denormal, infinite, NaN */
+    and     r1, r12, #0x80000000
+    orr     r1, r1, lr, lsr #4
+    add     r1, r1, #(896 << 20)
+    lsls    r12, r12, #29
+1:  str     r12, [r0]
+    str     r1, [r0, #4]
+    cmp     r1, r1
+9:  pop     {r1, pc}
+2:  movs    r1, #1
+    b       9b
+3:  mov     r1, r12
+    mov     r12, #0
+    b       1b
+    FN      f32j_fst80
+    push    {r1, r2, lr}
+    lsls    lr, r12, #1
+    lsr     r2, r12, #31
+    lsl     r2, r2, #15
+    mov     r1, lr
+    beq     1f
+    sub     r1, lr, #0x01000000
+    cmp     r1, #0xFE000000
+    bhs     2f
+    add     r2, r2, lr, lsr #24
+    add     r2, r2, #(16383 - 127)
+    lsls    r1, r12, #8
+    orr     r1, r1, #0x80000000
+1:  mov     r12, #0
+    str     r12, [r0]
+    str     r1, [r0, #4]
+    strh    r2, [r0, #8]
+    cmp     r1, r1
+9:  pop     {r1, r2, pc}
+2:  movs    r1, #1
+    b       9b
+
+/* IN AL,DX; OUT DX,AL; OUT DX,AX: r0 = the port. The display's and the
+ * AdLib's do not look at the CPU, so its registers stay where they are; for
+ * any other as f32j_step. The EIP behind the call is for that. */
+.macro ONLY_PORTS
+    bic     r12, r0, #0x1F
+    cmp     r12, #0x3C0
+    itt     ne
+    bicne   r12, r0, #3
+    cmpne   r12, #0x388
+    bne     f32j_step
+    ldr     r12, =fast32_tables
+    ldr     r12, [r12, #X_PORTS]
+    cmp     r12, #0
+    beq     f32j_step
+    push    {r1-r3, lr}
+.endm
+    FN      f32j_in8
+    ONLY_PORTS
+    bl      jit32_in8
+    pop     {r1-r3, lr}
+    bfi     r1, r0, #0, #8
+    add     lr, lr, #4
+    bx      lr
+    FN      f32j_out16
+    ONLY_PORTS
+    movs    r2, #2
+    b       1f
+    FN      f32j_out8
+    ONLY_PORTS
+    movs    r2, #1
+1:  bl      jit32_out
+    pop     {r1-r3, lr}
+    add     lr, lr, #4
+    bx      lr
+
+/* DIV and IDIV by r0; the interpreter raises #DE */
+    FN      f32j_div
+    cbnz    r3, 2f
+    cmp     r0, #0
+    beq     f32j_step
+    udiv    r12, r1, r0
+1:  mls     r3, r12, r0, r1
+    mov     r1, r12
+    add     lr, lr, #4
+    bx      lr
+2:  push    {r1-r3, lr}         /* EAX, ECX, EDX: as in the CPU */
+    movs    r1, #0
+    b       3f
+    FN      f32j_idiv
+    cmp     r3, r1, asr #31
+    bne     2f
+    add     r12, r0, #1         /* by 0 or by -1: maybe too large */
+    cmp     r12, #1
+    itt     hi
+    sdivhi  r12, r1, r0
+    bhi     1b
+2:  push    {r1-r3, lr}
+    movs    r1, #1
+3:  mov     r2, sp
+    bl      f32_divide
+    pop     {r1-r3, lr}
+    cmp     r0, #0
+    beq     f32j_step
+    add     lr, lr, #4
+    bx      lr
+
 /* The interpreter runs the instruction at the EIP behind the call. */
     FN      f32j_step
     ldr     r0, [lr, #-1]
@@ -1785,8 +2007,38 @@ fast32p_sync:
  * has them. */
     FN      f32pj_look          /* the word r0 of the table is 0 or 1: the page of the register that USAT had */
     ldr     pc, =.Ltrace_look + 1
-    FN      f32j_slow           /* the access before the call: C does it */
-    ldr     pc, =.Ltrace_slow + 1
+    FN      f32j_slow           /* the access before the call: C does it, or: */
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    bic     r4, lr, #1
+    ldrh    r1, [r4, #-6]
+    movw    r2, #0x46F4         /* MOV r12, lr: for a store of lr */
+    cmp     r1, r2
+    itttt   eq
+    subeq   r4, r4, #2
+    ldrheq  r1, [r4, #-6]
+    ldreq   r2, [sp, #36]
+    streq   r2, [sp, #40]
+    ldrh    r3, [r4, #-8]       /* the access: bit 4 is set for a load, */
+    and     r1, r1, #15         /* and its last register has the offset */
+    adr     r0, .Lsaved_at
+    ldrb    r1, [r0, r1]
+    ldr     r7, =fast32_tables
+    ldr     r0, [sp, r1, lsl #2]
+    and     r3, r3, #16
+    lsrs    r3, r3, #3
+    bl      .Ledge
+    bne     1f
+    str     r12, [sp, #36]
+    subs    r4, r4, #9          /* the IT before the access once more, */
+    str     r4, [sp, #44]
+    cmp     r4, #1              /* with HI, and r12 as the table would have it */
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    pop     {pc}
+1:  ldr     pc, =.Ltrace_slow + 1
+    .balign 4
+.Lsaved_at:                     /* as the C side has it */
+    .byte   0, 1, 2, 3, 4, 5, 0, 6, 0, 7, 8, 0, 9, 0, 10, 0
     FN      f32pj_leave         /* the interpreter runs on with this instruction (site_t) */
     ldr     pc, =.Ltrace_leave + 1
     .ltorg
@@ -1808,13 +2060,11 @@ fast32p_sync:
     str     r0, [sp]
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
-.Ltrace_slow:
-    push    {lr}
-    push    {r0-r5, r7, r9, r10, r12, lr}
+.Ltrace_slow:                   /* (lr is on the stack already) */
     vpush   {s8-s15}
     vmrs    r4, fpscr
     add     r0, sp, #32
-    mov     r1, lr
+    ldr     r1, [r0, #44]
     bl      jit32_access
     vpop    {s8-s15}
     cbnz    r0, .Ltrace_leaves
@@ -1966,7 +2216,7 @@ fast32p_sync:
     mov     r0, r3
     mov     r3, #512
     CAN_FAULT
-    bl      f32_string
+    bl      f32_string_near
     cbnz    r0, .Lstring_flags
 #ifdef F32_PAGED                /* the rest after a look at the IRQs */
     mov     r4, r6
@@ -1992,7 +2242,7 @@ fast32p_sync:
     mov     r2, r3
     movs    r3, #1
     CAN_FAULT
-    bl      f32_string
+    bl      f32_string_near
 .Lstring_flags:                 /* CMPS and SCAS left lazy flags */
     ldr     r3, [r7, #X_STATE]
     ldrb    r0, [r3, #S_FLAGSOP]
@@ -2782,6 +3032,7 @@ fast32p_sync:
     NEXT
 18: ubfx    r1, r1, #3, #1      /* 64 bits */
     mov     r0, r3
+    mov     r2, r5
     bl      f32_divide
     add     lr, r7, #T_EA
     cbz     r0, 19f
@@ -3159,9 +3410,9 @@ fast32p_sync:
     movs    r2, #\op
     b.w     .Lf_c
 .endm
-.macro TOS slow, check=ldrb     /* r3 = the FPU, r2 = the number of ST0, r12 = its place */
+.macro TOS slow                 /* r3 = the FPU, r2 = the number of ST0, r12 = its place */
     ldr     r3, [r7, #X_FPU]
-    \check  r2, [r3, #FPU_WIDE]
+    ldrb     r2, [r3, #FPU_WIDE]
     cmp     r2, #0
     bne.w   \slow
     ldrb     r2, [r3, #FPU_TOP]
@@ -3197,9 +3448,10 @@ fast32p_sync:
     b       18f
 17: vdiv.f32 s2, s1, s0
 18: vmrs    r2, fpscr
+    eors    r2, r2, r12
     mov     r12, #0
     vmsr    fpscr, r12
-    tst     r2, #15             /* invalid, x/0, overflow, underflow */
+    tst     r2, #(15 + FPU_INEXACT)     /* invalid, x/0, overflow, underflow */
     bne     19f
     vstr    s2, [r0, #FPU_F]
 20: .if \pops
@@ -3277,7 +3529,7 @@ fast32p_sync:
 .Lo_d8:                         /* ST0 with ST(i), or a float */
     START
     MODRM   .Lm_d8
-    TOS     .Lc_d8, ldrh
+    TOS     .Lc_d8
     STI
     vldr    s1, [r0, #FPU_F]
 2:  vldr    s0, [r12, #FPU_F]
@@ -3286,7 +3538,7 @@ fast32p_sync:
 .Lm_d8:
     RD32    r2
     vmov    s1, r2
-    TOS     .Lc_d8, ldrh
+    TOS     .Lc_d8
     b       2b
 .Lc_d8:
     FPU_C   0
@@ -3296,14 +3548,14 @@ fast32p_sync:
     cmp     r3, #0x2000000      /* a float has it */
     bhs.w   .Lc_da
     vmov    s1, r2
-    TOS     .Lc_da, ldrh
+    TOS     .Lc_da
 1:  vcvt.f32.s32 s1, s1
     b       2b
 .Lm_de:
     RD16    r2
     sxth    r2, r2
     vmov    s1, r2
-    TOS     .Lc_de, ldrh
+    TOS     .Lc_de
     b       1b
 .macro FLOAT64 c, wide           /* r0 = the bits of the float that the double at r0 is; to \wide: r3 and r2 have it */
     RD32    r3
@@ -3331,17 +3583,17 @@ fast32p_sync:
 .endm
 .Lm_dc:
     ldr     r3, [r7, #X_FPU]
-    ldrh    r2, [r3, #FPU_WIDE]
+    ldrb    r2, [r3, #FPU_WIDE]
     cmp     r2, #0
     bne     .Lc_dc
     FLOAT64 .Lc_dc, .Lc_dc
     vmov    s1, r0
-    TOS     .Lc_dc, ldrh
+    TOS     .Lc_dc
     b       2b
 .Lo_dc:
     START
     MODRM   .Lm_dc
-    TOS     .Lc_dc, ldrh
+    TOS     .Lc_dc
     STI
     vldr    s0, [r12, #FPU_F]
     vldr    s1, [r0, #FPU_F]
@@ -3351,7 +3603,7 @@ fast32p_sync:
 .Lo_de:
     START
     MODRM   .Lm_de
-    TOS     .Lc_de, ldrh
+    TOS     .Lc_de
     STI
     vldr    s0, [r12, #FPU_F]
     vldr    s1, [r0, #FPU_F]
@@ -3439,6 +3691,9 @@ fast32p_sync:
     rbit    r12, r2
     lsl     r12, r12, #2
     and     r12, r12, #0xC00000
+    tst     r2, #0x300
+    it      eq
+    orreq   r12, r12, #FPU_INEXACT
     str     r12, [r3, #FPU_MODE]
     ubfx    r12, r2, #8, #2
     strb    r12, [r3, #FPU_WIDE + 1]
@@ -3788,6 +4043,9 @@ fast32p_sync:
 .endm
     TO      batch, fallback, fallback_start, leave, goto, flags_in, flags_out, push2, taken, undo_modrm
     TO      ea4_0, ea4_1, ea4_2
+#ifdef F32_PAGED
+    TO      read32, write32
+#endif
 .Lcold_next:
     NEXT
     .ltorg
@@ -3797,7 +4055,10 @@ fast32p_sync:
 /* ---- tables ---- */
     .section HOT_DATA, "aw", %progbits
     .balign 8
-    .space  44                  /* the state, from X_FPT on */
+#ifdef F32_PAGED
+    .space  64                  /* X_EDGES */
+#endif
+    .space  44                  /* the state, from X_MEMORY on */
     .space  8                   /* the state */
     .word   0xFFFFFFFF, 0       /* X_SM, X_SS: flat */
     .space  28

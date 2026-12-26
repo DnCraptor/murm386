@@ -15,6 +15,7 @@ vga_direct_t vga_direct;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s\n", format); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
+uint32_t pc_guest_video_write(uint32_t s, const uint8_t *data, uint32_t d, uint32_t n) { (void)s; (void)data; (void)d; (void)n; return 0; }
 bool rp2350_bios_handler(CPU *c, uint8_t id) { (void)c; (void)id; return false; }
 #ifdef XRIP_TRACES              /* as JITMODE 2 of the firmware (tools/fast16_test has the same) */
 #include <sys/mman.h>

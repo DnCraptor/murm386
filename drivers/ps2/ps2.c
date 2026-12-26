@@ -785,7 +785,7 @@ void ps2_mouse_get_errors(uint32_t *frame_err, uint32_t *parity_err, uint32_t *s
 // Public API - Keyboard (raw access)
 //=============================================================================
 
-bool ps2_kbd_has_data(void) {
+bool __not_in_flash_func(ps2_kbd_has_data)(void) {
     if (!kbd_initialized) return false;
     return !pio_sm_is_rx_fifo_empty(ps2_pio, kbd_sm);
 }

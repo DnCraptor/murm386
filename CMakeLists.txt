@@ -92,7 +92,8 @@ if (NO_PAGING)
     endif()
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
     option(FAST32 "Fast interpreter for flat protected-mode code (DOS extenders), in the SRAM of the traces" ON)
-    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (INT 2Fh AX=E30Bh, tools/jitmode)" OFF)
+    option(FAST32_PAST_PAGES "With paging: memory that is mostly written goes past the XIP cache (needs XLAT_MPU)" ON)
+    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (the command JITMODE)" OFF)
     option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
     option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
@@ -521,6 +522,7 @@ set(EMU_CORE_SOURCES
     src/fdos/task.c
     src/fdos/fcom/fcom.c
     src/fdos/fcom/fcom_guest.cpp
+    src/fdos/fcom/jit_shell.c    # JITMODE, JITMEM
     src/fdos/nls.c
     src/fdos/ioctl.c
     src/fdos/ioctl_guest_proxy.cpp
@@ -552,6 +554,8 @@ set(EMU_CORE_SOURCES
     src/fdd.c
     src/pci.c        # PCI bus
     src/misc.c       # Serial, RTC, CMOS
+    src/netdrv.c     # Packet driver for the USB modem; WIFI, PING, WGET
+    src/timezone.c   # The variable TZ, for WIFI /T
 
     # Sound devices
     src/adlib.c      # Adlib/OPL2
@@ -844,12 +848,15 @@ if(FAST16 AND NO_PAGING)
         set(XLAT_HW_PREEMPT OFF)
         if(FAST32 AND NOT XLAT_L1_MAIN_RAM AND NOT HOST AND XLAT_SRAM_ARENA_KB GREATER_EQUAL 32)
             target_compile_definitions(${BUILD_NAME} PRIVATE FAST32=1)
+            if(XLAT_MPU AND FAST32_PAST_PAGES)
+                target_compile_definitions(${BUILD_NAME} PRIVATE F32_PAST_PAGES=1 F32_PAST_CACHE=1)
+            endif()
             target_sources(${BUILD_NAME} PRIVATE src/xrip386/fast32_m33.S src/xrip386/fast32p_m33.S src/xrip386/fast32_jit.c)
         endif()
     endif()
     if(FAST16_STATS)
         target_compile_definitions(${BUILD_NAME} PRIVATE FAST16_STATS=1)
-        target_sources(${BUILD_NAME} PRIVATE src/hang_dump.c)
+        target_sources(${BUILD_NAME} PRIVATE src/hang_dump.c src/mem_cost.c)
     endif()
 else()
     if(XLAT AND NOT XRIP_SRAM)

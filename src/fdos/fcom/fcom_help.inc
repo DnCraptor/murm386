@@ -504,6 +504,87 @@ static const char fcom_text_cmdhelp_which[] =
   "\n"
   "WHICH command...\n";
 
+static const char fcom_text_cmdhelp_wifi[] =
+  "Connects DOS programs to the network through the USB modem (ZiModem).\n"
+  "\n"
+  "WIFI name [password] [/S] [/T] [/D:address] [/B:speed]\n"
+  "WIFI ON [/T] [/D:address] [/B:speed]\n"
+  "WIFI OFF\n"
+  "WIFI /L\n"
+  "WIFI /T\n"
+  "WIFI\n"
+  "\n"
+  " name       Joins this Wi-Fi network. A name with spaces goes in quotes.\n"
+  " /S         Stores the name and the password in the modem.\n"
+  " ON         Joins the network that the modem has stored.\n"
+  " OFF        Disconnects and gives the modem back to COM1.\n"
+  " /L         Lists the networks in range.\n"
+  " /T         Sets the date and the time from the Internet. The variable TZ is\n"
+  "            the time zone: SET TZ=EET-2EEST for UTC+2 with summer time.\n"
+  " /D         Address of the DNS server, if WIFI should not look for one.\n"
+  " /B         Speed of the modem in baud, 230400 by default.\n"
+  "\n"
+  "WIFI without parameters shows the state of the connection.\n"
+  "Programs find the network as a packet driver at INT 60h, and their address\n"
+  "with DHCP. ERRORLEVEL is 0 when the network is there.\n";
+
+static const char fcom_text_cmdhelp_ping[] =
+  "Shows whether a computer in the network answers. WIFI has to be connected.\n"
+  "\n"
+  "PING [-t] [-n count] [-l size] [-w timeout] name|address\n"
+  "\n"
+  " -t         Until ESC is pressed.\n"
+  " -n         How many packets, 4 by default.\n"
+  " -l         Bytes of data in a packet, 32 by default and 1472 at most.\n"
+  " -w         How long to wait for an answer, in milliseconds, 2000 by default.\n"
+  "\n"
+  "ERRORLEVEL is 0 when at least one answer has come. PING.EXE with the extension\n"
+  "starts the program of that name.\n";
+
+static const char fcom_text_cmdhelp_wget[] =
+  "Downloads a file from a web server. WIFI has to be connected.\n"
+  "\n"
+  "WGET address [file] [/Y]\n"
+  "WGET @text [file] [/Y]\n"
+  "\n"
+  " address    https://host/path or http://host/path. Without the first part it\n"
+  "            is https.\n"
+  " file       Name for the file, or a directory with \\ at the end. Without it\n"
+  "            the name is the end of the address, shortened to 8.3.\n"
+  " /Y         Overwrites a file that exists.\n"
+  " @text      A text file with the address: for one that is too long for the\n"
+  "            command line, or has % in it.\n"
+  "\n"
+  "ESC stops. The modem encrypts HTTPS, but it does not check who the server is.\n"
+  "While WGET runs, no other program has the network.\n"
+  "ERRORLEVEL is 0 when the file is complete.\n";
+
+static const char fcom_text_cmdhelp_jitmode[] =
+  "Shows or sets what runs the programs, and shows who ran the last one.\n"
+  "\n"
+  "JITMODE [0|1|2|/M]\n"
+  "\n"
+  " 0          The older translator to ARM code.\n"
+  " 1          The interpreter only.\n"
+  " 2          The interpreter with the traces it translates, the default.\n"
+  " /M         What accesses to PSRAM and flash cost, and instructions.\n"
+  "\n"
+  "The mode lasts until the next reset. The counters and /M are in firmware built\n"
+  "with FAST16_STATS; the counters are of the last program that ran for 3 seconds\n"
+  "or more, or since JITMODE with a number.\n";
+
+static const char fcom_text_cmdhelp_jitmem[] =
+  "Shows or sets the memory for translated code. What it leaves is XMS.\n"
+  "\n"
+  "JITMEM [arena [pm32]] | OFF | DEFAULT\n"
+  "\n"
+  " OFF, 0     No such memory: the interpreter only, in any JITMODE.\n"
+  " arena      KiB, 64 to 8192. JITMODE 2 takes a fixed size with any arena but 0.\n"
+  " pm32       The part for 32-bit protected mode at most, KiB, 0 to 1024.\n"
+  " DEFAULT    The sizes of the firmware.\n"
+  "\n"
+  "They last until the next reset. ERRORLEVEL is 0 when it is done.\n";
+
 static const char fcom_text_msg_showcmd_internal_commands[] =
   "Internal commands available:\n";
 
@@ -576,6 +657,11 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"?", fcom_text_cmdhelp_question},
   {"FDDEBUG", fcom_text_cmdhelp_fddebug},
   {"WHICH", fcom_text_cmdhelp_which},
+  {"WIFI", fcom_text_cmdhelp_wifi},
+  {"PING", fcom_text_cmdhelp_ping},
+  {"WGET", fcom_text_cmdhelp_wget},
+  {"JITMODE", fcom_text_cmdhelp_jitmode},
+  {"JITMEM", fcom_text_cmdhelp_jitmem},
   {"COMMAND", fcom_text_cmdhelp_command},
   {"COMMAND.COM", fcom_text_cmdhelp_command},
   {NULL, NULL}

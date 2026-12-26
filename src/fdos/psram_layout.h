@@ -8,8 +8,10 @@
 #define FDOS_XMS_EMB_BASE_PHYS          0x00110000ul
 
 /* Fixed top-of-QSPI native stack reserve.  The reclaimable FatFs L2 cache must
- * stay below this arena even while no native application is running. */
-#define ARM_ELF_NATIVE_STACK_ARENA_SIZE (256u * 1024u)
+ * stay below this arena even while no native application is running.  Without
+ * one it is what the traces have in PSRAM (TRACES_BLOCK in xlat_cache.c, 316
+ * KiB with FAST16_STATS). */
+#define ARM_ELF_NATIVE_STACK_ARENA_SIZE (320u * 1024u)
 
 /* Bottom of the native stack arena, outside the XMS and FatFs pools. */
 #define FDOS_NATIVE_SPANS 64u

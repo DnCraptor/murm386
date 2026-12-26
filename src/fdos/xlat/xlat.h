@@ -428,7 +428,7 @@ static inline bool xlat_load_page_test(uint32_t linear)
 bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 #endif
 
-/* When translated code runs (INT 2Fh AX=E30Ah, tools/jitmode).
+/* When translated code runs (JITMODE, INT 2Fh AX=E30Ah).
  * ALWAYS: as soon as a region exists. NEVER: the interpreter runs all.
  * FASTER: with FAST16_JIT, fast16 and its traces (fast16_jit.c). Without: a
  * region that runs from PSRAM slower than fast16 would is dropped after
@@ -456,13 +456,20 @@ typedef struct {
     volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
     uint32_t service_us, services, poll_us;     /* pc_service_impl(); of it the platform's poll */
     uint32_t room_us, rooms;            /* display memory was lent to the traces (vga_lend()) */
+    uint64_t cached, hits;              /* accesses to PSRAM and flash, of both cores; found in the XIP cache */
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;
 void fast16_stats_reset(bool all);        /* all: also the last program */
-/* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
+void fast16_stats_cache(void);          /* adds the counters of the XIP cache, before they are full */
+/* What the bus did while fast32 ran (src/mem_cost.c): numbers 96 to 101 */
+void fast16_bus_begin(void);
+void fast16_bus_end(uint32_t us);
+void fast16_bus_reset(void);
+uint32_t fast16_bus_number(unsigned idx, uint64_t all_us);
+/* A number for JITMODE (fast16_stats_live()), and for the tops which opcode or INT: of the
  * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
 #define FAST16_STATS_LONG 3000000u
-#define FAST16_STATS_COUNT 96u
+#define FAST16_STATS_COUNT 102u
 #define FAST16_STATS_MEMORY 1536u       /* in PSRAM, with the traces' (NULL before that is there) */
 void *fast16_stats_memory(void);
 bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code);
@@ -476,10 +483,19 @@ void fast16_stats_exec_end(const char *path);
  * puts it there when a program runs enough protected-mode code; it stays
  * until the DOS program ends or JITMODE 0 comes. */
 extern bool fast32_loaded;
+bool fast32_keeps(void);        /* paging on or off does not unload it */
 bool fast32_load(uint32_t now);         /* now: instructions run so far */
 /* The interpreter of flat code with its traces, or that for paging and
  * segments with a base (fast32p_m33.S): is that one there? */
-bool fast32_variant(bool paged);
+extern bool fast32_paged;               /* the one that is loaded */
+extern uint8_t fast32_asked;
+bool fast32_other(bool paged);
+static inline bool fast32_variant(bool paged)
+{
+    if (paged != fast32_paged) return fast32_other(paged);
+    fast32_asked = 0;
+    return true;
+}
 #define F32P_TABLE_BYTES 8192u          /* the last of the arena, for fast32p */
 void fast32p_start(void);               /* fast32p.inl: it is in place */
 void fast32_unload(void);
@@ -520,7 +536,7 @@ void xlat_stacks_leave(void);
 #define xlat_stacks_leave() ((void)0)
 #endif
 
-/* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
+/* JIT memory, set at run time (JITMEM, INT 2Fh AX=E302h). Both
  * live in one span of the native PSRAM pool, which XMS shares.
  * They are the older translator's: with FAST16_JIT it runs in JITMODE 0
  * only, and the traces (JITMODE 2) have a block of a fixed size instead.

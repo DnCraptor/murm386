@@ -39,7 +39,7 @@ static F80 tof80(double val)
 		// zero or subnormal
 		if (mant80 != 0) {
 			// subnormal
-			int shift = 64 - __builtin_ffsll(mant80);
+			int shift = __builtin_clzll(mant80);
 			mant80 <<= shift;
 			exp += BIAS80 - BIAS64 + 1 - shift;
 		}
@@ -74,31 +74,34 @@ static double fromf80(F80 f80)
 	} else if (exp == 0x7fff) {
 		// inf or nan
 		exp = (1 << 11) - 1;
-		mant64 = mant80 >> 11;
-		if (mant64 == 0 && mant80 != 0)
+		mant64 = (mant80 << 1) >> 12;
+		if (mant64 == 0 && mant80 << 1)
 			mant64 = 1;
 	} else {
-		// normal
+		// normal: to the nearest, 0.1 has to be the 0.1 of a double
+		// (printf() multiplies 10 by it and wants 1)
 		exp += BIAS64 - BIAS80;
-		if (exp <= -52) {
+		if (exp < -52) {
 			// => f64 zero
 			exp = 0;
 			mant64 = 0;
-		} else if (exp <= 0) {
-			// => f64 subnormal
-			mant64 = mant80 >> (12 - exp);
-			exp = 0;
 		} else if (exp >= (1 << 11) - 1) {
 			// => f64 inf
 			exp = (1 << 11) - 1;
 			mant64 = 0;
 		} else {
-			mant64 = mant80 >> 11;
-			mant64 &= ((uint64_t) 1 << 52) - 1;
+			// exp <= 0: f64 subnormal
+			const int shift = exp > 0 ? 11 : 12 - exp;
+			mant80 |= (uint64_t) 1 << 63;
+			const uint64_t rest = shift < 64 ? mant80 << (64 - shift) : mant80;
+			mant64 = shift < 64 ? mant80 >> shift : 0;
+			mant64 += rest > (uint64_t) 1 << 63 || (rest == (uint64_t) 1 << 63 && (mant64 & 1));
+			// bit 52 is there, or a carry goes to the exponent
+			exp = exp > 0 ? exp - 1 : 0;
 		}
 	}
 
-	uint64_t res = ((uint64_t) sign << 63) | ((uint64_t) exp << 52) | mant64;
+	uint64_t res = (((uint64_t) sign << 63) | ((uint64_t) exp << 52)) + mant64;
 	union union64 u = { .i = res };
 	return u.f;
 }
@@ -157,7 +160,8 @@ static void setcw(FPU *fpu, u16 cw)
 	fpu->cw = cw;
 	fpu->precise = cw >> 8 & 3;
 	fpu->rounding = cw >> 10 & 3;
-	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22;	/* down is 2 there, up is 1 */
+	fpu->mode = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 |	/* down is 2 there, up is 1 */
+		    (fpu->precise ? 0 : FPU_INEXACT);
 }
 
 static u16 getsw(FPU *fpu)
@@ -331,7 +335,8 @@ static double round24(double val, int rc)
 static int rounding(const FPU *fpu) { return fpu->cw >> 10 & 3; }
 
 /* The host's a op b with the rounding of CW. False: another way must do it
- * (overflow, underflow, division by 0, an invalid operation). */
+ * (overflow, underflow, division by 0, an invalid operation; with more than
+ * 24 bits: a result that is not exact). */
 #if defined(__ARM_FP)
 static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 {
@@ -350,7 +355,7 @@ static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 	}
 #undef HOST
 	*res = c;
-	return !(flags & 15);
+	return !((flags ^ fpu->mode) & (15 | FPU_INEXACT));
 }
 static bool host_sqrt(const FPU *fpu, float a, float *res)
 {
@@ -377,7 +382,7 @@ static bool host_arith(const FPU *fpu, int group, float a, float b, float *res)
 	}
 	fesetround(FE_TONEAREST);
 	*res = c;
-	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW);
+	return !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | (fpu->precise ? FE_INEXACT : 0));
 }
 static bool host_sqrt(const FPU *fpu, float a, float *res)
 {
@@ -609,7 +614,7 @@ static void fparith(FPU *fpu, int group, unsigned int d, double a, double b)
 {
 	double c;
 	float x, y, z;
-	if (!fpu->precise && (group < 2 || group > 3) && as_float(a, &x) && as_float(b, &y) &&
+	if ((group < 2 || group > 3) && as_float(a, &x) && as_float(b, &y) &&
 	    host_arith(fpu, group, x, y, &z)) {
 		const unsigned int idx = (fpu->top + d) & 7;
 		fpu->f[idx] = z;

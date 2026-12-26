@@ -33,6 +33,11 @@
  */
 #if FAST16_JIT && FAST32
 #include "platform.h"
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)         /* with fast32: only while that is loaded (fast32.inl) */
+#define JIT32_SRAM(name) __attribute__((noinline, used, section(".fast32.both"))) name
+#else
+#define JIT32_SRAM(name) name
+#endif
 #include "cpu.h"
 #include "fast16_jit.h"
 #include "../fdos/xlat/xlat_internal.h"
@@ -69,12 +74,15 @@ static const uint8_t host_reg[8] = { 1, 2, 3, 4, 5, 7, 9, 10 };
 
 /* fast32_m33.S */
 extern void f32j_refill(void), f32j_link(void), f32j_goto(void), f32j_again(void), f32j_step(void), f32j_slow(void), f32j_clean(void);
+extern void f32j_div(void), f32j_idiv(void), f32pj_div(void), f32pj_idiv(void);
+extern void f32j_in8(void), f32j_out8(void), f32j_out16(void), f32pj_in8(void), f32pj_out8(void), f32pj_out16(void);
 extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void), f32j_miss(void), f32j_compared(void);
 extern void f32pj_refill(void), f32pj_link(void), f32pj_goto(void), f32pj_again(void), f32pj_step(void), f32pj_slow(void), f32pj_miss(void);
 extern void f32pj_look(void), f32pj_leave(void), f32pj_compared(void);
-static const struct helpers { void (*refill)(void), (*link)(void), (*go)(void), (*again)(void), (*step)(void), (*slow)(void), (*miss)(void), (*compared)(void); }
-    flat_helpers = { f32j_refill, f32j_link, f32j_goto, f32j_again, f32j_step, f32j_slow, f32j_miss, f32j_compared },
-    paged_helpers = { f32pj_refill, f32pj_link, f32pj_goto, f32pj_again, f32pj_step, f32pj_slow, f32pj_miss, f32pj_compared };
+extern void f32j_fld64(void), f32j_fld80(void), f32j_fst64(void), f32j_fst80(void), f32pj_fld64(void), f32pj_fld80(void), f32pj_fst64(void), f32pj_fst80(void);
+static const struct helpers { void (*refill)(void), (*link)(void), (*go)(void), (*again)(void), (*step)(void), (*slow)(void), (*miss)(void), (*compared)(void), (*fld64)(void), (*fld80)(void), (*fst64)(void), (*fst80)(void), (*in8)(void), (*out8)(void), (*out16)(void), (*div)(void), (*idiv)(void); }
+    flat_helpers = { f32j_refill, f32j_link, f32j_goto, f32j_again, f32j_step, f32j_slow, f32j_miss, f32j_compared, f32j_fld64, f32j_fld80, f32j_fst64, f32j_fst80, f32j_in8, f32j_out8, f32j_out16, f32j_div, f32j_idiv },
+    paged_helpers = { f32pj_refill, f32pj_link, f32pj_goto, f32pj_again, f32pj_step, f32pj_slow, f32pj_miss, f32pj_compared, f32pj_fld64, f32pj_fld80, f32pj_fst64, f32pj_fst80, f32pj_in8, f32pj_out8, f32pj_out16, f32pj_div, f32pj_idiv };
 static const struct helpers *H = &flat_helpers;
 bool jit32_paged;
 #define paged jit32_paged
@@ -294,12 +302,13 @@ struct translation {
             uint8_t top, was_top;       /* as struct FPU has it */
         } now, sure;
         uint8_t precise, rounding;
-        uint8_t mode;           /* the rounding in FPSCR */
+        uint8_t mode;           /* what FPSCR is made for: the rounding | 4: more than 24 bits */
         uint8_t pops;           /* this instruction does that, but has not yet: site_here() */
         /* The host did what it can not do for all numbers: x87_check() has to
          * look before anything is done that can not be done twice. If so,
          * the interpreter goes on at instruction sure_i, with that map. */
         bool unsure;
+        bool to_int;            /* it was that: which need not be exact, whatever the precision */
         uint8_t sure_i;
         uint32_t r12_at;        /* r12 is struct FPU for code from here on */
     } x87;
@@ -332,6 +341,9 @@ static struct jit32_memory {
     uint32_t epoch;
     uint8_t strange, resets;    /* so often the pages were others, and all traces went for that */
     bool same;                  /* they are as the traces know them */
+#if F32_PAST_PAGES
+    struct jit32_score score[PAGES];                    /* of physical pages: past_watch.inl */
+#endif
     struct { uint32_t base, mask; } stack[STACKS];      /* the segments that are not flat, from 1 */
     unsigned n_stacks;
 } *J;
@@ -359,9 +371,13 @@ _Static_assert(sizeof(struct jit32_memory) <= JIT32_MEMORY, "");
 #define UNLINKED(at, x) branch_bits(at, (uint32_t)(uintptr_t)H->link, true)
 /* An exit has its EIP behind the branch, linked or not. */
 static uint32_t helper(void (*f)(void)) { return (uint32_t)(uintptr_t)f & ~1u; }
-#define SKIP(hw2, to) ((to) - (uint32_t)(uintptr_t)arena < arena_size || ((to) & ~1u) == helper(H->link) || \
-                       ((to) & ~1u) == helper(H->again) || ((to) & ~1u) == helper(H->step) || \
-                       ((to) & ~1u) == helper(H->miss) ? 2u : 0u)
+static bool eip_behind(uint32_t to)
+{
+    void (*const f[])(void) = { H->link, H->again, H->step, H->miss, H->in8, H->out8, H->out16, H->div, H->idiv };
+    for (unsigned k = 0; k < sizeof(f) / sizeof(f[0]); ++k) if ((to & ~1u) == helper(f[k])) return true;
+    return false;
+}
+#define SKIP(hw2, to) ((to) - (uint32_t)(uintptr_t)arena < arena_size || eip_behind(to) ? 2u : 0u)
 /* Of each stack segment only its own traces can be found: the others have
  * their key and that of now in the upper bits of the tag. */
 static uint32_t stack_key, stack_base;
@@ -584,6 +600,7 @@ uint32_t __attribute__((used)) jit32_look(const uint32_t *r, uint32_t ret)
 {
     const uint16_t *const code = (const uint16_t *)(uintptr_t)(ret & ~1u);
     const uint32_t word = f32p_look(r[saved_at[code[code[-3] == MOV_R0_LR ? -9 : -8] & 15u]]);
+    if (f32p_watched(r[saved_at[code[code[-3] == MOV_R0_LR ? -9 : -8] & 15u]])) return 0;
     if (word > 1u) return word;
     const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
     trace_t *const t = TRACE_AT(k);
@@ -597,9 +614,24 @@ uint32_t __attribute__((used)) jit32_look(const uint32_t *r, uint32_t ret)
 /* The access before ret, by C. True: it would fault, or the trace is gone. */
 static bool access_page(uint32_t *r, uint32_t ret, uint32_t address, uint32_t *v, uint32_t size, int load)
 {
+    uint8_t *const edge = f32p_direct_edge(address, size, !load);
+    if (edge) {
+        uint32_t value = 0;
+        if (!load) memcpy(edge, v, size);
+        else {
+            memcpy(&value, edge, size);
+            *v = load > 0 ? value : size == 1u ? (uint32_t)(int8_t)value : (uint32_t)(int16_t)value;
+        }
+        return false;
+    }
+    uint32_t value = *v;
+    if (f32p_sampled(address, &value, size, !load)) {
+        if (load) *v = load > 0 ? value : size == 1u ? (uint32_t)(int8_t)value : (uint32_t)(int16_t)value;
+        return false;
+    }
     if (!f32p_there(address, size, !load)) return true;
     if (load) {
-        const uint32_t value = jit32_read(address, size);
+        value = jit32_read(address, size);
         *v = load > 0 ? value : size == 1u ? (uint32_t)(int8_t)value : (uint32_t)(int16_t)value;
         (void)f32p_look(address);
         return false;
@@ -808,9 +840,10 @@ static void x87_check(void)
     if (!T.x87.unsure) return;
     flags_lost();
     arm_e32(E, 0xEEF1, A_LR << 12 | 0xA10);             /* VMRS lr, FPSCR: invalid, x/0, overflow, underflow */
-    arm_dp_imm(E, DP_AND, 1, A_PC, A_LR, 15);
+    arm_dp_imm(E, DP_AND, 1, A_PC, A_LR, T.x87.precise && !T.x87.to_int ? 15 + FPU_INEXACT : 15);
     again_if(C_NE);
-    T.x87.unsure = false;
+    if (T.x87.to_int) T.x87.mode = 0xFF;                /* (that may have set FPU_INEXACT) */
+    T.x87.unsure = T.x87.to_int = false;
 }
 
 static void forget_registers(void)
@@ -1660,18 +1693,22 @@ static void store(const pm32_insn_t *in, int size, int t)
     access(size == 8 ? S8 : size == 16 ? S16 : S32, t, &p);
 }
 
-/* The interpreter does it */
-static void step(void)
+/* f does it, or leaves it to the interpreter; after x87_spill() */
+static void step_by(void (*f)(void))
 {
-    x87_spill();
     T.soft_read = true;
-    call_out(H->step, true);
+    call_out(f, true);
     word(rec.in[T.i].ip);
     site_here();
     for (unsigned p = 0; p < 8u; ++p) if (T.x87.now.in[p] < 8u) T.x87.now.in[p] = 0;    /* (s16 to s23 stay) */
     T.x87.mode = 0;
     forget_registers();
     T.host = HOST_NONE;
+}
+static void step(void)
+{
+    x87_spill();
+    step_by(H->step);
 }
 
 /* ---- operands ---- */
@@ -2081,11 +2118,12 @@ static void shift(const pm32_insn_t *in)
     if (by_imm && !n) { if (memory) step(); return; }
     if (in->sub == 2 || in->sub == 3) { step(); return; }
     const unsigned need = T.need[T.i] & (in->sub < 4 ? F_C | F_O : F_ALL);
-    if (need && (!by_imm || in->sub < 4)) { step(); return; }
+    if (need && (!by_imm || (in->sub < 4 && (memory || !wide)))) { step(); return; }
     if (memory && !in_place()) { step(); return; }
     const int sh = in->sub == 4 ? SH_LSL : in->sub == 5 ? SH_LSR : SH_ASR;
-    const bool tested = need && !(need & F_C) && in->sub != 4 && !(in->sub == 5 && n == 1u);        /* C is not wanted: V = 0 */
-    const bool kept = need && must_keep(tested ? FLAGS & ~F_C : F_C | F_Z | F_S, tested ? HOST_SUB : HOST_ADD, F_ALL);
+    const bool rotates = in->sub < 4;
+    const bool tested = need && !rotates && !(need & F_C) && in->sub != 4 && !(in->sub == 5 && n == 1u);        /* C is not wanted: V = 0 */
+    const bool kept = need && !rotates && must_keep(tested ? FLAGS & ~F_C : F_C | F_Z | F_S, tested ? HOST_SUB : HOST_ADD, F_ALL);
     if (kept && (!wide || memory)) { step(); return; }
     place_t p;
     int h;
@@ -2102,6 +2140,15 @@ static void shift(const pm32_insn_t *in)
         if (by_imm) {
             const unsigned k = in->sub ? n : 32u - n;
             arm_shift_imm(E, SH_ROR, d, h, (int)k);
+            if (need) {                                 /* C is the top bit (ROL: the lowest one); V: is the next one another? */
+                if (!in->sub) arm_shift_imm(E, SH_ROR, A_LR, d, 1);
+                arm_lsr(E, A_LR, in->sub ? d : A_LR, 30);
+                arm_dp_reg(E, DP_EOR, 0, A_LR, A_LR, A_LR, SH_LSR, 1);
+                arm_ls_imm(E, LS_LDR, A_R12, A_SP, K_NZ);
+                arm_bfi(E, A_R12, A_LR, 28, 2);
+                arm_ls_imm(E, LS_STR, A_R12, A_SP, K_NZ);
+                T.host = HOST_NONE;
+            }
         } else {
             arm_dp_imm(E, DP_AND, 0, A_R12, R(CX), 31);
             if (!in->sub) arm_dp_imm(E, DP_RSB, 0, A_R12, A_R12, 32);
@@ -2205,7 +2252,13 @@ static void multiply(const pm32_insn_t *in)
         put(&in->a, size, d);
         return;
     }
-    if (in->sub > 5 || in->a.width != 32) { step(); return; }
+    if (in->a.width != 32) { step(); return; }
+    if (in->sub > 5) {
+        x87_spill();
+        arm_mov(E, A_R0, value(in, &in->a, 32, A_LR, false));
+        step_by(in->sub == 6 ? H->div : H->idiv);
+        return;
+    }
     const int h = value(in, &in->a, 32, A_LR, false);
     arm_e32(E, (uint16_t)((in->sub == 4 ? 0xFBA0u : 0xFB80u) | (unsigned)R(AX)), (uint16_t)(R(AX) << 12 | R(DX) << 8 | h));
     wrote(AX);
@@ -2404,9 +2457,10 @@ static void x87_unsure(void)            /* before the state is another */
 }
 static void x87_mode(void)
 {
-    if (T.x87.mode == T.x87.rounding) return;
+    const uint8_t mode = T.x87.rounding | (T.x87.precise ? 4u : 0u);
+    if (T.x87.mode == mode) return;
     x87_check();
-    T.x87.mode = T.x87.rounding;
+    T.x87.mode = mode;
     arm_mov32(E, A_LR, (T.x87.rounding & 1u) << 23 | (T.x87.rounding >> 1 & 1u) << 22);
     vmsr(A_LR);
 }
@@ -2431,26 +2485,34 @@ static void enter_x87(void)
     T.x87.mode = 0xFF;
     x87_mode();
 }
+/* An operand of more than 32 bits: may locate_long() have it? */
+static bool long_here(bool store)
+{
+    return paged ? !slow_page() : part_of(rec.ea[T.i], store) != UNKNOWN;
+}
 /* May the host do it? As fast32_m33.S, and what is all in registers. */
 static bool x87_here(const pm32_insn_t *in)
 {
     const unsigned op = in->sub & 7u, group = in->sub >> 3 & 7u, i = in->a.reg;
-    const bool last = T.i + 1u == T.n, precise = rec.x87[T.i] >> 8 & 0xFFu;
+    const bool last = T.i + 1u == T.n;
     if ((rec.x87[T.i] & 0xFFu) || (!last && (rec.x87[T.i + 1u] & 0xFFu))) return false;
     if (in->sub == PM32_FPU_WAIT) return true;
     if (in->a.kind == PM32_MEM) switch (op) {
-        case 0: return !precise || (group & 6u) == 2u;
+        case 0: return true;
         case 1: return group == 0 || group == 2 || group == 3 || group == 7 || (group == 5 && !last);
-        case 3: return group == 0 || group == 2 || group == 3;
-        default: return false;
+        case 2: case 6: return true;
+        case 3: return group == 0 || group == 2 || group == 3 || ((group == 5 || group == 7) && long_here(group == 7));
+        case 4: return long_here(false);
+        case 5: return (group == 0 || group == 2 || group == 3) && long_here(group != 0);
+        default: return group == 0 || ((group == 5 || group == 7) && long_here(group == 7));
     }
     switch (op) {
-    case 0: return !precise || (group & 6u) == 2u;
+    case 0: return true;
     case 1: return group < 2u || (group == 4 && i < 2u) || (group == 5 && (i == 0 || i == 6));
     case 2: return group == 5 && i == 1;
-    case 4: return !precise && (group & 6u) != 2u;
+    case 4: return (group & 6u) != 2u;
     case 5: return group >= 2u && group <= 5u;
-    case 6: return group == 3 ? i == 1 : !precise && group != 2;
+    case 6: return group == 3 ? i == 1 : group != 2;
     case 7: return group == 4 && i == 0;
     default: return false;
     }
@@ -2473,6 +2535,41 @@ static void load_float(const pm32_insn_t *in, unsigned s)
         }
     }
     to_s(s, A_LR);
+}
+/* r0 = the host's address of an operand that has more than 32 bits */
+static void locate_long(const pm32_insn_t *in, unsigned size, bool store)
+{
+    const place_t p = paged ? locate_page(in, size, store, false) : locate(in, store, true);
+    if (p.how == AT_HOST) {
+        if (p.reg == A_R0 && !p.off) return;
+        add_imm(A_R0, p.reg, p.off);
+    } else if (p.how == AT_TABLE) arm_dp_reg(E, DP_ADD, 0, A_R0, p.reg, p.index, SH_LSL, p.shift);
+    else if (p.how == AT_CHECKED) arm_dp_reg(E, DP_ADD, 0, A_R0, A_R11, p.reg, SH_LSL, 0);
+    else T.failed = true;
+    T.p = NOWHERE;
+}
+/* What is no float: the interpreter does it. r12 and lr are lost. */
+static void load_long(const pm32_insn_t *in, bool real80, unsigned s)
+{
+    locate_long(in, real80 ? 10 : 8, false);
+    call_out(real80 ? H->fld80 : H->fld64, true);
+    again_if(C_NE);
+    to_s(s, A_R12);
+}
+static void from_lr(unsigned s) { to_s(s, A_LR); v2(FROM_INT, s, s); }
+/* A float has all bits of the integer in lr, or the interpreter does it. r12 is lost. */
+static void float_has_it(void)
+{
+    flags_lost();
+    arm_dp_imm(E, DP_ADD, 0, A_R12, A_LR, 0x1000000u);
+    cmp_imm(A_R12, 0x2000000u);
+    again_if(C_CS);
+}
+static void load_int(const pm32_insn_t *in, int kind, unsigned s)
+{
+    load(in, kind, A_LR);
+    if (kind == L32) float_has_it();
+    from_lr(s);
 }
 /* ST(to) = ST0 op a value in s register b; its registers of the x87 are in
  * keep. What is no exact single, and more than inexact, goes to C. */
@@ -2506,24 +2603,56 @@ static void x87(const pm32_insn_t *in)
     if (in->sub == PM32_FPU_WAIT) return;
     if (in->a.kind == PM32_MEM) {
         if (paged && slow_page()) x87_check();          /* (some devices do more at a read) */
-        if (op == 0) {
+        if (!(op & 1u)) {
             const bool compares = (group & 6u) == 2u;
             if (!compares) x87_mode();
-            load_float(in, 0);
+            if (op == 0) load_float(in, 0);
+            else if (op == 4) load_long(in, false, 0);
+            else load_int(in, op == 2 ? L32 : L16S, 0);
             if (compares) x87_compare(0, 0, group & 1u);
             else x87_arith((int)group, st(0), 0, 0, 0);
         } else if (group == 0) {                        /* FLD, FILD */
             const unsigned k = x87_free(0);
-            if (op == 3) {                              /* a float has it */
-                load(in, L32, A_LR);
-                flags_lost();
-                arm_dp_imm(E, DP_ADD, 0, A_R12, A_LR, 0x1000000u);
-                cmp_imm(A_R12, 0x2000000u);
-                again_if(C_CS);
-                to_s(k + 8u, A_LR);
-                v2(FROM_INT, k + 8u, k + 8u);
-            } else load_float(in, k + 8u);
+            if (op == 1) load_float(in, k + 8u);
+            else if (op == 5) load_long(in, false, k + 8u);
+            else load_int(in, op == 3 ? L32 : L16S, k + 8u);
             x87_push(k);
+        } else if (group == 5 && op != 1) {             /* FLD, 80 bits; FILD, 64 bits */
+            const unsigned k = x87_free(0);
+            if (op == 3) load_long(in, true, k + 8u);
+            else {
+                locate_long(in, 8, false);
+                arm_ls_imm(E, LS_LDR, A_LR, A_R0, 0);
+                arm_ls_imm(E, LS_LDR, A_R12, A_R0, 4);
+                flags_lost();
+                arm_dp_reg(E, DP_SUB, 1, A_PC, A_R12, A_LR, SH_ASR, 31);
+                again_if(C_NE);
+                float_has_it();
+                from_lr(k + 8u);
+            }
+            x87_push(k);
+        } else if (op == 7) {                           /* FISTP, 64 bits */
+            x87_mode();
+            if (T.x87.precise) x87_check();
+            const unsigned s = x87_reg(st(0), 0);
+            locate_long(in, 8, true);
+            T.x87.to_int = T.x87.precise;
+            x87_unsure();
+            v2(TO_INT, 0, s);
+            x87_check();
+            from_s(A_LR, 0);
+            arm_ls_imm(E, LS_STR, A_LR, A_R0, 0);
+            arm_shift_imm(E, SH_ASR, A_LR, A_LR, 31);
+            arm_ls_imm(E, LS_STR, A_LR, A_R0, 4);
+            x87_pop(1);
+        } else if (op == 5 || (op == 3 && group == 7)) {        /* FST, FSTP, 64 bits; FSTP, 80 bits */
+            const unsigned s = x87_reg(st(0), 0);
+            x87_check();
+            locate_long(in, op == 5 ? 8 : 10, true);
+            from_s(A_R12, s);
+            call_out(op == 5 ? H->fst64 : H->fst80, true);
+            again_if(C_NE);
+            x87_pop(group & 1u);
         } else if (group == 5) {                        /* FLDCW: only the value it had */
             const uint32_t cw = rec.cw[T.i + 1u];
             x87_check();
@@ -2536,7 +2665,7 @@ static void x87(const pm32_insn_t *in)
             T.x87.rounding = cw >> 10 & 3u;
             arm_ls_imm(E, LS_LDR, A_R12, A_SP, K_FPU);
             arm_ls_imm(E, LS_STRH, A_LR, A_R12, FPU_CW);
-            arm_mov32(E, A_LR, (T.x87.rounding & 1u) << 23 | (T.x87.rounding >> 1 & 1u) << 22);
+            arm_mov32(E, A_LR, (T.x87.rounding & 1u) << 23 | (T.x87.rounding >> 1 & 1u) << 22 | (T.x87.precise ? 0u : FPU_INEXACT));
             arm_ls_imm(E, LS_STR, A_LR, A_R12, FPU_MODE);
             arm_mov32(E, A_LR, T.x87.precise);
             arm_ls_imm(E, LS_STRB, A_LR, A_R12, FPU_WIDE + 1);
@@ -2549,8 +2678,9 @@ static void x87(const pm32_insn_t *in)
             store(in, 16, A_LR);
         } else {                                        /* FST, FIST */
             if (op == 3) x87_mode();
+            if (op == 3 && T.x87.precise) x87_check();
             const unsigned s = x87_reg(st(0), 0);
-            if (op == 3) { x87_unsure(); v2(TO_INT, 0, s); }
+            if (op == 3) { T.x87.to_int = T.x87.precise; x87_unsure(); v2(TO_INT, 0, s); }
             x87_check();
             from_s(A_LR, op == 3 ? 0u : s);
             T.x87.pops = group & 1u;
@@ -2720,6 +2850,14 @@ static void translate_insn(const pm32_insn_t *in)
         put(&in->a, size, d);
         break;
     }
+    case PM32_IO:
+        if (in->a.kind != PM32_REG || (in->width != 8 && (in->width != 16 || !in->sub))) step();
+        else {
+            x87_spill();
+            arm_uxth(E, A_R0, R(DX));
+            step_by(!in->sub ? H->in8 : in->width == 8 ? H->out8 : H->out16);
+        }
+        break;
     case PM32_XCHG: {
         if (in->a.kind == PM32_MEM || in->b.kind == PM32_MEM || in->a.width != 32) { step(); break; }
         const unsigned a = in->a.reg, b = in->b.reg;
@@ -3165,7 +3303,7 @@ void jit32_stop(void)
     J = NULL;
     jit32_code_size = 0;
 }
-bool jit32_ready(uint32_t extended)
+bool JIT32_SRAM(jit32_ready)(uint32_t extended)
 {
     if (extended != jit32_extended) {
         jit32_extended = extended;
@@ -3179,14 +3317,29 @@ bool jit32_ready(uint32_t extended)
     if (stale) reset();
     return true;
 }
-void jit32_tick(uint32_t count)
+static __attribute__((noinline)) void cool_down(void)
 {
-    if (!J) return;
-    tick(count);
-    if (!ticks) for (unsigned k = 0; k < n_traces; ++k) TRACE_AT(k)->misses >>= 1;
+    ticks = JIT16_PERIOD;
+    tick(0);
+    for (unsigned k = 0; k < n_traces; ++k) TRACE_AT(k)->misses >>= 1;
 }
-void *jit32_slots(void) { return SLOTS; }
+void JIT32_SRAM(jit32_tick)(uint32_t count)
+{
+    ticks += count > 1024u ? count / 1024u : 1u;
+    if (ticks >= JIT16_PERIOD && J) cool_down();
+}
 void jit32_abandon(void) { if (J) rec.on = false; }
+#if F32_PAST_PAGES
+struct jit32_score *jit32_scores(void) { return J && paged ? J->score : NULL; }
+void jit32_known(uint32_t *pages)       /* the physical pages whose address traces have, a bit for each */
+{
+    for (uint32_t k = 0; k < PAGES; ++k)
+        if (BIT(J->known_page, k)) {
+            const uint32_t p = (J->plain[k] + (k << 12) - (uint32_t)(uintptr_t)fast_memory) >> 12;
+            if (p < PAGES) SET(pages, p);
+        }
+}
+#endif
 
 /* Are all pages that traces know as they were? */
 static bool pages_same(void)
@@ -3247,7 +3400,7 @@ void jit32_stack(uint32_t base, uint32_t mask)
     stack_base = base;
     stack_narrow = mask + 1u != 0u;
 }
-bool jit32_traces(void) { return stack_key != NO_KEY; }
+bool JIT32_SRAM(jit32_traces)(void) { return stack_key != NO_KEY; }
 
 #if defined(XLAT_HOST_TEST)
 #include <stdio.h>

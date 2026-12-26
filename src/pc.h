@@ -163,6 +163,7 @@ void pc_step(PC *pc, size_t max_ops);
 /* Service emulated devices without executing guest CPU instructions.
  * Used by cooperative native-ELF yield. */
 void pc_service(PC *pc);
+void pc_input_seen(void);       /* the platform had some: it is polled more often for a second */
 void pc_audio_pump(PC *pc); /* core0 periodic IRQ */
 
 int parse_conf_ini(void* user, const char* section,

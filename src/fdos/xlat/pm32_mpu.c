@@ -126,6 +126,50 @@ static void disable_slot(pm32_mpu_slot_t *s)
     sync_mpu();
 }
 
+/* ---- holes: every access there comes to past_fault(). The MPU has no such
+ * permission for privileged code, but an address in two regions always
+ * faults: one region is all of the PSRAM's window with both of its addresses,
+ * and each hole is another one. pm32_mpu_slots[] has no regions then. ---- */
+#define PSRAM_LO 0x11000000u
+#define PSRAM_HI 0x16000000u        /* the end of XIP_NOCACHE_NOALLOC_BASE + 32 MB */
+static uint32_t hole_lo[PM32_MPU_HOLES],hole_hi[PM32_MPU_HOLES];
+static volatile uint8_t holes;
+static uint8_t holes_took;
+__attribute__((weak)) void past_fault(uint32_t host,unsigned hole) { (void)host; (void)hole; }
+
+static void region(unsigned hw,uint32_t lo,uint32_t hi,uint32_t xn)
+{
+    MPU_RNR=hw;
+    MPU_RLAR=0;
+    if(lo==hi) return;
+    MPU_RBAR=lo|xn;                 /* read and write, privileged only */
+    MPU_RLAR=((hi-1u)&~31u)|((uint32_t)attr<<1)|1u;
+}
+void pm32_mpu_open(void)
+{
+    const uint32_t irq=lock();
+    if(holes) {
+        const uint32_t old=MPU_RNR;
+        drain();
+        available=holes_took;
+        for(unsigned i=0;i<=holes;i++) region(pm32_mpu_slots[i].hw,0,0,0);
+        MPU_RNR=old;
+        holes=0;
+        sync_mpu();
+    }
+    unlock(irq);
+}
+void pm32_mpu_move(unsigned hole,uint32_t lo,uint32_t hi)
+{
+    const uint32_t irq=lock(), old=MPU_RNR;
+    drain();
+    hole_lo[hole]=lo; hole_hi[hole]=hi;
+    region(pm32_mpu_slots[hole+1u].hw,lo,hi,1u);
+    MPU_RNR=old;
+    sync_mpu();
+    unlock(irq);
+}
+
 /* Called by the naked vector wrappers. Zero means resume the faulting
  * instruction; anything else is the original exception handler address.
  * HardFault is needed for a precise MPU data fault under PRIMASK or from
@@ -137,6 +181,14 @@ __attribute__((used,noinline)) static uint32_t mpu_fault_dispatch(unsigned hard)
     if(CPUID!=0u || initialized!=1u || CFSR!=MEM_FAULT ||
        (hard && HFSR!=HF_FORCED)) return previous;
     const uint32_t address=MMFAR;
+    for(unsigned i=0;i<holes;i++) {
+        if(address<hole_lo[i] || address>=hole_hi[i]) continue;
+        past_fault(address,i);
+        CFSR=MEM_FAULT;
+        if(hard) HFSR=HF_FORCED;
+        sync_mpu();
+        return 0;
+    }
     for(unsigned i=0;i<available;i++) {
         pm32_mpu_slot_t *s=&pm32_mpu_slots[i];
         if(!s->token || address<s->lo || address>=s->hi) continue;
@@ -240,6 +292,32 @@ refuse:
     ++pm32_mpu_stats.unavailable;
     unlock(irq);
     return false;
+}
+
+bool pm32_mpu_shut(const uint32_t (*range)[2],unsigned n)
+{
+    if(CPUID!=0u || !init()) return false;
+    pm32_mpu_open();
+    if(!n || n>PM32_MPU_HOLES || n+1u>available) return false;
+    for(unsigned i=0;i<reserved_count;i++)
+        if(reserved_lo[i]<PSRAM_HI && reserved_hi[i]>PSRAM_LO) return false;
+    const uint32_t irq=lock();
+    for(unsigned i=0;i<available;i++)
+        if(pm32_mpu_slots[i].token) disable_slot(&pm32_mpu_slots[i]);
+    const uint32_t old=MPU_RNR;
+    drain();
+    holes_took=available;
+    available=0;
+    for(unsigned i=0;i<n;i++) {
+        hole_lo[i]=range[i][0]; hole_hi[i]=range[i][1];
+        region(pm32_mpu_slots[i+1u].hw,range[i][0],range[i][1],1u);
+    }
+    region(pm32_mpu_slots[0].hw,PSRAM_LO,PSRAM_HI,0);
+    MPU_RNR=old;
+    holes=(uint8_t)n;
+    sync_mpu();
+    unlock(irq);
+    return true;
 }
 
 void pm32_mpu_clear(void)

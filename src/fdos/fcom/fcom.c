@@ -30,6 +30,8 @@ extern "C" {
 #include "fdos/fcom/fcom_guest.h"
 #include "fdos/mcb_proxy.h"
 #include "fdos/guest_ref.hpp"
+#include "netdrv.h"
+#include "fdos/fcom/jit_shell.h"
 #include "fcom_help.inc"
 
 static inline int fcom_ascii_isalpha(int c)
@@ -6692,7 +6694,8 @@ static void builtin_question(CPU *cpu, UWORD command_psp,
     "LH", "LOADHIGH", "LOADFIX", "MEMORY", "MD", "MKDIR", "PATH", "PAUSE",
     "PROMPT", "PUSHD", "POPD", "RD", "REM", "REN", "RENAME", "RMDIR",
     "SET", "SHIFT", "TIME", "TITLE", "TRUENAME", "TYPE", "VER", "VERIFY",
-    "VOL", "?", "FDDEBUG", "WHICH"
+    "VOL", "?", "FDDEBUG", "WHICH", "WIFI", "PING", "WGET", "JITMODE",
+    "JITMEM"
   };
   unsigned i;
 
@@ -6931,6 +6934,159 @@ static int __hfa_func(builtin_loadfix)(CPU *cpu, UWORD command_psp,
 }
 
 
+struct fcom_net_context {
+  CPU *cpu;
+  UWORD command_psp;
+  const fcom_guest_ref *g;
+};
+
+static void __hfa_func(fcom_net_print)(void *context, const char *text)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+
+  fcom_output_resource(c->cpu, c->command_psp, *c->g, text);
+}
+
+/* The idle interrupt lets the devices, the USB host among them, and the
+   keyboard interrupt run.  ESC and Ctrl-C stop the command. */
+static bool __hfa_func(fcom_net_wait)(void *context)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+  CPU *cpu = c->cpu;
+
+  ifl = 1; /* allow IRQs while waiting */
+  fcom_intcall(cpu, c->command_psp, 0x28, "FCOM network idle");
+  if (readw86(0x41a) == readw86(0x41c))
+    return false;
+  CPU_AH = 0;
+  fcom_intcall(cpu, c->command_psp, 0x16, "FCOM network key");
+  return CPU_AL == 0x1b || CPU_AL == 0x03;
+}
+
+static bool __hfa_func(fcom_net_set_clock)(void *context, const netdrv_clock *clock)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+  CPU *cpu = c->cpu;
+
+  CPU_CX = clock->year;
+  CPU_DH = clock->month;
+  CPU_DL = clock->day;
+  CPU_AH = 0x2b;
+  fcom_intcall(cpu, c->command_psp, 0x21, "FCOM WIFI date");
+  if (CPU_AL != 0)
+    return false;
+  CPU_CH = clock->hour;
+  CPU_CL = clock->minute;
+  CPU_DH = clock->second;
+  CPU_DL = clock->hundredth;
+  CPU_AH = 0x2d;
+  fcom_intcall(cpu, c->command_psp, 0x21, "FCOM WIFI time");
+  return CPU_AL == 0;
+}
+
+static int __hfa_func(fcom_net_open)(void *context, const char *name, bool create)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+
+  return create ? fcom_create_mode(c->cpu, c->command_psp, *c->g, name, 0)
+                : dos_open_read(c->cpu, c->command_psp, *c->g, name);
+}
+
+static int __hfa_func(fcom_net_read)(void *context, int handle, void *data, uint32_t len)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+  uint32_t done = 0;
+
+  while (done < len) {
+    int count = fcom_read(c->cpu, c->command_psp, *c->g, (UWORD)handle);
+
+    if (count < 0)
+      return count;
+    if (count == 0)
+      break;
+    if ((uint32_t)count > len - done)
+      count = (int)(len - done);
+    memcpy((UBYTE *)data + done, c->g->io(), (size_t)count);
+    done += (uint32_t)count;
+  }
+  return (int)done;
+}
+
+static int __hfa_func(fcom_net_write)(void *context, int handle, const void *data, uint32_t len)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+  uint32_t done = 0;
+
+  while (done < len) {
+    uint32_t count = len - done;
+
+    if (count > decltype(c->g->io())::size())
+      count = decltype(c->g->io())::size();
+    memcpy(c->g->io(), (const UBYTE *)data + done, count);
+    if (fcom_copy_write(c->cpu, c->command_psp, *c->g,
+                        (UWORD)handle, (UWORD)count) < 0)
+      return -5;
+    done += count;
+  }
+  return (int)done;
+}
+
+static void __hfa_func(fcom_net_close)(void *context, int handle)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+
+  fcom_close(c->cpu, c->command_psp, (UWORD)handle);
+}
+
+static void __hfa_func(fcom_net_remove)(void *context, const char *name)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+
+  (void)dos_unlink(c->cpu, c->command_psp, *c->g, name);
+}
+
+/* WIFI, PING and WGET: see netdrv.c */
+static int __hfa_func(builtin_net)(CPU *cpu, UWORD command_psp,
+                                   const fcom_guest_ref &g, char *args)
+{
+  const char *name = g.filename();
+  const int wifi = command_is(name, "WIFI");
+  const int ping = command_is(name, "PING");
+
+  if (!wifi && !ping && !command_is(name, "WGET"))
+    return 0;
+
+  fcom_net_context context = { cpu, command_psp, &g };
+  char *time_zone = wifi ? fcom_env_alloc_value(command_psp, "TZ", 64u) : NULL;
+  const netdrv_shell shell = { &context, fcom_net_print, fcom_net_wait,
+                               fcom_net_set_clock, time_zone,
+                               fcom_net_open, fcom_net_read, fcom_net_write,
+                               fcom_net_close, fcom_net_remove };
+
+  g.errorlevel() = (UBYTE)(wifi ? netdrv_command(cpu, &shell, args)
+                         : ping ? netdrv_ping(&shell, args)
+                                : netdrv_download(&shell, args));
+  free(time_zone);
+  return 1;
+}
+
+/* JITMODE and JITMEM: see fcom/jit_shell.c */
+static int __hfa_func(builtin_jit)(CPU *cpu, UWORD command_psp,
+                                   const fcom_guest_ref &g, char *args)
+{
+  const int mode = command_is(g.filename(), "JITMODE");
+
+  if (!mode && !command_is(g.filename(), "JITMEM"))
+    return 0;
+
+  fcom_net_context context = { cpu, command_psp, &g };
+  const jit_shell shell = { &context, fcom_net_print };
+
+  g.errorlevel() = (UBYTE)(mode ? jitmode_command(&shell, args)
+                                : jitmem_command(&shell, args));
+  return 1;
+}
+
 static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
                        const fcom_guest_ref &g, char *args)
 {
@@ -7142,6 +7298,10 @@ static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
     builtin_which(cpu, command_psp, g, args);
     return 1;
   }
+
+  if (builtin_net(cpu, command_psp, g, args) ||
+      builtin_jit(cpu, command_psp, g, args))
+    return 1;
 
   if (command_is(g.filename(), "CTTY")) {
     builtin_ctty(cpu, command_psp, g, args);
