@@ -553,7 +553,7 @@ set(EMU_CORE_SOURCES
     src/fdd.c
     src/pci.c        # PCI bus
     src/misc.c       # Serial, RTC, CMOS
-    src/netdrv.c     # Packet driver for the USB modem, WIFI command
+    src/netdrv.c     # Packet driver for the USB modem; WIFI, PING, WGET
     src/timezone.c   # The variable TZ, for WIFI /T
 
     # Sound devices

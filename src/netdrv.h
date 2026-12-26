@@ -1,6 +1,6 @@
 /*
  * Network for DOS programs through the USB modem: a packet driver at INT 60h
- * and the WIFI command of the native shell.
+ * and the commands WIFI, PING and WGET of the native shell.
  */
 #ifndef NETDRV_H
 #define NETDRV_H
@@ -35,7 +35,7 @@ struct netdrv_clock {
     uint8_t month, day, hour, minute, second, hundredth;
 };
 
-/* What the WIFI command needs from the shell */
+/* What the commands need from the shell */
 struct netdrv_shell {
     void *context;
     void (*print)(void *context, const char *text);
@@ -44,9 +44,17 @@ struct netdrv_shell {
     /* Local date and time for DOS */
     bool (*set_clock)(void *context, const struct netdrv_clock *clock);
     const char *time_zone;              /* the variable TZ, or NULL */
+    /* Files of DOS: a handle or a number of bytes, less than 0 after an error */
+    int (*open)(void *context, const char *name, bool create);
+    int (*read)(void *context, int handle, void *data, uint32_t len);
+    int (*write)(void *context, int handle, const void *data, uint32_t len);
+    void (*close)(void *context, int handle);
+    void (*remove)(void *context, const char *name);
 };
-/* Returns the ERRORLEVEL */
+/* They return the ERRORLEVEL */
 int netdrv_command(struct CPU *cpu, const struct netdrv_shell *shell, char *args);
+int netdrv_ping(const struct netdrv_shell *shell, char *args);
+int netdrv_download(const struct netdrv_shell *shell, char *args);
 
 #ifdef __cplusplus
 }
