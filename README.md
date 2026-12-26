@@ -99,3 +99,5 @@ firmware/m2p2p-386-HSTX-504-P66-d0c00b8-ports-stats.uf2: 5ec3a2b-shell-stats plu
 firmware/m2p2p-386-HSTX-504-P66-d0c00b8-ports-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-stats.uf2: d0c00b8-ports-stats plus: a read of the SD card goes on for the sectors that follow (fewer commands); JITMODE shows the card's sectors, commands and time.
 firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-stats.uf2: 1e822a9-card-stats plus: DOS walks the FAT chain of a file sector by sector; JITMODE shows INT 21h by function and the SD card.
+firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
