@@ -13,12 +13,10 @@
 #define F32_HOT(name) __attribute__((noinline, used, section(".fast32.both"))) name
 #define F32_FLAT(name) __attribute__((noinline, used, section(".fast32.text"))) name     /* only in this variant */
 #define F32_PAGED(name) __attribute__((noinline, used, section(".fast32p.text"))) name
-#define F32_PAGED_DATA(name) __attribute__((section(".fast32p.data." #name))) name      /* there with the code only */
 #else
 #define F32_HOT(name) F32_CODE(name)
 #define F32_FLAT(name) F32_CODE(name)
 #define F32_PAGED(name) F32_CODE(name)
-#define F32_PAGED_DATA(name) name
 #endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
@@ -370,12 +368,40 @@ static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t addres
     return address < F16_LIMIT && n <= F16_LIMIT - address ? fast_memory + address : NULL;
 }
 
+#if F32_PAST_CACHE
+#include "past_cache.h"
+/* 64 bytes or more. Not where the last block was: that is in the cache still. */
+static bool f32_new_place(const uint8_t *d)
+{
+    static const uint8_t *last;
+    const bool is = d != last;
+    last = d;
+    return is;
+}
+static uint32_t F32_CODE(f32_fill_blocks)(uint8_t *d, uint32_t v, uint32_t bytes)
+{
+    return f32_new_place(d) ? past_fill(d, v, bytes) : 0u;
+}
+#endif
+static inline __attribute__((always_inline)) void f32_fill(uint8_t *d, uint32_t v, uint32_t bytes)
+{
+    uint32_t k = 0;
+#if F32_PAST_CACHE
+    if (bytes >= 64u) k = f32_fill_blocks(d, v, bytes);
+#endif
+    for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
+    for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
+}
+
 /* PSRAM gives the lines of the cache twice as fast one behind the other as
  * here and there: from it to it 64 bytes at once, not a word from here and one
  * to there. How many bytes that were: */
 static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t bytes)
 {
     uint32_t v[16], k = 0;
+#if F32_PAST_CACHE
+    if (f32_new_place(d) && (k = past_copy(d, s, bytes))) return k;
+#endif
     for (; k + sizeof(v) <= bytes; k += sizeof(v)) {
         for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(&v[i], s + k + 4u * i, 4);
         for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(d + k + 4u * i, &v[i], 4);
@@ -422,11 +448,7 @@ bool F32_CODE(f32_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_t
             uint32_t v = accumulator((uint8_t)size);
             if (size == 1u) v *= 0x01010101u;
             else if (size == 2u) v *= 0x00010001u;
-            uint32_t k = 0;
-            for (; k + 4u <= bytes; k += 4u)
-                __builtin_memcpy(d + k, &v, 4);
-            for (; k < bytes; ++k, v >>= 8)
-                d[k] = (uint8_t)v;
+            f32_fill(d, v, bytes);
             moved = bytes;
         } else if (d && !(di > si && di < si + bytes) && (s = f32_direct(si, bytes))) {
             f32_copy(d, s, bytes);

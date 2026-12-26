@@ -26,6 +26,7 @@ extern const uint32_t fast32p_x87[8];
 #define F32P_AT (fast32p_tables[-25])           /* where this one is, when C is called */
 #define F32P_TABLE (fast32p_tables[-13])        /* as F32_TABLE, F32_CUT */
 #define F32P_CUT (fast32p_tables[-14])
+#define F32P_MEMORY (fast32p_tables[-30])
 #define F32P_FRAME ((const uint32_t *)(uintptr_t)fast32p_tables[-28])
 #define F32P_PAGES 2048u        /* (F32P_TABLE_BYTES) */
 #define F32P_TAIL 1024u         /* a batch of 64 instructions goes on for less than this */
@@ -49,6 +50,7 @@ void fast32p_start(void)
     f32p_dirty = UINT32_MAX;
     f32p_seen = paging_changes - 1u;
     f32p_from = 0;
+    F32P_MEMORY = (uint32_t)(uintptr_t)fast_memory;
 }
 
 static inline __attribute__((always_inline)) bool f32p_here(const CPU *c)
@@ -96,7 +98,7 @@ static void f32p_accessed(uint32_t linear)      /* by code; the page is there */
  * not cross their end goes there directly, by C. A word: the number in
  * physical memory << 16 | that of the page << 2 | 2: to write, too | 1. */
 #define F32P_EDGES 16u
-static uint32_t F32_PAGED_DATA(f32p_edges)[F32P_EDGES];
+#define f32p_edges (fast32p_tables - 46)        /* (.Ledge reads them, too) */
 static inline uint32_t *f32p_edge_at(uint32_t k) { return &f32p_edges[(k ^ k >> 4) & (F32P_EDGES - 1u)]; }
 static inline __attribute__((always_inline)) uint8_t *f32p_edge(uint32_t offset, uint32_t size, bool store)
 {
@@ -418,11 +420,10 @@ static uint32_t f32p_block(CPU *c, uint32_t kind, uint32_t size, uint32_t left, 
     uint8_t *const s = from ? f32p_direct(si, false) : NULL;
     uint8_t *const d = f32p_direct(di, true);
     if (d && !from) {
-        uint32_t v = accumulator((uint8_t)size), k = 0;
+        uint32_t v = accumulator((uint8_t)size);
         if (size == 1u) v *= 0x01010101u;
         else if (size == 2u) v *= 0x00010001u;
-        for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
-        for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
+        f32_fill(d, v, bytes);
         JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
         XLAT_NOTE_WRITE((uint32_t)(d - fast_memory), bytes);
     } else if (d && s && !(d > s && d < s + bytes)) {
