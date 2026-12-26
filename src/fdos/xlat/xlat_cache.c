@@ -767,6 +767,9 @@ void *fast16_stats_memory(void)
 #else
 #define TRACES_BLOCK TRACES_MEMORY
 #endif
+#if !defined(XLAT_HOST_TEST)
+_Static_assert(TRACES_FAST32 + 4096u + FDOS_NATIVE_SPAN_TABLE_SIZE <= ARM_ELF_NATIVE_STACK_ARENA_SIZE, "psram_layout.h");
+#endif
 /* What a native program that runs guest programs (WINN) must have left */
 #define NATIVE_SPARE (1024u << 10)
 void *jit16_memory(uint32_t size)
@@ -1532,10 +1535,13 @@ void xlat_release(void)
 
 /* Paging goes on or off. What is translated here counts on physical
  * addresses, but for the traces of fast32p: those stay (jit32_piece()). */
+#if FAST16_JIT && FAST32
+bool fast32_keeps(void) { return !st && fast32_loaded && fast32_paged; }
+#endif
 void xlat_paging(void)
 {
 #if FAST16_JIT && FAST32
-    if (!st && fast32_loaded && fast32_paged) return;
+    if (fast32_keeps()) return;
 #endif
     xlat_flush();
 }

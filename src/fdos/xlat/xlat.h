@@ -478,6 +478,7 @@ void fast16_stats_exec_end(const char *path);
  * puts it there when a program runs enough protected-mode code; it stays
  * until the DOS program ends or JITMODE 0 comes. */
 extern bool fast32_loaded;
+bool fast32_keeps(void);        /* paging on or off does not unload it */
 bool fast32_load(uint32_t now);         /* now: instructions run so far */
 /* The interpreter of flat code with its traces, or that for paging and
  * segments with a base (fast32p_m33.S): is that one there? */

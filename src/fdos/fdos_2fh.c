@@ -12,6 +12,8 @@
 #include "../audio_trace.h"
 #include "../audio_stats.h"
 #include "../mem_cost.h"
+#include "hardware/clocks.h"
+#include "hardware/structs/qmi.h"
 #include "xlat/stream_trace.h"
 #include "xlat/workload.h"
 #if XLAT
@@ -1136,6 +1138,9 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             JITMODE /M): BX = the test, CX = segment of 64 KB below A000h
  *             that it overwrites; DX:AX = tenths of a clock, CF=0; CF=1: no
  *             such test (src/mem_cost.c), or no such memory.
+ *   AX=E30Fh  the clocks, in MHz: AX of the CPU, BX of PSRAM (0: none), CX
+ *             of flash as they are (the settings are a limit; qspi_tune()).
+ *             DX=5153h ('QS'), CF=0.
  *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
  *             older translator's arena only, which is JITMODE 0), SI = what
  *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
@@ -1300,6 +1305,17 @@ static void jit_2fh(CPU *cpu)
         CPU_AX = 0;
         cf = 0;
         break;
+    case 0x0F: {
+        const uint32_t hz = clock_get_hz(clk_sys) + 500000u;
+        const uint32_t flash = qmi_hw->m[0].timing & QMI_M0_TIMING_CLKDIV_BITS;
+        const uint32_t psram = qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS;
+        CPU_AX = (UWORD)(hz / 1000000u);
+        CPU_BX = (UWORD)(psram_detected_size() ? hz / 1000000u / (psram ? psram : 256u) : 0u);
+        CPU_CX = (UWORD)(hz / 1000000u / (flash ? flash : 256u));
+        CPU_DX = 0x5153;
+        cf = 0;
+        break;
+    }
     case 0x0D:
         if (CPU_BX == 1) {
             xlat_native_guests();

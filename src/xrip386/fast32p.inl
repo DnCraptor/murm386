@@ -96,7 +96,7 @@ static void f32p_accessed(uint32_t linear)      /* by code; the page is there */
  * not cross their end goes there directly, by C. A word: the number in
  * physical memory << 16 | that of the page << 2 | 2: to write, too | 1. */
 #define F32P_EDGES 16u
-static uint32_t f32p_edges[F32P_EDGES];
+static uint32_t F32_PAGED_DATA(f32p_edges)[F32P_EDGES];
 static inline uint32_t *f32p_edge_at(uint32_t k) { return &f32p_edges[(k ^ k >> 4) & (F32P_EDGES - 1u)]; }
 static inline __attribute__((always_inline)) uint8_t *f32p_edge(uint32_t offset, uint32_t size, bool store)
 {
@@ -336,6 +336,32 @@ void f32p_protect(uint32_t physical)
 }
 #endif
 
+/* 16-bit protected-mode code with paging (what a DOS extender has between the
+ * program and real mode) is for fast16 when all of conventional memory is
+ * where it is without: looked at when the TLBs lost their entries. As
+ * f32p_fill() it sets the dirty bits for good. The answer, bit 0; above it
+ * paging_changes and the privilege level then. */
+static uint32_t f32p_low;
+static __attribute__((noinline)) bool f32p_look_low(uint32_t now)
+{
+    const uint32_t need = USER_ACCESS ? 7u : 1u, entry = cr3 & PAGE_MASK, directory = physical_read32(entry);
+    uint32_t *const table = directory & 1u ? (uint32_t *)(void *)direct_frame(directory & PAGE_MASK) : NULL;
+    f32p_low = now;
+    if (!table || (directory & need) != need) return false;
+    for (uint32_t k = 0; k < F16_LIMIT >> 12; ++k)
+        if ((table[k] & (PAGE_MASK | need)) != (k << 12 | need)) return false;
+    if (!(directory & 0x20u)) physical_write32(entry, directory | 0x20u);
+    for (uint32_t k = 0; k < F16_LIMIT >> 12; ++k)
+        if ((table[k] & 0x60u) != 0x60u) table[k] |= 0x60u;
+    f32p_low = now | 1u;
+    return true;
+}
+static inline __attribute__((always_inline)) bool f32p_low_there(void)
+{
+    const uint32_t now = paging_changes << 2 | (USER_ACCESS ? 2u : 0u);
+    return (f32p_low & ~1u) == now ? f32p_low & 1u : f32p_look_low(now);
+}
+
 uint32_t F32_CODE(f32p_in)(uint16_t port, uint32_t size, uint32_t ip)
 {
     return f32_in(port, size, ip) | (f32p_seen != paging_changes);
@@ -358,6 +384,8 @@ uint32_t F32_CODE(f32p_fpu)(uint32_t opcode, uint32_t modrm, uint32_t offset)
 /* The host's address of a byte, or NULL: no plain memory. Can fault. */
 static uint8_t *f32p_direct(uint32_t linear, bool write)
 {
+    const uint32_t offset = linear - f32p_base, k = offset >> 12;
+    if (f32p_running && k < F32P_PAGES && f32p_pages[k] > 1u) return (uint8_t *)(uintptr_t)(f32p_pages[k] + offset);
     if (!(cr0 & CR0_PG)) {
         bool writable;
         uint8_t *const page = f32p_page(linear, &writable);
@@ -373,6 +401,44 @@ static uint8_t *f32p_direct(uint32_t linear, bool write)
         }
     }
     return TLB_HOST(entry, linear);
+}
+
+/* REP MOVS and STOS with DF clear: up to n elements at the linear addresses si
+ * and di, to the end of a page. How many; 0: only one by one. Can fault,
+ * before it does anything. */
+static uint32_t f32p_block(CPU *c, uint32_t kind, uint32_t size, uint32_t left, uint32_t si, uint32_t di)
+{
+#define active_cpu c
+    const bool from = kind == 0xA4;
+    uint32_t n = 0x1000u - (di & 0xFFFu);
+    if (from && 0x1000u - (si & 0xFFFu) < n) n = 0x1000u - (si & 0xFFFu);
+    n = n / size < left ? n / size : left;
+    if (!n) return 0;
+    const uint32_t bytes = n * size;
+    uint8_t *const s = from ? f32p_direct(si, false) : NULL;
+    uint8_t *const d = f32p_direct(di, true);
+    if (d && !from) {
+        uint32_t v = accumulator((uint8_t)size), k = 0;
+        if (size == 1u) v *= 0x01010101u;
+        else if (size == 2u) v *= 0x00010001u;
+        for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
+        for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
+        JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
+        XLAT_NOTE_WRITE((uint32_t)(d - fast_memory), bytes);
+    } else if (d && s && !(d > s && d < s + bytes)) {
+        f32_copy(d, s, bytes);
+        JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
+        XLAT_NOTE_WRITE((uint32_t)(d - fast_memory), bytes);
+    } else {
+        n = 0;
+        if (!d && s && bytes >= 4u) {       /* the device takes the block, or whole elements of it */
+            const uint32_t screen = cr0 & CR0_PG ? translate(di, true) : di;
+            if (screen - 0xA0000u < 0x10000u)
+                n = pc_guest_video_copy((uint32_t)(s - fast_memory), screen, bytes & ~3u) / size;
+        }
+    }
+    return n;
+#undef active_cpu
 }
 
 /* As f32_string(). The registers are those of the elements that are done,
@@ -391,34 +457,8 @@ bool F32_CODE(f32p_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_
     f32p_inside = true;
     while (left && !stop) {
         const uint32_t si = ds + dwordregs[regsi], di = es + dwordregs[regdi];  /* linear */
-        uint32_t n = 0;
-        if (!df && (kind == 0xA4 || kind == 0xAA)) {    /* to the end of a page */
-            n = 0x1000u - (di & 0xFFFu);
-            if (from && 0x1000u - (si & 0xFFFu) < n) n = 0x1000u - (si & 0xFFFu);
-            n = n / size < left ? n / size : left;
-        }
-        if (n) {
-            const uint32_t bytes = n * size;
-            uint8_t *const s = from ? f32p_direct(si, false) : NULL;
-            uint8_t *const d = f32p_direct(di, true);
-            if (d && !from) {
-                uint32_t v = accumulator((uint8_t)size), k = 0;
-                if (size == 1u) v *= 0x01010101u;
-                else if (size == 2u) v *= 0x00010001u;
-                for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
-                for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
-                JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
-            } else if (d && s && !(d > s && d < s + bytes)) {
-                f32_copy(d, s, bytes);
-                JIT32_NOTE((uint32_t)(d - fast_memory), bytes);
-            } else {
-                n = 0;
-                if (!d && s && bytes >= 4u) {           /* the device takes the block, or whole elements of it */
-                    const uint32_t screen = cr0 & CR0_PG ? translate(di, true) : di;
-                    if (screen - 0xA0000u < 0x10000u)
-                        n = pc_guest_video_copy((uint32_t)(s - fast_memory), screen, bytes & ~3u) / size;
-                }
-            }
+        if (!df && (kind == 0xA4 || kind == 0xAA)) {
+            const uint32_t n = f32p_block(c, kind, size, left, si, di);
             if (n) {
                 if (from) dwordregs[regsi] += n * size;
                 dwordregs[regdi] += n * size;
@@ -451,6 +491,32 @@ bool F32_CODE(f32p_string)(uint32_t opcode, uint32_t rep, uint32_t wide, uint32_
     f32p_compared[2] = 0;
     return stop || !rep || !dwordregs[regcx];
 #undef active_cpu
+}
+
+/* f32_step(): REP MOVS or STOS in code that the fast interpreters do not take,
+ * or with segments they do not (a DOS extender's buffer below 1 MB). As
+ * string_step() counts it: an element is an instruction, and one more ends it. */
+uint32_t F32_CODE(f32_rep)(CPU *c, uint32_t opcode, uint32_t max)
+{
+    const uint32_t size = !(opcode & 1u) ? 1u : opsize32 ? 4u : 2u, count = address_register(regcx);
+    const uint32_t si = address_register(regsi), di = address_register(regdi);
+    uint32_t n = 0;
+    if (!count) return 1u;
+    if (!addrsize32) {                          /* not past the end of 64 KB */
+        const uint32_t last = opcode & 8u || di > si ? di : si, room = (0x10000u - last) / size;
+        if (max > room) max = room;
+    }
+    if (max && !df && a20_enabled && extended_memory == fast_memory + 0x100000u)
+        n = f32p_block(c, opcode & 0xFEu, size, count < max ? count : max, useseg + si, ES_BASE + di);
+    if (!n) {
+        string_step((uint8_t)opcode, (uint8_t)size);
+        return 1u;
+    }
+    if (!(opcode & 8u)) add_address_register(regsi, (int32_t)(n * size));
+    add_address_register(regdi, (int32_t)(n * size));
+    add_address_register(regcx, -(int32_t)n);
+    XRIP_IP = firstip;
+    return n;
 }
 
 static uint32_t F32_PAGED(f32p_run)(uint32_t count, CPU *c, bool traces)

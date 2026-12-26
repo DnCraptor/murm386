@@ -142,7 +142,7 @@ static void store(uint16_t at)  /* MOV WORD [at], imm16: the caller adds the wor
  * data; the last ones are special. Behind them the stack of ring 0 and the
  * TSS: half of the programs run in ring 3, most of these without the I/O
  * privilege, and the TSS allows them half of the ports. */
-#define TABLES 0x1E0000u
+#define TABLES 0x80000u         /* (above all that is in conventional memory) */
 #define RING0_STACK SELECTORS
 #define TSS (SELECTORS + 1u)
 #define TSS_AT (TABLES + 0x1000u)
@@ -160,11 +160,15 @@ static uint16_t good_selector(void)
     return (uint16_t)(8u * (2u + below(VIDEO - 2u)) | level);
 }
 #define SAME_CODE(cs) ((cs) ^ 8u * below(2))
+static void system_tables(void)
+{
+    gdtr.base = TABLES; gdtr.limit = (uint16_t)((TSS + 1u) * 8u - 1u);
+    idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
+    tr_selector = 8 * TSS;
+    tr = (table_register_t){ TSS_AT, TSS_LIMIT };
+}
 static void descriptors(void)
 {
-    const uint32_t limit = (TSS + 1u) * 8u - 1u;
-    gdtr.base = TABLES; gdtr.limit = (uint16_t)limit;
-    idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
     for (unsigned k = 0; k < SELECTORS; ++k) {
         uint32_t type = k < FIRST_DATA ? 0x9A : below(6) ? 0x92 : 0x90;
         uint32_t base = below(2) ? below(0x30000) : 0x110000u + below(0xA0000);
@@ -189,8 +193,30 @@ static void descriptors(void)
     memset(ram + TSS_AT, 0, 0x68);
     memcpy(ram + TSS_AT + 4, (uint32_t[2]){ 0x8000u, 8u * RING0_STACK }, 8);        /* ESP0, SS0 */
     ram[TSS_AT + 0x66] = 0x68;                      /* the I/O bitmap: random */
-    tr_selector = 8 * TSS;
-    tr = (table_register_t){ TSS_AT, TSS_LIMIT };
+}
+/* Half of the programs have paging: all memory where it is without, mostly.
+ * Then fast16 runs them, else f32_step() and XRIP. */
+#define DIRECTORY (TABLES + 0x18000u)   /* and its page table */
+static bool paging;
+static void page_tables(uint32_t code)
+{
+    uint32_t *const directory = (uint32_t *)(ram + DIRECTORY), *const table = directory + 1024;
+    memset(directory, 0, 0x2000);
+    directory[0] = (DIRECTORY + 0x1000u) | 7u | (rnd() & 0x20u);
+    for (uint32_t k = 0; k < RAM_SIZE >> 12; ++k) table[k] = k << 12 | 7u | (rnd() & 0x60u);
+    if (below(3)) return;
+    for (unsigned n = 1 + below(8); n--;) {
+        const uint32_t k = below(0x1C0);
+        if (k - (code >> 12) + 1u < 4u || k - (TABLES >> 12) < 0x20u) continue;     /* (the program is compared where it was put) */
+        const unsigned kind = below(4);
+        table[k] = kind == 0 ? table[k] & ~1u : kind == 1 ? table[k] & ~2u : kind == 2 ? table[k] & ~4u
+                 : (table[k] & 0xFFFu) | (code < 0x100000u ? 0x110u + below(0xA0) : below(0xA0)) << 12;
+    }
+}
+static void same_tables(uint8_t *to)    /* but for bits of use that only one of them set */
+{
+    uint32_t *const p = (uint32_t *)(ram + DIRECTORY), *const q = (uint32_t *)(to + DIRECTORY);
+    for (unsigned k = 0; k < 2048; ++k) if (!((p[k] ^ q[k]) & ~0x60u)) p[k] = q[k];
 }
 /* The programs of ring 3 have segments of ring 3, but for a few. */
 static void set_level(unsigned to)
@@ -460,6 +486,11 @@ static void set(const struct state *t)
     set_code32(false);
     stack32 = segment_big[t->seg[regss] >> 3];
     cpl = level;
+    a20_enabled = 1;                        /* (there may have been a triple fault) */
+    system_tables();
+    cr3 = DIRECTORY;
+    set_cr0(paging ? cr0 | CR0_PE | CR0_PG : (cr0 | CR0_PE) & ~CR0_PG);
+    flush_tlb();
 #endif
 }
 static void get(struct state *t)
@@ -538,9 +569,13 @@ static int program(uint32_t seed)
     set_level(rnd() & 1 ? 3 : 0);
     if (!below(4)) t0.flags |= 0x3000u;             /* IOPL */
     bool video = false;
+    paging = rnd() & 1;
+    const bool low = paging && below(4);            /* (fast16 has these) */
     for (int k = 0; k < 6; ++k) {
-        const unsigned s = k == regcs ? 2 + below(FIRST_DATA - 2) : k == regss ? FIRST_DATA + below(VIDEO - FIRST_DATA)
+        unsigned s;
+        do s = k == regcs ? 2 + below(FIRST_DATA - 2) : k == regss ? FIRST_DATA + below(VIDEO - FIRST_DATA)
                          : below(12) ? 2 + below(VIDEO - 2) : VIDEO;
+        while (low && segment_at[s] >= 0x90000u);
         t0.seg[k] = (uint16_t)(8 * s | level);
         t0.base[k] = segment_at[s];
         video |= s == VIDEO;
@@ -610,6 +645,9 @@ static int program(uint32_t seed)
     const uint8_t beyond = ram[at + code_len];
     ram[at + code_len] = (uint8_t)times;
 #endif
+#ifdef PROTECTED
+    page_tables(at);
+#endif
     memcpy(before, ram, used);
 
     bool ended = true;
@@ -661,6 +699,9 @@ static int program(uint32_t seed)
                     if (w < used) after[w] = (uint8_t)((after[w] & ~0x10) | (ram[w] & 0x10));
                     else f.hash = x.hash;               /* (or in a device) */
                 }
+#endif
+#ifdef PROTECTED
+            same_tables(after);
 #endif
             const bool memory = memcmp(after, ram, used) != 0;
             if (memcmp(&x, &f, sizeof(x)) || memory || !halted) {
@@ -756,6 +797,7 @@ int main(int argc, char **argv)
 #ifdef PROTECTED
     a20_enabled = 1;
     descriptors();
+    system_tables();
     set_cr0(cr0 | CR0_PE);
 #endif
     unsigned ran = 0, failed = 0;

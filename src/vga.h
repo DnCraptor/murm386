@@ -62,7 +62,7 @@ uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
 #define VGA_LENDS 1
 #define VGA_LENT_FROM 0x31000u
 #ifndef VGA_LENT_CHAINED
-#define VGA_LENT_CHAINED 0x19000u       /* (as much as PSRAM has room for: TRACES_BLOCK) */
+#define VGA_LENT_CHAINED 0x10000u       /* (a copy of it is in TRACES_BLOCK) */
 #endif
 #define VGA_LENT_BYTES (0x40000u - VGA_LENT_CHAINED)    /* at most */
 /* From where on it can be lent now, or 0 */

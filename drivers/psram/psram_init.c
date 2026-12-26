@@ -128,6 +128,13 @@ void __no_inline_not_in_flash_func(psram_init_with_freq)(uint cs_pin, int freq_m
  * This function MUST run from RAM, not flash, as it reconfigures the XIP controller.
  */
 static uint8_t psram_id[2];
+static size_t detected_psram_size;
+
+/* RP2350 XIP M1 (PSRAM) uncached/no-allocate alias.
+ * Cached M1 starts at 0x11000000; the equivalent uncached XIP window is
+ * 0x15000000. POST diagnostics use this alias so every access reaches the
+ * external PSRAM instead of being satisfied from the XIP cache. */
+#define PSRAM_UNCACHED_BASE_ADDR 0x15000000u
 
 #if QSPI_PSRAM_ALLOWED
 /* One direct-mode transfer with CS1 held for its whole length. In quad
@@ -202,6 +209,126 @@ void psram_get_id(uint8_t *mfid, uint8_t *kgd) {
     *kgd = psram_id[1];
 }
 
+/* ---- faster clocks of flash and PSRAM, tried out at boot ----
+ * How late the data of a read are taken (RXDELAY) has to fit the board, more
+ * so the faster the clock is. qspi_tune() finds the delays at which all comes
+ * back and takes the middle of them; a clock that works with none is not used. */
+#ifdef PSRAM_BOOT_IN_STACK_EXT
+#define PSRAM_BOOT_DATA(name) __attribute__((section(".core0_stack_ext." #name))) name
+#else
+#define PSRAM_BOOT_DATA(name) name
+#endif
+static uint32_t PSRAM_BOOT_DATA(tuned_hz) = 0;          /* clk_sys then */
+static uint32_t PSRAM_BOOT_DATA(tuned_psram) = 0;       /* the divisor << 8 | the delay; 0: none */
+#define FLASH_TUNE_MAX_HZ 135000000u
+#define PSRAM_TUNE_MAX_HZ 170000000u
+
+/* No access is under way when the register changes, nor is CS still low */
+static void PSRAM_BOOT_FUNC(qmi_timing)(unsigned window, uint32_t timing) {
+    const uint32_t irq = save_and_disable_interrupts();
+    __dsb();
+    for (volatile int i = 0; i < 64; i++);
+    qmi_hw->m[window].timing = timing;
+    (void)qmi_hw->m[window].timing;
+    __dsb();
+    for (volatile int i = 0; i < 8; i++);
+    restore_interrupts(irq);
+}
+
+static uint32_t qmi_with(uint32_t timing, uint32_t divisor, uint32_t delay) {
+    return (timing & ~(QMI_M1_TIMING_CLKDIV_BITS | QMI_M1_TIMING_RXDELAY_BITS)) |
+           delay << QMI_M1_TIMING_RXDELAY_LSB | divisor << QMI_M1_TIMING_CLKDIV_LSB;
+}
+
+#if QSPI_PSRAM_ALLOWED
+/* CS is high for as long as it was: MIN_DESELECT comes on top of half a clock of PSRAM */
+static uint32_t psram_with(uint32_t timing, uint32_t divisor, uint32_t delay) {
+    const uint32_t was = timing & QMI_M1_TIMING_CLKDIV_BITS;
+    return qmi_with(timing + (((was + 1u) / 2u - (divisor + 1u) / 2u) << QMI_M1_TIMING_MIN_DESELECT_LSB), divisor, delay);
+}
+#endif
+
+/* The delays, a bit each, at which 64 words past the cache read as they do
+ * now; for PSRAM also written so, and seen with the clock of now. */
+static uint32_t PSRAM_BOOT_FUNC(qmi_passes)(unsigned window, uint32_t timing, volatile uint32_t *at,
+                                            uint32_t step, bool writes) {
+    uint32_t kept[64], passes = 0;
+    const uint32_t irq = save_and_disable_interrupts();
+    const uint32_t was = qmi_hw->m[window].timing;
+    for (unsigned k = 0; k < 64u; ++k) kept[k] = at[k * step];
+    for (unsigned delay = 0; delay < 8u; ++delay) {
+        uint32_t wrong = 0;
+        for (unsigned round = 0; !wrong && round < 16u; ++round) {
+            const uint32_t change = writes ? 0x9E3779B9u * (round * 8u + delay + 1u) : 0u;
+            qmi_timing(window, timing | delay << QMI_M1_TIMING_RXDELAY_LSB);
+            if (writes) for (unsigned k = 0; k < 64u; ++k) at[k * step] = kept[k] ^ (change + k * 0x01000193u);
+            __dsb();
+            for (unsigned k = 0; k < 64u; ++k) wrong |= at[k * step] ^ kept[k] ^ (writes ? change + k * 0x01000193u : 0u);
+            if (!writes) continue;
+            qmi_timing(window, was);
+            for (unsigned k = 0; k < 64u; ++k) wrong |= at[k * step] ^ kept[k] ^ (change + k * 0x01000193u);
+        }
+        if (!wrong) passes |= 1u << delay;
+    }
+    qmi_timing(window, was);
+    if (writes) for (unsigned k = 0; k < 64u; ++k) at[k * step] = kept[k];
+    __dsb();
+    restore_interrupts(irq);
+    return passes;
+}
+
+/* The middle of the longest run of delays; -1: there are no two in a row.
+ * The field ends at 7, what works may not. */
+static int middle_delay(uint32_t passes) {
+    unsigned best = 0, first = 0;
+    for (unsigned from = 0; from < 8u; ++from) {
+        unsigned n = 0;
+        while (from + n < 8u && passes >> (from + n) & 1u) ++n;
+        if (n > best) best = n, first = from;
+    }
+    return best < 2u ? -1 : (int)(first + (first + best == 8u ? best / 2u : (best - 1u) / 2u));
+}
+
+/* At boot, before core 1 runs and before anything is in PSRAM: what the
+ * settings ask for. Flash has its clock from here on, as set_flash_timings()
+ * rounds it but never above 135 MHz; psram_use_tuned() is for PSRAM. */
+void qspi_tune(int flash_mhz, int psram_mhz) {
+    const uint32_t hz = tuned_hz = clock_get_hz(clk_sys);
+    const uint32_t flash = qmi_hw->m[0].timing, flash_now = flash & QMI_M0_TIMING_CLKDIV_BITS;
+    if (flash_mhz > 0) {
+        const uint32_t flash_hz = (uint32_t)flash_mhz * 1000000u;
+        uint32_t divisor = (hz + flash_hz - (flash_hz >> 4) - 1u) / flash_hz;
+        while (divisor < 2u || hz / divisor > FLASH_TUNE_MAX_HZ) ++divisor;
+        for (; divisor < (flash_now ? flash_now : 256u); ++divisor) {
+            const int delay = middle_delay(qmi_passes(0, qmi_with(flash, divisor, 0),
+                                                      (volatile uint32_t *)XIP_NOCACHE_NOALLOC_BASE + 1024, 2045u, false));
+            if (delay < 0) continue;
+            qmi_timing(0, qmi_with(flash, divisor, (uint32_t)delay));
+            break;
+        }
+    }
+#if QSPI_PSRAM_ALLOWED
+    /* psram_init_with_freq() never passes the setting; one above 133 MHz may be by 2 % (504 MHz: 168 for 166) */
+    if (psram_mhz <= 133 || psram_freq_cap_mhz > 0 || detected_psram_size < (1u << 20)) return;
+    const uint32_t psram = qmi_hw->m[1].timing, most = (uint32_t)psram_mhz * 1020000u;
+    const uint32_t divisor = (hz + most - 1u) / most;
+    if (divisor < 2u || hz / divisor <= 133500000u || hz / divisor > PSRAM_TUNE_MAX_HZ ||
+        divisor >= (psram & QMI_M1_TIMING_CLKDIV_BITS)) return;
+    const int delay = middle_delay(qmi_passes(1, psram_with(psram, divisor, 0), (volatile uint32_t *)PSRAM_UNCACHED_BASE_ADDR,
+                                              (detected_psram_size / 256u - 4u) / 4u, true));
+    if (delay >= 0) tuned_psram = divisor << 8 | (uint32_t)delay;
+#endif
+}
+
+/* After psram_init_with_freq() with the setting that qspi_tune() had */
+void psram_use_tuned(void) {
+#if QSPI_PSRAM_ALLOWED
+    const uint32_t psram = qmi_hw->m[1].timing;
+    if (tuned_psram && clock_get_hz(clk_sys) == tuned_hz && tuned_psram >> 8 < (psram & QMI_M1_TIMING_CLKDIV_BITS))
+        qmi_timing(1, psram_with(psram, tuned_psram >> 8, tuned_psram & 7u));
+#endif
+}
+
 /* The plain init, exactly as before the frank-386 v1.06 port: boards on
  * which PSRAM came up this way keep the same bring-up sequence. */
 void __no_inline_not_in_flash_func(psram_init)(uint cs_pin) {
@@ -217,14 +344,7 @@ void PSRAM_BOOT_FUNC(psram_reset_init)(uint cs_pin) {
     psram_init_with_freq(cs_pin, PSRAM_MAX_FREQ_MHZ);
 }
 
-static size_t detected_psram_size;
 static size_t psram_reserved_top;
-
-/* RP2350 XIP M1 (PSRAM) uncached/no-allocate alias.
- * Cached M1 starts at 0x11000000; the equivalent uncached XIP window is
- * 0x15000000. POST diagnostics use this alias so every access reaches the
- * external PSRAM instead of being satisfied from the XIP cache. */
-#define PSRAM_UNCACHED_BASE_ADDR 0x15000000u
 
 size_t psram_detected_size(void) {
     return detected_psram_size;

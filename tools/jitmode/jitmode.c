@@ -4,7 +4,7 @@
  *               only, 2 the interpreter with the traces it translates;
  *               starts the counters anew
  *   JITMODE /M  what accesses to PSRAM and flash cost (AX=E30Eh)
- *   JITMODE     the mode and the counters: of the last program that ran for
+ *   JITMODE     the mode, the clocks (AX=E30Fh) and the counters: of the last program that ran for
  *               3 seconds or more, if there was one */
 #include <dos.h>
 #include <stdio.h>
@@ -30,6 +30,14 @@ static unsigned long number(unsigned idx)
         return 0;
     code = r.x.bx;
     return (unsigned long)r.x.dx << 16 | r.x.ax;
+}
+
+static void clocks(const char *before, const char *after)
+{
+    union REGS r;
+    r.x.dx = 0;
+    if (call(0xE30F, &r) && r.x.dx == 0x5153)
+        printf("%sCPU %u MHz, PSRAM %u, flash %u%s", before, r.x.ax, r.x.bx, r.x.cx, after);
 }
 
 /* Time, share, instructions, clocks of each (504 MHz): 38 characters. All of
@@ -62,6 +70,7 @@ static int memory(void)
         puts("JITMODE /M needs 64 KB of free memory");
         return 1;
     }
+    clocks("", "\n");
     puts("clocks of an access to PSRAM; past: past the cache; wait: 96 clocks between");
     for (i = 0; i < sizeof(costs) / sizeof(costs[0]); ++i) {
         unsigned long tenths;
@@ -103,8 +112,10 @@ int main(int argc, char **argv)
     if (traces) {
         const unsigned mode = r.x.bx;
         r.x.bx = 1;
-        printf("mode %s%s\n", text_traces[mode],
+        printf("mode %s%s", text_traces[mode],
                mode != 1 && call(0xE301, &r) && !r.x.bx ? "; off now (JITMEM 0): interpreter only" : "");
+        clocks("; ", "");
+        puts("");
     }
     else
         printf("translated code %s; fast16 interpreter: %s\n", text[r.x.bx], r.x.cx == 0x4650 ? "yes" : "no");

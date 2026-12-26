@@ -67,20 +67,20 @@ void *jit16_table(void);                /* cpu_state.f16.table */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
 #ifndef JIT32_MEMORY
-#define JIT32_MEMORY 98304u             /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
+#define JIT32_MEMORY 114688u            /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
 #endif
 /* With so much room in SRAM (jit32_move()) the tables are larger ones. */
 #ifndef JIT32_BIG
 #define JIT32_BIG 0x18000u
 #endif
 #ifndef JIT32_TRACES
-#define JIT32_TRACES 704u
+#define JIT32_TRACES 900u
 #endif
 #ifndef JIT32_SLOTS
 #define JIT32_SLOTS 1024u
 #endif
 #ifndef JIT32_HOT
-#define JIT32_HOT 100u                  /* as JIT16_HOT, JIT16_BATCH */
+#define JIT32_HOT 64u                   /* as JIT16_HOT, JIT16_BATCH */
 #endif
 #ifndef JIT32_BATCH
 #define JIT32_BATCH 2048u

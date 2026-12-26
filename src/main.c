@@ -1991,6 +1991,34 @@ static void __attribute__((noreturn)) run_safe_setup(void) {
     hard_reboot();
 }
 
+/* The clocks of flash and PSRAM from config.ini, which is read later: flash
+ * cannot change its clock once core 1 runs, unless that of the CPU does. */
+static int memory_clocks_ini(void *user, const char *section, const char *name, const char *value) {
+    int *const mhz = user;
+    if (strcmp(section, "murm-286") != 0 && strcmp(section, "murm386") != 0) return 1;
+    if (strcmp(name, "flash_freq") == 0) mhz[0] = atoi(value);
+    else if (strcmp(name, "psram_freq") == 0) mhz[1] = atoi(value);
+    return 1;
+}
+static void tune_memory_clocks(void) {
+#ifndef PIN_CLOCKS
+    int mhz[2] = { FLASH_MAX_FREQ_MHZ, PSRAM_MAX_FREQ_MHZ };
+    FIL fp;
+    if (f_open(&fp, CONFIG_FILE_PATH, FA_READ) == FR_OK) {
+        const FSIZE_t size = f_size(&fp);
+        char *const content = malloc(size + 1);
+        UINT bytes_read;
+        if (content && f_read(&fp, content, size, &bytes_read) == FR_OK) {
+            content[bytes_read] = '\0';
+            ini_parse_string(content, memory_clocks_ini, mhz);
+        }
+        free(content);
+        f_close(&fp);
+    }
+    qspi_tune(mhz[0], mhz[1]);
+#endif
+}
+
 static bool init_hardware(void) {
     // Before the overclock and before PSRAM: on flash shipped with QE=0
     // both fail (see flash_ensure_qe)
@@ -2193,6 +2221,9 @@ static bool init_hardware(void) {
 #endif
     }
 
+    if (res == FR_OK && !config_safe_setup)
+        tune_memory_clocks();   // core 1 does not run yet
+
     // Initialize VGA early so we can show errors on screen
     multicore_launch_core1(core1_entry);
 
@@ -2306,6 +2337,7 @@ static bool init_hardware(void) {
             cfg_flash != FLASH_MAX_FREQ_MHZ ||
             current_vreg_mv != vreg_to_mv(get_voltage_for_freq(cfg_cpu))) {
             reconfigure_clocks(cfg_cpu, cfg_psram, psram_pin, cfg_flash);
+            psram_use_tuned();
         }
 #endif
     }

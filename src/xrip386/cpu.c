@@ -1074,7 +1074,7 @@ static XRIP_LOOP_FN void op_grp5() {
 
 #include "protected.c.inl"
 
-static __time_critical_func() void op_0f() {
+static __attribute__((noinline)) void op_0f(void) {        /* (run_instructions() is in flash, too) */
     const uint8_t opcode = getmem8(CS_BASE, XRIP_IP);
     StepIP(1);
     if (!op_0f_system(opcode) && !op_0f_386(opcode)) cpu_fault(6);
