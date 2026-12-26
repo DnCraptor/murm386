@@ -1315,11 +1315,10 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
     PROF_T(t_dev);
     /* reset_request is handled in main.c via load_bios_and_reset() */
     int refresh = vga_step(pc->vga);
-    if (full) {
-        if (pc->enable_serial)
-            u8250_update(pc->serial);
+    if (pc->enable_serial)
+        u8250_update(pc->serial);
+    if (full)
         kbd_step(pc->i8042);
-    }
     pc_dev_enter();
     i8257_dma_run(pc->isa_dma);
     i8257_dma_run(pc->isa_hdma);

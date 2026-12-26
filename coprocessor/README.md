@@ -787,17 +787,33 @@ was reported in the captured benchmark round.
   at 70 Hz would avoid that.
 - [ ] INT 33h draws no pointer in Hercules graphics. The Microsoft driver
   does when the program writes 6 (page 0) or 5 (page 1) to 0040:0049.
-- [ ] TGA (`video=TGA`): to verify on hardware, on HDMI, HSTX and VGA:
-  text in 40 and 80 columns, modes 04h-06h and 08h-0Ah, page flipping
-  through 3DFh, games that look for a Tandy, and the sound chip. In the
-  modes 640 dots wide PIO HDMI approximates pairs of color 11 with 12-15,
-  as it does for the EGA.
+- [x] TGA (`video=TGA`) works on hardware. In the modes 640 dots wide PIO
+  HDMI approximates pairs of color 11 with 12-15, as it does for the EGA.
 - [ ] TGA: 640x200x16 of the Tandy 1000 SL/TL (array registers 5 and 8) is
   not there, and INT 33h draws no pointer in modes 04h-06h and 08h-0Ah.
 - [ ] TGA: the video RAM is not part of the 640 KiB. Games that draw into
   the page at the top of conventional RAM (int 12h size and up) show
   nothing.
 - [ ] EXT HOST/SLAVE has no Hercules and no TGA profile.
+
+## TODO: modem on COM1 (USB-UART bridge, ZiModem on an ESP32)
+
+- [x] COM1 is a 16550A at the guest's end of a byte channel. The USB
+  interrupt runs the bridge's bulk endpoints (`usbserial.c`), received
+  bytes wait in a 16 KB ring at the top of PSRAM, and nothing gets lost
+  while the guest works on the disk.
+- [ ] To verify on hardware: PPP at 115200 (EPPPDD and mTCP: HTGET, FTP of
+  a few megabytes each way, with disk activity), the bridge behind a hub
+  and plugged in later, the ESP32 flasher, a terminal that uses INT 14h,
+  EMS on a 4 MB board with the modem on.
+- [ ] ZiModem before the change of its PPP header drops full-size packets:
+  it sends FF 03 00 21 although EPPPDD asked for the short header, and
+  EPPPDD has no room for more than 1503 bytes. `mtu 1496` in MTCP.CFG
+  avoids that.
+- [ ] Nothing here can stop the ESP32: the bridge's RTS is its reset. A
+  sender faster than the guest for longer than 16 KB of data loses bytes.
+- [ ] An idea: a packet driver (INT 60h) in the firmware, with PPP or SLIP
+  behind it. DOS programs would need no UART and no resident EPPPDD.
 
 ## TODO: OSD
 
