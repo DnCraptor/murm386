@@ -251,8 +251,10 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 	case 0x3f8: case 0x3f9: case 0x3fa: case 0x3fb:
 	case 0x3fc: case 0x3fd: case 0x3fe: case 0x3ff:
 		val = 0xff;
-		if (pc->enable_serial)
+		if (pc->enable_serial) {
+			pc_input_seen();
 			val = u8250_reg_read(pc->serial, addr - 0x3f8);
+		}
 		return val;
 	case 0x2f8: case 0x2f9: case 0x2fa: case 0x2fb:
 	case 0x2fc: case 0x2fd: case 0x2fe: case 0x2ff:
@@ -357,6 +359,7 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		return 0xff;
 	case 0x00: case 0x01: case 0x02: case 0x03:
 	case 0x04: case 0x05: case 0x06: case 0x07:
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_dma);
 		val = i8257_read_chan(pc->isa_dma, addr - 0x00, 1);
 		return val;
 	case 0xf1f4: {
@@ -379,10 +382,12 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		/* SN76489 is write-only; return 0xFF on read when Tandy active */
 		if (pc->tandy_enabled)
 			return 0xff;
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_hdma);
 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
 		return val;
 	case 0xc2: case 0xc4: case 0xc6:
 	case 0xc8: case 0xca: case 0xcc: case 0xce:
+		if (pc->sb16_enabled) sb16_look(pc->sb16, pc->isa_hdma);
 		val = i8257_read_chan(pc->isa_hdma, addr - 0xc0, 1);
 		return val;
 	case 0xd0: case 0xd2: case 0xd4: case 0xd6:
@@ -869,8 +874,10 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		return;
 	case 0x3f8: case 0x3f9: case 0x3fa: case 0x3fb:
 	case 0x3fc: case 0x3fd: case 0x3fe: case 0x3ff:
-		if (pc->enable_serial)
+		if (pc->enable_serial) {
+			pc_input_seen();
 			u8250_reg_write(pc->serial, addr - 0x3f8, val);
+		}
 		return;
 #if EMULATE_LTEMS
     case 0x260: case 0x261: case 0x262: case 0x263:
@@ -1307,25 +1314,37 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
         pc_last_full_service = pc_last_device_service;
 #endif
 
+    /* What has nothing to do is not called: this code is in SRAM, most of the
+     * functions are in flash, and what they read of it pushes the lines of the
+     * guest out of the XIP cache, 2500 times a second. */
     if (full) {
         /* Завершение отложенного INT 15h/AH=83h (см. bios_15h.c). */
         extern void bios_15h_event_wait_tick(void);
-        bios_15h_event_wait_tick();
+        extern bool event_wait_armed;
+        if (event_wait_armed)
+            bios_15h_event_wait_tick();
     }
 
     PROF_T(t_dev);
     /* reset_request is handled in main.c via load_bios_and_reset() */
     int refresh = vga_step(pc->vga);
-    if (pc->enable_serial)
-        u8250_update(pc->serial);
+    if (pc->enable_serial) {
+        const bool busy = u8250_busy(pc->serial);
+        if (busy)
+            pc_input_seen();
+        if (busy || poll)
+            u8250_update(pc->serial);
+    }
     if (netdrv_active)
         netdrv_service();
     if (full)
         kbd_step(pc->i8042);
     pc_dev_enter();
-    i8257_dma_run(pc->isa_dma);
-    i8257_dma_run(pc->isa_hdma);
-    sb16_service(pc->sb16, get_uticks());
+    const unsigned later = sb16_later(pc->sb16, get_uticks(), SB16_SERVICE_US);
+    i8257_dma_run_but(pc->isa_dma, later);
+    i8257_dma_run_but(pc->isa_hdma, later >> 4);
+    if (!later)
+        sb16_service(pc->sb16, get_uticks());
     csm_service();
     if (full && pc->fdc) fdc_tick(pc->fdc);
     pc_dev_leave();
@@ -1382,8 +1401,9 @@ static void __no_inline_not_in_flash_func(pc_service_due)(PC *pc)
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
     if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US) {
-        /* (the poll also sets the speed of the USB modem) */
-        const bool often = pc->enable_serial || (uint32_t)(now - pc_last_input) < 1000000u;
+        /* (the poll also sets the speed of the USB modem: a use of COM1 is
+         * input too) */
+        const bool often = netdrv_active || (uint32_t)(now - pc_last_input) < 1000000u;
         const uint32_t every = often ? PC_POLL_US : 2u * PC_POLL_US;
         pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= every);
     }

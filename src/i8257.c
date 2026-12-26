@@ -400,6 +400,12 @@ static void __not_in_flash_func(i8257_channel_run)(I8257State *d, int ichan)
 
 void __not_in_flash_func(i8257_dma_run)(void *opaque)
 {
+    i8257_dma_run_but(opaque, 0);
+}
+
+/* ... all but the channels of a mask */
+__attribute__((noinline)) void __not_in_flash_func(i8257_dma_run_but)(void *opaque, unsigned skip)
+{
     I8257State *d = opaque;
     int ichan;
     int rearm = 0;
@@ -418,7 +424,7 @@ void __not_in_flash_func(i8257_dma_run)(void *opaque)
 
         uint8_t pending = d->request |
                           __atomic_load_n(&d->dreq, __ATOMIC_ACQUIRE);
-        if ((0 == (d->mask & mask)) && (0 != (pending & mask))) {
+        if ((0 == ((d->mask | skip) & mask)) && (0 != (pending & mask))) {
             i8257_channel_run(d, ichan);
             rearm = 1;
         }

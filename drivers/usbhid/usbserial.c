@@ -274,6 +274,11 @@ bool usbserial_connected(void)
     return owner == OWNER_COM1 && usbserial_iface_ready();
 }
 
+bool __not_in_flash_func(usbserial_rx_waiting)(void)
+{
+    return rx_head != rx_tail;
+}
+
 bool usbserial_read_byte(uint8_t *value)
 {
     /* What is here before a new speed is set was sent at the old one */
@@ -616,6 +621,7 @@ bool usbserial_program_read_byte(uint8_t *value, uint32_t timeout_ms)
 void usbserial_set_rx_buffer(void *buffer, uint32_t size) { (void)buffer; (void)size; }
 bool usbserial_connected(void) { return false; }
 bool usbserial_read_byte(uint8_t *value) { (void)value; return false; }
+bool usbserial_rx_waiting(void) { return false; }
 void usbserial_discard_input(void) {}
 bool usbserial_tx_ready(void) { return true; }
 bool usbserial_write_byte(uint8_t value) { (void)value; return false; }

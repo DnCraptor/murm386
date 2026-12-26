@@ -43,6 +43,7 @@ typedef uint32_t hwaddr;
 typedef void IsaDma;
 
 void i8257_dma_run(void *opaque);
+void i8257_dma_run_but(void *opaque, unsigned skip);
 void i8257_dma_run_channel(void *opaque, int nchan);
 
 uint32_t i8257_read_page(void *opaque, uint32_t nport);
