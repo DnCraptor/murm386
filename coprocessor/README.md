@@ -833,9 +833,7 @@ was reported in the captured benchmark round.
 - [x] Verified on hardware: `WIFI` with ZiModem 4.0.3.4.
 - [x] `WIFI /T`, also `WIFI ON /T`, sets the DOS clock: SNTP to pool.ntp.org,
   the time zone from `TZ` (`timezone.c`). Without `/T` the clock stays as it
-  is.
-- [ ] To verify on hardware: `WIFI ON /T` and `WIFI /T`, then `DATE` and
-  `TIME`.
+  is. Verified on hardware.
 - [ ] Native network programs: ping, HTTPS download through ZiModem.
 
 ## TODO: OSD
