@@ -12,9 +12,7 @@ if(NOT PICO_PLATFORM STREQUAL "rp2350-arm-s")
     message(FATAL_ERROR "TACTICAL requires the RP2350 Arm platform")
 endif()
 
-if(NOT DEFINED ELF2EZ_TOOL)
-    set(ELF2EZ_TOOL "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/elf2ez${CMAKE_HOST_EXECUTABLE_SUFFIX}")
-endif()
+include(../api/ez-publish.cmake)
 
 set(GEOSCAPE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../geoscape)
 
@@ -58,9 +56,4 @@ target_compile_options(tactical PRIVATE
 )
 target_link_options(tactical PRIVATE -r -nostdlib -no-pie)
 
-add_custom_command(TARGET tactical POST_BUILD
-    COMMAND "${ELF2EZ_TOOL}" /y --thumb2 -o
-        "${CMAKE_CURRENT_BINARY_DIR}/TACTICAL.EXE" "$<TARGET_FILE:tactical>"
-    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/TACTICAL.EXE"
-    VERBATIM
-)
+ez_publish(tactical "${COMPILED_GAMES}/ufo/UFO2EXE/TACTICAL.EXE" --thumb2)

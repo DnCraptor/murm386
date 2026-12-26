@@ -15,7 +15,7 @@ cmake -S apps/fkas -B build-fkas -DCMAKE_BUILD_TYPE=Release
 cmake --build build-fkas
 ```
 
-Output: `apps/compiled/fkas.com`.
+Output: `apps/compiled/fdos/gcc/fkas.com`.
 Host build (no Pico SDK): add `-DFKAS_HOST=ON` in a separate build directory.
 
 The compiler proper emits assembly, not an ELF, even with a `.elf` extension.

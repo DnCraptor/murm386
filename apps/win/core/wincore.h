@@ -299,6 +299,8 @@ int      win_pe_file_resource(const char *path, uint16_t type, uint16_t id, uint
 /* profile.c: the Windows directory's file, or the system one's if only it
  * has it */
 void     win_find_path(const char *name, char *out, int size);
+/* a native module's: the system directory's file, or the Windows one's */
+void     win_module_path(const char *name, char *out, int size);
 
 /* logo.c */
 void     win_logo_skip(void);

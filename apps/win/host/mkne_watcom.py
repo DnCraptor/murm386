@@ -186,6 +186,16 @@ OWMORE, OWDRV (OWDRV.DLL): the rest of Windows 3.1's USER, KERNEL and SHELL:
     Beta 259, gone 2; spi: beep 1 0, mouse 6 10 1, spacing 77, font MS Sans
     Serif -8", "input: keys 1 chars 1, mouse 320,200; wnet 0 1; icon 32x32;
     menu 1 1; wallpaper 1"
+OWVFW, OWVIDC (OWVIDC.DRV): movies of a codec of Video for Windows' kind, by
+    MCI (WINN's own AVI player runs the driver): the codec SYSTEM.INI's
+    [drivers] names, its pictures of 16 bits (386 code in a segment it makes
+    32-bit, DPMI 0009h; the picture over 64K), of 24, of 8 with its colours;
+    each a frame and below it an earlier one; a movie of Indeo's (IV31), the
+    driver under its file's name, IR32.DLL, in the system directory; one it
+    faults in: "open 0 put 0 seek 0 0 at 7" (11, 7, 7, 5), "A driver caused a
+    General Protection Fault in module IR32 at 0001:025B" (XRIP does not
+    check a write through a null selector: there the fault comes later, at
+    another address)
 OW95: the rest of Win16's KERNEL, USER and GDI: SwitchStackTo and
     SwitchStackBack (a local changed on the other stack), the sections'
     names, CreateDirectory, RemoveDirectory, DeleteFile, GetVersionEx, the
@@ -8402,6 +8412,606 @@ PROGRAMS = {
             'c404c300050003011700010004000301330001000300030164010200ff0003018a010100580003011c030200'
             '010000000000050000000000000000000000ffff00000000000000000000000c000000000000000000000000'
             '000000000000000000000200000002000000000000000020980200004f70656e20576174636f6d00'
+        )),
+    'OWVFW': (
+        # wcl -bt=windows -l=windows -ms -zW -k8k owvfw.c mmsystem.lib
+        # /*
+        #  * owvfw.c - movies of a codec installed in Windows (OWVIDC.DRV), by MCI:
+        #  * the one SYSTEM.INI's [drivers] names (its picture of 16 bits, of 24, of
+        #  * 8 with its colours), a frame each, a key frame or after some, one
+        #  * before; Indeo's by its file's name alone (the driver as IR32.DLL in the
+        #  * system directory, unless Windows has one there: that is not touched);
+        #  * one that faults.
+        #  */
+        # #include <windows.h>
+        # #include <mmsystem.h>
+        # #include <string.h>
+        #
+        # #define W 240
+        # #define H 160
+        # #define N 24
+        #
+        # static HWND wnd;
+        # static int line = 226;
+        # static WORD chunk[256];
+        # static struct { DWORD id, flags, off, size; } idx[N];
+        #
+        # static void say(LPSTR s)
+        # {
+        #     HDC dc = GetDC(wnd);
+        #     TextOut(dc, 8, line, s, lstrlen(s));
+        #     ReleaseDC(wnd, dc);
+        #     line += 16;
+        # }
+        #
+        # static WORD *rect(WORD *p, int x, int y, int w, int h, int c)
+        # {
+        #     *p++ = x; *p++ = y; *p++ = w; *p++ = h; *p++ = c;
+        #     return p;
+        # }
+        #
+        # /* a frame: a key one its background, a bar for each tenth; then a box
+        #  * moved from where it was */
+        # static int frame(int i, int bad)
+        # {
+        #     WORD *p = chunk + 1;
+        #     int k;
+        #     if (i == bad) {
+        #         chunk[0] = 0xdead;
+        #         return 2;
+        #     }
+        #     if (i % 12 == 0) {
+        #         p = rect(p, 0, 0, W, H, 0);
+        #         for (k = 0; k < 8; k++)
+        #             p = rect(p, 20 + 25 * k, 16, 24, 40, k);
+        #         p = rect(p, 0, H - 8, W, 8, i ? 5 : 3);
+        #     } else {
+        #         p = rect(p, 8 * i, 80, 40, 40, 0);
+        #     }
+        #     p = rect(p, 8 * i + 8, 80, 40, 40, 1);
+        #     p = rect(p, 8 * i + 16, 88, 24, 24, 2);
+        #     chunk[0] = (WORD)(p - chunk - 1) / 5;
+        #     return (int)(p - chunk) * 2;
+        # }
+        #
+        # static void put(BYTE *b, int at, DWORD v) { *(DWORD *)(b + at) = v; }
+        #
+        # static void movie(LPSTR name, LPSTR fourcc, int bad)
+        # {
+        #     static BYTE h[12 + 12 + 64 + 12 + 64 + 48 + 12];
+        #     HFILE f = _lcreat(name, 0);
+        #     DWORD at = 4, fcc = *(DWORD FAR *)fourcc;
+        #     int i;
+        #     memset(h, 0, sizeof(h));
+        #     _fmemcpy(h, "RIFF\0\0\0\0AVI LIST\0\0\0\0hdrlavih", 28);
+        #     put(h, 16, 4 + 64 + 12 + 64 + 48);
+        #     put(h, 28, 56); put(h, 32, 100000L); put(h, 48, N); put(h, 56, 1); put(h, 64, W); put(h, 68, H);
+        #     _fmemcpy(h + 88, "LIST\0\0\0\0strlstrh", 16);
+        #     put(h, 92, 4 + 64 + 48);
+        #     put(h, 104, 56);
+        #     _fmemcpy(h + 108, "vids", 4); put(h, 112, fcc);
+        #     put(h, 128, 1); put(h, 132, 10); put(h, 140, N);
+        #     _fmemcpy(h + 164, "strf", 4); put(h, 168, 40);
+        #     put(h, 172, 40); put(h, 176, W); put(h, 180, H); put(h, 184, 24L << 16 | 1); put(h, 188, fcc);
+        #     put(h, 192, (DWORD)W * H * 3);
+        #     _fmemcpy(h + 212, "LIST\0\0\0\0movi", 12);
+        #     _lwrite(f, (LPSTR)h, sizeof(h));
+        #     for (i = 0; i < N; i++) {
+        #         int n = frame(i, bad);
+        #         idx[i].id = 0x63643030L;                        /* 00dc */
+        #         idx[i].flags = i % 12 ? 0 : 0x10;
+        #         idx[i].off = at;
+        #         idx[i].size = n;
+        #         _lwrite(f, (LPSTR)&idx[i].id, 4);
+        #         _lwrite(f, (LPSTR)&idx[i].size, 4);
+        #         _lwrite(f, (LPSTR)chunk, n);
+        #         at += 8 + n;
+        #     }
+        #     put(h, 0, 0x31786469L);                             /* idx1 */
+        #     put(h, 4, sizeof(idx));
+        #     _lwrite(f, (LPSTR)h, 8);
+        #     _lwrite(f, (LPSTR)idx, sizeof(idx));
+        #     put(h, 0, at);
+        #     _llseek(f, 216, 0);
+        #     _lwrite(f, (LPSTR)h, 4);
+        #     put(h, 0, 212 + 8 + at + 8 + sizeof(idx));
+        #     _llseek(f, 4, 0);
+        #     _lwrite(f, (LPSTR)h, 4);
+        #     _lclose(f);
+        # }
+        #
+        # /* a frame of the movie at x, then an earlier one (from its key frame) over it */
+        # static void show(LPSTR name, LPSTR what, int x, int a, int b)
+        # {
+        #     static char s[128], mode[16];
+        #     DWORD r1, r2, r3, r4;
+        #     wsprintf(s, "open %s type avivideo alias v", name);
+        #     r1 = mciSendString(s, NULL, 0, NULL);
+        #     wsprintf(s, "window v handle %u", (UINT)wnd);
+        #     mciSendString(s, NULL, 0, NULL);
+        #     wsprintf(s, "put v destination at %d 8 144 96", x);
+        #     r2 = mciSendString(s, NULL, 0, NULL);
+        #     wsprintf(s, "seek v to %d", a);
+        #     r3 = mciSendString(s, NULL, 0, NULL);
+        #     wsprintf(s, "put v destination at %d 112 144 96", x);
+        #     mciSendString(s, NULL, 0, NULL);
+        #     wsprintf(s, "seek v to %d", b);
+        #     r4 = mciSendString(s, NULL, 0, NULL);
+        #     mode[0] = 0;
+        #     mciSendString("status v position", mode, sizeof(mode), NULL);
+        #     mciSendString("close v", NULL, 0, NULL);
+        #     wsprintf(s, "%s: open %ld put %ld seek %ld %ld at %s", what, r1, r2, r3, r4, (LPSTR)mode);
+        #     say(s);
+        # }
+        #
+        # static void copy(LPSTR from, LPSTR to)
+        # {
+        #     static char buf[1024];
+        #     HFILE a = _lopen(from, 0), b = _lcreat(to, 0);
+        #     int n;
+        #     while ((n = _lread(a, buf, sizeof(buf))) > 0)
+        #         _lwrite(b, buf, n);
+        #     _lclose(a);
+        #     _lclose(b);
+        # }
+        #
+        # LRESULT FAR PASCAL __export WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+        # {
+        #     if (msg == WM_DESTROY)
+        #         PostQuitMessage(0);
+        #     return DefWindowProc(h, msg, wp, lp);
+        # }
+        #
+        # int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int cs)
+        # {
+        #     static char ir32[144];
+        #     OFSTRUCT of;
+        #     WNDCLASS wc;
+        #     MSG m;
+        #     memset(&wc, 0, sizeof(wc));
+        #     wc.lpfnWndProc = WndProc;
+        #     wc.hInstance = inst;
+        #     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+        #     wc.hbrBackground = GetStockObject(WHITE_BRUSH);
+        #     wc.lpszClassName = "OWVFW";
+        #     RegisterClass(&wc);
+        #     wnd = CreateWindow("OWVFW", "OWVFW", WS_OVERLAPPEDWINDOW, 0, 0, 624, 350, NULL, NULL, inst, NULL);
+        #     ShowWindow(wnd, cs);
+        #     UpdateWindow(wnd);
+        #
+        #     movie("OWVFW.AVI", "OWV1", -1);
+        #     WritePrivateProfileString("drivers", "VIDC.OWV1", "OWVIDC.DRV", "SYSTEM.INI");
+        #     show("OWVFW.AVI", "16 bits", 8, 20, 7);
+        #     WritePrivateProfileString("drivers", "VIDC.OWV1", "OWVIDC.DRV 24", "SYSTEM.INI");
+        #     show("OWVFW.AVI", "24 bits", 160, 12, 11);
+        #     WritePrivateProfileString("drivers", "VIDC.OWV1", "OWVIDC.DRV 8", "SYSTEM.INI");
+        #     show("OWVFW.AVI", "8 bits", 312, 20, 7);
+        #     WritePrivateProfileString("drivers", "VIDC.OWV1", NULL, "SYSTEM.INI");
+        #
+        #     GetSystemDirectory(ir32, 128);
+        #     lstrcat(ir32, "\\IR32.DLL");
+        #     if (OpenFile(ir32, &of, OF_EXIST) != HFILE_ERROR)
+        #         say("Indeo: Windows has its own IR32.DLL, not tried");
+        #     else {
+        #         copy("OWVIDC.DRV", ir32);
+        #         movie("OWVFW.AVI", "IV31", -1);
+        #         show("OWVFW.AVI", "Indeo", 464, 20, 7);
+        #         movie("OWVFW.AVI", "IV31", 3);
+        #         show("OWVFW.AVI", "a fault", 464, 12, 5);
+        #         OpenFile(ir32, &of, OF_DELETE);
+        #     }
+        #     OpenFile("OWVFW.AVI", &of, OF_DELETE);
+        #     while (GetMessage(&m, NULL, 0, 0)) {
+        #         TranslateMessage(&m);
+        #         DispatchMessage(&m);
+        #     }
+        #     return m.wParam;
+        # }
+        bytes.fromhex(
+            '4d5a80000100000004000000ffff0000b8000000000000004000000000000000000000000000000000000000'
+            '00000000000000000000000000000000800000000e1fba0e00b409cd21b8014ccd2154686973206973206120'
+            '57696e646f77732031362d6269742065786563757461626c650d0a240000000000000000000000004e450501'
+            '850007000000000002030200001000206a09010000000200020004000d0040005000500063006b000c010000'
+            '000001000000020000000000000000038d00640c400d640cc807ca02410c500c054f57564657000007574e44'
+            '50524f43010000010006000d001100000455534552064b45524e454c03474449084d4d53595354454d010129'
+            '70060000094f575646572e45584500000000ccebfd90909090005589e550b81a00e8e50858535156575089d7'
+            'ff364a069affff000089c650b8080050ff36e00157ff76f657ff76f69affff0000509affff0000ff364a0656'
+            '9affff00008306e001108d66f85f5e595b5dc350b80600e8970858565589e589c6891483c602891c83c60289'
+            '0c83c6028b5606891483c6028b560889148d44025d5ec2040050b80e00e86508585351565789c739d0750cc7'
+            '06ca02addeb80200e9b90099bb0c00f7fb85d2755252b8a00050b9f00031dbb8cc02e896ff31f656ba280052'
+            '89f3d1e3d1e329f3b103d3e301f38d5714b91800bb1000e875ff4683fe087cdb85ff7405ba0500eb03ba0300'
+            '52ba080052b9f000bb980031d2eb1531c050b8280050b10389fad3e289c1bb5000b8cc02e83cffba010052ba'
+            '280052b103d3e78d5508b92800bb5000e824ffba020052ba1800528d5510b91800bb5800e810ff89c381ebca'
+            '02d1fb8d47ff31d2be0500f7f6a3ca0289d8d1e05f5e595bc350b80400e88907585689de89c301d38937894f'
+            '025ec35589e550b81c00e8700758565783ec0c89df894ef2525031c0509affff00008946f48946fac746f604'
+            '00c746f800008e46f2268b35268b7d02bbe00031d2b84c06e86807b81c0050bb10008cd9b84c068cdae87207'
+            'bbc00031c9ba1000b84c06e887ffbb380031c9ba1c00b84c06e879ffbba086b90100ba2000b84c06e86affbb'
+            '180031c9ba3000b84c06e85cffbb010031c9ba3800b84c06e84effbbf00031c9ba4000b84c06e840ffbba000'
+            '31c9ba4400b84c06e832ffb8100050bb2d008cd9b8a4068cdae8fe06bb740031c9ba5c00b84c06e813ffbb38'
+            '0031c9ba6800b84c06e805ffb8040050bb3e008cd9b8b8068cdae8d10689f389f9ba7000b84c06e8e7febb01'
+            '0031c9ba8000b84c06e8d9febb0a0031c9ba8400b84c06e8cbfebb180031c9ba8c00b84c06e8bdfeb8040050'
+            'bb43008cd9b8f0068cdae88906bb280031c9baa800b84c06e89efebb280031c9baac00b84c06e890febbf000'
+            '31c9bab000b84c06e882febba00031c9bab400b84c06e874febb0100b91800bab800b84c06e865fe89f389f9'
+            'babc00b84c06e858febb00c2b90100bac000b84c06e849feb80c0050bb48008cd9b820078cdae81506ff76f4'
+            '1eb84c0650b8e000509affff000031f6eb73b8100099b10489f3d3e38987ce048997d0048b46f68987d2048b'
+            '46f88987d40489f8998987d6048997d804ff76fab8ca0401d88946f01e50b80400509affff0000ff76fa8b56'
+            'f083c20c1e52b80400509affff0000ff76fa1eb8ca0250579affff00008d4508990146f61156f84683fe187d'
+            '308b560489f0e8ccfc89c7b10489f3d3e3c787ca043030c787cc04646389f099bb0c00f7fb85d27503e962ff'
+            '31c0e960ffbb6964b9783131d2b84c06e872fdbb800131c9ba0400b84c06e864fdff76fa1eb84c0650b80800'
+            '509affff0000ff76fa1eb8ca0450b88001509affff00008b5ef68b4ef831d2b84c06e834fdff76fa31c050b8'
+            'd8005031c0509affff0000ff76fa1eb84c0650b80400509affff00008b5ef681c364028b4ef883d10031d2b8'
+            '4c06e8fcfcff76fa31c050b804005031c0509affff0000ff76fa1eb84c0650b80400509affff0000ff76fa9a'
+            'ffff00008d66fc5f5e5dc202005589e550b83800e84e0458565783ec0c535152501eb85500501eb82c07509a'
+            'ffff000083c40c1eb82c075031c0505050509affff00008946f68956f4ff364a061eb87300501eb82c07509a'
+            'ffff000083c40a1eb82c075031c0505050509affff0000ff76041eb88600501eb82c07509affff000083c40a'
+            '1eb82c075031c0505050509affff000089c789d6ff76061eb8a700501eb82c07509affff000083c40a1eb82c'
+            '075031c0505050509affff00008946f88956faff76041eb8b400501eb82c07509affff000083c40a1eb82c07'
+            '5031c0505050509affff0000ff76081eb8a700501eb82c07509affff000083c40a1eb82c075031c050505050'
+            '9affff00008946f28956f0c606ac07001eb8d700501eb8ac0750b810005031c0509affff00001eb8e9005031'
+            'c0505050509affff00001eb8ac0750ff76f0ff76f2ff76faff76f85657ff76f4ff76f6ff76ecff76ee1eb8f1'
+            '00501eb82c07509affff000083c420b82c078cdae8fff98d66fc5f5e5dc206005589e550b81200e8db025856'
+            '575389cf525031c0509affff000089c657ff76fa31c0509affff000089c7561eb8bc0750b80004509affff00'
+            '0085c07e0e571ebabc0752509affff0000ebdf569affff0000579affff00008d66fc5f5e5dc31e5890455589'
+            'e51e8ed8b81200e87702837e0c02750831c0509affff0000ff760eff760cff760aff7608ff76069affff0000'
+            '1f5d4dca0a005589e5b8d600e8460281ecb400bb1a0031d28d46d4e86902c746d6ffffc746d8ffff8b460c89'
+            '46de31c05050b8007f509affff00008946e231c0509affff00008946e4c746ea19018c5eec8d56d41e529aff'
+            'ff00001eb81901501e50b8cf005031c0505050b8700250b85e015031c05050ff760c50509affff0000a34a06'
+            '50ff76049affff0000ff364a069affff0000b8ffff50bb1f018cd9b824018cdae834fa1eb84e01501eb84401'
+            '501eb83901501eb82e01509affff0000b8070050b8140050b8080050bb56018cd9b824018cdae824fd1eb84e'
+            '01501eb84401501eb85e01501eb82e01509affff0000b80b0050b80c0050b8a00050bb6c018cd9b824018cda'
+            'e8f2fc1eb84e01501eb84401501eb87401501eb82e01509affff0000b8070050b8140050b8380150bb81018c'
+            'd9b824018cdae8c0fc1eb84e01501eb844015031c050501eb82e01509affff00001eb8bc0b50b88000509aff'
+            'ff00001eb8bc0b501eb88801509affff00001eb8bc0b508d964cff1e52b80040509affff00003dffff740ab8'
+            '92018cdae8d3f7eb75bbbc0b8cd9b839018cdae8cefdb8ffff50bbc1018cd9b824018cdae828f9b8070050b8'
+            '140050b8d00150bbc6018cd9b824018cdae831fcb8030050bbc1018cd9b824018cdae8fef8b8050050b80c00'
+            '50b8d00150bbcc018cd9b824018cdae807fc1eb8bc0b508d964cff1e52b80002509affff00001eb82401508d'
+            '964cff1e52b80002509affff00008d56ee1e5231c05050509affff000085c074168d56ee1e529affff00008d'
+            '56ee1e529affff0000ebd78b46f289ec5dc20a008c16e201c33bc473132bc4f7d83b060a0077068cd03b06e2'
+            '017401c30e5ab81909bb0100e9f201537461636b204f766572666c6f772100515789c789d988d0571e078ae0'
+            'd1e9f3ab13c9f3aa5f89f85f59c35589e5565789c78b460489de8ec21e57918ed8d1e9f3a513c9f3a45f1f89'
+            'f85f5e5dc2020000eb0203009affff00000bc0750e5033c0ba0f00e86a0258b44ccd218c06e8015756065352'
+            '53be4c0c893603028c1e0502268a078804464384c075f589360a005b2bc0509affff000057579affff0000fc'
+            '1e07b94c0cbfca022bcf32c0f3aab8b40aa3ff01b8ffffa30102b430cd21a2ea018826eb019affff0000a2ec'
+            '018826ed0186e0a3ee0154583bc475120f01e0a90100740ab001a2f001b003a2f1011ebf0b0257b89000509a'
+            'ffff0000b80b02893e07028c1e0902b8ff00e86b01e87efce9f9004f70656e20576174636f6d20432f432b2b'
+            '31362052756e2d54696d652073797374656d2e20436f7079726967687420286329204f70656e20576174636f'
+            '6d20436f6e7472696275746f727320323030322d323032362e20506f7274696f6e7320436f70797269676874'
+            '20284329205379626173652c20496e632e20313938382d323030322e00c3cb005589e551565781ec800089c6'
+            '89df8d9e7aff8cd98ec2268a0484c074173c0d74138d46f939c3730c268a048ec14626880743ebe031c08ec1'
+            '5026c607001e8d9e7aff531eb8d4015031c0509affff000089f8e94400515689c189d6e8330185c0750689c8'
+            '89f2eb9889d8e92c0000c3c3535289c3833ec202007404ff16c202ff169c02baff00b81000e8a800ff169c02'
+            'ff169e0289d8e928fe5289c2ff169c02ff169e0289d0e918fe5589e5535289c3833f0075078d66fc5a5b5dc3'
+            '1eff171febf35589e5535289c38b47028b1785c0750485d274df1eff1f1febd95589e5535152565789c11ee8'
+            '13ffbfca0289fabbc40289fe88c839fb7316803f02750583c306ebf23a470172f689de8a4701ebef39fe7415'
+            '8d4402803c007508e88affc60402ebcbe89bffebf61f8d66f65f5e5a595b5dc35589e55351565789c11ee8bc'
+            'fe88d5bfca0289fabbca0289fe88c839fb7316803f02750583c306ebf23a470177f689de8a4701ebef39fe74'
+            '1c3a6c017305c60402ebd18d4402803c007505e827ffebeee83bffebe91f8d66f85f5eeb9f803ea002007503'
+            '31c0c35250cceb0657564944454fb8010083c404c30042000301120a020031000301020b0100010003011f00'
+            '010042000301370002005a0003013d00030021000301470001004400030198010200530003013c0302005600'
+            '030181030200560003019503020056000301a303020056000301100402005600030121040200560003014104'
+            '020054000301520402005600030179040200540003018a040200560003019204020051000301be040100a401'
+            '0301d1040400be020301ea040100a4010301fd040400be0203010f050100a401030122050400be0203013805'
+            '0100a40103014b050400be02030163050100a401030176050400be02030188050100a40103019b050400be02'
+            '0301bc050400be020301cc050400be020301fa050100a4010301280602005500030136060200530003014706'
+            '02005200030157060200560003015f0602005100030165060200510003018a060100060003019e0601006b00'
+            '0500c306010070060200c806010070060301d9060100ad000301e406030057000301f9060100390003011f07'
+            '0100290003012b0701002a000301340701007c0003015e070200810003019007020081000301c20702008100'
+            '0301f30702008100030101080200870003011008020059000301240802004a000301a80802004a000301bc08'
+            '02004a000301cb0801006c000301d908010071000301e3080100720003016f0902005b000301ae0902001e00'
+            '0301b509010005000200cf0901006a090301e009020003000000000005000000000000000000000052494646'
+            '00000000415649204c495354000000006864726c61766968004c495354000000007374726c73747268007669'
+            '64730073747266004c495354000000006d6f7669006f70656e202573207479706520617669766964656f2061'
+            '6c69617320760077696e646f7720762068616e646c652025750070757420762064657374696e6174696f6e20'
+            '6174202564203820313434203936007365656b207620746f2025640070757420762064657374696e6174696f'
+            '6e206174202564203131322031343420393600737461747573207620706f736974696f6e00636c6f73652076'
+            '0025733a206f70656e20256c642070757420256c64207365656b20256c6420256c64206174202573004f5756'
+            '4657004f575631004f575646572e4156490053595354454d2e494e49004f57564944432e4452560056494443'
+            '2e4f57563100647269766572730031362062697473004f57564944432e445256203234003234206269747300'
+            '4f57564944432e445256203800382062697473005c495233322e444c4c00496e64656f3a2057696e646f7773'
+            '2068617320697473206f776e20495233322e444c4c2c206e6f74207472696564004956333100496e64656f00'
+            '61206661756c74004f70656e20576174636f6d00e2000000ffff00000000000000000000000c000000000000'
+            '0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+            '0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+            '0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+            '0000000000000000000000000000000000000000000000000000000000000000250b250b0000000000000000'
+            '000000000000000000000000000000000000000000000000000000000020f2080000'
+        )),
+    'OWVIDC': (
+        # wasm owvid32.asm; wcc -3 -bt=windows -bd -zu -ms -zW -s owvidc.c; wlink
+        # system windows_dll name OWVIDC.DRV option packcode=0 file owvidc.o,owvid32.o
+        # ---- owvid32.asm
+        # ; owvid32.asm - 386 code of a 16-bit DLL: a segment its driver makes
+        # ; 32-bit (DPMI 0009h). Expand32: ECX indices at DS:ESI, of FS:EBX's words,
+        # ; to ES:EDI.
+        # .386p
+        # CODE32 segment para public use16 'CODE'
+        # assume cs:CODE32
+        # public Expand32_
+        # Expand32_ proc far
+        #         db 00Fh, 0B6h, 006h             ; next: movzx eax, byte ptr [esi]
+        #         db 046h                         ;       inc esi
+        #         db 064h, 066h, 08Bh, 004h, 043h ;       mov ax, fs:[ebx+eax*2]
+        #         db 066h, 0ABh                   ;       stosw
+        #         db 049h                         ;       dec ecx
+        #         db 075h, 0F2h                   ;       jnz next
+        #         db 066h, 0CBh                   ;       retf (of 16 bits)
+        # Expand32_ endp
+        # CODE32 ends
+        # end
+        # ---- owvidc.c
+        # /*
+        #  * owvidc.c - a codec of Video for Windows (OWVIDC.DRV), of movies OWVFW
+        #  * makes: a frame is rectangles over the one before (WORDs: how many, then
+        #  * x, y, width, height, colour of each). The pictures it gives: DIBs of 16
+        #  * bits (by 386 code, the picture over 64K), or as its parameters in
+        #  * SYSTEM.INI say, 24 or 8 with its own colours. A frame of 0DEADh
+        #  * rectangles: a fault.
+        #  */
+        # #include <windows.h>
+        # #include <string.h>
+        #
+        # #define FOURCC(a, b, c, d) ((DWORD)(a) | (DWORD)(b) << 8 | (DWORD)(c) << 16 | (DWORD)(d) << 24)
+        # #define ICM_DECOMPRESS_GET_FORMAT 0x400a
+        # #define ICM_DECOMPRESS_QUERY 0x400b
+        # #define ICM_DECOMPRESS_BEGIN 0x400c
+        # #define ICM_DECOMPRESS 0x400d
+        # #define ICM_DECOMPRESS_END 0x400e
+        # #define ICM_DECOMPRESS_GET_PALETTE 0x401e
+        # #define ICERR_UNSUPPORTED (-1L)
+        # #define ICERR_BADFORMAT (-2L)
+        # #define ICERR_MEMORY (-3L)
+        #
+        # typedef struct { DWORD dwSize, fccType, fccHandler, dwVersion, dwFlags, dwError; } ICOPEN;
+        # typedef struct {
+        #     DWORD dwFlags;
+        #     LPBITMAPINFOHEADER lpbiInput;
+        #     LPVOID lpInput;
+        #     LPBITMAPINFOHEADER lpbiOutput;
+        #     LPVOID lpOutput;
+        #     DWORD ckid;
+        # } ICDECOMPRESS;
+        # typedef struct {
+        #     int bits;
+        #     WORD w, h;
+        #     HGLOBAL picture;            /* its indices, bottom up */
+        # } CODEC;
+        #
+        # extern void far Expand32(void);
+        #
+        # static BYTE colours[8][3] = {
+        #     { 0, 0, 96 }, { 255, 255, 0 }, { 200, 0, 0 }, { 0, 160, 0 },
+        #     { 255, 255, 255 }, { 255, 128, 0 }, { 0, 160, 255 }, { 160, 160, 160 },
+        # };
+        # static WORD words[256];
+        #
+        # /* its 386 code's segment 32-bit */
+        # static int make32(void)
+        # {
+        #     WORD sel = SELECTOROF((LPVOID)Expand32), ok = 1;
+        #     _asm {
+        #         .386p
+        #         movzx eax, sel
+        #         lar ecx, eax
+        #         shr ecx, 8
+        #         or ch, 40h
+        #         mov bx, sel
+        #         mov ax, 9
+        #         int 31h
+        #         jnc done
+        #         mov ok, 0
+        #     done:
+        #     }
+        #     return ok;
+        # }
+        #
+        # static DWORD number(LPSTR p)
+        # {
+        #     DWORD n = 0;
+        #     while (*p >= '0' && *p <= '9')
+        #         n = n * 10 + *p++ - '0';
+        #     return n;
+        # }
+        #
+        # static LRESULT open(LPSTR params, ICOPEN FAR *ic)
+        # {
+        #     CODEC *c;
+        #     if (!ic || ic->fccType != FOURCC('v', 'i', 'd', 'c'))
+        #         return 0;
+        #     if (ic->fccHandler != FOURCC('O', 'W', 'V', '1') && ic->fccHandler != FOURCC('I', 'V', '3', '1')) {
+        #         ic->dwError = (DWORD)ICERR_UNSUPPORTED;
+        #         return 0;
+        #     }
+        #     c = (CODEC *)LocalAlloc(LPTR, sizeof(CODEC));
+        #     if (c)
+        #         c->bits = params ? (int)number(params) : 16;
+        #     if (c && !c->bits)
+        #         c->bits = 16;
+        #     return (LRESULT)(WORD)c;
+        # }
+        #
+        # static LRESULT query(CODEC *c, LPBITMAPINFOHEADER in, LPBITMAPINFOHEADER out)
+        # {
+        #     if (!in || in->biBitCount != 24 || in->biWidth & 3)
+        #         return ICERR_BADFORMAT;
+        #     return !out || (out->biBitCount == c->bits && !out->biCompression &&
+        #                     out->biWidth == in->biWidth && out->biHeight == in->biHeight) ? 0 : ICERR_BADFORMAT;
+        # }
+        #
+        # static void rects(CODEC *c, WORD FAR *p)
+        # {
+        #     BYTE _huge *pic = (BYTE _huge *)GlobalLock(c->picture);
+        #     WORD n = *p++, y;
+        #     if (n == 0xdead)
+        #         *(LPSTR)MAKELP(0, 1) = 1;
+        #     for (; n--; p += 5)
+        #         for (y = p[1]; y < p[1] + p[3]; y++)
+        #             _fmemset((LPSTR)(pic + (DWORD)(c->h - 1 - y) * c->w + p[0]), p[4], p[2]);
+        #     GlobalUnlock(c->picture);
+        # }
+        #
+        # static void give(CODEC *c, LPVOID to)
+        # {
+        #     BYTE _huge *s = (BYTE _huge *)GlobalLock(c->picture), _huge *d = (BYTE _huge *)to;
+        #     DWORD n = (DWORD)c->w * c->h;
+        #     WORD i;
+        #     if (c->bits == 16) {
+        #         WORD ssel = SELECTOROF((LPVOID)s), soff = OFFSETOF((LPVOID)s);
+        #         WORD dsel = SELECTOROF(to), doff = OFFSETOF(to), table = (WORD)words;
+        #         void (far *code32)(void) = Expand32;
+        #         for (i = 0; i < 8; i++)
+        #             words[i] = (WORD)colours[i][0] >> 3 << 10 | (WORD)colours[i][1] >> 3 << 5 | colours[i][2] >> 3;
+        #         _asm {
+        #             .386p
+        #             push esi
+        #             push edi
+        #             push ebx
+        #             push fs
+        #             push ds
+        #             pop fs
+        #             movzx ebx, table
+        #             movzx esi, soff
+        #             movzx edi, doff
+        #             mov ecx, n
+        #             mov es, dsel
+        #             mov ax, ssel
+        #             push ds
+        #             mov ds, ax
+        #             call dword ptr code32
+        #             pop ds
+        #             pop fs
+        #             pop ebx
+        #             pop edi
+        #             pop esi
+        #         }
+        #     } else if (c->bits == 8) {
+        #         hmemcpy(d, s, n);
+        #     } else {
+        #         while (n--) {
+        #             BYTE *k = colours[*s++];
+        #             *d++ = k[2];
+        #             *d++ = k[1];
+        #             *d++ = k[0];
+        #         }
+        #     }
+        #     GlobalUnlock(c->picture);
+        # }
+        #
+        # LRESULT FAR PASCAL __export DriverProc(DWORD id, HDRVR h, UINT msg, LPARAM l1, LPARAM l2)
+        # {
+        #     CODEC *c = (CODEC *)(WORD)id;
+        #     LPBITMAPINFOHEADER in = (LPBITMAPINFOHEADER)l1, out = (LPBITMAPINFOHEADER)l2;
+        #     ICDECOMPRESS FAR *d = (ICDECOMPRESS FAR *)l1;
+        #     RGBQUAD FAR *q;
+        #     WORD i;
+        #     switch (msg) {
+        #     case DRV_LOAD: return make32();
+        #     case DRV_ENABLE: case DRV_DISABLE: case DRV_FREE: return 1;
+        #     case DRV_OPEN: return open((LPSTR)l1, (ICOPEN FAR *)l2);
+        #     case DRV_CLOSE: LocalFree((HLOCAL)c); return 1;
+        #     case ICM_DECOMPRESS_GET_FORMAT:
+        #         if (out) {
+        #             *out = *in;
+        #             out->biCompression = 0;
+        #             out->biSizeImage = out->biWidth * 3 * out->biHeight;
+        #         }
+        #         return out ? 0 : sizeof(BITMAPINFOHEADER);
+        #     case ICM_DECOMPRESS_QUERY: return query(c, in, out);
+        #     case ICM_DECOMPRESS_GET_PALETTE:
+        #         q = (RGBQUAD FAR *)(out + 1);
+        #         for (i = 0; i < 8; i++) {
+        #             q[i].rgbRed = colours[i][0];
+        #             q[i].rgbGreen = colours[i][1];
+        #             q[i].rgbBlue = colours[i][2];
+        #         }
+        #         out->biClrUsed = 8;
+        #         return 0;
+        #     case ICM_DECOMPRESS_BEGIN:
+        #         if (query(c, in, out))
+        #             return ICERR_BADFORMAT;
+        #         c->w = (WORD)in->biWidth;
+        #         c->h = (WORD)in->biHeight;
+        #         c->picture = GlobalAlloc(GHND, (DWORD)c->w * c->h);
+        #         return c->picture ? 0 : ICERR_MEMORY;
+        #     case ICM_DECOMPRESS:
+        #         if (l2 != sizeof(ICDECOMPRESS) || !c->picture)
+        #             return ICERR_BADFORMAT;
+        #         rects(c, (WORD FAR *)d->lpInput);
+        #         if (!(d->dwFlags & 0x80000000L))        /* HURRYUP: none to be shown */
+        #             give(c, d->lpOutput);
+        #         return 0;
+        #     case ICM_DECOMPRESS_END:
+        #         if (c->picture)
+        #             GlobalFree(c->picture);
+        #         c->picture = 0;
+        #         return 0;
+        #     }
+        #     return msg >= DRV_USER ? ICERR_UNSUPPORTED : DefDriverProc(id, h, msg, l1, l2);
+        # }
+        #
+        # int FAR PASCAL LibMain(HINSTANCE inst, WORD ds, WORD heap, LPSTR cmd)
+        # {
+        #     if (heap)
+        #         UnlockData(0);
+        #     return 1;
+        # }
+        bytes.fromhex(
+            '4d5a80000100000004000000ffff0000b8000000000000004000000000000000000000000000000000000000'
+            '00000000000000000000000000000000800000000e1fba0e00b409cd21b8014ccd2154686973206973206120'
+            '57696e646f77732031362d6269742064796e616d6963206c696e6b206c6962726172790d0a2400004e450501'
+            '800010000000000001830300001000000000010000000000030002000e004000580058006f00730010010000'
+            '020001000000020000000000000000038f00ae07700dae07a3041000700c1000ab045400710c5402064f5756'
+            '49444300000a44524956455250524f430100000100080000064b45524e454c045553455202ff43cd3f014704'
+            '00cd3f02000000000a4f57564944432e4452560000008cd89045558bec1e8ed8571e510656e31533c01e5051'
+            '9affff00000bc075075e07591f5feb4a810e4c000020810e500000209affff0000a218008826190086e0a31a'
+            '0054583bc475120f01e0a90100740ab001a21c00b003a21d00b88500a32b008c0e2d00b8ff00e848060e3ee8'
+            'f9058d66fe1f5d4dcb5033c0ba0f00e88b0658b44ccd21cbc35589e5535152565783ec04c746f2ffffc746f4'
+            '0100660fb786f2ff660f02c866c1e90880cd408b9ef2ffb80900cd310f830600c786f4ff00008b46f48d66f6'
+            '5f5e5a595b5dc3535156575589e583ec0289c68ec231c031d226803c30722526803c39771f260fb63cc746fe'
+            '0000bb0a0031c9e86c064601f81356fe05d0ff83d2ffebd5c95f5e595bc35589e553518b5e088b460a85c075'
+            '0485db74128ec026817f066463750826817f047669740431dbeb6326817f0a5631750826817f084f57741b26'
+            '817f0a3331750826817f084956740b6626c74714ffffffffebd16a406a089affff000089c385c0741c837e06'
+            '007506837e0400740b8b46048b5606e845ffeb03b81000890785db7409833f007504c707100031d289d8e926'
+            'ff56575589e589c78b760885c9750485db74648ec126837f0e18755b26f647040375548b460a85c0750485f6'
+            '74438ec0268b440e3b05753f268b7c12260b7c107535268b4404268b54068ec1263b57067525263b4704751f'
+            '8e460a268b4408268b540a8ec1263b570a750c263b4708750631c031d2eb06b8feffbaffff5d5f5ec2040055'
+            '89e552565783ec0e89c789de894ef8ff75069affff00008946f28956f48e46f8268b048946f083c6023dadde'
+            '750bbb010031c08ec026c60701ff4ef0837ef0ff74618e46f8268b44028946f68e46f8268b4402260344063b'
+            '46f67642268b44048946ec268b44088946ee8b4504482b46f68b5d0231d231c9e8c70489c389d18b46f28b56'
+            'f4e8d904268b1c31c9e8d1048b4eec8b5eeee8d804ff46f6ebae83c60aeb96ff75069affff00008d66fa5f5e'
+            '5a5dc35589e552565783ec185089df894ef689c3ff77069affff00008946f48eea8946f88ee289fe8e46f68b'
+            '5ee08b47028b5f0431d231c9e857048946e28956e48b5ee08b073d10000f8596008c6eec8b46f48946f08c46'
+            'ee897ef2c746ea5400c746e6ffffc746e8ffff31c06bf0030fb6943500c1ea03c1e2050fb6bc3400c1ef03c1'
+            'e70a09d70fb6b43600c1fe0309f789c601c689bc5400403d080072cd6656665766530fa01e0fa1660fb79eea'
+            'ff660fb7b6f0ff660fb7bef2ff668b8ee2ff8e86eeff8b86ecff1e8ed8ff9ee6ff1f0fa1665b665f665e8b76'
+            'e0ff7406e913ff3d0800751606570fa8ff76f48b46e28b56e452509affff0000ebdc8346e2ff8356e4ff837e'
+            'e4ff7506837ee2ff74c88b7ef8640fb6056bf8038b46f88ce2bb010031c9e888038946f88ee281c734008a45'
+            '0226880489f08cc2bb010031c9e86d0389c68ec28a450126880489f0bb010031c9e8590389c68ec28a052688'
+            '0489f0bb010031c9e8460389c68ec2eb8d1e58905589e51e8ed8565783ec068b56088e660c8b460e8b761289'
+            'f78c66f68b5e06895ef48956f83d0a40722676683d0d4072150f8666013d1e400f84cd003d0e400f849b01e9'
+            'ad013d0c400f84fd00e9aa003d0300720f76253d040076303d06007616e98f013d0200740e3d01000f858301'
+            'e8cafb99e99e01b80100eb7452530fa0ff760ae840fc83c408e98901569affff0000ebe385d2750485db7446'
+            'b914008ec289df1e8ce08ed88b760af3a51f6626c7471000000000268b4704268b5706bb030031c9e857028b'
+            '5e06268b5f088b7606268b4c0ae8460289f32689471426895716837ef8007506837ef400740731c031d2e920'
+            '01b82800ebf652538b5e0a8ce189f0e853fce90c0189d18d7f2831c08ec16bf00389c3c1e30201fb8a943400'
+            '268857028a943500268857018a943600268817403d080072d98e46f88b5ef46626c7472008000000eba45253'
+            '8b5e0a8ce189f0e803fc09d07405b8feffeb368e46f68b5e0a268b4704894402268b47088944046a428b4402'
+            '8b5c0431d231c9e89c0152509affff000089440685c00f855cffb8fdffbaffffe97a0085d275bb83fb1875b6'
+            '837c060074b08e46f68b5e0a268b5f088b7e0a268b4d0a89f0e81bfc8e46f689fb26f64703800f8520ff268b'
+            '5f10268b4d1289f0e8b4fce910ff8b440685c07406509affff0000c745060000e9fbfe3d00407207b8ffff89'
+            'c2eb16ff761456ff7610500fa0ff760a52ff76069affff00008d66fa5f5e1f5dca10005589e5837e0a007407'
+            '6aff9affff0000b801005dca0a005589e5535289c3833f0075078d66fc5a5b5dc31eff171febf35589e55352'
+            '89c38b47028b1785c0750485d274df1eff1f1febd95589e5535152565789c11ee8c5f9bf540089fabb540089'
+            'fe88c839fb7316803f02750583c306ebf23a470172f689de8a4701ebef39fe74158d4402803c007508e88aff'
+            'c60402ebcbe89bffebf61f8d66f65f5e5a595b5dc35589e55351565789c11ee86ef988d5bf540089fabb5400'
+            '89fe88c839fb7316803f02750583c306ebf23a470177f689de8a4701ebef39fe741c3a6c017305c60402ebd1'
+            '8d4402803c007505e827ffebeee83bffebe91f8d66f85f5eeb9f9350920bc07402f7e2910bc07404f7e303c8'
+            '58f7e303d1c3f7d9f7db83d90003c383d1008bd98a0e1d00d3e303d3c35789c788d88ec2578ae0d1e9f3ab13'
+            'c9f3aa5f89f85fc30f000301170001000400030133000100030002009500ff00020003016901010005000301'
+            '3902010012000301cd02010013000301ee020100120005003a03ff00020002003f03ff0002000301ce030100'
+            '5c010301d804010007000301cf0501000f00030131060100110003015b060200ff0003017506010018000fb6'
+            '064664668b044366ab4975f266cb00000000050000000000000000000000ffff00000000000000000000000c'
+            '00000000000000000000000000000000000000000000000060ffff00c8000000a000ffffffff800000a0ffa0'
+            'a0a00200000002000000'
         )),
     'OW95': (
         # python3 mkico.py; wcc -bt=windows -ms ow95.c; wlink @ow95.lnk;

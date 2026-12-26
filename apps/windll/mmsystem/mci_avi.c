@@ -1,16 +1,17 @@
 /*
  * mci_avi.c - Win16 MCI "AVIVideo" device: Video for Windows' MCIAVI as
  * WINN has it, for AVI files of the codecs of video.h (uncompressed, RLE8,
- * Microsoft Video 1, Cinepak). The sound (audio.h: PCM, ADPCM ...) goes to
- * the installed wave driver as MCI's waveaudio's does; a file of another
- * video codec plays its sound, the picture black; of another sound format,
- * silent.
+ * Microsoft Video 1, Cinepak) and of those installed in Windows (vfw.h:
+ * Indeo ...). The sound (audio.h: PCM, ADPCM ...) goes to the installed
+ * wave driver as MCI's waveaudio's does; a file of another video codec
+ * plays its sound, the picture black; of another sound format, silent.
  *
  * The frames are drawn into the default window (a window of its own,
  * shown when it plays) or the program's (MCI_WINDOW), at the destination
  * (MCI_PUT; the movie's size at the top left), as the frame's time comes:
- * a frame late is decoded, not drawn. The time format: frames (the
- * default) or milliseconds.
+ * a frame late is decoded, not drawn. A codec slower than the movie (on
+ * the emulated 386) falls behind, up to the next key frame; the sound goes
+ * on. The time format: frames (the default) or milliseconds.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
@@ -24,6 +25,7 @@
 #include "wave_driver.h"
 #include "audio.h"
 #include "video.h"
+#include "vfw.h"
 
 void winn_volume_pcm(uint8_t *p, unsigned n, unsigned bits, unsigned channels);   /* volume.c */
 const win_wave_driver *winn_wave_driver_load(HMODULE *module);                    /* mci_wave.c */
@@ -127,6 +129,8 @@ void winn_snd_release(void);                                                    
 #define MAX_CHUNKS 32768u
 #define MAX_SIDE 1024
 #define STAGE 8192u
+#define MAX_FORMAT 4096u
+#define LATE_MS 100u                    /* playing: a picture at least so often */
 
 typedef struct { uint32_t offset, size; } chunk;
 
@@ -137,8 +141,12 @@ typedef struct {
     char filename[160], alias[64];
     /* the video stream */
     winn_video picture;
+    winn_vfw codec;                     /* Windows' (driver NULL: picture's own) */
     int width, height, bits, video_ok, down;
-    uint32_t compression;               /* the strf's, as Windows names a codec */
+    int decoding, late;                 /* in it now; it stopped short of the frame wanted */
+    uint32_t compression, handler;      /* the strf's, strh's: as Windows names a codec */
+    uint8_t *format;                    /* strf */
+    uint32_t format_size;
     uint32_t rate, scale, frames;
     chunk *video;
     uint8_t *packed;                    /* a frame as read */
@@ -358,9 +366,12 @@ static uint32_t parse(void) {
                         } else if (kid == FOURCC('s', 't', 'r', 'f') &&
                                    type == FOURCC('v', 'i', 'd', 's') &&
                                    vtype_stream == 0xffffffffu && kn >= 40) {
-                            uint8_t bi[40];
-                            if (!read_at(q + 8u, bi, 40)) return MCIERR_INVALID_FILE;
+                            avi.format_size = kn < MAX_FORMAT ? kn : MAX_FORMAT;
+                            uint8_t *bi = avi.format = (uint8_t *)malloc(avi.format_size);
+                            if (!bi) return MCIERR_OUT_OF_MEMORY;
+                            if (!read_at(q + 8u, bi, avi.format_size)) return MCIERR_INVALID_FILE;
                             vtype_stream = stream;
+                            avi.handler = get32(strh + 4);
                             avi.scale = get32(strh + 20);
                             avi.rate = get32(strh + 24);
                             avi.width = (int)get32(bi + 4);
@@ -428,11 +439,23 @@ static uint32_t parse(void) {
     for (uint32_t i = 0; i < avi.frames; i++)
         if ((avi.video[i].size & ~KEY_FRAME) > largest) largest = avi.video[i].size & ~KEY_FRAME;
     avi.packed_size = largest;
-    avi.packed = (uint8_t *)malloc(largest ? largest : 1u);
     avi.video_ok = winn_video_format(&avi.picture, avi.compression, avi.width,
                                      avi.down ? -avi.height : avi.height, avi.bits);
-    if (!winn_video_start(&avi.picture) || !avi.packed)     /* black: its sound only */
-        return MCIERR_OUT_OF_MEMORY;
+    if (avi.video_ok) {
+        avi.packed = (uint8_t *)malloc(largest ? largest : 1u);
+        if (!avi.packed) return MCIERR_OUT_OF_MEMORY;
+    } else if (winn_vfw_open(&avi.codec, avi.handler, avi.format, avi.format_size, largest)) {
+        /* its picture an uncompressed one for video.h */
+        avi.video_ok = winn_video_format(&avi.picture, BI_RGB, avi.width, avi.height,
+                                         avi.codec.bits);
+        if (avi.codec.bits == 8) {
+            memcpy(avi.bmi.colors, avi.codec.colors, sizeof(avi.bmi.colors));
+            avi.bmi.h.biClrUsed = 256;
+        } else {
+            cube_palette();
+        }
+    }
+    if (!winn_video_start(&avi.picture)) return MCIERR_OUT_OF_MEMORY;    /* black */
     BITMAPINFOHEADER *bh = &avi.bmi.h;
     bh->biSize = sizeof(BITMAPINFOHEADER);
     bh->biWidth = avi.width;
@@ -447,23 +470,44 @@ static uint32_t parse(void) {
 
 /* ---------------------------------------------------------------- the frames */
 
-static void decode_one(uint32_t f) {
+static void audio_pump(void);
+
+static void decode_one(uint32_t f, int shown) {
     uint32_t n = avi.video[f].size & ~KEY_FRAME;
-    if (!n || n > avi.packed_size || !read_at(avi.video[f].offset, avi.packed, n)) return;
-    winn_video_frame(&avi.picture, avi.packed, n);
+    uint8_t *to = avi.codec.driver ? avi.codec.in : avi.packed;
+    if (!n || n > avi.packed_size || !read_at(avi.video[f].offset, to, n)) return;
+    if (!avi.codec.driver)
+        winn_video_frame(&avi.picture, to, n);
+    else if (!winn_vfw_frame(&avi.codec, n, (avi.video[f].size & KEY_FRAME) != 0, shown))
+        avi.video_ok = 0;               /* it is no more: the picture stays */
 }
 
 /* the frame decoded into picture: from the key frame before it, or on from
- * the one there if that is no further */
+ * the one there if that is no further. Playing, it is one before that when
+ * it takes long (late: the rest the next time) */
 static void decode(uint32_t f) {
-    if (!avi.video_ok || f >= avi.frames || (int32_t)f == avi.decoded) return;
+    if (!avi.video_ok || avi.decoding || f >= avi.frames || (int32_t)f == avi.decoded) return;
     uint32_t k = f;
     while (k > 0 && !(avi.video[k].size & KEY_FRAME)) k--;
     uint32_t from = avi.decoded >= 0 && (uint32_t)avi.decoded < f && (uint32_t)avi.decoded >= k
                     ? (uint32_t)avi.decoded + 1u : k;
-    for (uint32_t i = from; i <= f; i++) decode_one(i);
+    /* (a frame without data shows the one before it) */
+    uint32_t last = f;
+    while (last > from && !(avi.video[last].size & ~KEY_FRAME)) last--;
+    const DWORD start = GetTickCount();
+    uint32_t i = from;
+    avi.decoding = 1;
+    for (int shown = 0; !shown; i++) {
+        shown = i == last || (avi.playing && GetTickCount() - start >= LATE_MS);
+        decode_one(i, shown);
+        if (avi.playing) audio_pump();
+    }
+    avi.late = i <= last;
+    if (avi.codec.driver && avi.video_ok)
+        winn_video_frame(&avi.picture, avi.codec.out, avi.codec.out_size);
     winn_video_shown(&avi.picture);
-    avi.decoded = (int32_t)f;
+    avi.decoding = 0;
+    avi.decoded = (int32_t)(avi.late ? i - 1u : f);
 }
 
 /* ---------------------------------------------------------------- the picture */
@@ -485,6 +529,7 @@ static void paint(HDC dc) {
 }
 static void draw(void) {
     HWND h = window();
+    avi.late = 0;
     if (!h || !IsWindowVisible(h)) return;
     HDC dc = GetDC(h);
     paint(dc);
@@ -667,11 +712,11 @@ static void CALLBACK tick(HWND h, UINT m, UINT id, DWORD t) {
     if (!avi.playing || !owned()) return;
     audio_pump();
     uint32_t f = now_frame();
-    if (f != avi.position) {
+    if (f != avi.position || avi.late) {
         avi.position = f;
         draw();
     }
-    if (f >= avi.end_frame && (!avi.driver || (avi.a_cursor >= avi.a_end && !avi.a_queued))) {
+    if (f >= avi.end_frame && !avi.late && (!avi.driver || (avi.a_cursor >= avi.a_end && !avi.a_queued))) {
         if (avi.repeat && avi.end_frame) {
             audio_close();
             avi.position = 0;
@@ -756,7 +801,8 @@ void winn_mci_avi_close(void) {
     halt(1);
     if (avi.def) DestroyWindow(avi.def);
     if (avi.file != HFILE_ERROR) _lclose(avi.file);
-    free(avi.video); free(avi.audio); free(avi.packed);
+    free(avi.video); free(avi.audio); free(avi.packed); free(avi.format);
+    winn_vfw_close(&avi.codec);
     winn_video_free(&avi.picture);
     winn_audio_free(&avi.wave);
     memset(&avi, 0, sizeof(avi));

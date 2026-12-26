@@ -23,14 +23,7 @@ pico_sdk_init()
 set(CMAKE_C_STANDARD 11)
 get_filename_component(ROOT "../.." ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(API "${ROOT}/apps/api")
-set(OUT "${ROOT}/bin/${CMAKE_BUILD_TYPE}")
-set(COMPILED "${ROOT}/apps/compiled")
-if(WIN32)
-    set(ELF2EZ "${ROOT}/tools/elf2ez.exe")
-else()
-    set(ELF2EZ "${ROOT}/tools/elf2ez")
-endif()
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUT}")
+include("${API}/ez-publish.cmake")
 
 add_executable(tiny
     tiny.c
@@ -61,11 +54,7 @@ add_custom_command(TARGET tiny POST_BUILD
         -DINPUT=$<TARGET_FILE:tiny>
         -DALLOW_UNRESOLVED=__ez_preinit_array_start,__ez_preinit_array_end,__ez_init_array_start,__ez_init_array_end,__ez_fini_array_start,__ez_fini_array_end
         -P "${ROOT}/apps/doom/check_unresolved.cmake"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${COMPILED}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:tiny>" "${COMPILED}/tiny.crt"
-    COMMAND "${ELF2EZ}" /y "${COMPILED}/tiny.crt"
-    COMMAND "${CMAKE_COMMAND}" -E rm -f "${COMPILED}/tiny.crt"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/TINY.BIN" "${COMPILED}/TINY.BIN"
     VERBATIM
 )
+# beside its data file, TINY.BIN
+ez_publish(tiny "${COMPILED_FDOS}/tiny/tiny.exe")

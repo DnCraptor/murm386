@@ -15,8 +15,8 @@ cmake -S apps/tiny -B apps/tiny/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build apps/tiny/build
 ```
 
-The post-build step writes `apps/compiled/tiny.exe` (native EZ, not an x86
-MZ executable) and copies `TINY.BIN` to `apps/compiled`. The `.BIN` is a **data
+The post-build step writes `apps/compiled/fdos/tiny/tiny.exe` (native EZ, not
+an x86 MZ executable) beside `TINY.BIN`, kept there only. The `.BIN` is a **data
 file**, not an executable. Place `tiny.exe` and `TINY.BIN` in the same DOS
 working directory on the SD card and launch `TINY` from that directory.
 

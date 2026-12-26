@@ -34,9 +34,8 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(GCC_FRANK_DEV_DIR "" CACHE PATH "Optional local checkout of pinned frank-dev v1.00")
-# Publish the SDK alongside the existing native tools. Use a normal variable
-# so a cached build/GCC path from an older configure cannot redirect staging.
-set(GCC_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../compiled")
+# The SDK is published alongside the existing native tools, COMPILED_GCC
+include("${CMAKE_CURRENT_SOURCE_DIR}/../api/ez-publish.cmake")
 add_executable(gcc_driver main.c ../api/dos_spawn.c)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../api/native-dos-runtime.cmake")
 native_dos_runtime_attach(gcc_driver)
@@ -50,13 +49,11 @@ target_link_options(gcc_driver PRIVATE -r)
 add_custom_command(TARGET gcc_driver POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DINPUT=$<TARGET_FILE:gcc_driver>
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../elf2ez/check_unresolved.cmake"
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:gcc_driver>
-        "${CMAKE_CURRENT_SOURCE_DIR}/../compiled/gcc.com"
     VERBATIM)
 add_custom_target(gcc_sdk ALL
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/stage_headers.py"
-        --output "${GCC_SDK_DIR}" "--local=${GCC_FRANK_DEV_DIR}"
-    # TCC, FKAS and CC1 already reside in compiled; do not create duplicate
+        --output "${COMPILED_GCC}" "--local=${GCC_FRANK_DEV_DIR}"
+    # TCC, FKAS and CC1 already reside there; do not create duplicate
     # uppercase filenames or copy tools onto themselves on Windows.
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:gcc_driver> "${GCC_SDK_DIR}/gcc.com"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:gcc_driver> "${COMPILED_GCC}/gcc.com"
     DEPENDS gcc_driver VERBATIM)

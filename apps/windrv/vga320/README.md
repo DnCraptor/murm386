@@ -21,7 +21,8 @@ of audio glitches versus the 320x240 virtual display.
 
 ## Configuration
 
-Copy `apps/compiled/VGA320.DRV` beside `WINN.EXE`, and set `SYSTEM.INI`:
+Copy `apps/compiled/win31x/SYSTEM/VGA320.DRV` into the Windows directory's
+`SYSTEM`, and set `SYSTEM.INI`:
 
 ```ini
 [boot]
@@ -44,7 +45,7 @@ cmake -S apps/windrv/vga320 -B build-vga320 -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build build-vga320
 ```
 
-The output is `apps/compiled/VGA320.DRV`. The existing
+The output is `apps/compiled/win31x/SYSTEM/VGA320.DRV`. The existing
 `apps/win/build_win.bat` / `.sh` automatically finds this project, like the
 other `apps/windrv/*` modules. The build reuses the known-good SDK importer,
 linker script and unresolved-symbol check from `apps/windrv/vga800/`.

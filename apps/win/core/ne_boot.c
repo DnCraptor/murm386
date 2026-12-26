@@ -152,10 +152,11 @@ size_t win_ne_boot_make(uint8_t *buffer, size_t capacity,
     b16(&e, PM_SCRATCH(WIN_NE_BOOT_CALL_SP_OFFSET)); /* mov cs:[call_sp],sp */
     b8(&e, 0x60); /* pusha (16-bit) */
     b8(&e, 0x1e); b8(&e, 0x06); b8(&e, 0x9c); /* push ds,es,flags */
-    if (a->flat) {
-        b8(&e, 0x0f); b8(&e, 0xa0);           /* push fs */
-        b8(&e, 0x0f); b8(&e, 0xa8);           /* push gs */
-    }
+    b8(&e, 0x0f); b8(&e, 0xa0);               /* push fs */
+    b8(&e, 0x0f); b8(&e, 0xa8);               /* push gs */
+    if (!a->flat) {                           /* push eax: its high half (CR0 goes */
+        b8(&e, 0x66); b8(&e, 0x50);           /* through EAX), 386 code's between two */
+    }                                         /* instructions at its turn's end */
     b8(&e, 0x8c); b8(&e, 0xd0); /* mov ax,ss */
     b8(&e, 0x2e); b8(&e, 0xa3); b16(&e, PM_SCRATCH(WIN_NE_BOOT_PM_SS_OFFSET));
     b8(&e, 0x2e); b8(&e, 0x89); b8(&e, 0x26);
@@ -198,10 +199,11 @@ size_t win_ne_boot_make(uint8_t *buffer, size_t capacity,
     b8(&e, 0x8e); b8(&e, 0xd0); /* mov ss,ax */
     b8(&e, 0x2e); b8(&e, 0x8b); b8(&e, 0x26);
     b16(&e, PM_SCRATCH(WIN_NE_BOOT_PM_SP_OFFSET)); /* mov sp,cs:[saved] */
-    if (a->flat) {
-        b8(&e, 0x0f); b8(&e, 0xa9);           /* pop gs */
-        b8(&e, 0x0f); b8(&e, 0xa1);           /* pop fs */
+    if (!a->flat) {
+        b8(&e, 0x66); b8(&e, 0x58);           /* pop eax */
     }
+    b8(&e, 0x0f); b8(&e, 0xa9);               /* pop gs */
+    b8(&e, 0x0f); b8(&e, 0xa1);               /* pop fs */
     b8(&e, 0x9d); b8(&e, 0x07); b8(&e, 0x1f); b8(&e, 0x61); /* popf,es,ds,popa */
     if (a->flat) {                            /* EAX = DX:AX, o32 retf */
         b8(&e, 0x2e); b8(&e, 0xa1); b16(&e, PM_SCRATCH(WIN_NE_BOOT_RESULT_DX_OFFSET));

@@ -22,8 +22,8 @@ With a Ninja build, CMake uses the same Ninja executable for the host tool.
 `ELF2EZ_HOST_TOOL` can point at a separately built host converter with
 `-o` support.
 
-The build also writes `apps/compiled/tcc.com` and
-`apps/compiled/elf2ez.com`.
+The build also writes `apps/compiled/fdos/gcc/tcc.com` and
+`apps/compiled/fdos/gcc/elf2ez.com`.
 
 ## Install on a mounted volume
 
