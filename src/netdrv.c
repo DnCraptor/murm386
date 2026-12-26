@@ -126,7 +126,7 @@ static struct netdrv {
     bool rx_ready;                      /* rx waits for the program's receiver */
 
     uint8_t mode;
-    bool lcp_ours, lcp_theirs, ipcp_ours;
+    bool lcp_ours, ipcp_ours;
     bool answered;                      /* to the last IPCP request */
     uint8_t probing;
     uint8_t request_id;
@@ -262,6 +262,10 @@ static void request_ipcp(void)
     uint8_t options[12] = { IPCP_IP, 6, 0, 0, 0, 0, IPCP_DNS, 6 };
     memcpy(options + 2, net->ip, 4);
     memcpy(options + 8, net->modem_dns, 4);
+    /* ZiModem sends its LCP request only once, and passes no data until that is
+     * confirmed. So one damaged byte must not be the end of it: this confirms
+     * it again. The modem does not look at the number. */
+    send_control(PPP_LCP, CONF_ACK, 0, NULL, 0);
     send_control(PPP_IPCP, CONF_REQ, ++net->request_id, options, sizeof(options));
 }
 
@@ -275,8 +279,6 @@ static void rx_control(uint16_t protocol, const uint8_t *p, uint32_t len)
 
     if (code == CONF_REQ) {
         send_control(protocol, CONF_ACK, id, p, len);
-        if (protocol == PPP_LCP)
-            net->lcp_theirs = true;
     } else if (protocol == PPP_LCP) {
         if (code == CONF_ACK && id == net->request_id && !net->lcp_ours) {
             net->lcp_ours = true;
@@ -1085,7 +1087,7 @@ static int start_ppp(const struct netdrv_shell *shell)
     net->mode = MODE_PPP;
     const uint32_t end = deadline(10000);
     uint32_t again = get_uticks();
-    while (!net->ipcp_ours || !net->lcp_theirs) {
+    while (!net->ipcp_ours) {
         if (!usbserial_net_link() || expired(end))
             return FAILED;
         if (expired(again)) {
@@ -1863,7 +1865,7 @@ static int command_mode(const struct netdrv_shell *shell, uint32_t ms)
         if (pause_ms(shell, 100))
             return CANCELLED;
         net->mode = MODE_AT;
-        net->ipcp_ours = net->lcp_ours = net->lcp_theirs = false;
+        net->ipcp_ours = net->lcp_ours = false;
         result = try_speed(shell, net->baud);
     } while (result == FAILED && !expired(end) && usbserial_net_link());
     return result;
