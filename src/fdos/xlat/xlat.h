@@ -461,10 +461,15 @@ typedef struct {
 extern fast16_stats_t fast16_stats;
 void fast16_stats_reset(bool all);        /* all: also the last program */
 void fast16_stats_cache(void);          /* adds the counters of the XIP cache, before they are full */
+/* What the bus did while fast32 ran (src/mem_cost.c): numbers 96 to 101 */
+void fast16_bus_begin(void);
+void fast16_bus_end(uint32_t us);
+void fast16_bus_reset(void);
+uint32_t fast16_bus_number(unsigned idx, uint64_t all_us);
 /* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
  * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
 #define FAST16_STATS_LONG 3000000u
-#define FAST16_STATS_COUNT 96u
+#define FAST16_STATS_COUNT 102u
 #define FAST16_STATS_MEMORY 1536u       /* in PSRAM, with the traces' (NULL before that is there) */
 void *fast16_stats_memory(void);
 bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code);

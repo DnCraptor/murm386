@@ -6,6 +6,7 @@
 #include "dss.h"
 #include "csm.h"
 #include "misc.h"
+#include "core0_periodic.h"
 #include "netdrv.h"
 #include "profile_subsys.h"
 #include "codeprofile.h"
@@ -893,9 +894,13 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		return;
 	case 0x40: case 0x41: case 0x42: case 0x43:
 		i8254_ioport_write(pc->pit, addr, val);
+		if (addr == 0x40)
+			core0_tick_soon();
 		return;
 	case 0x70: case 0x71:
 		cmos_ioport_write(pc->cmos, addr, val);
+		if (addr == 0x71 && cmos_periodic(pc->cmos))
+			core0_tick_soon();
 		return;
 	/* IDE ports */
 	case 0x1f0: case 0x1f1: case 0x1f2: case 0x1f3:

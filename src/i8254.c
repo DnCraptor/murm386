@@ -215,7 +215,7 @@ void i8254_ioport_write(PITState *pit, uint32_t addr, uint32_t val)
 	} else {
 		s = &pit->channels[addr];
 		/* A reload without a new control word can also erase a due
-		 * edge before the 22-us service callback observes it. */
+		 * edge before the service callback on core 0 observes it. */
 		if (addr == 0) {
 			i8254_update_irq(pit);
 			/* A new Mode 0 count also takes OUT low. */
@@ -394,6 +394,33 @@ void __not_in_flash_func(i8254_update_irq)(PITState *pit)
 	default:
 		break;
 	}
+}
+
+/* i8254_update_irq() has nothing to do for so many microseconds, `most` at
+ * most, if nobody writes to channel 0. */
+uint32_t __not_in_flash_func(i8254_idle_us)(const PITState *pit, uint32_t most)
+{
+	const PITChannelState *const s = pit->channels;
+	uint32_t next;
+
+	if (s->count_pending)
+		return most;
+	if (s->mode == 2 || s->mode == 3) {
+		next = s->last_irq_count + s->count + 1u;
+	} else {
+		if (s->last_irq_count ||
+		    ((s->mode == 0 || s->mode == 4) && !s->gate) ||
+		    ((s->mode == 1 || s->mode == 5) && !s->triggered))
+			return most;
+		next = s->count + (s->mode >= 4);
+	}
+	const uint64_t at = (uint64_t)next * 1000000u;
+	const uint64_t now = (uint64_t)(get_uticks() - s->count_load_time) * PIT_FREQ;
+	if (now >= at)
+		return 0;
+	if (at - now >= (uint64_t)most * PIT_FREQ)
+		return most;
+	return (uint32_t)(at - now) / PIT_FREQ + 1u;	/* (most is below 3600) */
 }
 
 PITState *i8254_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int level))

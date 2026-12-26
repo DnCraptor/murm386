@@ -62,7 +62,12 @@ static const char *const costs[] = {
     "past: write, backwards", "past: write bytes", "drop a line", "drop, past: random, wait",
     "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait",
     "past: in a row, wait 24", "past: in a row, wait",
-    "past: WRONG words (0 = ok)"
+    "past: WRONG words (0 = ok)",
+    "16-bit instruction", "32-bit instruction", "32-bit, not aligned",
+    "SRAM read, 32-bit ins.", "SRAM read, both 16-bit", "SRAM write, 32-bit ins.",
+    "cached read, 32-bit ins.", "cached read, used", "cached write, 32-bit ins.",
+    "jump, 32-bit", "jump, not aligned", "jump not taken", "table jump", "flags out and in",
+    "interrupts, % of the time", "read after 2 others"
 };
 static int memory(void)
 {
@@ -73,7 +78,7 @@ static int memory(void)
         return 1;
     }
     clocks("", "\n");
-    puts("clocks of an access to PSRAM; past: past the cache; wait: 96 clocks between");
+    puts("clocks of an access to PSRAM; past: past the cache; wait: 96 clocks between; from 26: of the CPU");
     for (i = 0; i < sizeof(costs) / sizeof(costs[0]); ++i) {
         unsigned long tenths;
         r.x.bx = i;
@@ -180,6 +185,10 @@ int main(int argc, char **argv)
             }
             printf("\n");
         }
+        if (number(99))                     /* clocks that somebody waited, and accesses */
+            printf("fast32: PSRAM+flash %lu.%lu s, SRAM %lu.%lu+%lu.%lu s; %lu M, %lu+%lu M\n",
+                   number(96) / 1000, number(96) / 100 % 10, number(97) / 1000, number(97) / 100 % 10,
+                   number(98) / 1000, number(98) / 100 % 10, number(99), number(100), number(101));
         if (number(55))
             printf("PSRAM and flash: %lu M accesses, %lu M not in the cache\n", number(55) / 1000, number(56) / 1000);
         if (traces)

@@ -68,6 +68,10 @@ void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n);
 #if FAST16_STATS
 void fast16_stats_cache(void) { }
+void fast16_bus_begin(void) { }
+void fast16_bus_end(uint32_t us) { (void)us; }
+void fast16_bus_reset(void) { }
+uint32_t fast16_bus_number(unsigned idx, uint64_t all_us) { (void)idx; (void)all_us; return 0; }
 #endif
 #if XLAT
 timer_hw_t stub_timer;

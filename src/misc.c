@@ -760,6 +760,11 @@ static void cmos_update_timer(CMOS *s)
 	}
 }
 
+bool __not_in_flash_func(cmos_periodic)(const CMOS *s)
+{
+	return s->data[RTC_REG_B] & REG_B_PIE;
+}
+
 void __not_in_flash_func(cmos_update_irq)(CMOS *s)
 {
 	uint32_t d;

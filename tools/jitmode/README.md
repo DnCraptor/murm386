@@ -40,6 +40,12 @@ wrote last stays on the screen.
 `PSRAM and flash` are the counters of the XIP cache, of both cores: what a miss costs times how many
 there were is the time that the guest waited for memory.
 
+`fast32:` in front of it is what the bus did while fast32 ran (the counters of BUSCTRL; both cores and the
+DMA): how long somebody waited for PSRAM and flash, and for SRAM that another one was using, below 256 KB
+and above; then millions of accesses to the same three. What is left of fast32's time are the instructions
+themselves. Every other run is counted for the waits and the others for the accesses, of the SRAM one bank
+of four, so these are estimates.
+
 `JITMODE /M` measures that (INT 2Fh AX=E30Eh, `src/mem_cost.c`; only with the counters): clocks of the
 CPU for one access, without the loop around it, of 8192 with the interrupts off, the best of three.
 It overwrites 64 KB of memory that it gets from DOS. `random` never finds the line in the cache, `in a row`
@@ -47,5 +53,12 @@ goes through memory 8 bytes (reads) or 4 bytes (writes) at a time, `backwards` d
 with `wait` there are 96 clocks of other work between two accesses, which shows how much of the time a write
 goes on without the CPU. `past` is the alias of PSRAM that does not use the cache, `drop` writes a line
 back and forgets it. `CS off` has the PSRAM deselected at once after each access (COOLDOWN 0).
-The last line is no time: 2000 blocks are filled and copied past the cache (`src/xrip386/past_cache.h`), and
+Number 25 is no time: 2000 blocks are filled and copied past the cache (`src/xrip386/past_cache.h`), and
 it is how many words were wrong then. Anything but 0.0 means that this must be switched off (`F32_PAST_CACHE`).
+
+From 26 on it is the CPU itself, on code in SRAM as the traces are: clocks of an instruction, of a pair
+(`SRAM read, 32-bit ins.`: a read and a 32-bit instruction after it that does not need it), of a taken
+jump. The Cortex-M33 has one bus for SRAM, so code there waits for its own data. Number 40 is how many
+per cent of the time the interrupts of core 0 take at the prompt. Number 41 is a read of a line of the cache
+after lines A, B, A, C of the same set, which has room for two: 1 clock when the cache drops the one that was
+not used for the longest time, about 67 when any of them.
