@@ -149,9 +149,9 @@ typedef struct {
     /* A Win32 program (PE): its code 32-bit and flat (ne_cs and ne_ss its
      * flat code and data selectors, base 0), entered at flat_ip with ESP
      * flat_sp, FS its thread's information block (fs). The gates are then
-     * 386 ones (32-bit frames); the gateway keeps FS and GS too, and gives
-     * the result in EAX (DX:AX of the service), EDX the caller's; the
-     * entry's and a callback's results come back in EBX (the whole EAX).
+     * 386 ones (32-bit frames), and the gateway gives the result in EAX
+     * (DX:AX of the service), EDX the caller's; the entry's and a
+     * callback's results come back in EBX (the whole EAX).
      * The IDT has 386 interrupt gates, none for a program's INT n (no DOS,
      * no BIOS: its own INT n faults); the yield vector's stub keeps EAX.
      * The callback's words: EIP at CB_PROC, ESP at CB_SS (both dwords). */

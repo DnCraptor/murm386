@@ -180,7 +180,8 @@ static int guest_copy_string(win_ne_guest_api_context *ctx,
  * is above: the guest's AX, IP, CS, FLAGS. The ring 0 stack, where the
  * CPU and the gateway put all of it, is no segment of the program's. */
 enum { FR_CX = -8, FR_DX = -10, FR_BX = -12, FR_BP = -16, FR_SI = -18,
-       FR_DI = -20, FR_DS = -22, FR_ES = -24, FR_AX = 0, FR_FLAGS = 6 };
+       FR_DI = -20, FR_DS = -22, FR_ES = -24, FR_FS = -28, FR_GS = -30, FR_AX = 0,
+       FR_FLAGS = 6 };
 
 static int frame_get(win_ne_guest_api_context *ctx, win_ne_regs *cpu, int at, uint16_t *v)
 {
@@ -432,6 +433,13 @@ __attribute__((weak)) void win_ne_guest_undefined_text(const win_ne_guest_image 
 }
 __attribute__((weak)) void win_ne_dll_init(win_ne_guest_api_context *ctx) { (void)ctx; }
 /* ... nor its memory manager's segments (ne_guest.c) */
+__attribute__((weak)) int win_ne_guest_dll_of(const win_ne_guest_image *g, uint16_t instance)
+{
+    (void)g;
+    (void)instance;
+    return -1;
+}
+
 __attribute__((weak)) int win_ne_guest_present(win_ne_guest_image *g, uint16_t sel)
 {
     (void)g; (void)sel;
@@ -518,8 +526,8 @@ static void forget_dead(win_ne_guest_api_context *ctx, win_ne_regs *cpu)
 
 void win_ne_forget_selector(win_ne_guest_api_context *ctx, win_ne_regs *cpu, uint16_t sel)
 {
-    static const int at[2] = { FR_DS, FR_ES };
-    for (int i = 0; cpu && i < 2; i++) {
+    static const int at[4] = { FR_DS, FR_ES, FR_FS, FR_GS };
+    for (int i = 0; cpu && i < 4; i++) {
         uint16_t v;
         if (frame_get(ctx, cpu, at[i], &v) && v && (v & ~3u) == (sel & ~3u))
             frame_set(ctx, cpu, at[i], 0);
@@ -583,17 +591,36 @@ int win_ne_guest_caller(void *opaque, win_ne_regs *cpu, uint16_t *cs, uint16_t *
  * code loads in memory (DS and ES as the gateway saved them, an
  * interrupt's CS: the IRET to ring 3), a #NP being no exception ring 0
  * may take. Those of a segment discarded while it waited are loaded again. */
+void win_ne_fault_segment(const win_ne_guest_image *g, win_ne_fault *f)
+{
+    f->segment = 0;
+    f->module[0] = 0;
+    for (uint16_t i = 1; i <= g->info.segment_count; i++)
+        if ((g->segments[i].selector & ~3u) == (f->cs & ~3u))
+            f->segment = i;
+    int d = f->segment ? -1 : win_ne_guest_dll_of(g, f->cs);
+    for (uint16_t k = 0; d >= 0 && k < g->dlls[d].count; k++)
+        if ((g->dll_segments[g->dlls[d].first + k].selector & ~3u) == (f->cs & ~3u)) {
+            f->segment = (uint16_t)(k + 1u);
+            memcpy(f->module, g->dlls[d].name, sizeof(g->dlls[d].name));
+        }
+}
+
 void win_ne_vm_return(void *opaque, win_ne_regs *cpu, uint16_t service)
 {
     win_ne_guest_api_context *ctx = (win_ne_guest_api_context *)opaque;
     if (!ctx || !ctx->image || !cpu || !cpu->frame)
         return;
     win_ne_guest_image *g = (win_ne_guest_image *)ctx->image;
+    static const int segs[4] = { FR_DS, FR_ES, FR_FS, FR_GS };
     uint16_t v;
-    if (frame_get(ctx, cpu, FR_DS, &v) && (v & ~3u))
-        win_ne_guest_present(g, v);
-    if (frame_get(ctx, cpu, FR_ES, &v) && (v & ~3u))
-        win_ne_guest_present(g, v);
+    for (int i = 0; i < 4; i++)
+        if (frame_get(ctx, cpu, segs[i], &v) && (v & ~3u)) {
+            win_ne_guest_present(g, v);
+            /* a selector freed meanwhile (DPMI's): none */
+            if (segs[i] <= FR_FS && !win_ne_guest_selector_live(g, v))
+                frame_set(ctx, cpu, segs[i], 0);
+        }
     int at = service == WIN_NE_SERVICE_INT21 || service == WIN_NE_SERVICE_YIELD ? 4 :
              service == WIN_NE_SERVICE_BIOS ? 6 :
              (service == WIN_NE_SERVICE_NP || service == WIN_NE_SERVICE_GP) ? 8 : 0;
@@ -760,14 +787,10 @@ int win_ne_guest_api(void *opaque, win_ne_regs *cpu, uint16_t service)
         memset(&ctx->fault, 0, sizeof(ctx->fault));
         ctx->fault.vector = 13;
         if (valid) {
+            ctx->fault.frame_valid = 1;
             ctx->fault.cs = cs;
             ctx->fault.ip = ip;
-            const win_ne_guest_image *g = ctx->image;
-            for (uint16_t i = 1; i <= g->info.segment_count; i++)
-                if ((g->segments[i].selector & ~3u) == (cs & ~3u)) {
-                    ctx->fault.segment = i;
-                    break;
-                }
+            win_ne_fault_segment(ctx->image, &ctx->fault);
         }
         ctx->dead = 1;
         return WINX86_SERVICE_EXIT;

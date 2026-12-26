@@ -26,3 +26,5 @@ Compare DHRY16 with DHRY16 only.
 Open Watcom 2 (the GitHub "Current-build" snapshot for Linux):
 
     WATCOM=/path/to/open-watcom tools/dhry16/build.sh
+
+It writes `apps/compiled/fdos/DHRY16.EXE`.

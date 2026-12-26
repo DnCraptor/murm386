@@ -19,7 +19,8 @@ clocks per instruction of fast16, the JIT and XRIP, and the opcodes most
 often left to XRIP. So: `JITMODE 1`, the program, `JITMODE`.
 
 INT 2Fh AX=E30Ah (AX=E30Bh for the counters), `xlat_policy` in `src/fdos/xlat/xlat.h`; the mode lasts
-until the next reset. Build: `WATCOM=/path/to/ow tools/jitmode/build.sh`.
+until the next reset. Build: `WATCOM=/path/to/ow tools/jitmode/build.sh`
+(writes `apps/compiled/fdos/JITMODE.COM`).
 
 The counters are those of the last program that ran for 3 seconds or more, so the time at the prompt
 does not count and `JITMODE` can be run any time later; without such a program they run since the start

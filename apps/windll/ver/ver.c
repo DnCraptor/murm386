@@ -19,6 +19,7 @@
 
 /* VerFindFile's, VerInstallFile's results */
 enum { VFFF_ISSHAREDFILE = 1, VFF_CURNEDEST = 1, VFF_BUFFTOOSMALL = 4 };
+#define VIF_SRCOLD        0x00000004ul
 #define VIF_OUTOFSPACE    0x00000100ul
 #define VIF_CANNOTCREATE  0x00000800ul
 #define VIF_OUTOFMEMORY   0x00008000ul
@@ -224,6 +225,18 @@ static UINT WINAPI VerFindFile(UINT flags, LPCSTR file, LPCSTR windir, LPCSTR ap
     return r;
 }
 
+/* a native module of WINN's (an EZ file) */
+static int is_native(const char *file)
+{
+    char sign[2] = { 0, 0 };
+    HFILE f = _lopen(file, OF_READ);
+    if (f == HFILE_ERROR)
+        return 0;
+    _lread(f, sign, 2);
+    _lclose(f);
+    return sign[0] == 'E' && sign[1] == 'Z';
+}
+
 /* src (srcdir) to dest (destdir), expanded by LZEXPAND's LZCopy (a copy
  * as it is without the DLL): 0 or VIF_... */
 static DWORD install_file(const char *src, const char *dest)
@@ -274,7 +287,10 @@ static DWORD WINAPI VerInstallFile(UINT flags, LPCSTR src, LPCSTR dest, LPCSTR s
     (void)curdir;
     join(from, sizeof(from), srcdir, src);
     join(to, sizeof(to), destdir, dest);
-    DWORD r = src && dest ? install_file(from, to) : VIF_CANNOTREADSRC;
+    /* a setup's COMMDLG.DLL, VER.DLL... in the place of WINN's, in the
+     * system directory: WINN's stays, the setup is told it is newer */
+    DWORD r = !src || !dest ? VIF_CANNOTREADSRC :
+              is_native(to) && !is_native(from) ? VIF_SRCOLD : install_file(from, to);
     if (tmplen) {
         if (*tmplen)
             put(tmp, *tmplen, "");

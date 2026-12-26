@@ -12,13 +12,14 @@
 # 5 purple, 6 teal, 7 silver, 8 grey, 9 red, A lime, B yellow, C blue,
 # D fuchsia, E aqua, F white); lines starting with "#" are comments.
 #
-# The result is apps/compiled/<NAME>.EXE: an EZ image whose entry is the
+# The result is apps/compiled/win31x/<NAME>.exe: an EZ image whose entry is the
 # SDK's __ez_start (no crt0), calling WinMain on its own task. API calls go
 # through the export tables of WINN.EXE by Win16 ordinal.
 
 set(WIN_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(WIN_DIR "${WIN_SDK_DIR}/..")
 set(WIN_APPS_ROOT "${WIN_DIR}/../..")
+include("${WIN_SDK_DIR}/../../api/ez-publish.cmake")
 
 # one .icon file as "{ {xor bytes}, {and bytes} }" in VAR
 function(win_app_icon_bytes ICON VAR)
@@ -126,20 +127,12 @@ function(win_app NAME)
     pico_enable_stdio_uart(${target} 0)
     pico_enable_stdio_usb(${target} 0)
 
-    set(compiled "${WIN_APPS_ROOT}/apps/compiled")
-    if(WIN32)
-        set(elf2ez "${WIN_APPS_ROOT}/tools/elf2ez.exe")
-    else()
-        set(elf2ez "${WIN_APPS_ROOT}/tools/elf2ez")
-    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -DNM=${CMAKE_NM}
             -DINPUT=$<TARGET_FILE:${target}>
             -DALLOW_UNRESOLVED=__ez_preinit_array_start,__ez_preinit_array_end,__ez_init_array_start,__ez_init_array_end,__ez_fini_array_start,__ez_fini_array_end
             -P ${WIN_DIR}/check_unresolved.cmake
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${target}> ${compiled}/${NAME}.crt
-        COMMAND ${elf2ez} /y ${compiled}/${NAME}.crt
-        COMMAND ${CMAKE_COMMAND} -E rm -f ${compiled}/${NAME}.crt
     )
+    ez_publish(${target} "${COMPILED_WIN}/${NAME}.exe")
 endfunction()

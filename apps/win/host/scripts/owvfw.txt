@@ -1,0 +1,19 @@
+# Movies of a codec installed in Windows from a Win16 program on the i386
+# core (OWVFW, OWVIDC.DRV): the driver SYSTEM.INI names, its pictures of 16
+# bits (386 code in a segment it makes 32-bit), of 24, of 8 with its
+# colours; Indeo's found by the name of its file; a driver that faults:
+#     ./winhost scripts/owvfw.txt PROGMAN
+wait 100
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OWVFW
+key RETURN
+wait 600
+snap ovf_main.ppm
+key RETURN
+wait 200
+snap ovf_fault.ppm
+exit

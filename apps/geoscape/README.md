@@ -15,6 +15,10 @@ the same as the original's, byte for byte); Options over the geoscape:
 loading, saving (the name typed in its row), abandoning the game. Reference: the original
 GEOSCAPE.EXE run in DOSBox, its screens and files compared.
 
+The build writes `apps/compiled/games/ufo/UFOEXE/GEOSCAPE.EXE`. Installing:
+keep the original as `UFOEXE\GEOSCAPE.ORG` and copy `ufo` over the game's
+directory.
+
 ## TODO
 
 - [ ] To check on the device: the interception's window drawn whole each

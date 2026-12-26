@@ -1,6 +1,6 @@
 # Start-up logo: run with "./winhost scripts/logo.txt PROGMAN" (and
 # winhost800 for the 16-colour one) after copying WINLOGO.BMP and
-# WINLOG16.BMP from apps/compiled into HOSTWIN; remove them afterwards,
+# WINLOG16.BMP from apps/compiled/win31x into HOSTWIN; remove them afterwards,
 # the other scripts expect no logo.
 wait 50
 snap logo.ppm

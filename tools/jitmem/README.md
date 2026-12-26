@@ -61,4 +61,5 @@ Firmware: `xlat_set_arenas()`, `xlat_get_arenas()`,
 `xlat_default_arenas()` (src/fdos/xlat/xlat.h), handler `jit_2fh()` in
 src/fdos/fdos_2fh.c.
 
-Build: `./build.sh` (GNU binutils, x86) produces JITMEM.COM.
+Build: `./build.sh` (GNU binutils, x86) produces
+`apps/compiled/fdos/JITMEM.COM`.

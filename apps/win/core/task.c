@@ -482,22 +482,18 @@ static int ne_yield(void)
     return task_current()->quit;
 }
 
-/* Run the NE program on its task's stack. A program that faults ends with
- * the Windows 3.1 "Application Error" message. */
-static int run_ne_app(wtask *t)
+/* A program that faults ends with the Windows 3.1 "Application Error"
+ * message. */
+int win_ne_report(const char *name, const char *path, int rc, const win_ne_result *r)
 {
-    win_ne_result r;
-    const char *path = (const char *)t->module;
-    int pe = win_pe_is(path);           /* a Win32 program (PE) */
-    int rc = pe ? win_pe_execute(path, t->cmdline, t->show, ne_yield, &r)
-                : win_ne_execute(path, t->cmdline, t->show, ne_yield, &r);
+    const int pe = r->flat;
     char msg[160];
     const char *file = path;
     for (const char *p = path; *p; p++)
         if (*p == '\\' || *p == '/' || *p == ':')
             file = p + 1;
     if (rc == WIN_NE_EXEC_FAULT) {
-        const win_ne_fault f = r.fault;
+        const win_ne_fault f = r->fault;
         char where[40];
         if (f.vector == -2 && f.flat)
             wsprintf(where, "%04X:%08lX", f.cs, (unsigned long)f.eip);
@@ -514,6 +510,8 @@ static int run_ne_app(wtask *t)
             wsprintf(where, "%04X:%04X", f.segment, f.ip);
         else
             wsprintf(where, "%04X:%04X (selector)", f.cs, f.ip);
+        if (f.segment && f.module[0] && !f.flat)
+            file = f.module;            /* in a DLL of its */
         const char *what = f.vector == -1 ? "an exception it did not handle" :
                            f.vector == 0 ? "a Divide by Zero" :
                            f.vector == 6 ? "an Invalid Instruction" :
@@ -521,46 +519,46 @@ static int run_ne_app(wtask *t)
                            f.vector == 13 ? "a General Protection Fault" : NULL;
         if (f.vector == -2)
             wsprintf(msg, "%s lost its x86 execution context in module %s at %s.",
-                     t->name, file, where);
+                     name, file, where);
         else if (what)
-            wsprintf(msg, "%s caused %s in module %s at %s.", t->name, what, file, where);
+            wsprintf(msg, "%s caused %s in module %s at %s.", name, what, file, where);
         else
             wsprintf(msg, "%s caused exception %d in module %s at %s.",
-                     t->name, f.vector, file, where);
+                     name, f.vector, file, where);
         win_trace_event("ne-fault", (uint32_t)f.vector, (uint32_t)f.cs << 16 | f.ip);
         win_trace_dump();               /* (SYSTEM.INI [debug] trace=1) before the box */
         win_logo_end();
         MessageBox(0, msg, "Application Error", MB_OK | MB_ICONSTOP);
         return 1;
     }
-    if (!rc && r.exited) {          /* it ended as a program does */
-        win_trace_event("ne-exit", (uint32_t)r.value, 0);
+    if (!rc && r->exited) {          /* it ended as a program does */
+        win_trace_event("ne-exit", (uint32_t)r->value, 0);
         win_trace_dump();          /* once at exit, not on every guest API call */
-        return (int)r.value;
+        return (int)r->value;
     }
-    if (!rc && r.stopped)           /* Windows ends */
+    if (!rc && r->stopped)           /* Windows ends */
         return 0;
     win_ne_unresolved u;
     char fn[64];
-    if (pe && rc == WIN_NE_EXEC_UNSUPPORTED && r.undefined[0])
-        wsprintf(msg, "%s called %s, which WINN does not have yet.", file, r.undefined);
+    if (pe && rc == WIN_NE_EXEC_UNSUPPORTED && r->undefined[0])
+        wsprintf(msg, "%s called %s, which WINN does not have yet.", file, r->undefined);
     else if (pe && rc == WIN_NE_UNRESOLVED)
-        wsprintf(msg, "%s needs %s, which WINN does not have.", file, r.undefined);
-    else if (pe && rc == WIN_NE_EXEC_BAD_ARGS && r.invalid_call &&
-             win_pe_service_name(r.invalid_call, fn, sizeof(fn)))
+        wsprintf(msg, "%s needs %s, which WINN does not have.", file, r->undefined);
+    else if (pe && rc == WIN_NE_EXEC_BAD_ARGS && r->invalid_call &&
+             win_pe_service_name(r->invalid_call, fn, sizeof(fn)))
         wsprintf(msg, "%s called %s with a pointer outside its memory; WINN refused "
                  "that call.", file, fn);
     else if (pe && rc)
-        wsprintf(msg, "Win32 program %s: unsupported or failed (%d)", t->name, rc);
-    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r.unsupported >= WIN_NE_SERVICE_UNDEFINED)
-        wsprintf(msg, "%s called %s, which WINN does not have yet.", file, r.undefined);
-    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r.unsupported >= WIN_NE_SERVICE_DLL &&
-             win_ne_native_name(r.unsupported, fn, sizeof(fn)))
+        wsprintf(msg, "Win32 program %s: unsupported or failed (%d)", name, rc);
+    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r->unsupported >= WIN_NE_SERVICE_UNDEFINED)
+        wsprintf(msg, "%s called %s, which WINN does not have yet.", file, r->undefined);
+    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r->unsupported >= WIN_NE_SERVICE_DLL &&
+             win_ne_native_name(r->unsupported, fn, sizeof(fn)))
         wsprintf(msg, "%s called %s, which WINN does not have yet.", file, fn);
-    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r.unsupported >= WIN_NE_SERVICE_INT21 &&
-             r.unsupported < WIN_NE_SERVICE_INT21 + 0x100u)
+    else if (rc == WIN_NE_EXEC_UNSUPPORTED && r->unsupported >= WIN_NE_SERVICE_INT21 &&
+             r->unsupported < WIN_NE_SERVICE_INT21 + 0x100u)
         wsprintf(msg, "%s uses INT 21h function %02Xh, which WINN does not have yet.",
-                 file, r.unsupported - WIN_NE_SERVICE_INT21);
+                 file, r->unsupported - WIN_NE_SERVICE_INT21);
     else if (rc == WIN_NE_UNRESOLVED && win_ne_guest_unresolved(path, &u)) {
         if (u.ordinal)
             wsprintf(msg, "%s needs %s.%u, which WINN does not have yet.", file, u.module,
@@ -568,21 +566,33 @@ static int run_ne_app(wtask *t)
         else
             wsprintf(msg, "%s needs %s.%s, which WINN does not have yet.", file, u.module,
                      u.name);
-    } else if (rc == WIN_NE_EXEC_BAD_ARGS && r.invalid_call &&
-               win_ne_service_name(r.invalid_call)) {
+    } else if (rc == WIN_NE_EXEC_BAD_ARGS && r->invalid_call &&
+               win_ne_service_name(r->invalid_call)) {
         wsprintf(msg, "%s called %s with a pointer outside its memory; WINN refused "
-                 "that call.", file, win_ne_service_name(r.invalid_call));
+                 "that call.", file, win_ne_service_name(r->invalid_call));
     } else if (rc)
-        wsprintf(msg, "NE program %s: unsupported or failed (%d)", t->name, rc);
+        wsprintf(msg, "NE program %s: unsupported or failed (%d)", name, rc);
     else                            /* an entry that returned (the probes) */
-        wsprintf(msg, "NE program %s completed. DX:AX=%08lx", t->name,
-                 (unsigned long)r.value);
-    win_trace_event("ne-end", (uint32_t)rc, (uint32_t)r.value);
+        wsprintf(msg, "NE program %s completed. DX:AX=%08lx", name,
+                 (unsigned long)r->value);
+    win_trace_event("ne-end", (uint32_t)rc, (uint32_t)r->value);
     win_trace_dump();                   /* (SYSTEM.INI [debug] trace=1) before the box */
     win_logo_end();
     MessageBox(0, msg, pe ? "WINN Win32" : "WINN Win16",
                MB_OK | (rc ? MB_ICONSTOP : MB_ICONINFORMATION));
     return rc ? 1 : 0;
+}
+
+/* Run the NE program on its task's stack. */
+static int run_ne_app(wtask *t)
+{
+    win_ne_result r;
+    const char *path = (const char *)t->module;
+    int pe = win_pe_is(path);           /* a Win32 program (PE) */
+    int rc = pe ? win_pe_execute(path, t->cmdline, t->show, ne_yield, &r)
+                : win_ne_execute(path, t->cmdline, t->show, ne_yield, &r);
+    r.flat = pe;
+    return win_ne_report(t->name, path, rc, &r);
 }
 #endif
 

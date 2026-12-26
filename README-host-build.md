@@ -239,6 +239,8 @@ cmake -S apps/test -B build-test-xip -DNATIVE_DOS_EZ_XIP=ON
 cmake --build build-test-xip --config Release
 ```
 
+The example is written to `apps/compiled/fdos/test/TESTXIP.EXE`.
+
 For other apps, enable `NATIVE_DOS_EZ_XIP`, build the relocatable ARM ELF and
 pass it to the rebuilt `elf2ez --xip -o APP.EXE`. Use `dos_phys_*` for pageable
 DOS structures. `dos_alloc_low()` provides stable shared DOS buffers when the

@@ -7,7 +7,7 @@
 ; MIPS is iterations * instructions per iteration (counted by hand for each
 ; loop) per second.
 ;
-; Build: nasm -f bin -o XBENCH.COM xbench.asm
+; Build: nasm -f bin -o ../../apps/compiled/fdos/XBENCH.COM xbench.asm
 ; Usage: XBENCH       all tests
 ;        XBENCH n     test n only (1..8)
 

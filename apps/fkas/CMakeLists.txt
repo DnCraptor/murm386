@@ -67,6 +67,7 @@ pico_sdk_init()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 add_executable(fkas main.c fkas_port.c standalone.c)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../api/ez-publish.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../api/native-dos-runtime.cmake")
 native_dos_runtime_attach(fkas)
 target_include_directories(fkas PRIVATE "${FKAS_CACHE}")
@@ -82,6 +83,6 @@ pico_enable_stdio_usb(fkas 0)
 add_custom_command(TARGET fkas POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DINPUT=$<TARGET_FILE:fkas>
         -P "${CMAKE_CURRENT_SOURCE_DIR}/../elf2ez/check_unresolved.cmake"
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fkas>
-        "${CMAKE_CURRENT_SOURCE_DIR}/../compiled/fkas.com"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${COMPILED_GCC}"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fkas> "${COMPILED_GCC}/fkas.com"
     VERBATIM)

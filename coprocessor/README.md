@@ -815,10 +815,10 @@ was reported in the captured benchmark round.
   box and edit control.
 - [ ] Try the above on a board: so far only the host build, the XRIP core
   under qemu-arm and the ARM builds were run.
-- [ ] Indeo 3 (IV31, IV32): plays its sound only. The published decoders
-  are LGPL, their tables cannot be copied here. The other way is to run
-  Windows' own codec drivers (IR32.DLL, ICCVID.DRV) as Win16 DLLs through
-  MSVIDEO's ICOpen and ICDecompress.
+- [x] Indeo 3 (IV31, IV32) and other codecs by Windows' own drivers
+  (IR32.DLL, SYSTEM.INI's VIDC.xxxx), run on the emulated 386.
+- [ ] Try Intel's IR32.DLL itself: so far only a codec made for the tests
+  (`OWVIDC.DRV`) was run. How fast it is on a board.
 - [ ] MSVIDEO.DLL and MSACM.DLL for programs that call them (AVIFile,
   DrawDib, acmStream ...).
 - [ ] Win32: COMCTL32, OLE32 and OLEAUT32, WSOCK32, MPR, WINMM's

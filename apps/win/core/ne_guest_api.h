@@ -41,6 +41,7 @@ typedef struct {
     win_ne_fault fault;
     void *exec;             /* ne_exec's, for callbacks */
     void *user;             /* ne_guest_user's: classes, paints */
+    uint8_t host;           /* a guest without a program (win_ne_host_open) */
 } win_ne_guest_api_context;
 
 /* Marshals the declared Win16 PASCAL signatures, INT 21h from the guest's
@@ -56,6 +57,9 @@ unsigned win_ne_virtual_if(win_ne_guest_api_context *ctx, unsigned op);
 /* the program's selectors its ring 0 code loads as it goes back from a
  * service in memory (ne_guest.h's virtual memory) */
 void win_ne_vm_return(void *opaque, win_ne_regs *cpu, uint16_t service);
+/* the segment of a fault's CS (f->cs): its number, in the program, or a
+ * DLL of its (its name in f->module); 0 none of them */
+void win_ne_fault_segment(const win_ne_guest_image *g, win_ne_fault *f);
 /* the far return address of the call being made (WINN's trace) */
 int win_ne_guest_caller(void *opaque, win_ne_regs *cpu, uint16_t *cs, uint16_t *ip);
 
@@ -116,6 +120,12 @@ uint32_t win_ne_callback(win_ne_guest_api_context *ctx, uint32_t proc, uint16_t 
 uint32_t win_ne_call(win_ne_guest_api_context *ctx, uint32_t proc, const uint16_t *words,
                      int n, void *blob, uint16_t len);
 uint32_t win_ne_blob_far(win_ne_guest_api_context *ctx, uint16_t len);
+/* ne_exec.c: a guest without a program, for DLLs WINN itself runs
+ * (Windows' codecs, as its AVI player's: ne_guest_more.c): its procedures
+ * are called with win_ne_call, from any task, one call at a time; NULL if
+ * there is no 386 or no memory. Closed with the DLLs and the memory it has. */
+win_ne_guest_api_context *win_ne_host_open(void);
+void win_ne_host_close(win_ne_guest_api_context *ctx);
 /* the trace's event (trace.c; none without it: the tests) */
 void win_trace_event(const char *name, uint32_t a, uint32_t b);
 /* ... with DS ds (a self-loading program's loader: its stack's) */
