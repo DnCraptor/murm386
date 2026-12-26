@@ -93,3 +93,5 @@ firmware/m2p2p-386-HSTX-504-P66-e563ff2-idle-emm-stats.uf2: the same with EMM=ON
 firmware/JITMODE.COM: tools/jitmode of 27f622a; shows the memory past the cache.
 firmware/m2p2p-386-HSTX-504-P66-77a1ee8-tick-stats.uf2: e563ff2-idle-stats plus: the interrupt of core 0 comes with the next IRQ 0 instead of every 22 us; JITMODE shows what fast32 waited for on the bus, JITMODE /M also what instructions cost (needs the JITMODE.COM of this directory).
 firmware/m2p2p-386-HSTX-504-P66-77a1ee8-tick-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-5ec3a2b-shell-stats.uf2: 77a1ee8-tick-stats with main e60a6ab (PING, WGET) plus: JITMODE and JITMEM are commands of the shell; JITMODE.COM and JITMEM.COM are not needed from here on.
+firmware/m2p2p-386-HSTX-504-P66-5ec3a2b-shell-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
