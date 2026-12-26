@@ -118,16 +118,12 @@ UINT WINAPI GetSystemDirectory(LPSTR buf, UINT size)
     return (UINT)lstrlen(sys);
 }
 
-/* a file of the Windows directory's, or of the system one's when it is
- * there only (WIN.INI's fonts, DLLs): its full path */
-void win_find_path(const char *name, char *out, int size)
+/* the full path of a file of the system directory's, if it is there */
+static void system_file(const char *name, char *out, int size)
 {
-    win_path(name, out, size);
-    if (win_file_attr(out, 0, 0) >= 0 || !lstrcmp(out, name))
-        return;
     char sys[sizeof(win_dir) + 8], alt[160];
     UINT n = GetSystemDirectory(sys, sizeof(sys));
-    if (!n || !lstrcmp(sys, win_dir))
+    if (!n || !lstrcmp(sys, win_dir) || n + (UINT)lstrlen(name) + 2u > sizeof(alt))
         return;
 #if defined(__arm__) || defined(__thumb__)
     wsprintf(alt, "%s\\%s", sys, name);
@@ -136,6 +132,24 @@ void win_find_path(const char *name, char *out, int size)
 #endif
     if (win_file_attr(alt, 0, 0) >= 0)
         lstrcpyn(out, alt, size);
+}
+
+/* a file of the Windows directory's, or of the system one's when it is
+ * there only (WIN.INI's fonts, DLLs): its full path */
+void win_find_path(const char *name, char *out, int size)
+{
+    win_path(name, out, size);
+    if (win_file_attr(out, 0, 0) < 0 && lstrcmp(out, name))
+        system_file(name, out, size);
+}
+
+/* a native module (a display driver): the system directory is its place;
+ * the Windows directory's, when it is not there */
+void win_module_path(const char *name, char *out, int size)
+{
+    win_path(name, out, size);
+    if (lstrcmp(out, name))
+        system_file(name, out, size);
 }
 
 /* Full path of a file that belongs to the Windows directory. */

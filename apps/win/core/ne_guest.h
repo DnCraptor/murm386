@@ -72,6 +72,9 @@ typedef struct {
     /* extended memory of any size (a Win32 program's), 16-aligned; NULL:
      * none */
     int (*alloc_ext)(void *opaque, uint32_t bytes, uint32_t *linear);
+    /* code was written into the guest's memory: the emulator forgets what it
+     * made of the code that was there before; NULL: it keeps nothing */
+    void (*code)(void *opaque);
 } win_ne_guest_io;
 
 /* the guest memory WINN may read and write directly: below 1M, and the
@@ -165,10 +168,15 @@ typedef struct {
     uint16_t module_db, loading, loader_stack;
 } win_ne_guest_image;
 
+/* The service of a guest without a program (win_ne_guest_load's path NULL):
+ * its entry, a thunk of it; it stays there (ne_exec.c's win_ne_host_open) */
+#define WIN_NE_SERVICE_PARK 0x2700u
+
 /* Complete staging is atomic with respect to allocations (all allocated
  * guest blocks are freed on error). Only services with implemented Win16
  * argument marshalling are resolved. Unsupported imports return WIN_NE_UNRESOLVED;
- * no ARM code address is exposed to guest execution. */
+ * no ARM code address is exposed to guest execution. path NULL: no program,
+ * a stack only, for the DLLs WINN itself runs there. */
 int win_ne_guest_load(const char *path, win_ne_guest_image *out,
                       const win_ne_guest_io *io, void *opaque);
 void win_ne_guest_release(win_ne_guest_image *image);
@@ -196,9 +204,13 @@ int win_ne_guest_global_realloc(win_ne_guest_image *g, uint16_t sel, uint32_t by
 int win_ne_guest_global_free(win_ne_guest_image *g, uint16_t sel);
 /* Selectors of its own (AllocSelector ...), global entries with no memory
  * of their own (flags WIN_NE_GUEST_ALIAS; freed as a global block is): a
- * copy of another's descriptor (like 0: base 0, limit 0), code (1), data
- * (0) or as that one (-1). A descriptor's base, limit and kind (0 if the
- * selector is none of the program's); an alias's set. */
+ * copy of another's descriptor (like 0: base 0, limit 0), code, data or as
+ * that one (-1). A descriptor's base, limit and kind (0 if the selector is
+ * none of the program's); an alias's set, another's kind alone. A kind:
+ * code (1) or data (0), with WIN_NE_SEL_32BIT 32-bit (D, B), as DPMI makes
+ * them for the 386 code of 16-bit DLLs (WINMEM32.DLL's, codecs'). */
+#define WIN_NE_SEL_CODE  1
+#define WIN_NE_SEL_32BIT 2
 #define WIN_NE_GUEST_ALIAS 0x8000u
 /* a self-loading module's segment its loader allocated (MyAlloc): in its
  * slot, a global block as GlobalAlloc's are (GlobalReAlloc, GlobalFree
@@ -252,6 +264,9 @@ const char *win_ne_guest_module_name(int m);
  * (its DGROUP's selector, else its first segment's). The file a module
  * (an instance handle: the program's, a DLL's) has its resources in. */
 int win_ne_guest_load_library(win_ne_guest_image *g, const char *name);
+/* ... its file in the Windows or the system directory (or where name says)
+ * without a program: 1 with it in path */
+int win_ne_guest_find_library(const char *name, char *path, size_t cap);
 uint32_t win_ne_guest_dll_proc(win_ne_guest_image *g, int dll, uint16_t ordinal,
                                const char *name);
 uint16_t win_ne_guest_dll_instance(const win_ne_guest_image *g, int dll);

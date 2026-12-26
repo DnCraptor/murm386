@@ -1,0 +1,44 @@
+# the rest of Win32s' functions (OW32V): Unicode, mappings, named objects
+# and a second program, resources, scroll bars, menus, metafiles, fonts,
+# the registry, printers; then "OW32V mdi": MDI, an owner-drawn list:
+#     ./winhost scripts/ow32v.txt PROGMAN
+wait 100
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OW32V
+key RETURN
+wait 2500
+snap o32v_main.ppm
+keydown ALT
+key F4
+keyup ALT
+wait 50
+keydown ALT
+key F
+keyup ALT
+key R
+wait 20
+type OW32V mdi
+key RETURN
+wait 300
+snap o32v_mdi.ppm
+keydown ALT
+key F
+keyup ALT
+key N
+wait 50
+keydown ALT
+key W
+keyup ALT
+key T
+wait 50
+keydown ALT
+key F
+keyup ALT
+key S
+wait 100
+snap o32v_tile.ppm
+exit

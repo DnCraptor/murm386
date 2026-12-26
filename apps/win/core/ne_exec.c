@@ -143,6 +143,8 @@ static void context_fault(win_ne_fault *f, CPU *cpu, int flat)
     f->flat = flat;
 }
 
+const char *win_ne_dll_dir(void);       /* ne_guest.c, profile.c */
+
 /* Win32 programs' (below; WINN_NE_EXEC_NO_PE: not, a test's) */
 #ifndef WINN_NE_EXEC_NO_PE
 static int invoke_pe(win_ne_native_gate *gate, CPU *cpu, uint16_t service);
@@ -227,6 +229,8 @@ static int invoke_native(void *opaque, CPU *cpu, uint16_t service)
     if (!gate || !gate->api || !gate->dos_context ||
         cpu->ext_accessors->get_seg16(cpu, WIN_CS) != gate->rm_segment)
         return 0;
+    if (service == WIN_NE_SERVICE_PARK && gate->api->host)
+        return WINX86_SERVICE_EXIT;     /* win_ne_host_open's: there it stays */
 
     /* the API marshaller sees the Win16 caller's far return address at
      * SS:SP of its ring 3 stack, followed by the arguments; the gateway's
@@ -370,6 +374,7 @@ static void fault_where(const win_ne_guest_image *g, const win_ne_native_gate *g
 {
     f->vector = cpu->gprx[regbx].r16;
     f->cs = f->ip = f->segment = 0;
+    f->module[0] = 0;
     f->frame_ss = cpu->gprx[regsi].r16;
     f->frame_sp = cpu->gprx[regdi].r16;
     f->frame_ring0_ss = gate->ring0_selector;
@@ -385,9 +390,7 @@ static void fault_where(const win_ne_guest_image *g, const win_ne_native_gate *g
     if (is_error_code_vector(f->vector))
         win_trace_event("ne-fault-error", f->vector,
                         guest_get16(gate->ring0_linear + f->frame_sp));
-    for (uint16_t i = 1; i <= g->info.segment_count; i++)
-        if ((g->segments[i].selector & ~3u) == (f->cs & ~3u))
-            f->segment = i;
+    win_ne_fault_segment(g, f);
 }
 
 /* Run the guest until it ends where its CPU state can be given back: its
@@ -568,6 +571,8 @@ static uint32_t call_with(win_ne_guest_api_context *ctx, uint32_t proc, const ui
     win_ne_native_gate gate = run->gate;
     gate.dos_context = &here;
     cpu->ext_accessors->set_flags(cpu, 0, WIN_NE_RING3_CLEAR);
+    cpu->ext_accessors->set_seg16(cpu, WIN_FS, 0);  /* (the gateway keeps them) */
+    cpu->ext_accessors->set_seg16(cpu, WIN_GS, 0);
     cpu->ext_accessors->set_seg16(cpu, WIN_CS, run->gate.rm_segment);
     cpu->ip = cpu->next_ip = WIN_NE_CALLBACK_OFFSET - WIN_NE_BOOT_OFFSET;
     cpu->prefetch_base = (uint32_t)-1;
@@ -611,6 +616,98 @@ static int write_psp(const win_ne_guest_image *g, const char *cmdline)
     return g->io.write(g->opaque, g->psp.linear, psp, sizeof(psp));
 }
 
+/* the emulated CPU, one that can run Win16 programs (a 386, stepped from
+ * here); NULL: none */
+static CPU *guest_cpu(void)
+{
+    PC *pc = get_PC();
+    CPU *cpu = pc ? pc->cpu : NULL;
+    if (!cpu || cpu->gen < 3 || !cpu->ext_accessors ||
+        !cpu->ext_accessors->step || !cpu->ext_accessors->get_seg16 ||
+        !cpu->ext_accessors->set_seg16 || !cpu->ext_accessors->get_flags ||
+        !cpu->ext_accessors->set_flags)
+        return NULL;
+    /* The coprocessor (GetWinFlags says there is one; WIN87EM's programs
+     * use its instructions): the emulator's own, on from now on if the
+     * configuration had it off */
+    if (!cpu->fpu && cpu->ext_accessors->enable_fpu)
+        cpu->ext_accessors->enable_fpu(cpu);
+    return cpu;
+}
+
+/* What the image needs to run, into its thunk segment and its PSP: the TSS,
+ * the trampoline, the stubs, the IDT; the entry's return address on its
+ * stack (the exit stub). self: a self-loading program's entry. 0: failed */
+static int stage(const win_ne_guest_image *g, const win_ne_boot_args *args,
+                 const win_ne_guest_segment *stack, const char *cmdline, int self)
+{
+    typedef struct {
+        uint8_t boot[WIN_NE_BOOT_CAPACITY], tss[WIN_NE_TSS_BYTES], idt[WIN_NE_FAULT_IDT_BYTES],
+                code[WIN_NE_FAULT_CODE_BYTES], dos[WIN_NE_DOS_STUB_BYTES];
+    } stage_buffers;                    /* (not on the task's stack: what opens a codec has
+                                         * its caller's frames there) */
+    stage_buffers *b = (stage_buffers *)calloc(1, sizeof(*b));
+    if (!b)
+        return 0;
+    /* the TSS: ring 0's stack (SS0:SP0) the CPU switches to, the whole
+     * ring 0 area; nothing else of it is used (no task switch) */
+    b->tss[2] = (uint8_t)WIN_NE_RING0_BYTES;
+    b->tss[3] = (uint8_t)(WIN_NE_RING0_BYTES >> 8);
+    b->tss[4] = (uint8_t)g->ring0_selector;
+    b->tss[5] = (uint8_t)(g->ring0_selector >> 8);
+    const uint8_t exit_ret[4] = {
+        (uint8_t)WIN_NE_EXIT_STUB_OFFSET, (uint8_t)(WIN_NE_EXIT_STUB_OFFSET >> 8),
+        (uint8_t)g->thunk3_selector, (uint8_t)(g->thunk3_selector >> 8)
+    };
+    const struct { uint32_t linear; const void *data; uint32_t bytes; } part[] = {
+        { g->thunk_linear + WIN_NE_RING0_OFFSET, b->tss, sizeof(b->tss) },
+        { stack->linear + args->ne_sp, exit_ret, sizeof(exit_ret) },
+        { g->thunk_linear + WIN_NE_BOOT_OFFSET, b->boot, sizeof(b->boot) },
+        { g->thunk_linear + WIN_NE_DOS_STUB_OFFSET, b->dos, sizeof(b->dos) },
+        { g->thunk_linear + WIN_NE_FAULT_IDT_OFFSET, b->idt, sizeof(b->idt) },
+        { g->thunk_linear + WIN_NE_FAULT_CODE_OFFSET, b->code, sizeof(b->code) },
+    };
+    int ok = win_ne_boot_make(b->boot, sizeof(b->boot), args) &&
+             win_ne_fault_make(b->idt, b->code, args) && win_ne_dos_make(b->dos, args) &&
+             (!self || win_ne_selfload_make(b->dos, g->api_gate)) && write_psp(g, cmdline);
+    for (unsigned i = 0; ok && i < sizeof(part) / sizeof(part[0]); i++)
+        ok = g->io.write(g->opaque, part[i].linear, part[i].data, part[i].bytes);
+    free(b);
+    if (ok && g->io.code)
+        g->io.code(g->opaque);
+    return ok;
+}
+
+/* its gateway's state, and the CPU at its start (Real Mode, the
+ * trampoline): the DOS context, kept in old, is the caller's to restore */
+static ne_run enter(CPU *cpu, const win_ne_guest_image *g, const win_ne_boot_args *args,
+                    win_ne_guest_api_context *api, win_cpu_snapshot *old)
+{
+    save_cpu(cpu, old);
+    /* No device ticks are needed during this tiny guest transaction.
+     * Interrupts must not enter the PM guest without a protected-mode IDT. */
+    cpu->ext_accessors->set_flags(cpu, 0, WIN_NE_RING3_CLEAR);
+    cpu->ext_accessors->set_seg16(cpu, WIN_FS, 0);  /* (the gateway keeps them) */
+    cpu->ext_accessors->set_seg16(cpu, WIN_GS, 0);
+    cpu->ext_accessors->set_seg16(cpu, WIN_CS, args->rm_segment);
+    cpu->ip = cpu->next_ip = 0;
+    cpu->prefetch_base = (uint32_t)-1;
+    memset(api, 0, sizeof(*api));
+    api->virtual_if = 1;  /* new Win16 task starts with virtual IRQs enabled */
+    api->image = g;
+    api->read = read_guest;
+    ne_run run = {
+        .gate = { .dos_context = old, .api = api,
+                  .scratch_linear = g->thunk_linear + WIN_NE_BOOT_OFFSET,
+                  .ring0_linear = g->thunk_linear + WIN_NE_RING0_OFFSET,
+                  .tss_access_linear = g->gdt_linear + g->tss_selector + 5u,
+                  .rm_segment = args->rm_segment,
+                  .ring0_selector = g->ring0_selector },
+        .g = g
+    };
+    return run;
+}
+
 /* the program run, its image (large: not on the task's stack) given */
 static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline, int show,
                    int (*yield)(void), win_ne_result *r)
@@ -619,18 +716,9 @@ static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline
     if (!r)
         r = &none;
     memset(r, 0, sizeof(*r));
-    PC *pc = get_PC();
-    CPU *cpu = pc ? pc->cpu : NULL;
-    if (!cpu || cpu->gen < 3 || !cpu->ext_accessors ||
-        !cpu->ext_accessors->step || !cpu->ext_accessors->get_seg16 ||
-        !cpu->ext_accessors->set_seg16 || !cpu->ext_accessors->get_flags ||
-        !cpu->ext_accessors->set_flags)
+    CPU *cpu = guest_cpu();
+    if (!cpu)
         return WIN_NE_EXEC_BAD_CPU;
-    /* The coprocessor (GetWinFlags says there is one; WIN87EM's programs
-     * use its instructions): the emulator's own, on from now on if the
-     * configuration had it off */
-    if (!cpu->fpu && cpu->ext_accessors->enable_fpu)
-        cpu->ext_accessors->enable_fpu(cpu);
 
     int rc = win_ne_guest_load(path, gp, win_ne_guest_dos_io(), NULL);
     if (rc)
@@ -640,9 +728,6 @@ static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline
         goto done;
     }
 
-    uint8_t boot[WIN_NE_BOOT_CAPACITY];
-    const uint32_t linear = gp->thunk_linear + WIN_NE_BOOT_OFFSET;
-    const uint32_t ring0 = gp->thunk_linear + WIN_NE_RING0_OFFSET;
     /* the entry's return address on its stack: the exit stub (ring 3); a
      * self-loading program's entry the stub calling its loader, on a
      * stack of its own (64K less 256 bytes, as Windows gives it) */
@@ -652,10 +737,8 @@ static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline
         goto done;
     }
     const uint16_t sp = (uint16_t)((self ? 0xff00u : gp->sp) - 4u);
-    const win_ne_guest_segment *stack = self ? win_ne_guest_global(gp, gp->loader_stack) :
-                                        &gp->segments[gp->info.ss_index];
     win_ne_boot_args args = {
-        .rm_segment = (uint16_t)(linear >> 4),
+        .rm_segment = (uint16_t)((gp->thunk_linear + WIN_NE_BOOT_OFFSET) >> 4),
         .pm_segment = gp->thunk_selector,
         .ne_cs = self ? gp->thunk3_selector : gp->cs,
         .ne_ip = self ? (uint16_t)WIN_NE_SELFLOAD_OFFSET : gp->ip,
@@ -664,61 +747,18 @@ static int execute(win_ne_guest_image *gp, const char *path, const char *cmdline
         .tss = gp->tss_selector, .ring0 = gp->ring0_selector,
         .exit_gate = gp->exit_gate, .cbret_gate = gp->cbret_gate
     };
-    /* the TSS: ring 0's stack (SS0:SP0) the CPU switches to, the whole
-     * ring 0 area; nothing else of it is used (no task switch) */
-    uint8_t tss[WIN_NE_TSS_BYTES];
-    memset(tss, 0, sizeof(tss));
-    tss[2] = (uint8_t)WIN_NE_RING0_BYTES;
-    tss[3] = (uint8_t)(WIN_NE_RING0_BYTES >> 8);
-    tss[4] = (uint8_t)gp->ring0_selector;
-    tss[5] = (uint8_t)(gp->ring0_selector >> 8);
-    const uint8_t exit_ret[4] = {
-        (uint8_t)WIN_NE_EXIT_STUB_OFFSET, (uint8_t)(WIN_NE_EXIT_STUB_OFFSET >> 8),
-        (uint8_t)gp->thunk3_selector, (uint8_t)(gp->thunk3_selector >> 8)
-    };
-    uint8_t fault_idt[WIN_NE_FAULT_IDT_BYTES];
-    uint8_t fault_code[WIN_NE_FAULT_CODE_BYTES];
-    uint8_t dos[WIN_NE_DOS_STUB_BYTES];
-    if (!win_ne_boot_make(boot, sizeof(boot), &args) ||
-        !win_ne_fault_make(fault_idt, fault_code, &args) ||
-        !win_ne_dos_make(dos, &args) ||
-        (self && !win_ne_selfload_make(dos, gp->api_gate)) ||
-        !write_psp(gp, cmdline) ||
-        !gp->io.write(gp->opaque, ring0, tss, sizeof(tss)) ||
-        !gp->io.write(gp->opaque, stack->linear + sp, exit_ret, sizeof(exit_ret)) ||
-        !gp->io.write(gp->opaque, linear, boot, sizeof(boot)) ||
-        !gp->io.write(gp->opaque, gp->thunk_linear + WIN_NE_DOS_STUB_OFFSET, dos, sizeof(dos)) ||
-        !gp->io.write(gp->opaque, gp->thunk_linear + WIN_NE_FAULT_IDT_OFFSET,
-                    fault_idt, sizeof(fault_idt)) ||
-        !gp->io.write(gp->opaque, gp->thunk_linear + WIN_NE_FAULT_CODE_OFFSET,
-                    fault_code, sizeof(fault_code))) {
+    if (!stage(gp, &args, self ? win_ne_guest_global(gp, gp->loader_stack) :
+                                 &gp->segments[gp->info.ss_index], cmdline, self)) {
         rc = WIN_NE_EXEC_BAD_BOOT;
         goto done;
     }
 
     win_cpu_snapshot old;
-    save_cpu(cpu, &old);
-    /* No device ticks are needed during this tiny guest transaction.
-     * Interrupts must not enter the PM guest without a protected-mode IDT. */
-    cpu->ext_accessors->set_flags(cpu, 0, WIN_NE_RING3_CLEAR);
-    cpu->ext_accessors->set_seg16(cpu, WIN_CS, args.rm_segment);
-    cpu->ip = cpu->next_ip = 0;
-    cpu->prefetch_base = (uint32_t)-1;
     win_ne_guest_api_context api;
-    memset(&api, 0, sizeof(api));
-    api.virtual_if = 1;  /* new Win16 task starts with virtual IRQs enabled */
-    api.image = gp;
-    api.read = read_guest;
+    ne_run run = enter(cpu, gp, &args, &api, &old);
     api.path = path;
     api.show = show;
     api.yield = yield;
-    ne_run run = {
-        .gate = { .dos_context = &old, .api = &api, .scratch_linear = linear,
-                  .ring0_linear = ring0, .tss_access_linear = gp->gdt_linear + gp->tss_selector + 5u,
-                  .rm_segment = args.rm_segment,
-                  .ring0_selector = gp->ring0_selector },
-        .g = gp
-    };
     api.exec = &run;
     win_ne_user_start(&api);
     rc = take_back(cpu, &run.gate, run_guest(cpu, &run.gate));
@@ -763,6 +803,80 @@ int win_ne_execute(const char *path, const char *cmdline, int show, int (*yield)
     int rc = execute(g, path, cmdline, show, yield, r);
     free(g);
     return rc;
+}
+
+/* A guest without a program: its entry a thunk of WIN_NE_SERVICE_PARK, a
+ * call it does not come back from; it is then as a program that waits in an
+ * API call, so procedures in its memory (a DLL's) can be called, from any
+ * task's native code (call_with keeps the CPU's DOS context itself). It has
+ * no turns of its own (yield NULL): what it runs ends first. */
+typedef struct {
+    win_ne_guest_api_context api;       /* first: the handle */
+    win_ne_guest_image g;
+    ne_run run;
+    char path[128];
+} ne_host;
+
+win_ne_guest_api_context *win_ne_host_open(void)
+{
+    CPU *cpu = guest_cpu();
+    ne_host *h = cpu ? (ne_host *)calloc(1, sizeof(*h)) : NULL;
+    if (!h)
+        return NULL;
+    win_ne_guest_image *g = &h->g;
+    if (win_ne_guest_load(NULL, g, win_ne_guest_dos_io(), NULL)) {
+        free(h);
+        return NULL;
+    }
+    /* its "program's" directory, where its DLLs are looked for: Windows' */
+    const char *dir = win_ne_dll_dir();
+    size_t n = dir ? strlen(dir) : 0;
+    if (n && n + 10 < sizeof(h->path)) {
+        memcpy(h->path, dir, n);
+        if (dir[n - 1] != '\\' && dir[n - 1] != '/')
+            h->path[n++] = strchr(dir, '/') ? '/' : '\\';
+    } else {
+        n = 0;
+    }
+    memcpy(h->path + n, "WINN.EXE", 9);
+    memcpy(g->path, h->path, n + 9);
+    const uint32_t entry = win_ne_guest_thunk(g, WIN_NE_SERVICE_PARK);
+    win_ne_boot_args args = {
+        .rm_segment = (uint16_t)((g->thunk_linear + WIN_NE_BOOT_OFFSET) >> 4),
+        .pm_segment = g->thunk_selector,
+        .ne_cs = (uint16_t)(entry >> 16), .ne_ip = (uint16_t)entry,
+        .ne_ss = g->ss, .ne_sp = (uint16_t)(g->sp - 4u),
+        .gdt_limit = g->gdt_limit, .gdt_linear = g->gdt_linear,
+        .tss = g->tss_selector, .ring0 = g->ring0_selector,
+        .exit_gate = g->exit_gate, .cbret_gate = g->cbret_gate
+    };
+    if (entry && stage(g, &args, &g->segments[g->info.ss_index], "", 0)) {
+        win_cpu_snapshot old;
+        h->run = enter(cpu, g, &args, &h->api, &old);
+        h->api.path = h->path;
+        h->api.host = 1;
+        h->api.exec = &h->run;
+        win_ne_user_start(&h->api);
+        int rc = take_back(cpu, &h->run.gate, run_guest(cpu, &h->run.gate));
+        restore_cpu(cpu, &old);
+        h->run.gate.dos_context = NULL;     /* each call's own from now on */
+        if (rc == WINX86_OK && h->api.user)
+            return &h->api;
+        win_ne_user_end(&h->api);
+    }
+    win_ne_guest_release(g);
+    free(h);
+    return NULL;
+}
+
+void win_ne_host_close(win_ne_guest_api_context *ctx)
+{
+    ne_host *h = (ne_host *)ctx;
+    if (!h)
+        return;
+    win_ne_user_end(ctx);
+    win_ne_guest_release(&h->g);
+    free(h);
 }
 #endif
 
@@ -1055,6 +1169,8 @@ uint32_t win_pe_call(win_pe_ctx *ctx, uint32_t proc, const uint32_t *args, int n
     inner.gate.dos_context = &here;
     inner.gate.pe = &inner;
     cpu->ext_accessors->set_flags(cpu, 0, WIN_NE_RING3_CLEAR);
+    cpu->ext_accessors->set_seg16(cpu, WIN_FS, 0);  /* (the gateway keeps them) */
+    cpu->ext_accessors->set_seg16(cpu, WIN_GS, 0);
     cpu->ext_accessors->set_seg16(cpu, WIN_CS, run->gate.rm_segment);
     cpu->ip = cpu->next_ip = WIN_NE_CALLBACK_OFFSET - WIN_NE_BOOT_OFFSET;
     cpu->prefetch_base = (uint32_t)-1;
@@ -1144,10 +1260,14 @@ static int pe_execute(win_pe_image *img, const char *path, const char *cmdline, 
     memcpy(seg + WIN_NE_FAULT_IDT_OFFSET, fault_idt, sizeof(fault_idt));
     memcpy(seg + WIN_NE_FAULT_CODE_OFFSET, fault_code, sizeof(fault_code));
     (void)ring0;
+    if (img->io.code)
+        img->io.code(img->opaque);
 
     win_cpu_snapshot old;
     save_cpu(cpu, &old);
     cpu->ext_accessors->set_flags(cpu, 0, WIN_NE_RING3_CLEAR);
+    cpu->ext_accessors->set_seg16(cpu, WIN_FS, 0);  /* (the gateway keeps them) */
+    cpu->ext_accessors->set_seg16(cpu, WIN_GS, 0);
     cpu->ext_accessors->set_seg16(cpu, WIN_CS, args.rm_segment);
     cpu->ip = cpu->next_ip = 0;
     cpu->prefetch_base = (uint32_t)-1;

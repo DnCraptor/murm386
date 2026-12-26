@@ -1,6 +1,6 @@
 # VGA800: display driver module for the native Windows core
 # (VBE 102h, 800x600, 16 colours). Built as an EZ image without crt0 and
-# written to apps/compiled/VGA800.DRV; enable it in SYSTEM.INI:
+# written to apps/compiled/win31x/SYSTEM/VGA800.DRV; enable it in SYSTEM.INI:
 #
 #   [boot]
 #   display.drv=VGA800.DRV
@@ -31,14 +31,7 @@ set(DRV_NAME "VGA800")
 set(CMAKE_C_STANDARD 11)
 
 set(WIN_DIR "${CMAKE_SOURCE_DIR}/../../win")
-set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../../../bin/${CMAKE_BUILD_TYPE}")
-set(COMPILED_DIR "${CMAKE_SOURCE_DIR}/../../compiled")
-if(WIN32)
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../../tools/elf2ez.exe")
-else()
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../../tools/elf2ez")
-endif()
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../api/ez-publish.cmake)
 
 add_executable(${PROJECT_NAME}
     ${CMAKE_CURRENT_SOURCE_DIR}/vga800.c
@@ -82,14 +75,5 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         -DINPUT=$<TARGET_FILE:${PROJECT_NAME}>
         -DALLOW_UNRESOLVED=__ez_preinit_array_start,__ez_preinit_array_end,__ez_init_array_start,__ez_init_array_end,__ez_fini_array_start,__ez_fini_array_end
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_unresolved.cmake
-    COMMAND ${CMAKE_COMMAND} -E copy
-        $<TARGET_FILE:${PROJECT_NAME}>
-        ${COMPILED_DIR}/${DRV_NAME}.crt
-    COMMAND ${ELF2EZ_TOOL}
-        /y ${COMPILED_DIR}/${DRV_NAME}.crt
-    COMMAND ${CMAKE_COMMAND} -E rm -f
-        ${COMPILED_DIR}/${DRV_NAME}.crt
-    COMMAND ${CMAKE_COMMAND} -E rename
-        ${COMPILED_DIR}/${DRV_NAME}.exe
-        ${COMPILED_DIR}/${DRV_NAME}.DRV
 )
+ez_publish(${PROJECT_NAME} "${COMPILED_WIN_SYSTEM}/${DRV_NAME}.DRV")

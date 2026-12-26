@@ -43,6 +43,9 @@ typedef struct ne_paint {
     PAINTSTRUCT ps;
 } ne_paint;
 
+/* the task of a guest without a program (win_ne_host_open): none's */
+#define NE_HOST_TASK 0xffffu
+
 typedef struct ne_user {
     struct ne_user *next;
     win_ne_guest_api_context *ctx;
@@ -216,7 +219,13 @@ uint16_t ne_class_info(args *a, ne_user *u, uint16_t inst, uint32_t name_far, ui
 uint16_t ne_load_image(args *a, ne_user *u, uint16_t service, uint16_t inst, uint32_t far);
 /* ne_guest_kernel.c: a program's printers' AbortProcs forgotten */
 void win_ne_abort_task_gone(win_ne_guest_api_context *ctx);
-void ne_more_task_end(HTASK task);
+void ne_more_end(const win_ne_guest_api_context *ctx);
+/* Windows' installable drivers for native code (ddi/windll.h's driver_open
+ * ...: ne_guest_sys.c hands them to the DLLs) */
+void *win_ne_driver_open(const char *name, const char *section, void *params, uint32_t n);
+void win_ne_driver_close(void *driver);
+int win_ne_driver_send(void *driver, uint16_t msg, uint32_t l1, uint32_t l2, uint32_t *result);
+uint32_t win_ne_driver_alloc(void *driver, uint32_t n, void **at);
 /* ne_guest_kernel.c: KERNEL's modules, resources and the rest, GDI's and
  * USER's few left, SHELL; 1 if it is one of them */
 int ne_kernel_service(args *a, ne_user *u, uint16_t service, uint32_t *v, int *dword);
@@ -230,6 +239,8 @@ int ne_dialog_native(ne_user *u, uint16_t inst, uint32_t tpl, int global, HWND o
                      DLGPROC proc, int modeless);
 LRESULT ne_defproc(args *a, ne_user *u, LRESULT (WINAPI *fn)(HWND, UINT, WPARAM, LPARAM),
                    HWND h, UINT msg, WPARAM wp, uint32_t lp);
+/* the bytes of a program's string with its NUL, 0 (and bad) if it has none */
+uint32_t ne_text_size(args *a, uint32_t far);
 /* ne_guest_user.c: wsprintf into dst with fmt; the arguments on the stack
  * (list 0) or at list (wvsprintf) */
 int ne_format(args *a, uint32_t dst, uint32_t fmt, uint32_t list);

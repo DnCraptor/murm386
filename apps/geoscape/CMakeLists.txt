@@ -11,9 +11,7 @@ if(NOT PICO_PLATFORM STREQUAL "rp2350-arm-s")
     message(FATAL_ERROR "GEOSCAPE requires the RP2350 Arm platform")
 endif()
 
-if(NOT DEFINED ELF2EZ_TOOL)
-    set(ELF2EZ_TOOL "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/elf2ez${CMAKE_HOST_EXECUTABLE_SUFFIX}")
-endif()
+include(../api/ez-publish.cmake)
 
 add_executable(geoscape
     gs_main.c
@@ -55,9 +53,4 @@ target_compile_options(geoscape PRIVATE
 )
 target_link_options(geoscape PRIVATE -r -nostdlib -no-pie)
 
-add_custom_command(TARGET geoscape POST_BUILD
-    COMMAND "${ELF2EZ_TOOL}" /y --thumb2 -o
-        "${CMAKE_CURRENT_BINARY_DIR}/GEOSCAPE.EXE" "$<TARGET_FILE:geoscape>"
-    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/GEOSCAPE.EXE"
-    VERBATIM
-)
+ez_publish(geoscape "${COMPILED_GAMES}/ufo/UFOEXE/GEOSCAPE.EXE" --thumb2)

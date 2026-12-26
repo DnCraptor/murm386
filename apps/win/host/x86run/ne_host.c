@@ -210,9 +210,16 @@ void win_ne_guest_mem_end(void)
     memset(&ext, 0, sizeof(ext));
 }
 
+#ifdef XRIP_TRACES
+void xlat_flush(void);
+static void host_code(void *o) { (void)o; xlat_flush(); }
+#else
+#define host_code NULL
+#endif
+
 const win_ne_guest_io *win_ne_guest_dos_io(void)
 {
     static const win_ne_guest_io io = { host_alloc_any, host_free_any, host_write,
-                                        host_resize_any, host_alloc_low, host_alloc_ext };
+                                        host_resize_any, host_alloc_low, host_alloc_ext, host_code };
     return &io;
 }

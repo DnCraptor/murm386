@@ -823,18 +823,23 @@ static const DLGITEM_N date_items[] = {
 #define IDC_SYS_TT      603
 #define IDC_SYS_TTONLY  604
 
-/* Only known native modules beside WINN.EXE are offered. This is the
- * same directory used by win_boot(), independent of the task's DOS cwd. */
+/* Only known native modules that are there are offered: in the system
+ * directory or the Windows one, where win_boot() looks for them,
+ * independent of the task's DOS cwd. */
 static int display_module_present(const char *name)
 {
     char path[160];
-    UINT n = GetWindowsDirectory(path, sizeof(path));
-    if (!n || n >= sizeof(path) || n + 1u + strlen(name) >= sizeof(path))
-        return 0;
-    if (path[n - 1] != '\\' && path[n - 1] != '/') path[n++] = '\\';
-    lstrcpy(path + n, name);
-    DWORD attr = GetFileAttributes(path);
-    return attr != 0xFFFFFFFFUL && !(attr & 0x10u);
+    for (int pass = 0; pass < 2; pass++) {
+        UINT n = pass ? GetWindowsDirectory(path, sizeof(path)) : GetSystemDirectory(path, sizeof(path));
+        if (!n || n >= sizeof(path) || n + 1u + strlen(name) >= sizeof(path))
+            continue;
+        if (path[n - 1] != '\\' && path[n - 1] != '/') path[n++] = '\\';
+        lstrcpy(path + n, name);
+        DWORD attr = GetFileAttributes(path);
+        if (attr != 0xFFFFFFFFUL && !(attr & 0x10u))
+            return 1;
+    }
+    return 0;
 }
 
 /* Combo indices are not catalogue indices: unavailable entries are omitted. */
@@ -1565,7 +1570,7 @@ static void snd_test(HWND dlg)
         return;
     SendMessage(files, LB_GETTEXT, (WPARAM)i, (LPARAM)(LPSTR)f);
     if (lstrcmpi(f, NONE_TEXT) && !snd_play(f, 0x0001u | 0x0002u))     /* SND_ASYNC, NODEFAULT */
-        MessageBox(dlg, "The sound could not be played: no wave output, or not a PCM WAV file.",
+        MessageBox(dlg, "The sound could not be played: no wave output, or a format not known.",
                    "Sound", MB_OK | MB_ICONEXCLAMATION);
 }
 
@@ -1587,6 +1592,12 @@ static BOOL CALLBACK EventsProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             spec[n++] = '\\';
         lstrcpy(spec + n, "*.WAV");
         DlgDirList(dlg, spec, IDC_SND_FILES, 0, DDL_READWRITE);
+        for (int i = 0; i < 4; i++) {   /* those MMSYSTEM has without a file */
+            static const char *const own[4] = { "chimes.wav", "chord.wav", "ding.wav", "tada.wav" };
+            if ((int)SendDlgItemMessage(dlg, IDC_SND_FILES, LB_FINDSTRINGEXACT, (WPARAM)-1,
+                                        (LPARAM)own[i]) < 0)
+                SendDlgItemMessage(dlg, IDC_SND_FILES, LB_ADDSTRING, 0, (LPARAM)own[i]);
+        }
         SendDlgItemMessage(dlg, IDC_SND_FILES, LB_INSERTSTRING, 0, (LPARAM)(LPCSTR)NONE_TEXT);
         BOOL beep = TRUE;
         SystemParametersInfo(SPI_GETBEEP, 0, &beep, 0);

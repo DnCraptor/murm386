@@ -124,14 +124,13 @@ native_link(elf2ez_bootstrap)
 target_link_libraries(elf2ez_bootstrap PRIVATE fdos)
 
 set(SDK "${CMAKE_CURRENT_BINARY_DIR}/TCC")
-set(COMPILED_DIR "${ROOT}/apps/compiled")
 add_custom_target(tcc_sdk ALL
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/stage_sdk.py"
         "${ROOT}" "${SDK}" "$<TARGET_FILE:fdoscrt>" "$<TARGET_FILE:wincrt>" "$<TARGET_FILE:fdos>"
         "$<TARGET_FILE:tcc_bootstrap>" "$<TARGET_FILE:elf2ez_bootstrap>" "${elf2ez_converter}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${COMPILED_DIR}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SDK}/TCC.COM" "${COMPILED_DIR}/tcc.com"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SDK}/ELF2EZ.COM" "${COMPILED_DIR}/elf2ez.com"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${COMPILED_GCC}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SDK}/TCC.COM" "${COMPILED_GCC}/tcc.com"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${SDK}/ELF2EZ.COM" "${COMPILED_GCC}/elf2ez.com"
     DEPENDS fdoscrt wincrt fdos tcc_bootstrap elf2ez_bootstrap "${elf2ez_host_dependency}"
     VERBATIM
 )

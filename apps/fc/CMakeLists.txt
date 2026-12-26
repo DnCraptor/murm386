@@ -22,7 +22,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 get_filename_component(APPS ".." ABSOLUTE)
 set(API "${APPS}/api")
-set(COMPILED "${APPS}/compiled")
+include("${API}/ez-publish.cmake")
 include(host-elf2ez.cmake)
 
 # Only the Lua and media sources come from frank-dev. Never add its
@@ -58,7 +58,7 @@ function(fc_publish name)
         DEPENDS ${input} ${converter_dependency} "${converter}"
         VERBATIM)
     add_custom_target(${name}
-        COMMAND "${CMAKE_COMMAND}" "-DIMAGE=${image}" "-DDEST=${COMPILED}"
+        COMMAND "${CMAKE_COMMAND}" "-DIMAGE=${image}" "-DDEST=${COMPILED_FDOS}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/publish.cmake"
         DEPENDS "${image}" VERBATIM)
 endfunction()

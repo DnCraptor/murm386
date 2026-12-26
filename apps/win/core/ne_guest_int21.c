@@ -256,7 +256,7 @@ static void dpmi_fail(win_ne_dos_regs *r, uint16_t code)
 }
 
 /* a descriptor as the CPU has it: base, limit (in pages past 1 MB), a
- * code or data segment of ring 3 */
+ * code or data segment of ring 3, 16- or 32-bit (code: ne_guest.h's kind) */
 static void descriptor(uint8_t d[8], uint32_t base, uint32_t limit, int code)
 {
     int pages = limit > 0xfffffu;
@@ -267,16 +267,18 @@ static void descriptor(uint8_t d[8], uint32_t base, uint32_t limit, int code)
     d[2] = (uint8_t)base;
     d[3] = (uint8_t)(base >> 8);
     d[4] = (uint8_t)(base >> 16);
-    d[5] = (uint8_t)(code ? 0xfau : 0xf2u);
-    d[6] = (uint8_t)((limit >> 16 & 0x0fu) | (pages ? 0x80u : 0u));
+    d[5] = (uint8_t)(code & WIN_NE_SEL_CODE ? 0xfau : 0xf2u);
+    d[6] = (uint8_t)((limit >> 16 & 0x0fu) | (pages ? 0x80u : 0u) |
+                     (code & WIN_NE_SEL_32BIT ? 0x40u : 0u));
     d[7] = (uint8_t)(base >> 24);
 }
 
 /* INT 31h, DPMI 0.9 as Windows gives a program of its: the descriptors
  * (the program's own selectors, as AllocSelector's), DOS memory (as
- * GlobalDOSAlloc's), the version and the free memory; the interrupt
- * vectors and locking taken and kept by nobody (WINN has its own IDT and
- * no paging); real mode calls and callbacks, linear memory: errors */
+ * GlobalDOSAlloc's), linear memory (a global block, its handle the
+ * selector), the version and the free memory; the interrupt vectors and
+ * locking taken and kept by nobody (WINN has its own IDT and no paging);
+ * real mode calls and callbacks: errors */
 static void dpmi(win_ne_guest_api_context *ctx, win_ne_dos_regs *r)
 {
     win_ne_guest_image *g = (win_ne_guest_image *)ctx->image;
@@ -326,10 +328,12 @@ static void dpmi(win_ne_guest_api_context *ctx, win_ne_dos_regs *r)
                                        r->ax == 8 ? (uint32_t)r->cx << 16 | r->dx : limit, code))
             dpmi_fail(r, DPMI_BAD_SELECTOR);
         break;
-    case 0x0009:                        /* BX's access rights CL: code or data */
+    case 0x0009:                        /* BX's access rights CL, CH: code or data, 16 or 32 bits */
         if (!win_ne_guest_selector_get(g, r->bx, &base, &limit, &code) ||
             !(r->cx & 0x10u) || (r->cx & 0x60u) != 0x60u ||
-            !win_ne_guest_selector_set(g, r->bx, base, limit, (r->cx & 0x08u) != 0))
+            !win_ne_guest_selector_set(g, r->bx, base, limit,
+                                       (r->cx & 0x08u ? WIN_NE_SEL_CODE : 0) |
+                                       (r->cx & 0x4000u ? WIN_NE_SEL_32BIT : 0)))
             dpmi_fail(r, DPMI_BAD_SELECTOR);
         break;
     case 0x000a: {                      /* a data alias of BX: AX */
@@ -363,7 +367,9 @@ static void dpmi(win_ne_guest_api_context *ctx, win_ne_dos_regs *r)
         limit = (uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)(d[6] & 0x0fu) << 16;
         if (d[6] & 0x80u)
             limit = limit << 12 | 0xfffu;
-        if (!win_ne_guest_selector_set(g, r->bx, base, limit, (d[5] & 0x08u) != 0))
+        if (!win_ne_guest_selector_set(g, r->bx, base, limit,
+                                       (d[5] & 0x08u ? WIN_NE_SEL_CODE : 0) |
+                                       (d[6] & 0x40u ? WIN_NE_SEL_32BIT : 0)))
             dpmi_fail(r, DPMI_BAD_SELECTOR);
         break;
     }
@@ -428,8 +434,25 @@ static void dpmi(win_ne_guest_api_context *ctx, win_ne_dos_regs *r)
     case 0x0e00:                        /* the coprocessor: there, a 487's, no emulation */
         r->ax = 0x0045;
         break;
-    case 0x0501:                        /* linear memory */
-        dpmi_fail(r, DPMI_NO_MEMORY);
+    case 0x0501: case 0x0503: {         /* linear memory of BX:CX bytes (SI:DI resized): */
+                                        /* BX:CX where it is, SI:DI its handle */
+        const uint32_t n = (uint32_t)r->bx << 16 | r->cx;
+        uint16_t sel = r->ax == 0x0501 ? win_ne_guest_global_alloc(g, n) :
+                       !r->si && win_ne_guest_global_realloc(g, r->di, n, ctx->read) ? r->di : 0;
+        const win_ne_guest_segment *s = sel ? win_ne_guest_global(g, sel) : NULL;
+        if (!s) {
+            dpmi_fail(r, DPMI_NO_MEMORY);
+            break;
+        }
+        r->bx = (uint16_t)(s->linear >> 16);
+        r->cx = (uint16_t)s->linear;
+        r->si = 0;
+        r->di = sel;
+        break;
+    }
+    case 0x0502:                        /* ... SI:DI freed */
+        if (r->si || !win_ne_guest_global_free(g, r->di))
+            dpmi_fail(r, 0x8023);       /* a bad handle */
         break;
     default:                            /* real mode calls, callbacks, the rest */
         dpmi_fail(r, DPMI_UNSUPPORTED);

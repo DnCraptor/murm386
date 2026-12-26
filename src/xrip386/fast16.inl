@@ -60,7 +60,9 @@ void __attribute__((noinline, used)) f16_push32(uint32_t value)
 
 /* Ports, with the IP where a device may look for it. A handler may run
  * guest code of its own, or reset the CPU: then it is not at ip any more
- * and fast16_run() leaves (true). */
+ * and fast16_run() leaves (true). So it does for a native program that waits
+ * for this access (WINN's x86bridge.c): the next instruction of the guest is
+ * for after its answer. */
 uint32_t F16_CODE(f16_in)(uint16_t port, uint32_t word, uint32_t ip)
 {
     const __typeof__(cpu_state.f16) kept = cpu_state.f16;
@@ -72,7 +74,7 @@ uint32_t F16_CODE(f16_in)(uint16_t port, uint32_t word, uint32_t ip)
     const uint32_t killed = cpu_state.f16.killed;
     cpu_state.f16 = kept;
     cpu_state.f16.killed |= killed;
-    return XRIP_IP != ip || CS_BASE != base;
+    return XRIP_IP != ip || CS_BASE != base || active_cpu->native_done;
 }
 uint32_t F16_CODE(f16_out)(uint16_t port, uint32_t word, uint32_t ip)
 {
@@ -86,7 +88,7 @@ uint32_t F16_CODE(f16_out)(uint16_t port, uint32_t word, uint32_t ip)
     const uint32_t killed = cpu_state.f16.killed;
     cpu_state.f16 = kept;
     cpu_state.f16.killed |= killed;
-    return XRIP_IP != ip || CS_BASE != base || protected_mode != was;
+    return XRIP_IP != ip || CS_BASE != base || protected_mode != was || active_cpu->native_done;
 }
 
 /* RCL and RCR by more than one: XRIP's own, on EFLAGS. */
@@ -643,7 +645,8 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
         }
 #endif
     } else {
-        if (!f16_tables_changed) f16_tables();
+        const uint8_t tables = cpl <= iopl ? F16_PROTECTED : F16_NO_IO;
+        if (f16_tables_are != tables) f16_tables(tables);
         cpu_state.f16.sreg = segregs;
         cpu_state.f16.code_map = F16_CODE_MAP;
         cpu_state.f16.armed = 0;
@@ -716,7 +719,7 @@ static __time_critical_func() void run_guest(uint32_t count)
             if (!count || (n ? !run_left(c, &count, n) : c->native_done || halted)) return;
             continue;
         }
-        if (unlikely(f16_tables_changed)) f16_tables();
+        if (unlikely(f16_tables_are != F16_REAL)) f16_tables(F16_REAL);
 #endif
         if (!f16_ready(c)) {
             if (!c->i286_irq_shadow || protected_mode || count == 1u) {

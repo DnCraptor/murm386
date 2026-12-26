@@ -1,16 +1,17 @@
 /*
  * mci_avi.c - Win16 MCI "AVIVideo" device: Video for Windows' MCIAVI as
- * WINN has it, for AVI files of the codecs Windows 3.1 itself brought:
- * uncompressed DIBs (8, 16, 24 bits), RLE8 and Microsoft Video 1 (CRAM,
- * 8 and 16 bits). The sound (PCM) goes to the installed wave driver as
- * MCI's waveaudio's does; a file of another video codec plays its sound,
- * the picture black; of another sound format, silent.
+ * WINN has it, for AVI files of the codecs of video.h (uncompressed, RLE8,
+ * Microsoft Video 1, Cinepak) and of those installed in Windows (vfw.h:
+ * Indeo ...). The sound (audio.h: PCM, ADPCM ...) goes to the installed
+ * wave driver as MCI's waveaudio's does; a file of another video codec
+ * plays its sound, the picture black; of another sound format, silent.
  *
  * The frames are drawn into the default window (a window of its own,
  * shown when it plays) or the program's (MCI_WINDOW), at the destination
  * (MCI_PUT; the movie's size at the top left), as the frame's time comes:
- * a frame late is decoded, not drawn. The time format: frames (the
- * default) or milliseconds.
+ * a frame late is decoded, not drawn. A codec slower than the movie (on
+ * the emulated 386) falls behind, up to the next key frame; the sound goes
+ * on. The time format: frames (the default) or milliseconds.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
@@ -22,9 +23,13 @@
 #include "mmsystem.h"
 #include "windll.h"
 #include "wave_driver.h"
+#include "audio.h"
+#include "video.h"
+#include "vfw.h"
 
 void winn_volume_pcm(uint8_t *p, unsigned n, unsigned bits, unsigned channels);   /* volume.c */
 const win_wave_driver *winn_wave_driver_load(HMODULE *module);                    /* mci_wave.c */
+void winn_wait_turn(void);                                                         /* mmsystem.c */
 void winn_snd_release(void);                                                       /* snd.c */
 
 #define NE (__win_dll_ne)
@@ -124,9 +129,8 @@ void winn_snd_release(void);                                                    
 #define MAX_CHUNKS 32768u
 #define MAX_SIDE 1024
 #define STAGE 8192u
-
-/* the codecs, of the frames as they are in the file */
-enum { RAW, RLE8, CRAM };
+#define MAX_FORMAT 4096u
+#define LATE_MS 100u                    /* playing: a picture at least so often */
 
 typedef struct { uint32_t offset, size; } chunk;
 
@@ -136,26 +140,29 @@ typedef struct {
     HFILE file;
     char filename[160], alias[64];
     /* the video stream */
-    int width, height, bits, codec, video_ok;
-    uint32_t compression;               /* the strf's, as Windows names a codec */
+    winn_video picture;
+    winn_vfw codec;                     /* Windows' (driver NULL: picture's own) */
+    int width, height, bits, video_ok, down;
+    int decoding, late;                 /* in it now; it stopped short of the frame wanted */
+    uint32_t compression, handler;      /* the strf's, strh's: as Windows names a codec */
+    uint8_t *format;                    /* strf */
+    uint32_t format_size;
     uint32_t rate, scale, frames;
     chunk *video;
     uint8_t *packed;                    /* a frame as read */
     uint32_t packed_size;
-    uint8_t *pixels;                    /* drawn: 8 bits, bottom up */
-    uint16_t *pixels16;                 /* CRAM 16's own state */
-    int pitch;
     struct { BITMAPINFOHEADER h; RGBQUAD colors[256]; } bmi;
-    int32_t decoded;                    /* the frame in pixels, -1 none */
+    int32_t decoded;                    /* the frame in picture, -1 none */
     uint32_t position;                  /* frames */
     /* the sound */
     chunk *audio;
-    uint32_t audio_chunks, audio_bytes, wrate, wavg;
-    uint16_t wbits, wchannels, wblock;
+    winn_audio wave;                    /* its format; from here on in bytes of its PCM: */
+    uint32_t audio_chunks, audio_data;  /* (the data's) */
+    uint32_t audio_bytes, wavg;
     int audio_on;
     HMODULE module;
     const win_wave_driver *driver;
-    uint32_t a_chunk, a_in, a_cursor, a_end;
+    uint32_t a_chunk, a_from, a_cursor, a_end;      /* the chunk read last, where its data starts */
     int a_queued;
     /* playing */
     uint8_t playing, paused, repeat;
@@ -259,14 +266,14 @@ static int index_chunk(index_state *s, uint32_t id, uint32_t data, uint32_t size
     if (stream == s->vstream && kind == ('p' | 'c' << 8))   /* a palette change: frame's */
         return 1;
     if (stream == s->astream && kind == ('w' | 'b' << 8) && size) {
-        avi.audio_bytes += size;
+        avi.audio_data += size;
         return add_chunk(&avi.audio, &avi.audio_chunks, &s->acap, data, size);
     }
     return 1;
 }
 
-/* the movie's chunks in order (no index: the frames all key ones but the
- * first only for the codecs of deltas) */
+/* the movie's chunks in order (no index: the frames all key ones of an
+ * uncompressed movie, else only the first) */
 static int scan_movi(index_state *s, uint32_t at, uint32_t end) {
     while (at + 8u <= end) {
         uint8_t ck[12];
@@ -275,7 +282,7 @@ static int scan_movi(index_state *s, uint32_t at, uint32_t end) {
         if (n > end - at - 8u) n = end - at - 8u;
         if (id == FOURCC('L', 'I', 'S', 'T')) {
             if (!scan_movi(s, at + 12u, at + 8u + n)) return 0;
-        } else if (!index_chunk(s, id, at + 8u, n, avi.codec == RAW || avi.frames == 0)) {
+        } else if (!index_chunk(s, id, at + 8u, n, avi.compression == 0 || avi.frames == 0)) {
             return 0;
         }
         at += 8u + n + (n & 1u);
@@ -309,10 +316,12 @@ static int read_index(index_state *s, uint32_t idx, uint32_t n, uint32_t movi) {
 }
 
 static void cube_palette(void) {
-    for (int i = 0; i < 216; i++) {
-        avi.bmi.colors[i].rgbRed = (BYTE)(i / 36 * 51);
-        avi.bmi.colors[i].rgbGreen = (BYTE)(i / 6 % 6 * 51);
-        avi.bmi.colors[i].rgbBlue = (BYTE)(i % 6 * 51);
+    for (unsigned i = 0; i < 216u; i++) {
+        uint8_t rgb[3];
+        winn_video_colour(i, rgb);
+        avi.bmi.colors[i].rgbRed = rgb[0];
+        avi.bmi.colors[i].rgbGreen = rgb[1];
+        avi.bmi.colors[i].rgbBlue = rgb[2];
         avi.bmi.colors[i].rgbReserved = 0;
     }
     avi.bmi.h.biClrUsed = 216;
@@ -357,9 +366,12 @@ static uint32_t parse(void) {
                         } else if (kid == FOURCC('s', 't', 'r', 'f') &&
                                    type == FOURCC('v', 'i', 'd', 's') &&
                                    vtype_stream == 0xffffffffu && kn >= 40) {
-                            uint8_t bi[40];
-                            if (!read_at(q + 8u, bi, 40)) return MCIERR_INVALID_FILE;
+                            avi.format_size = kn < MAX_FORMAT ? kn : MAX_FORMAT;
+                            uint8_t *bi = avi.format = (uint8_t *)malloc(avi.format_size);
+                            if (!bi) return MCIERR_OUT_OF_MEMORY;
+                            if (!read_at(q + 8u, bi, avi.format_size)) return MCIERR_INVALID_FILE;
                             vtype_stream = stream;
+                            avi.handler = get32(strh + 4);
                             avi.scale = get32(strh + 20);
                             avi.rate = get32(strh + 24);
                             avi.width = (int)get32(bi + 4);
@@ -367,19 +379,8 @@ static uint32_t parse(void) {
                             avi.bits = get16(bi + 14);
                             uint32_t comp = get32(bi + 16), used = get32(bi + 32);
                             avi.compression = comp;
-                            if (avi.height < 0) avi.height = -avi.height;
-                            avi.video_ok = 1;
-                            if (comp == 0 && (avi.bits == 8 || avi.bits == 16 || avi.bits == 24))
-                                avi.codec = RAW;
-                            else if ((comp == 1 || comp == FOURCC('R', 'L', 'E', ' ') ||
-                                      comp == FOURCC('m', 'r', 'l', 'e')) && avi.bits == 8)
-                                avi.codec = RLE8;
-                            else if ((comp == FOURCC('C', 'R', 'A', 'M') || comp == FOURCC('c', 'r', 'a', 'm') ||
-                                      comp == FOURCC('M', 'S', 'V', 'C') || comp == FOURCC('m', 's', 'v', 'c')) &&
-                                     (avi.bits == 8 || avi.bits == 16))
-                                avi.codec = CRAM;
-                            else
-                                avi.video_ok = 0;       /* black: its sound only */
+                            avi.down = avi.height < 0;
+                            if (avi.down) avi.height = -avi.height;
                             if (avi.bits == 8) {
                                 uint32_t colors = used && used <= 256 ? used : 256;
                                 uint32_t hs = get32(bi);
@@ -395,19 +396,11 @@ static uint32_t parse(void) {
                         } else if (kid == FOURCC('s', 't', 'r', 'f') &&
                                    type == FOURCC('a', 'u', 'd', 's') &&
                                    atype_stream == 0xffffffffu && kn >= 16) {
-                            uint8_t wf[16];
-                            if (!read_at(q + 8u, wf, 16)) return MCIERR_INVALID_FILE;
-                            avi.wchannels = get16(wf + 2);
-                            avi.wrate = get32(wf + 4);
-                            avi.wavg = get32(wf + 8);
-                            avi.wblock = get16(wf + 12);
-                            avi.wbits = get16(wf + 14);
-                            if (get16(wf) == 1 && (avi.wchannels == 1 || avi.wchannels == 2) &&
-                                (avi.wbits == 8 || avi.wbits == 16) &&
-                                avi.wrate >= 4000u && avi.wrate <= 48000u &&
-                                avi.wblock == avi.wchannels * (avi.wbits / 8u))
-                            {
-                                avi.wavg = avi.wrate * avi.wblock;
+                            uint8_t wf[64];
+                            const unsigned m = kn < sizeof(wf) ? kn : sizeof(wf);
+                            if (!read_at(q + 8u, wf, m)) return MCIERR_INVALID_FILE;
+                            if (winn_audio_format(&avi.wave, wf, m)) {
+                                avi.wavg = avi.wave.rate * avi.wave.frame;
                                 atype_stream = stream;
                             }
                         }
@@ -433,28 +426,36 @@ static uint32_t parse(void) {
     if (!(idx && read_index(&s, idx, idx_size, movi))) {
         free(avi.video); free(avi.audio);
         avi.video = avi.audio = NULL;
-        avi.frames = avi.audio_chunks = avi.audio_bytes = 0;
+        avi.frames = avi.audio_chunks = avi.audio_data = 0;
         s.vcap = s.acap = 0;
         if (!scan_movi(&s, movi + 4u, movi_end)) return MCIERR_INVALID_FILE;
     }
     if (!avi.frames) return MCIERR_INVALID_FILE;
     if (avi.frames && !(avi.video[0].size & KEY_FRAME))
         avi.video[0].size |= KEY_FRAME;     /* the first is one, marked or not */
-    if (atype_stream == 0xffffffffu) avi.audio_bytes = 0;
-    avi.audio_bytes -= avi.audio_bytes % (avi.wblock ? avi.wblock : 1u);
+    avi.audio_bytes = atype_stream == 0xffffffffu ? 0u : winn_audio_size(&avi.wave, avi.audio_data);
 
     uint32_t largest = 0;
     for (uint32_t i = 0; i < avi.frames; i++)
         if ((avi.video[i].size & ~KEY_FRAME) > largest) largest = avi.video[i].size & ~KEY_FRAME;
-    avi.pitch = (avi.width + 3) & ~3;
     avi.packed_size = largest;
-    avi.packed = (uint8_t *)malloc(largest ? largest : 1u);
-    avi.pixels = (uint8_t *)calloc((size_t)avi.pitch * (size_t)avi.height, 1);
-    if (avi.video_ok && avi.codec == CRAM && avi.bits == 16)
-        avi.pixels16 = (uint16_t *)calloc((size_t)avi.width * (size_t)avi.height, 2);
-    if (!avi.packed || !avi.pixels || (avi.video_ok && avi.codec == CRAM && avi.bits == 16 &&
-                                       !avi.pixels16))
-        return MCIERR_OUT_OF_MEMORY;
+    avi.video_ok = winn_video_format(&avi.picture, avi.compression, avi.width,
+                                     avi.down ? -avi.height : avi.height, avi.bits);
+    if (avi.video_ok) {
+        avi.packed = (uint8_t *)malloc(largest ? largest : 1u);
+        if (!avi.packed) return MCIERR_OUT_OF_MEMORY;
+    } else if (winn_vfw_open(&avi.codec, avi.handler, avi.format, avi.format_size, largest)) {
+        /* its picture an uncompressed one for video.h */
+        avi.video_ok = winn_video_format(&avi.picture, BI_RGB, avi.width, avi.height,
+                                         avi.codec.bits);
+        if (avi.codec.bits == 8) {
+            memcpy(avi.bmi.colors, avi.codec.colors, sizeof(avi.bmi.colors));
+            avi.bmi.h.biClrUsed = 256;
+        } else {
+            cube_palette();
+        }
+    }
+    if (!winn_video_start(&avi.picture)) return MCIERR_OUT_OF_MEMORY;    /* black */
     BITMAPINFOHEADER *bh = &avi.bmi.h;
     bh->biSize = sizeof(BITMAPINFOHEADER);
     bh->biWidth = avi.width;
@@ -462,158 +463,51 @@ static uint32_t parse(void) {
     bh->biPlanes = 1;
     bh->biBitCount = 8;
     bh->biCompression = BI_RGB;
-    bh->biSizeImage = (DWORD)avi.pitch * (DWORD)avi.height;
+    bh->biSizeImage = (DWORD)avi.picture.pitch * (DWORD)avi.height;
     avi.decoded = -1;
     return 0;
 }
 
-/* ---------------------------------------------------------------- the codecs */
+/* ---------------------------------------------------------------- the frames */
 
-static uint8_t cube(unsigned r, unsigned g, unsigned b) {   /* 0..255 each */
-    return (uint8_t)((r * 6u >> 8) * 36u + (g * 6u >> 8) * 6u + (b * 6u >> 8));
-}
-static uint8_t cube555(unsigned v) {
-    unsigned r = (v >> 10) & 31u, g = (v >> 5) & 31u, b = v & 31u;
-    return cube(r << 3 | r >> 2, g << 3 | g >> 2, b << 3 | b >> 2);
-}
+static void audio_pump(void);
 
-static void raw(const uint8_t *in, uint32_t n) {
-    int w = avi.width, h = avi.height;
-    int sp = ((w * avi.bits + 31) / 32) * 4;
-    for (int y = 0; y < h; y++) {
-        if ((uint32_t)(y + 1) * (uint32_t)sp > n) break;
-        const uint8_t *s = in + (size_t)y * (size_t)sp;
-        uint8_t *d = avi.pixels + (size_t)y * (size_t)avi.pitch;
-        if (avi.bits == 8)
-            memcpy(d, s, (size_t)w);
-        else if (avi.bits == 16)
-            for (int x = 0; x < w; x++) d[x] = cube555(get16(s + 2 * x));
-        else
-            for (int x = 0; x < w; x++) d[x] = cube(s[3 * x + 2], s[3 * x + 1], s[3 * x]);
-    }
-}
-
-static void rle8(const uint8_t *in, uint32_t n) {
-    int x = 0, y = 0, w = avi.width, h = avi.height;
-    uint32_t i = 0;
-    while (i + 1u < n && y < h) {
-        unsigned count = in[i], v = in[i + 1];
-        i += 2;
-        if (count) {
-            uint8_t *row = avi.pixels + (size_t)y * (size_t)avi.pitch;
-            while (count-- && x < w) row[x++] = (uint8_t)v;
-        } else if (v == 0) {
-            x = 0; y++;
-        } else if (v == 1) {
-            break;
-        } else if (v == 2) {
-            if (i + 1u >= n) break;
-            x += in[i]; y += in[i + 1];
-            i += 2;
-        } else {
-            uint8_t *row = avi.pixels + (size_t)y * (size_t)avi.pitch;
-            for (unsigned k = 0; k < v && i < n; k++, i++)
-                if (x < w) row[x++] = in[i];
-            i += v & 1u;
-        }
-    }
-}
-
-/* Microsoft Video 1: 4x4 blocks, bottom up, left to right; a block skipped
- * keeps the previous frame's */
-static void cram(const uint8_t *in, uint32_t n) {
-    int bw = avi.width / 4, bh = avi.height / 4, wide = avi.bits == 16;
-    uint32_t i = 0, skip = 0;
-    int total = bw * bh;
-    for (int by = 0; by < bh; by++) {
-        for (int bx = 0; bx < bw; bx++) {
-            if (skip) { skip--; total--; continue; }
-            if (i + 2u > n) return;
-            unsigned a = in[i], b = in[i + 1];
-            i += 2;
-            if (!a && !b && !total) return;
-            uint16_t colors[8];
-            unsigned flags = b << 8 | a, kind;      /* 1: one colour, 2: two, 8: eight */
-            if ((b & 0xfcu) == 0x84u) {
-                skip = ((b - 0x84u) << 8) + a - 1u;
-                total--;
-                continue;
-            }
-            if (wide) {
-                if (b < 0x80u) {
-                    if (i + 4u > n) return;
-                    colors[0] = get16(in + i); colors[1] = get16(in + i + 2); i += 4;
-                    kind = 2;
-                    if (colors[0] & 0x8000u) {
-                        if (i + 12u > n) return;
-                        for (int k = 2; k < 8; k++, i += 2) colors[k] = get16(in + i);
-                        kind = 8;
-                    }
-                } else {
-                    colors[0] = (uint16_t)flags;
-                    kind = 1;
-                }
-            } else {
-                if (b < 0x80u) {
-                    if (i + 2u > n) return;
-                    colors[0] = in[i]; colors[1] = in[i + 1]; i += 2;
-                    kind = 2;
-                } else if (b >= 0x90u) {
-                    if (i + 8u > n) return;
-                    for (int k = 0; k < 8; k++) colors[k] = in[i + k];
-                    i += 8;
-                    kind = 8;
-                } else {
-                    colors[0] = (uint16_t)a;
-                    kind = 1;
-                }
-            }
-            for (int py = 0; py < 4; py++) {
-                int y = by * 4 + py;
-                for (int px = 0; px < 4; px++, flags >>= 1) {
-                    unsigned c = kind == 1 ? colors[0] :
-                                 kind == 2 ? colors[(flags & 1u) ^ 1u] :
-                                 colors[((py & 2) << 1) + (px & 2) + ((flags & 1u) ^ 1u)];
-                    int x = bx * 4 + px;
-                    if (wide)
-                        avi.pixels16[(size_t)y * (size_t)avi.width + (size_t)x] = (uint16_t)(c & 0x7fffu);
-                    else
-                        avi.pixels[(size_t)y * (size_t)avi.pitch + (size_t)x] = (uint8_t)c;
-                }
-            }
-            total--;
-        }
-    }
-}
-
-/* the 16-bit state of the frame into the 8-bit one drawn */
-static void cram16_shown(void) {
-    for (int y = 0; y < avi.height; y++) {
-        const uint16_t *s = avi.pixels16 + (size_t)y * (size_t)avi.width;
-        uint8_t *d = avi.pixels + (size_t)y * (size_t)avi.pitch;
-        for (int x = 0; x < avi.width; x++) d[x] = cube555(s[x]);
-    }
-}
-
-static void decode_one(uint32_t f) {
+static void decode_one(uint32_t f, int shown) {
     uint32_t n = avi.video[f].size & ~KEY_FRAME;
-    if (!n || n > avi.packed_size || !read_at(avi.video[f].offset, avi.packed, n)) return;
-    if (avi.codec == RAW) raw(avi.packed, n);
-    else if (avi.codec == RLE8) rle8(avi.packed, n);
-    else cram(avi.packed, n);
+    uint8_t *to = avi.codec.driver ? avi.codec.in : avi.packed;
+    if (!n || n > avi.packed_size || !read_at(avi.video[f].offset, to, n)) return;
+    if (!avi.codec.driver)
+        winn_video_frame(&avi.picture, to, n);
+    else if (!winn_vfw_frame(&avi.codec, n, (avi.video[f].size & KEY_FRAME) != 0, shown))
+        avi.video_ok = 0;               /* it is no more: the picture stays */
 }
 
-/* the frame decoded into pixels: from the key frame before it, or on from
- * the one there if that is no further */
+/* the frame decoded into picture: from the key frame before it, or on from
+ * the one there if that is no further. Playing, it is one before that when
+ * it takes long (late: the rest the next time) */
 static void decode(uint32_t f) {
-    if (!avi.video_ok || f >= avi.frames || (int32_t)f == avi.decoded) return;
+    if (!avi.video_ok || avi.decoding || f >= avi.frames || (int32_t)f == avi.decoded) return;
     uint32_t k = f;
     while (k > 0 && !(avi.video[k].size & KEY_FRAME)) k--;
     uint32_t from = avi.decoded >= 0 && (uint32_t)avi.decoded < f && (uint32_t)avi.decoded >= k
                     ? (uint32_t)avi.decoded + 1u : k;
-    for (uint32_t i = from; i <= f; i++) decode_one(i);
-    if (avi.pixels16) cram16_shown();
-    avi.decoded = (int32_t)f;
+    /* (a frame without data shows the one before it) */
+    uint32_t last = f;
+    while (last > from && !(avi.video[last].size & ~KEY_FRAME)) last--;
+    const DWORD start = GetTickCount();
+    uint32_t i = from;
+    avi.decoding = 1;
+    for (int shown = 0; !shown; i++) {
+        shown = i == last || (avi.playing && GetTickCount() - start >= LATE_MS);
+        decode_one(i, shown);
+        if (avi.playing) audio_pump();
+    }
+    avi.late = i <= last;
+    if (avi.codec.driver && avi.video_ok)
+        winn_video_frame(&avi.picture, avi.codec.out, avi.codec.out_size);
+    winn_video_shown(&avi.picture);
+    avi.decoding = 0;
+    avi.decoded = (int32_t)(avi.late ? i - 1u : f);
 }
 
 /* ---------------------------------------------------------------- the picture */
@@ -626,15 +520,16 @@ static uint32_t shown_frame(void) {
     return avi.position < avi.frames ? avi.position : avi.frames - 1u;
 }
 static void paint(HDC dc) {
-    if (!dc || !avi.pixels || !avi.frames) return;
+    if (!dc || !avi.picture.pixels || !avi.frames) return;
     if (avi.video_ok) decode(shown_frame());
     int sy = avi.height - avi.src.top - avi.src.bottom;
     StretchDIBits(dc, avi.dst.left, avi.dst.top, avi.dst.right, avi.dst.bottom,
-                  avi.src.left, sy, avi.src.right, avi.src.bottom, avi.pixels,
+                  avi.src.left, sy, avi.src.right, avi.src.bottom, avi.picture.pixels,
                   (const BITMAPINFO *)&avi.bmi, DIB_RGB_COLORS, SRCCOPY);
 }
 static void draw(void) {
     HWND h = window();
+    avi.late = 0;
     if (!h || !IsWindowVisible(h)) return;
     HDC dc = GetDC(h);
     paint(dc);
@@ -734,7 +629,25 @@ static uint32_t frame_of(uint32_t ms) {
 static uint32_t audio_byte(uint32_t frame) {
     uint64_t b = (uint64_t)ms_of(frame) * avi.wavg / 1000u;
     if (b > avi.audio_bytes) b = avi.audio_bytes;
-    return (uint32_t)b - (uint32_t)b % avi.wblock;
+    return (uint32_t)b - (uint32_t)b % avi.wave.frame;
+}
+/* the data of all the chunks, one after another */
+static int audio_fetch(void *context, uint32_t offset, void *to, unsigned n) {
+    (void)context;
+    uint8_t *p = (uint8_t *)to;
+    if (offset < avi.a_from) avi.a_chunk = avi.a_from = 0;
+    while (n) {
+        if (avi.a_chunk >= avi.audio_chunks) return 0;
+        const chunk *ck = &avi.audio[avi.a_chunk];
+        const uint32_t in = offset - avi.a_from;
+        if (in >= ck->size) { avi.a_from += ck->size; avi.a_chunk++; continue; }
+        const uint32_t take = ck->size - in < n ? ck->size - in : n;
+        if (!read_at(ck->offset + in, p, take)) return 0;
+        p += take;
+        offset += take;
+        n -= take;
+    }
+    return 1;
 }
 /* the sound from frame on, to the end frame's */
 static void audio_start(uint32_t frame) {
@@ -747,12 +660,6 @@ static void audio_start(uint32_t frame) {
     }
     avi.a_cursor = audio_byte(frame);
     avi.a_end = audio_byte(avi.end_frame);
-    uint32_t sum = 0;
-    for (avi.a_chunk = 0; avi.a_chunk < avi.audio_chunks; avi.a_chunk++) {
-        if (sum + avi.audio[avi.a_chunk].size > avi.a_cursor) break;
-        sum += avi.audio[avi.a_chunk].size;
-    }
-    avi.a_in = avi.a_cursor - sum;
     avi.a_queued = 0;
 }
 static void audio_pump(void) {
@@ -760,28 +667,22 @@ static void audio_pump(void) {
     int done = avi.driver->finished();
     avi.a_queued = done >= avi.a_queued ? 0 : avi.a_queued - done;
     while (avi.a_cursor < avi.a_end && avi.driver->room() > 0) {
-        uint32_t want = avi.a_end - avi.a_cursor, got = 0;
+        uint32_t want = avi.a_end - avi.a_cursor;
         if (want > STAGE) want = STAGE;
         if (want > avi.driver->max_bytes) want = avi.driver->max_bytes;
-        want -= want % avi.wblock;
-        while (got < want && avi.a_chunk < avi.audio_chunks) {
-            const chunk *ck = &avi.audio[avi.a_chunk];
-            uint32_t take = ck->size - avi.a_in;
-            if (take > want - got) take = want - got;
-            if (!read_at(ck->offset + avi.a_in, stage + got, take)) { avi.a_end = avi.a_cursor; break; }
-            got += take;
-            avi.a_in += take;
-            if (avi.a_in >= ck->size) { avi.a_chunk++; avi.a_in = 0; }
+        want -= want % avi.wave.frame;
+        if (!want || !winn_audio_read(&avi.wave, avi.audio_data, avi.a_cursor, stage, want,
+                                      audio_fetch, NULL)) {
+            avi.a_end = avi.a_cursor;
+            break;
         }
-        got -= got % avi.wblock;
-        if (!got) { avi.a_end = avi.a_cursor; break; }
-        winn_volume_pcm(stage, got, avi.wbits, avi.wchannels);
-        if (!avi.driver->submit(stage, got, avi.wrate, avi.wbits, avi.wchannels)) {
+        winn_volume_pcm(stage, want, avi.wave.bits, avi.wave.channels);
+        if (!avi.driver->submit(stage, want, avi.wave.rate, avi.wave.bits, avi.wave.channels)) {
             audio_close();
             return;
         }
         avi.a_queued++;
-        avi.a_cursor += got;
+        avi.a_cursor += want;
     }
 }
 
@@ -811,11 +712,11 @@ static void CALLBACK tick(HWND h, UINT m, UINT id, DWORD t) {
     if (!avi.playing || !owned()) return;
     audio_pump();
     uint32_t f = now_frame();
-    if (f != avi.position) {
+    if (f != avi.position || avi.late) {
         avi.position = f;
         draw();
     }
-    if (f >= avi.end_frame && (!avi.driver || (avi.a_cursor >= avi.a_end && !avi.a_queued))) {
+    if (f >= avi.end_frame && !avi.late && (!avi.driver || (avi.a_cursor >= avi.a_end && !avi.a_queued))) {
         if (avi.repeat && avi.end_frame) {
             audio_close();
             avi.position = 0;
@@ -859,7 +760,7 @@ static uint32_t play(uint32_t flags, uint32_t from, uint32_t to, HWND cb, int re
     draw();
     tick(0, 0, 0, 0);
     if (flags & MCI_WAIT)
-        while (avi.playing && owned()) { Yield(); tick(0, 0, 0, 0); }
+        while (avi.playing && owned()) { winn_wait_turn(); tick(0, 0, 0, 0); }
     return 0;
 }
 static void do_pause(void) {
@@ -900,7 +801,10 @@ void winn_mci_avi_close(void) {
     halt(1);
     if (avi.def) DestroyWindow(avi.def);
     if (avi.file != HFILE_ERROR) _lclose(avi.file);
-    free(avi.video); free(avi.audio); free(avi.packed); free(avi.pixels); free(avi.pixels16);
+    free(avi.video); free(avi.audio); free(avi.packed); free(avi.format);
+    winn_vfw_close(&avi.codec);
+    winn_video_free(&avi.picture);
+    winn_audio_free(&avi.wave);
     memset(&avi, 0, sizeof(avi));
 }
 

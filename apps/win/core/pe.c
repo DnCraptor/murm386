@@ -18,7 +18,7 @@
 #if defined(__arm__) || defined(__thumb__) || defined(WINN_NE_HOST)
 #include "wincore.h"
 #define WIN_PE_SIGS_TABLE 1         /* the functions' table is here */
-#include "pe_int.h"
+#include "pe_w32.h"
 #include "ne_boot.h"
 
 
@@ -27,7 +27,8 @@ const char *win_ne_dll_system_dir(void);
 
 const char *const win_pe_module_names[PE_MODULES] = { "KERNEL32", "USER32", "GDI32", "WINMM",
                                                       "WING32", "ADVAPI32", "COMDLG32",
-                                                      "SHELL32", "LZ32", "VERSION" };
+                                                      "SHELL32", "LZ32", "VERSION",
+                                                      "WINSPOOL" };
 #define native_names win_pe_module_names
 
 /* ---------------------------------------------------------------- the file */
@@ -229,6 +230,29 @@ int win_pe_free(win_pe_image *img, uint32_t base)
     return 0;
 }
 
+int win_pe_mem_take(win_pe_image *img, uint32_t base, uint32_t *raw)
+{
+    for (int i = 0; i < img->nmem; i++)
+        if (img->mem[i].kind && img->mem[i].base == base) {
+            *raw = img->mem[i].raw;
+            img->mem[i].kind = PE_MEM_FREE;
+            return 1;
+        }
+    return 0;
+}
+
+int win_pe_mem_put(win_pe_image *img, uint32_t base, uint32_t size, uint32_t raw)
+{
+    win_pe_mem *m = mem_slot(img);
+    if (!m)
+        return 0;
+    m->base = base;
+    m->size = size;
+    m->raw = raw;
+    m->kind = PE_MEM_OTHER;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- names */
 
 static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
@@ -351,14 +375,20 @@ uint32_t win_pe_native_proc(win_pe_image *img, int module, const char *name, uin
         return win_pe_mm_proc(img, name);
     if (module == PE_WING32)
         return win_pe_wing_proc(img, name);
-    if (module >= PE_ADVAPI32)
-        return win_pe_dll_proc(img, module, name);
+    if (module >= PE_ADVAPI32) {
+        uint32_t p = win_pe_dll_proc(img, module, name);
+        return p ? p : win_pe_w32_proc(img, module, name);
+    }
     /* Win32's other names of functions WINN has, of the same arguments */
     static const char *const alias[][2] = {
         { "_hread", "_lread" }, { "_hwrite", "_lwrite" }, { "IsBadHugeReadPtr", "IsBadReadPtr" },
         { "IsBadHugeWritePtr", "IsBadWritePtr" }, { "ExitThread", "ExitProcess" },
         { "GetStringTypeExA", "GetStringTypeA" }, { "GetCharWidth32A", "GetCharWidthA" },
-        { "SetPixelV", "SetPixel" },
+        { "SetPixelV", "SetPixel" }, { "lstrcat", "lstrcatA" }, { "lstrcmp", "lstrcmpA" },
+        { "lstrcmpi", "lstrcmpiA" }, { "lstrcpy", "lstrcpyA" }, { "lstrcpyn", "lstrcpynA" },
+        { "lstrlen", "lstrlenA" }, { "CallMsgFilter", "CallMsgFilterA" },
+        { "IsDialogMessage", "IsDialogMessageA" },
+        { "TranslateAccelerator", "TranslateAcceleratorA" },
     };
     for (unsigned k = 0; k < sizeof(alias) / sizeof(alias[0]); k++)
         if (!strcmp(name, alias[k][0])) {
@@ -368,7 +398,8 @@ uint32_t win_pe_native_proc(win_pe_image *img, int module, const char *name, uin
     for (unsigned i = 0; i < win_pe_nfns; i++)
         if (win_pe_fns[i].module == module && !strcmp(win_pe_fns[i].name, name))
             return win_pe_thunk(img, (uint16_t)i, win_pe_fns[i].args);
-    return module == PE_USER32 ? win_pe_dll_proc(img, module, name) : 0;   /* its DDEML */
+    uint32_t p = module == PE_USER32 ? win_pe_dll_proc(img, module, name) : 0;  /* its DDEML */
+    return p ? p : win_pe_w32_proc(img, module, name);
 }
 
 /* a function none has: a thunk whose call ends the program */
@@ -401,6 +432,8 @@ const char *win_pe_service_name(uint16_t service, char *buf, size_t cap)
         pe_fmt(buf, cap, "%s", dll);
         return buf;
     }
+    if (IS_W32_SERVICE(service))
+        return win_pe_w32_name(service, buf, cap);
     const char *mm = win_pe_mm_name(service);
     if (mm) {
         pe_fmt(buf, cap, "WINMM.%s", mm);
@@ -584,6 +617,8 @@ static int imports(win_pe_image *img, int m, const pe_header *h)
                 return 0;
             uint32_t addr = nm >= 0 ? win_pe_native_proc(img, nm, fn, ordinal)
                                     : win_pe_export(img, dm, fn, ordinal);
+            if (!addr && nm >= 0 && fn)     /* one that fails (Win32s') */
+                addr = win_pe_absent(img, nm, fn);
             if (!addr)
                 addr = undefined(img, modname, fn, ordinal);
             if (!addr)
@@ -671,6 +706,8 @@ static int load(win_pe_image *img, const char *path, int dll)
     f = NULL;
     if (ok)                                 /* the DLLs it needs load here */
         ok = imports(img, m, &h);
+    if (img->io.code)
+        img->io.code(img->opaque);
     if (!ok) {
         win_pe_free(img, img->mod[m].base);
         memset(&img->mod[m], 0, sizeof(img->mod[m]));
@@ -689,7 +726,7 @@ done:
 /* ---------------------------------------------------------------- resources */
 
 /* an entry of a resource directory by a number or a native string (the
- * directory's names are counted Unicode); the first if want is NULL */
+ * directory's names are counted Unicode) */
 static uint32_t res_entry(win_pe_image *img, const win_pe_module *mod, uint32_t dir,
                           const char *want)
 {
@@ -702,22 +739,96 @@ static uint32_t res_entry(win_pe_image *img, const win_pe_module *mod, uint32_t 
         if (!e)
             return 0;
         uint32_t id = pe_rd32(e), off = pe_rd32(e + 4);
-        int match = !want;
-        if (want && (id & 0x80000000u) && (uintptr_t)want >= 0x10000u) {
+        int match = 0;
+        if ((id & 0x80000000u) && (uintptr_t)want >= 0x10000u) {
             const uint8_t *s = (const uint8_t *)win_pe_ptr(img, mod->resources + (id & 0x7fffffffu), 2);
             unsigned n = s ? pe_rd16(s) : 0;
             const uint8_t *u = s ? (const uint8_t *)win_pe_ptr(img, mod->resources +
                                    (id & 0x7fffffffu) + 2u, 2u * n + 1u) : NULL;
             match = u && strlen(want) == n;
-            for (unsigned k = 0; match && k < n; k++)
-                match = upper(pe_rd16(u + 2 * k)) == upper((unsigned char)want[k]);
-        } else if (want && !(id & 0x80000000u) && (uintptr_t)want < 0x10000u) {
+            for (unsigned k = 0; match && k < n; k++) {
+                char x[2] = { pe_narrow(pe_rd16(u + 2 * k)), want[k] };
+                AnsiUpperBuff(x, 2);
+                match = x[0] == x[1];
+            }
+        } else if (!(id & 0x80000000u) && (uintptr_t)want < 0x10000u) {
             match = id == (uintptr_t)want;
         }
         if (match)
             return off ? off : 0xffffffffu;
     }
     return 0;
+}
+
+/* the language entry of a resource for the user: their language's, one of
+ * the same primary language, the neutral one, English, the first */
+static uint32_t res_language(win_pe_image *img, const win_pe_module *mod, uint32_t dir)
+{
+    const uint8_t *d = (const uint8_t *)win_pe_ptr(img, mod->resources + dir, 16);
+    if (!d || dir > mod->resources_size - 16u)
+        return 0;
+    const uint16_t want = pe_langid();
+    unsigned n = pe_rd16(d + 12) + pe_rd16(d + 14);
+    int best = -1;
+    uint32_t at = 0;
+    for (unsigned i = 0; i < n; i++) {
+        const uint8_t *e = (const uint8_t *)win_pe_ptr(img, mod->resources + dir + 16u + 8u * i, 8);
+        if (!e)
+            return 0;
+        uint32_t id = pe_rd32(e);
+        int score = id == want ? 5 : (id & 0x3ffu) == (want & 0x3ffu) ? 4 : !id ? 3 :
+                    id == 0x409u ? 2 : (id & 0x3ffu) == 9u ? 1 : 0;
+        if (score > best) {
+            best = score;
+            at = pe_rd32(e + 4);
+        }
+    }
+    return at;
+}
+
+/* "#123" is the number 123 */
+static const char *res_key(const char *s)
+{
+    return (uintptr_t)s >= 0x10000u && s[0] == '#' ? (const char *)(uintptr_t)(unsigned)atoi(s + 1) : s;
+}
+
+int win_pe_resource_at(win_pe_image *img, int m, int level, const char *type, const char *name,
+                       unsigned i, uint32_t *id, char *text, size_t cap)
+{
+    if (m < 0 || m >= img->nmod || !img->mod[m].resources)
+        return 0;
+    const win_pe_module *mod = &img->mod[m];
+    const char *keys[2] = { res_key(type), res_key(name) };
+    uint32_t dir = 0;
+    for (int k = 0; k < level; k++) {
+        uint32_t e = res_entry(img, mod, dir, keys[k]);
+        if (!(e & 0x80000000u) || e == 0xffffffffu)
+            return 0;
+        dir = e & 0x7fffffffu;
+    }
+    const uint8_t *d = (const uint8_t *)win_pe_ptr(img, mod->resources + dir, 16);
+    if (!d || dir > mod->resources_size - 16u || i >= (unsigned)pe_rd16(d + 12) + pe_rd16(d + 14))
+        return 0;
+    const uint8_t *e = (const uint8_t *)win_pe_ptr(img, mod->resources + dir + 16u + 8u * i, 8);
+    if (!e)
+        return 0;
+    *id = pe_rd32(e);
+    text[0] = 0;
+    if (*id & 0x80000000u) {
+        uint32_t at = mod->resources + (*id & 0x7fffffffu);
+        const uint8_t *s = (const uint8_t *)win_pe_ptr(img, at, 2);
+        unsigned n = s ? pe_rd16(s) : 0;
+        const uint8_t *u = s ? (const uint8_t *)win_pe_ptr(img, at + 2u, 2u * n + 1u) : NULL;
+        if (!u)
+            return 0;
+        if (n >= cap)
+            n = (unsigned)cap - 1u;
+        for (unsigned k = 0; k < n; k++)
+            text[k] = pe_narrow(pe_rd16(u + 2 * k));
+        text[n] = 0;
+        *id = 0;
+    }
+    return 1;
 }
 
 uint32_t win_pe_resource_data(win_pe_image *img, int m, uint32_t entry, uint32_t *size)
@@ -742,20 +853,14 @@ uint32_t win_pe_resource(win_pe_image *img, int m, const char *type, const char 
     if (m < 0 || m >= img->nmod || !img->mod[m].resources)
         return 0;
     const win_pe_module *mod = &img->mod[m];
-    /* "#123" is the number 123 */
-    const char *keys[2] = { type, name };
-    for (int i = 0; i < 2; i++)
-        if ((uintptr_t)keys[i] >= 0x10000u && keys[i][0] == '#') {
-            unsigned v = (unsigned)atoi(keys[i] + 1);
-            keys[i] = (const char *)(uintptr_t)v;
-        }
+    const char *keys[2] = { res_key(type), res_key(name) };
     uint32_t e = res_entry(img, mod, 0, keys[0]);
     if (!(e & 0x80000000u) || e == 0xffffffffu)
         return 0;
     e = res_entry(img, mod, e & 0x7fffffffu, keys[1]);
     if (!(e & 0x80000000u) || e == 0xffffffffu)
         return 0;
-    e = res_entry(img, mod, e & 0x7fffffffu, NULL);        /* its first language */
+    e = res_language(img, mod, e & 0x7fffffffu);
     if (!e || (e & 0x80000000u) || e > mod->resources_size - 16u)
         return 0;
     uint32_t at = win_pe_resource_data(img, m, mod->resources + e, size);

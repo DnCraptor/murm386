@@ -2,7 +2,7 @@
 #
 #   cmake -S apps/win -B build-win && cmake --build build-win
 #
-# The outputs are apps/compiled/win.com and apps/compiled/winn.exe.
+# The outputs are apps/compiled/win31x/win.com and winn.exe.
 #
 # The same sources build on Linux for snapshot tests: see host/Makefile.
 
@@ -30,14 +30,7 @@ pico_sdk_init()
 
 set(CMAKE_C_STANDARD 11)
 
-set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../../bin/${CMAKE_BUILD_TYPE}")
-set(COMPILED_DIR "${CMAKE_SOURCE_DIR}/../../apps/compiled")
-if(CMAKE_HOST_WIN32)
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez.exe")
-else()
-    set(ELF2EZ_TOOL "${CMAKE_SOURCE_DIR}/../../tools/elf2ez")
-endif()
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../api/ez-publish.cmake)
 
 file(GLOB WIN_CORE "${CMAKE_CURRENT_SOURCE_DIR}/core/*.c")
 file(GLOB WIN_USER "${CMAKE_CURRENT_SOURCE_DIR}/user/*.c")
@@ -73,21 +66,15 @@ function(win_ez_target target filename)
     pico_enable_stdio_uart(${target} 0)
     pico_enable_stdio_usb(${target} 0)
 
-    # Older host converters always derive a .exe filename from the input.
-    # Convert in the build directory before publishing the final .exe or .com.
-    set(ez_stage "${CMAKE_CURRENT_BINARY_DIR}/${target}-ez")
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
             -DNM=${CMAKE_NM}
             -DINPUT=$<TARGET_FILE:${target}>
             -DALLOW_UNRESOLVED=__ez_preinit_array_start,__ez_preinit_array_end,__ez_init_array_start,__ez_init_array_end,__ez_fini_array_start,__ez_fini_array_end
             -P ${CMAKE_CURRENT_SOURCE_DIR}/check_unresolved.cmake
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${target}> ${ez_stage}.crt
-        COMMAND ${ELF2EZ_TOOL} /y ${ez_stage}.crt
-        COMMAND ${CMAKE_COMMAND} -E copy ${ez_stage}.exe ${COMPILED_DIR}/${filename}
-        COMMAND ${CMAKE_COMMAND} -E rm -f ${ez_stage}.crt ${ez_stage}.exe
         VERBATIM
     )
+    ez_publish(${target} "${COMPILED_WIN}/${filename}")
 endfunction()
 
 win_ez_target(winn winn.exe)

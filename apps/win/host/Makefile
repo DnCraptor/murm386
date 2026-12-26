@@ -1,7 +1,16 @@
 # Host build of the native Windows core for snapshot tests (gcc, Linux).
 # -m32: LPARAM/LONG carry pointers, as on the 32-bit target.
 CC      ?= gcc
-CFLAGS  ?= -m32 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined
+M32     ?= -m32
+CFLAGS  ?= $(M32) -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined
+ifdef XRIP      # (xrip.sh)
+CC       = arm-linux-gnueabihf-gcc
+M32      = -marm -march=armv7ve+fp -static -no-pie -fno-pie -U__arm__ -Wl,-z,noexecstack
+ifdef TRACES
+M32     += -DXRIP_TRACES
+endif
+CFLAGS   = $(M32) -O1 -g -Wall -Wextra -Wno-unused-parameter
+endif
 INC      = -I../include -I../core -I../ddi -I../user -I.
 CORE     = $(wildcard ../core/*.c)
 USER     = $(wildcard ../user/*.c)
@@ -12,13 +21,14 @@ GDICORE  = $(filter-out ../core/exports.c ../core/task.c ../core/file.c ../core/
             ../core/ne_guest.c ../core/ne_guest_api.c ../core/ne_guest_dos.c ../core/ne_guest_user.c \
             ../core/ne_res.c ../core/ne_guest_int21.c ../core/ne_guest_call.c ../core/ne_guest_kernel.c \
             ../core/x86bridge.c ../core/windll.c ../core/sound.c ../core/trace.c \
-            ../core/pe.c ../core/pe_api.c ../core/pe_user.c ../core/pe_dlls.c \
+            ../core/pe.c ../core/pe_api.c ../core/pe_user.c ../core/pe_dlls.c ../core/pe_nls.c \
+            ../core/pe_w32.c \
             ../core/winreg.c,$(CORE))
 
 # the applications, built in; each WinMain gets its own name
 APPS     = demo.o progman.o notepad.o clock.o calc.o control.o winfile.o taskman.o winmine.o winhelp.o hlpfile.o appinfo.o
 # the native DLLs, built in (host_dlls.c names them); each WinDllInit its own
-DLLS     = lzexpand.o ver.o ddeml.o mmsystem.o wave.o midi.o mci.o mci_wave.o mci_avi.o snd.o volume.o mixer.o commdlg.o olecli.o olesvr.o sound.o system.o mouse.o epson9.o host_dlls.c host_midi.c host_wave.c
+DLLS     = lzexpand.o ver.o ddeml.o mmsystem.o wave.o midi.o mci.o mci_wave.o mci_avi.o snd.o sounds.o audio.o video.o vfw.o volume.o mixer.o commdlg.o olecli.o olesvr.o sound.o system.o mouse.o epson9.o host_dlls.c host_midi.c host_wave.c
 
 all: test_gdi test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run NEFIXTURES winhost winhost800 winhostvga HOSTWIN
 
@@ -78,10 +88,10 @@ WINNTEST.TTF: mkttf.py ../core/sysfont.c ../core/gdi_text.c
 	python3 mkttf.py WINNTEST.TTF WINNTEST.FOT
 WINNTEST.FOT: WINNTEST.TTF
 OWHELLO.EXE OWBUSY.EXE OWWIN.EXE OWMENU.EXE OWSEGS.EXE OWDEMO.EXE OWFILE.EXE OWFILEL.EXE OWRES.EXE OWKERN.EXE OWUSE.EXE \
-	OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE: mkne_watcom.py
+	OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OWVFW.EXE OWVIDC.DRV OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE OWCTL.EXE: mkne_watcom.py
 	python3 mkne_watcom.py $(basename $@) $@
 # Win32 programs (PE) built by Open Watcom
-OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE: mkpe_watcom.py
+OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE OW32V.EXE OW32C.EXE: mkpe_watcom.py
 	python3 mkpe_watcom.py $(basename $@) $@
 # a self-loading program (OWSEGS's segments after a loader of its own)
 SELFLOAD.EXE: mkne_selfload.py OWSEGS.EXE
@@ -89,8 +99,8 @@ SELFLOAD.EXE: mkne_selfload.py OWSEGS.EXE
 NEFIXTURES: NEAPP-fixture.exe NEDIALOG.EXE NELOOP-fixture.exe NEFAULT.EXE NEHANG.EXE \
 	NESTACK.EXE NECLI.EXE NEOUT.EXE NECR0.EXE NEHLT.EXE NEFPU.EXE NEUNDEF.EXE OWHELLO.EXE OWBUSY.EXE \
 	OWWIN.EXE OWMENU.EXE OWSEGS.EXE OWDEMO.EXE OWFILE.EXE OWFILEL.EXE OWRES.EXE OWKERN.EXE \
-	OWUSE.EXE OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT \
-	OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE SELFLOAD.EXE
+	OWUSE.EXE OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OWVFW.EXE OWVIDC.DRV OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE OWCTL.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT \
+	OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE OW32V.EXE OW32C.EXE SELFLOAD.EXE
 
 test_ne_multi: ../core/ne.c ../core/ne_guest.c test_ne_multi.c NEAPP-fixture.exe
 	$(CC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -o $@ ../core/ne.c ../core/ne_guest.c test_ne_multi.c
@@ -114,9 +124,32 @@ fpu-host.o: ../../../src/fpu.c x86run/pico.h
 	$(CC) $(X86RUN_CFLAGS) -c -o $@ $<
 
 X86RUN   = x86run/i386_host.c x86run/ne_host.c i386-host.o fpu-host.o
+# The same on XRIP with fast16 and fast32, what the firmware has: ARM code, so
+# all of the test is, and runs under qemu-arm (xrip.sh).
+ifdef XRIP
+X86RUN       = x86run/ne_host.c xrip-host.o fast16_m33.o fast32_m33.o fast32p_m33.o xrip-fpu.o
+XRIP_CFLAGS  = -g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -fno-pie -fno-stack-protector -w -DNO_PAGING \
+	-DFAST16=1 -DFAST32=1 -DFAST16_COUNT -I../../../tools/fast16_test/stub -I../../../src
+ifdef TRACES    # (as tools/fast16_test/run.sh --jit32 with a large arena)
+XRIP_CFLAGS += -DFAST16_JIT=1 -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u -DXLAT_SLICE_US=400u -DXLAT_TRACES=1 \
+	-DXLAT_HLE=1 -DXLAT_SRAM_ARENA_SIZE=36864u -DJIT32_TEST_ARENA=24576u -DXRIP_TRACES -I../../../src/fdos/xlat
+XLAT_SOURCES = $(wildcard ../../../src/fdos/xlat/*.c) ../../../src/xrip386/fast16_jit.c ../../../src/xrip386/fast32_jit.c
+X86RUN      += $(patsubst %.c,xrip-%.o,$(notdir $(XLAT_SOURCES)))
+xrip-%.o: ../../../src/fdos/xlat/%.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+xrip-%.o: ../../../src/xrip386/%.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+endif
+xrip-host.o: x86run/xrip_host.c $(wildcard ../../../src/xrip386/*)
+	$(CC) $(XRIP_CFLAGS) -Ix86run -c -o $@ $<
+%_m33.o: ../../../src/xrip386/%_m33.S
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+xrip-fpu.o: ../../../src/fpu.c
+	$(CC) $(XRIP_CFLAGS) -c -o $@ $<
+endif
 test_ne_run: test_ne_run.c $(X86RUN) ../core/ne_exec.c ../core/ne_guest.c ../core/ne.c \
 		../core/ne_boot.c ../core/ne_guest_api.c ../core/x86bridge.c
-	$(CC) -std=c11 -m32 -O1 -g -Wall -Wextra -Werror -DWINN_NE_HOST -DWINN_NE_EXEC_NO_PE -Ix86run -o $@ test_ne_run.c \
+	$(CC) -std=c11 $(M32) -O1 -g -Wall -Wextra -Werror -DWINN_NE_HOST -DWINN_NE_EXEC_NO_PE -Ix86run -o $@ test_ne_run.c \
 		$(X86RUN) ../core/ne_exec.c ../core/ne_guest.c ../core/ne.c ../core/ne_boot.c \
 		../core/ne_guest_api.c ../core/x86bridge.c -lm
 
@@ -134,7 +167,7 @@ test_sbwave: test_sbwave.c ../../windll/sbwave/sbwave.c ../include/wave_driver.h
 		-DWinDllInit=sbwave_WinDllInit -o $@ test_sbwave.c ../../windll/sbwave/sbwave.c
 
 # The tests that take a file
-check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run NEFIXTURES
+check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run test_media NEFIXTURES
 	./test_x86bridge && ./test_ne && ./test_ne_image && ./test_ne_guest && ./test_ne_guest_api && \
 	./test_ne_boot && ./test_ne_multi NEAPP-fixture.exe && ./test_ne_launch NELOOP-fixture.exe && \
 	./test_ne_rm_gate && ./test_ne_run NEDIALOG.EXE NELOOP-fixture.exe NEFAULT.EXE NEHANG.EXE \
@@ -142,6 +175,10 @@ check: test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test
 		OWSEGS.EXE
 	./test_cursor_wait
 	./test_sbwave
+	./test_media
+
+test_media: test_media.c ../../windll/mmsystem/audio.c ../../windll/mmsystem/video.c ../../windll/mmsystem/sounds.c ../../windll/mmsystem/audio.h ../../windll/mmsystem/video.h
+	$(CC) $(CFLAGS) $(INC) -o $@ $(filter %.c,$^)
 
 demo.o: ../../winapps/demo/demo.c
 	$(CC) $(CFLAGS) $(INC) -DWinMain=demo_WinMain -c -o $@ $<
@@ -182,17 +219,25 @@ ddeml.o: ../../windll/ddeml/ddeml.c ../include/ddeml.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -DWinDllInit=ddeml_WinDllInit -c -o $@ $<
 mmsystem.o: ../../windll/mmsystem/mmsystem.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -DWinDllInit=mmsystem_WinDllInit -c -o $@ $<
-wave.o: ../../windll/mmsystem/wave.c ../include/wave_driver.h ../ddi/windll.h
+wave.o: ../../windll/mmsystem/wave.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+sounds.o: ../../windll/mmsystem/sounds.c
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+audio.o: ../../windll/mmsystem/audio.c ../../windll/mmsystem/audio.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 midi.o: ../../windll/mmsystem/midi.c ../include/midi_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 mci.o: ../../windll/mmsystem/mci.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-mci_wave.o: ../../windll/mmsystem/mci_wave.c ../include/wave_driver.h ../ddi/windll.h
+mci_wave.o: ../../windll/mmsystem/mci_wave.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-mci_avi.o: ../../windll/mmsystem/mci_avi.c ../include/wave_driver.h ../ddi/windll.h
+mci_avi.o: ../../windll/mmsystem/mci_avi.c ../../windll/mmsystem/audio.h ../../windll/mmsystem/video.h ../../windll/mmsystem/vfw.h ../include/wave_driver.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
-snd.o: ../../windll/mmsystem/snd.c ../include/wave_driver.h ../ddi/windll.h
+snd.o: ../../windll/mmsystem/snd.c ../../windll/mmsystem/audio.h ../include/wave_driver.h ../ddi/windll.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+video.o: ../../windll/mmsystem/video.c ../../windll/mmsystem/video.h
+	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
+vfw.o: ../../windll/mmsystem/vfw.c ../../windll/mmsystem/vfw.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
 volume.o: ../../windll/mmsystem/volume.c ../include/mmsystem.h ../ddi/windll.h
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<
@@ -240,9 +285,9 @@ HOSTWIN: NEFIXTURES
 	mkdir -p HOSTWIN
 	cp NEDIALOG.EXE NEFAULT.EXE NEHANG.EXE OWHELLO.EXE OWBUSY.EXE OWWIN.EXE OWMENU.EXE OWSEGS.EXE \
 		OWDEMO.EXE OWFILE.EXE OWFILEL.EXE OWRES.EXE OWKERN.EXE OWUSE.EXE OWDLL.DLL OWDLL2.DLL OWFPU.EXE \
-		OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT \
-		OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE SELFLOAD.EXE HOSTWIN/
-	cp ../WIN.INI HOSTWIN/
+		OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OWVFW.EXE OWVIDC.DRV OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE OWCTL.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT \
+		OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE OW32V.EXE OW32C.EXE SELFLOAD.EXE HOSTWIN/
+	cp ../../compiled/win31x/WIN.INI HOSTWIN/
 	touch HOSTWIN/DEMO.EXE HOSTWIN/PROGMAN.EXE HOSTWIN/NOTEPAD.EXE HOSTWIN/CLOCK.EXE HOSTWIN/CALC.EXE HOSTWIN/CONTROL.EXE HOSTWIN/WINFILE.EXE HOSTWIN/TASKMAN.EXE HOSTWIN/WINMINE.EXE HOSTWIN/WINN.EXE HOSTWIN/NC.EXE
 	mkdir -p HOSTWIN/DOCS
 	printf 'Notepad test file\n\tTabbed line\tand more\nThis is a rather long line that goes on and on past the right edge of the window so that horizontal scrolling is needed to see its end.\nLast line\n' > HOSTWIN/README.TXT
@@ -250,11 +295,11 @@ HOSTWIN: NEFIXTURES
 	cp HOSTWIN/README.TXT HOSTWIN/DOCS/README.TXT
 
 clean:
-	rm -rf test_gdi test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run i386-host.o *-fixture.exe NEDIALOG.EXE NEFAULT.EXE NEHANG.EXE NESTACK.EXE NECLI.EXE NEOUT.EXE NECR0.EXE NEHLT.EXE NEFPU.EXE NEUNDEF.EXE OWHELLO.EXE OWBUSY.EXE OWWIN.EXE OWMENU.EXE OWSEGS.EXE OWDEMO.EXE OWDEMO.TMP OWFILE.EXE OWFILEL.EXE OWRES.EXE OWKERN.EXE OWUSE.EXE OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE SELFLOAD.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT winhost winhost800 winhostvga *.o *.ppm *.png appinfo.c HOSTWIN
+	rm -rf test_gdi test_x86bridge test_ne test_ne_image test_ne_guest test_ne_guest_api test_ne_boot test_ne_multi test_ne_launch test_ne_rm_gate test_ne_run i386-host.o *-fixture.exe NEDIALOG.EXE NEFAULT.EXE NEHANG.EXE NESTACK.EXE NECLI.EXE NEOUT.EXE NECR0.EXE NEHLT.EXE NEFPU.EXE NEUNDEF.EXE OWHELLO.EXE OWBUSY.EXE OWWIN.EXE OWMENU.EXE OWSEGS.EXE OWDEMO.EXE OWDEMO.TMP OWFILE.EXE OWFILEL.EXE OWRES.EXE OWKERN.EXE OWUSE.EXE OWDLL.DLL OWDLL2.DLL OWFPU.EXE OWAPI.EXE OWGDI.EXE OWAPI2.EXE OWMETA.EXE OWSYS.EXE OWFONT.EXE OWHELP.EXE OWDLG.EXE OWMISC.EXE OWSND.EXE OW31.EXE OWTT.EXE OWMORE.EXE OWDRV.DLL OWVFW.EXE OWVIDC.DRV OW95.EXE OW95X.EXE OWMIDI.EXE OWPRINT.EXE OWLAND.EXE OWMIXER.EXE OWWAVE.EXE OWHOOK.EXE OWDDE.EXE OWREAL.EXE OWCTL.EXE OW32.EXE OW32DLL.DLL OW32S.EXE OW32X.EXE OW32W.EXE OW32H.EXE OW32D.EXE OW32G.EXE OW32P.EXE OW32V.EXE OW32C.EXE SELFLOAD.EXE WINNTEST.FON WINNTEST.HLP WINNTEST.TTF WINNTEST.FOT winhost winhost800 winhostvga *.o *.ppm *.png appinfo.c HOSTWIN
 
 .PHONY: all check clean HOSTWIN NEFIXTURES
 
 clean: clean_cursor_wait
 clean_cursor_wait:
-	rm -f test_cursor_wait test_sbwave
+	rm -f test_cursor_wait test_sbwave test_media
 .PHONY: clean_cursor_wait

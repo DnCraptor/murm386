@@ -489,10 +489,13 @@ LRESULT CALLBACK user_static_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         default: {
-            char text[512];
-            GetWindowText(h, text, sizeof(text));
+            int len = (int)SendMessage(h, WM_GETTEXTLENGTH, 0, 0);
+            char *text = (char *)win_alloc((size_t)len + 1u);
             HBRUSH bg = user_ctl_color(h, dc, CTLCOLOR_STATIC);
             FillRect(dc, &rc, bg);
+            if (!text)
+                break;
+            GetWindowText(h, text, len + 1);
             HGDIOBJ of = SelectObject(dc, user_ctl_font(h));
             SetBkMode(dc, TRANSPARENT);
             if (!IsWindowEnabled(h))
@@ -504,6 +507,7 @@ LRESULT CALLBACK user_static_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             else fmt |= DT_SINGLELINE;
             user_draw_text(dc, text, -1, &rc, fmt);
             SelectObject(dc, of);
+            win_free(text);
             break;
         }
         }

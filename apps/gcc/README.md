@@ -1,7 +1,7 @@
 # GCC 2.95 native DOS driver (native multi-file mode)
 
 Build this CMake project with the Pico SDK, as for `apps/fkas`. The build
-stages the SDK directly in `apps/compiled`: `gcc.com`, `INCLUDE/` (original
+stages the SDK directly in `apps/compiled/fdos/gcc`: `gcc.com`, `INCLUDE/` (original
 Frank headers). The existing `tcc.com`, `fkas.com`,
 `elf2ez.com` and `CC1.EXE` remain in that same directory; their builds or
 updates are independent of this driver. Copy the required files and INCLUDE
@@ -80,7 +80,7 @@ no firmware API slots are added. Batch commands require a command shell.
 ## Component licenses and source provenance
 
 - `gcc.com`: MIT; see the [repository license](../../LICENSE) and this directory.
-- Frank headers in `apps/compiled/INCLUDE` and `fkas.com`: GPL-3.0-or-later
+- Frank headers in `apps/compiled/fdos/gcc/INCLUDE` and `fkas.com`: GPL-3.0-or-later
   under the upstream Frank project license. The identical GPLv3 text is
   already tracked in [apps/fkas/LICENSE](../fkas/LICENSE). Sources:
   [Frank Dev v1.00 headers](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/src/cc/include)
@@ -91,6 +91,7 @@ no firmware API slots are added. Batch commands require a command shell.
 - `tcc.com`: LGPL-2.1-or-later; see [apps/tcc/COPYING](../tcc/COPYING)
   and the sources in that directory.
 
-The SDK staging script does not duplicate license texts in `apps/compiled`.
+The SDK staging script does not duplicate license texts in
+`apps/compiled/fdos/gcc`.
 For a separately distributed binary package, include the applicable license
 notices and provide corresponding source as required by each component's license.

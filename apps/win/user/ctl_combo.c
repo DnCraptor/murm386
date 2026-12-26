@@ -18,11 +18,14 @@ void  user_ctl_set_data(HWND h, void *p);
 
 #define ID_EDIT  1001
 #define ID_LIST  1000
-#define FIELD_H  22
+#define FIELD_H  22     /* the system font's line and its frame */
 
 typedef struct {
     HWND edit, list;
-    int  drop_h;          /* height of the dropped list */
+    int  drop_h;          /* height with the dropped list */
+    int  fh;              /* the field's */
+    int  own_h;           /* owner-drawn: its item's */
+    int  extended;        /* CB_SETEXTENDEDUI */
     int  dropped;
     int  focus;
     int  pressed;         /* button drawn pressed */
@@ -32,6 +35,37 @@ static WNDPROC edit_orig;
 
 static int ctype(HWND h) { return (int)(GetWindowLong(h, GWL_STYLE) & 3); }
 
+static int own_draw(HWND h)
+{
+    return (GetWindowLong(h, GWL_STYLE) & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) != 0;
+}
+
+/* the field's height: a line of the font, an owner's item, and its frame */
+static int field_height(HWND h, wcombo *c)
+{
+    int line = user_ctl_line(h);
+    if (c->own_h)
+        line = c->own_h;
+    else if (line < FIELD_H - 6)
+        line = FIELD_H - 6;
+    return line + 6;
+}
+
+/* WM_MEASUREITEM: the field's (item -1) or an item's (0) height */
+static int measure(HWND h, int item, int height)
+{
+    wwnd *w = user_wnd(h);
+    MEASUREITEMSTRUCT m = { 0 };
+    if (!w->parent || w->parent == U.desktop)
+        return height;
+    m.CtlType = ODT_COMBOBOX;
+    m.CtlID = w->id;
+    m.itemID = (UINT)item;
+    m.itemHeight = (UINT)height;
+    SendMessage(w->parent->h, WM_MEASUREITEM, w->id, (LPARAM)(uintptr_t)&m);
+    return m.itemHeight > 0 && m.itemHeight < 0x7fff ? (int)m.itemHeight : height;
+}
+
 static void notify(HWND h, int code)
 {
     wwnd *w = user_wnd(h);
@@ -39,17 +73,17 @@ static void notify(HWND h, int code)
         SendMessage(w->parent->h, WM_COMMAND, w->id, MAKELPARAM(h, code));
 }
 
-static void button_rect(HWND h, RECT *r)
+static void button_rect(HWND h, wcombo *c, RECT *r)
 {
     GetClientRect(h, r);
-    r->bottom = FIELD_H;
+    r->bottom = c->fh;
     r->left = r->right - UM_SCROLL;
 }
 
-static void field_rect(HWND h, RECT *r)
+static void field_rect(HWND h, wcombo *c, RECT *r)
 {
     GetClientRect(h, r);
-    r->bottom = FIELD_H;
+    r->bottom = c->fh;
     if (ctype(h) != CBS_SIMPLE)
         r->right -= UM_SCROLL + (ctype(h) == CBS_DROPDOWNLIST ? 0 : 2);
 }
@@ -61,17 +95,34 @@ static void paint(HWND h, HDC dc, wcombo *c)
     HBRUSH bg = user_ctl_color(h, dc, CTLCOLOR_EDIT);
     if (ctype(h) == CBS_DROPDOWNLIST) {
         RECT f;
-        field_rect(h, &f);
+        field_rect(h, c, &f);
         f.right += 1;
         FillRect(dc, &f, bg);
         FrameRect(dc, &f, user_sys_brush(COLOR_WINDOWFRAME));
-        char text[128] = "";
         int sel = (int)SendMessage(c->list, LB_GETCURSEL, 0, 0);
-        if (sel >= 0)
-            SendMessage(c->list, LB_GETTEXT, (WPARAM)sel, (LPARAM)(intptr_t)text);
+        const char *text = user_list_text(c->list, sel);
         RECT t = f;
         InflateRect(&t, -2, -2);
         SelectObject(dc, user_ctl_font(h));
+        wwnd *w = user_wnd(h);
+        if (own_draw(h) && sel >= 0 && w->parent && w->parent != U.desktop) {
+            DRAWITEMSTRUCT di = { 0 };
+            di.CtlType = ODT_COMBOBOX;
+            di.CtlID = w->id;
+            di.itemID = (UINT)sel;
+            di.itemAction = ODA_DRAWENTIRE;
+            di.itemState = (c->focus ? ODS_SELECTED | ODS_FOCUS : 0u) |
+                           (IsWindowEnabled(h) ? 0u : ODS_DISABLED);
+            di.hwndItem = h;
+            di.hDC = dc;
+            di.rcItem = t;
+            di.itemData = (DWORD)SendMessage(c->list, LB_GETITEMDATA, (WPARAM)sel, 0);
+            SaveDC(dc);
+            IntersectClipRect(dc, t.left, t.top, t.right, t.bottom);
+            SendMessage(w->parent->h, WM_DRAWITEM, w->id, (LPARAM)(uintptr_t)&di);
+            RestoreDC(dc, -1);
+            goto button;
+        }
         if (c->focus) {
             FillRect(dc, &t, user_sys_brush(COLOR_HIGHLIGHT));
             SetTextColor(dc, GetSysColor(COLOR_HIGHLIGHTTEXT));
@@ -88,12 +139,13 @@ static void paint(HWND h, HDC dc, wcombo *c)
         }
     } else if (ctype(h) == CBS_DROPDOWN) {
         /* gap between the edit and the button */
-        RECT g = { rc.right - UM_SCROLL - 2, 0, rc.right - UM_SCROLL, FIELD_H };
+        RECT g = { rc.right - UM_SCROLL - 2, 0, rc.right - UM_SCROLL, c->fh };
         FillRect(dc, &g, user_ctl_color(h, dc, CTLCOLOR_DLG));
     }
+button:
     if (ctype(h) != CBS_SIMPLE) {
         RECT b;
-        button_rect(h, &b);
+        button_rect(h, c, &b);
         FrameRect(dc, &b, user_sys_brush(COLOR_WINDOWFRAME));
         RECT in = b;
         InflateRect(&in, -1, -1);
@@ -119,11 +171,7 @@ static void sync_edit(wcombo *c)
 {
     if (!c->edit)
         return;
-    char text[256] = "";
-    int sel = (int)SendMessage(c->list, LB_GETCURSEL, 0, 0);
-    if (sel >= 0)
-        SendMessage(c->list, LB_GETTEXT, (WPARAM)sel, (LPARAM)(intptr_t)text);
-    SetWindowText(c->edit, text);
+    SetWindowText(c->edit, user_list_text(c->list, (int)SendMessage(c->list, LB_GETCURSEL, 0, 0)));
     SendMessage(c->edit, EM_SETSEL, 0, MAKELPARAM(0, -1));
 }
 
@@ -151,10 +199,10 @@ static void list_item_at(wcombo *c, int sx, int sy, int *index)
     POINT p = { sx, sy };
     if (!PtInRect(&l->client, p))
         return;
-    int top = (int)SendMessage(c->list, LB_GETTOPINDEX, 0, 0);
-    int i = top + (sy - l->client.top) / user_ctl_line(c->list);
-    if (i < (int)SendMessage(c->list, LB_GETCOUNT, 0, 0))
-        *index = i;
+    DWORD i = (DWORD)SendMessage(c->list, LB_ITEMFROMPOINT, 0,
+                                 MAKELPARAM(sx - l->client.left, sy - l->client.top));
+    if (!HIWORD(i))
+        *index = LOWORD(i);
 }
 
 static void close_up(HWND h, wcombo *c, int ok, int start_sel)
@@ -182,12 +230,17 @@ static void drop_down(HWND h, wcombo *c, int by_mouse)
     notify(h, CBN_DROPDOWN);
     wwnd *w = user_wnd(h);
     int n = (int)SendMessage(c->list, LB_GETCOUNT, 0, 0);
-    int lh = n * user_ctl_line(c->list) + 2;
-    int max_h = c->drop_h - FIELD_H;
+    int max_h = c->drop_h - c->fh, lh = 2;
+    for (int i = 0; i < n && lh < max_h; i++) {
+        int ih = (int)SendMessage(c->list, LB_GETITEMHEIGHT, (WPARAM)i, 0);
+        if (i && lh + ih > max_h && !(w->style & CBS_NOINTEGRALHEIGHT))
+            break;                      /* its items whole */
+        lh += ih;
+    }
     if (max_h < 18) max_h = 18;
     if (lh > max_h) lh = max_h;
     if (lh < 18) lh = 18;
-    int x = w->rc.left, y = w->rc.top + FIELD_H;
+    int x = w->rc.left, y = w->rc.top + c->fh;
     int lw = w->rc.right - w->rc.left;
     if (y + lh > win_sys.screen.height)
         y = w->rc.top - lh;
@@ -266,17 +319,47 @@ static void drop_down(HWND h, wcombo *c, int by_mouse)
                 if ((GetKeyState(VK_MENU) & 0x8000)) { close_up(h, c, 1, start); goto done; }
                 if (cur < n2 - 1) SendMessage(c->list, LB_SETCURSEL, (WPARAM)(cur + 1), 0);
                 break;
+            case VK_PRIOR: case VK_NEXT: case VK_HOME: case VK_END:
+                if (!c->edit || m.wParam == VK_PRIOR || m.wParam == VK_NEXT) {
+                    int page = (int)(user_wnd(c->list)->client.bottom - user_wnd(c->list)->client.top) /
+                               (int)SendMessage(c->list, LB_GETITEMHEIGHT, 0, 0) - 1;
+                    int to = m.wParam == VK_HOME ? 0 : m.wParam == VK_END ? n2 - 1 :
+                             m.wParam == VK_PRIOR ? cur - (page > 0 ? page : 1)
+                                                  : cur + (page > 0 ? page : 1);
+                    to = to < 0 ? 0 : to >= n2 ? n2 - 1 : to;
+                    if (n2)
+                        SendMessage(c->list, LB_SETCURSEL, (WPARAM)to, 0);
+                    break;
+                }
+                TranslateMessage(&m);       /* the edit field's */
+                DispatchMessage(&m);
+                break;
             case VK_RETURN: case VK_F4: case VK_TAB:
                 close_up(h, c, 1, start);
                 goto done;
             case VK_ESCAPE:
                 close_up(h, c, 0, start);
                 goto done;
-            default: break;
+            default:                        /* typed: a character to come */
+                TranslateMessage(&m);
+                if (c->edit)
+                    DispatchMessage(&m);
+                break;
             }
+            if (!IsWindow(h))
+                return;
             continue;
         }
-        if (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST)
+        if (m.message == WM_CHAR && !c->edit && m.wParam >= ' ') {
+            char s[2] = { (char)m.wParam, 0 };
+            int i = (int)SendMessage(c->list, LB_FINDSTRING,
+                                     (WPARAM)SendMessage(c->list, LB_GETCURSEL, 0, 0),
+                                     (LPARAM)(intptr_t)s);
+            if (i >= 0)
+                SendMessage(c->list, LB_SETCURSEL, (WPARAM)i, 0);
+            continue;
+        }
+        if (m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST && !c->edit)
             continue;
         DispatchMessage(&m);
         if (!IsWindow(h))
@@ -284,6 +367,32 @@ static void drop_down(HWND h, wcombo *c, int by_mouse)
     }
 done:
     ReleaseCapture();
+}
+
+/* the field's height and the parts for a new font, item or size; tall the
+ * height with the list, 0 as it is */
+static void layout(HWND h, wcombo *c, int tall)
+{
+    wwnd *w = user_wnd(h);
+    int t = ctype(h);
+    c->fh = field_height(h, c);
+    if (tall > c->fh)
+        c->drop_h = tall;
+    if (t != CBS_SIMPLE && w->rc.bottom - w->rc.top != c->fh) {
+        RECT r = w->rc;                 /* only as tall as its field */
+        if (w->parent && w->parent != U.desktop)
+            OffsetRect(&r, -w->parent->client.left, -w->parent->client.top);
+        SetWindowPos(h, 0, r.left, r.top, r.right - r.left, c->fh,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+    RECT f, rc;
+    field_rect(h, c, &f);
+    GetClientRect(h, &rc);
+    if (c->edit)
+        SetWindowPos(c->edit, 0, 0, 0, f.right, c->fh, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (c->list && t == CBS_SIMPLE)
+        SetWindowPos(c->list, 0, 0, c->fh + 2, rc.right, rc.bottom - c->fh - 2,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /* ---------------------------------------------------------------- edit subclass */
@@ -328,30 +437,34 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         RECT rc;
         GetClientRect(h, &rc);
         c->drop_h = rc.bottom;
+        if (own_draw(h) && t == CBS_DROPDOWNLIST)
+            c->own_h = measure(h, -1, 16);
+        c->fh = field_height(h, c);
         if (t != CBS_DROPDOWNLIST) {
             RECT f;
-            field_rect(h, &f);
+            field_rect(h, c, &f);
             c->edit = CreateWindow("EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER |
                                    ((st & CBS_AUTOHSCROLL) ? ES_AUTOHSCROLL : 0),
-                                   0, 0, f.right, FIELD_H, h, (HMENU)ID_EDIT, w->inst, NULL);
+                                   0, 0, f.right, c->fh, h, (HMENU)ID_EDIT, w->inst, NULL);
             if (!edit_orig)
                 edit_orig = (WNDPROC)(intptr_t)GetWindowLong(c->edit, GWL_WNDPROC);
             SetWindowLong(c->edit, GWL_WNDPROC, (LONG)(intptr_t)combo_edit_proc);
         }
-        DWORD ls = WS_BORDER | WS_VSCROLL | ((st & CBS_SORT) ? LBS_SORT : 0);
+        DWORD ls = WS_BORDER | WS_VSCROLL | ((st & CBS_SORT) ? LBS_SORT : 0) |
+                   ((st & CBS_OWNERDRAWFIXED) ? LBS_OWNERDRAWFIXED : 0) |
+                   ((st & CBS_OWNERDRAWVARIABLE) ? LBS_OWNERDRAWVARIABLE : 0) |
+                   ((st & CBS_HASSTRINGS) ? LBS_HASSTRINGS : 0) |
+                   ((st & CBS_NOINTEGRALHEIGHT) ? LBS_NOINTEGRALHEIGHT : 0);
+        user_list_combo = h;
         if (t == CBS_SIMPLE) {
-            c->list = CreateWindow("LISTBOX", "", WS_CHILD | WS_VISIBLE | LBS_NOTIFY | ls, 0, FIELD_H + 2,
-                                   rc.right, rc.bottom - FIELD_H - 2, h, (HMENU)ID_LIST, w->inst, NULL);
+            c->list = CreateWindow("LISTBOX", "", WS_CHILD | WS_VISIBLE | LBS_NOTIFY | ls, 0, c->fh + 2,
+                                   rc.right, rc.bottom - c->fh - 2, h, (HMENU)ID_LIST, w->inst, NULL);
         } else {
             c->list = CreateWindowEx(0, "LISTBOX", "", WS_POPUP | ls, 0, 0, rc.right, 100,
                                      h, 0, w->inst, NULL);
-            /* the combo box itself is only as tall as its field */
-            RECT r = w->rc;
-            if (w->parent && w->parent != U.desktop)
-                OffsetRect(&r, -w->parent->client.left, -w->parent->client.top);
-            SetWindowPos(h, 0, r.left, r.top, r.right - r.left, FIELD_H,
-                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            layout(h, c, 0);
         }
+        user_list_combo = 0;
         return c->list ? 0 : -1;
     }
     case WM_NCDESTROY:
@@ -377,6 +490,15 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         SetProp(h, MAKEINTATOM(1), (HANDLE)wp);
         if (c && c->edit) SendMessage(c->edit, WM_SETFONT, wp, lp);
         if (c && c->list) SendMessage(c->list, WM_SETFONT, wp, lp);
+        if (c && field_height(h, c) != c->fh)
+            layout(h, c, 0);
+        return 0;
+    case WM_SIZE:
+        if (c && c->list) {
+            RECT rc;
+            GetClientRect(h, &rc);
+            layout(h, c, ctype(h) == CBS_SIMPLE || rc.bottom == c->fh ? 0 : rc.bottom);
+        }
         return 0;
     case WM_GETFONT:
         return GetProp(h, MAKEINTATOM(1));
@@ -440,11 +562,12 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         switch (wp) {
         case VK_F4:
-            drop_down(h, c, 0);
+            if (!c->extended || (lp >> 29 & 1))
+                drop_down(h, c, 0);
             return 0;
         case VK_UP:
         case VK_DOWN: {
-            if (GetKeyState(VK_MENU) & 0x8000) {
+            if ((GetKeyState(VK_MENU) & 0x8000) || (c->extended && wp == VK_DOWN)) {
                 drop_down(h, c, 0);
                 return 0;
             }
@@ -477,8 +600,17 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return c ? SendMessage(c->list, LB_ADDSTRING, wp, lp) : CB_ERR;
     case CB_INSERTSTRING:
         return c ? SendMessage(c->list, LB_INSERTSTRING, wp, lp) : CB_ERR;
-    case CB_DELETESTRING:
-        return c ? SendMessage(c->list, LB_DELETESTRING, wp, lp) : CB_ERR;
+    case CB_DELETESTRING: {
+        if (!c)
+            return CB_ERR;
+        int cur = (int)SendMessage(c->list, LB_GETCURSEL, 0, 0);
+        LRESULT r = SendMessage(c->list, LB_DELETESTRING, wp, lp);
+        if (!c->edit && cur != (int)SendMessage(c->list, LB_GETCURSEL, 0, 0))
+            redraw(h);
+        return r;
+    }
+    case CB_DIR:
+        return c && lp ? user_dir_fill(c->list, LB_ADDSTRING, (LPCSTR)(intptr_t)lp, (UINT)wp) : CB_ERR;
     case CB_RESETCONTENT:
         if (c) {
             SendMessage(c->list, LB_RESETCONTENT, 0, 0);
@@ -503,8 +635,9 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case CB_GETLBTEXTLEN:
         return c ? SendMessage(c->list, LB_GETTEXTLEN, wp, lp) : CB_ERR;
     case CB_FINDSTRING:
-    case CB_FINDSTRINGEXACT:
         return c ? SendMessage(c->list, LB_FINDSTRING, wp, lp) : CB_ERR;
+    case CB_FINDSTRINGEXACT:
+        return c ? SendMessage(c->list, LB_FINDSTRINGEXACT, wp, lp) : CB_ERR;
     case CB_SELECTSTRING: {
         if (!c)
             return CB_ERR;
@@ -518,9 +651,29 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case CB_SETITEMDATA:
         return c ? SendMessage(c->list, LB_SETITEMDATA, wp, lp) : CB_ERR;
     case CB_SHOWDROPDOWN:
-        if (c && wp)
+        if (c && wp && !c->dropped)
             drop_down(h, c, 0);
+        else if (c && !wp && c->dropped)
+            PostMessage(h, WM_KEYDOWN, VK_RETURN, 0);   /* its loop closes it */
         return TRUE;
+    case CB_SETITEMHEIGHT:              /* -1 the field's, else the list's */
+        if (!c || LOWORD(lp) < 1)
+            return CB_ERR;
+        if ((int16_t)wp != -1)
+            return SendMessage(c->list, LB_SETITEMHEIGHT, wp, lp);
+        c->own_h = LOWORD(lp);
+        layout(h, c, 0);
+        redraw(h);
+        return CB_OKAY;
+    case CB_GETITEMHEIGHT:
+        return !c ? CB_ERR : (int16_t)wp == -1 ? c->fh - 6 : SendMessage(c->list, LB_GETITEMHEIGHT, wp, 0);
+    case CB_SETEXTENDEDUI:
+        if (!c || ctype(h) == CBS_SIMPLE)
+            return CB_ERR;
+        c->extended = wp != 0;
+        return CB_OKAY;
+    case CB_GETEXTENDEDUI:
+        return c ? c->extended : 0;
     case CB_GETDROPPEDSTATE:
         return c ? c->dropped : 0;
     case CB_LIMITTEXT:
@@ -551,11 +704,8 @@ LRESULT CALLBACK user_combo_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (c && c->edit)
             return SendMessage(c->edit, WM_GETTEXT, wp, lp);
         if (c && wp) {
-            char buf[256] = "";
-            int i = (int)SendMessage(c->list, LB_GETCURSEL, 0, 0);
-            if (i >= 0)
-                SendMessage(c->list, LB_GETTEXT, (WPARAM)i, (LPARAM)(intptr_t)buf);
-            lstrcpyn((LPSTR)(intptr_t)lp, buf, (int)wp);
+            lstrcpyn((LPSTR)(intptr_t)lp,
+                     user_list_text(c->list, (int)SendMessage(c->list, LB_GETCURSEL, 0, 0)), (int)wp);
             return lstrlen((LPSTR)(intptr_t)lp);
         }
         return 0;

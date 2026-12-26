@@ -293,10 +293,25 @@ static int ne_write(void *opaque, uint32_t linear, const void *data, uint32_t by
     return 1;
 }
 
+/* INT 2Fh AX=E30Dh of the emulator (older ones do not have it): the first
+ * time also that guest programs run from here on, so that its traces may
+ * have memory (the largest part of a native program's time has none) */
+static void ne_code(void *opaque)
+{
+    static int told;
+    (void)opaque;
+    union REGS in = { 0 }, out = { 0 };
+    for (in.w.bx = told ? 2 : 1; in.w.bx <= 2; in.w.bx++) {
+        in.w.ax = 0xe30d;
+        int386(0x2f, &in, &out);
+    }
+    told = 1;
+}
+
 const win_ne_guest_io *win_ne_guest_dos_io(void)
 {
     static const win_ne_guest_io io = {ne_alloc, ne_free, ne_write, ne_resize, ne_alloc_low,
-                                       ne_alloc_ext};
+                                       ne_alloc_ext, ne_code};
     return &io;
 }
 #endif

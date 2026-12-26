@@ -803,3 +803,30 @@ was reported in the captured benchmark round.
 
 - [x] Restore Disk Manager navigation and Select/Eject hints in USB DEVICE
   mode on a separate line above the Esc/auto-exit hint (11.4c).
+
+## TODO: WINN programs, codecs and Win32s
+
+- [x] Win16 and Win32 programs under WINN run in the fast interpreters
+  (ring 3, IOPL 0) with the traces; JITMODE shows their statistics.
+- [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),
+  Cinepak.
+- [x] Win32s' functions (Unicode, file mappings, named objects, serial
+  ports, resources by language, printers) and Windows 3.1's list box, combo
+  box and edit control.
+- [ ] Try the above on a board: so far only the host build, the XRIP core
+  under qemu-arm and the ARM builds were run.
+- [x] Indeo 3 (IV31, IV32) and other codecs by Windows' own drivers
+  (IR32.DLL, SYSTEM.INI's VIDC.xxxx), run on the emulated 386.
+- [ ] Try Intel's IR32.DLL itself: so far only a codec made for the tests
+  (`OWVIDC.DRV`) was run. How fast it is on a board.
+- [ ] MSVIDEO.DLL and MSACM.DLL for programs that call them (AVIFile,
+  DrawDib, acmStream ...).
+- [ ] Win32: COMCTL32, OLE32 and OLEAUT32, WSOCK32, MPR, WINMM's
+  CALLBACK_EVENT and wave input, threads.
+- [ ] WM_NCCALCSIZE is not sent: a program with a client area of its own
+  making gets the plain one.
+- [ ] A call of WINN's functions from a guest program takes about 60 guest
+  instructions through the gateway; the common ones could be shorter.
+- [ ] GetScrollRange after SetScrollInfo with a page gives the range less
+  the page; TPM_RETURNCMD works in TrackPopupMenuEx only;
+  EM_SETWORDBREAKPROC is not called.

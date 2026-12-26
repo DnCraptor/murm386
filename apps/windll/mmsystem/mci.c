@@ -116,6 +116,7 @@ static mci_sequence seq;
 int winn_midi_mci_open(uint16_t task);
 int winn_midi_mci_send(uint32_t packed);
 void winn_midi_mci_reset(void);
+void winn_wait_turn(void);                                                         /* mmsystem.c */
 void winn_midi_mci_close(uint16_t task);
 UINT WINAPI winn_midi_num(void);
 UINT WINAPI winn_wave_num(void);
@@ -514,10 +515,9 @@ static uint32_t do_play(uint32_t flags, uint32_t from, uint32_t to, HWND callbac
     if (!seq.timer) { halt(0); return MCIERR_DEVICE_NOT_READY; }
     timer(0, 0, 0, 0);
     if (flags & MCI_WAIT) {
-        /* Waiting must continue dispatching messages: Yield calls the
-         * system's cooperative scheduler, which also drives timers. */
+        /* the other tasks go on meanwhile, and the timers */
         while (seq.playing && owned()) {
-            Yield();
+            winn_wait_turn();
             timer(0, 0, 0, 0);
         }
     }
@@ -904,6 +904,11 @@ static uint32_t cmd_string(const char *cmd, char *result, unsigned cap, HWND h) 
         return 0;
     }
     return MCIERR_UNRECOGNIZED_COMMAND;
+}
+
+/* a native or a Win32 program's mciSendString */
+uint32_t winn_mci_string(const char *cmd, char *result, unsigned cap, HWND h) {
+    return cmd ? cmd_string(cmd, result, cap, h) : MCIERR_MISSING_PARAMETER;
 }
 
 int winn_mci_ne_call(win_dll_call *c, uint16_t ordinal, uint32_t *value) {

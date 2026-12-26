@@ -22,4 +22,5 @@ the fault is heard (or after a clean run, for comparison).
 | adlib_under_samples, adlib_under_bursts | mixed samples with no AdLib PCM ready, after the first OPL write |
 | mix_calls, mix_gap_max_us, mix_gap_over_100us, _1ms | 44.1-kHz mixer calls and the gaps between them |
 
-Build: `WATCOM=/path/to/ow tools/austat/build.sh`.
+Build: `WATCOM=/path/to/ow tools/austat/build.sh`
+(writes `apps/compiled/fdos/AUSTAT.COM`).

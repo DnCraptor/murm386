@@ -22,14 +22,7 @@ set(CMAKE_C_STANDARD 11)
 get_filename_component(ROOT "../../.." ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(API "${ROOT}/apps/api")
 set(TINY "${ROOT}/apps/tiny")
-set(OUT "${ROOT}/bin/${CMAKE_BUILD_TYPE}")
-set(COMPILED "${ROOT}/apps/compiled")
-if(WIN32)
-    set(ELF2EZ "${ROOT}/tools/elf2ez.exe")
-else()
-    set(ELF2EZ "${ROOT}/tools/elf2ez")
-endif()
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUT}")
+include("${API}/ez-publish.cmake")
 
 # Same native runtime as TINY itself. test.c includes ../tiny.c, so the
 # application's static functions run unchanged under this harness.
@@ -55,10 +48,5 @@ pico_enable_stdio_uart(tiny_test 0)
 pico_enable_stdio_usb(tiny_test 0)
 pico_set_program_name(tiny_test "TEST.EXE - TINY startup probes")
 
-add_custom_command(TARGET tiny_test POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${COMPILED}"
-    COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:tiny_test>" "${COMPILED}/TTEST.crt"
-    COMMAND "${ELF2EZ}" /y "${COMPILED}/TTEST.crt"
-    COMMAND "${CMAKE_COMMAND}" -E rm -f "${COMPILED}/TTEST.crt"
-    VERBATIM
-)
+# beside TINY.BIN, which it reads
+ez_publish(tiny_test "${COMPILED_FDOS}/tiny/TTEST.exe")

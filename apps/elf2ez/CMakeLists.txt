@@ -83,11 +83,7 @@ set(BUILD_NAME "${PROJECT_NAME}")
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
-set(OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../../bin/${CMAKE_BUILD_TYPE}")
-set(COMPILED_DIR "${CMAKE_SOURCE_DIR}/../../apps/compiled")
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${OUTPUT_DIR}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../api/ez-publish.cmake)
 
 add_executable(${PROJECT_NAME}
     elf2ez.c
@@ -141,7 +137,8 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
         -DNM=${CMAKE_NM}
         -DINPUT=$<TARGET_FILE:${PROJECT_NAME}>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_unresolved.cmake
-    COMMAND ${CMAKE_COMMAND} -E rename
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${COMPILED_GCC}
+    COMMAND ${CMAKE_COMMAND} -E copy
         $<TARGET_FILE:${PROJECT_NAME}>
-        ${COMPILED_DIR}/${BUILD_NAME}.com
+        ${COMPILED_GCC}/${BUILD_NAME}.com
 )

@@ -113,6 +113,19 @@ typedef struct tagMEASUREITEMSTRUCT {
     DWORD itemData;
 } MEASUREITEMSTRUCT, *LPMEASUREITEMSTRUCT;
 
+typedef struct tagDELETEITEMSTRUCT {
+    UINT CtlType, CtlID, itemID;
+    HWND hwndItem;
+    DWORD itemData;
+} DELETEITEMSTRUCT, *LPDELETEITEMSTRUCT;
+
+typedef struct tagCOMPAREITEMSTRUCT {
+    UINT CtlType, CtlID;
+    HWND hwndItem;
+    UINT itemID1; DWORD itemData1;
+    UINT itemID2; DWORD itemData2;
+} COMPAREITEMSTRUCT, *LPCOMPAREITEMSTRUCT;
+
 /* Dialog templates (in memory, DialogBoxIndirect) */
 typedef struct {
     DWORD style; BYTE cdit; int x, y, cx, cy;
@@ -256,9 +269,22 @@ typedef struct {
 #define WM_GETMINMAXINFO    0x0024
 #define WM_DRAWITEM         0x002B
 #define WM_MEASUREITEM      0x002C
+#define WM_DELETEITEM       0x002D
+#define WM_VKEYTOITEM       0x002E
+#define WM_CHARTOITEM       0x002F
+#define WM_QUERYDRAGICON    0x0037
+#define WM_COMPAREITEM      0x0039
+#define ODT_MENU            1
 #define ODT_LISTBOX         2
+#define ODT_COMBOBOX        3
+#define ODT_BUTTON          4
 #define ODA_DRAWENTIRE      0x0001
+#define ODA_SELECT          0x0002
+#define ODA_FOCUS           0x0004
 #define ODS_SELECTED        0x0001
+#define ODS_GRAYED          0x0002
+#define ODS_DISABLED        0x0004
+#define ODS_CHECKED         0x0008
 #define ODS_FOCUS           0x0010
 #define WM_SETFONT          0x0030
 #define WM_GETFONT          0x0031
@@ -1131,7 +1157,23 @@ BOOL    WINAPI TranslateMDISysAccel(HWND client, LPMSG msg);
 #define BN_DOUBLECLICKED    5
 
 #define EM_GETRECT          (WM_USER + 2)
+#define EM_SETRECT          (WM_USER + 3)
+#define EM_SETRECTNP        (WM_USER + 4)
 #define EM_SCROLL           (WM_USER + 5)
+#define EM_SCROLLCARET      (WM_USER + 7)           /* Win32's */
+#define EM_SETHANDLE        (WM_USER + 12)
+#define EM_GETHANDLE        (WM_USER + 13)
+#define EM_FMTLINES         (WM_USER + 24)
+#define EM_SETTABSTOPS      (WM_USER + 27)
+#define EM_GETFIRSTVISIBLELINE (WM_USER + 30)
+#define EM_SETWORDBREAKPROC (WM_USER + 32)
+#define EM_GETWORDBREAKPROC (WM_USER + 33)
+#define EM_GETPASSWORDCHAR  (WM_USER + 34)
+#define EM_SETMARGINS       (WM_USER + 35)          /* Windows 95's, to EM_CHARFROMPOS */
+#define EM_GETMARGINS       (WM_USER + 36)
+#define EM_GETLIMITTEXT     (WM_USER + 37)
+#define EM_POSFROMCHAR      (WM_USER + 38)
+#define EM_CHARFROMPOS      (WM_USER + 39)
 #define EM_LINESCROLL       (WM_USER + 6)
 #define EM_GETMODIFY        (WM_USER + 8)
 #define EM_SETMODIFY        (WM_USER + 9)
@@ -1151,6 +1193,7 @@ BOOL    WINAPI TranslateMDISysAccel(HWND client, LPMSG msg);
 #define EN_HSCROLL          0x0601
 #define EN_VSCROLL          0x0602
 
+#define LB_SELITEMRANGEEX   (WM_USER + 4)           /* Win32's */
 #define LB_SETSEL           (WM_USER + 6)
 #define LB_GETSEL           (WM_USER + 8)
 #define LB_GETTOPINDEX      (WM_USER + 15)
@@ -1158,15 +1201,36 @@ BOOL    WINAPI TranslateMDISysAccel(HWND client, LPMSG msg);
 #define LB_FINDSTRINGEXACT  (WM_USER + 35)
 #define LB_GETSELCOUNT      (WM_USER + 17)
 #define LB_GETITEMRECT      (WM_USER + 25)
+#define LB_SELECTSTRING     (WM_USER + 13)
+#define LB_DIR              (WM_USER + 14)
+#define LB_GETSELITEMS      (WM_USER + 18)
+#define LB_SETTABSTOPS      (WM_USER + 19)
+#define LB_GETHORIZONTALEXTENT (WM_USER + 20)
+#define LB_SETHORIZONTALEXTENT (WM_USER + 21)
+#define LB_SETCOLUMNWIDTH   (WM_USER + 22)
+#define LB_ADDFILE          (WM_USER + 23)
+#define LB_SELITEMRANGE     (WM_USER + 28)
+#define LB_SETANCHORINDEX   (WM_USER + 29)
+#define LB_GETANCHORINDEX   (WM_USER + 30)
+#define LB_SETCARETINDEX    (WM_USER + 31)
+#define LB_GETCARETINDEX    (WM_USER + 32)
+#define LB_SETITEMHEIGHT    (WM_USER + 33)
+#define LB_GETITEMHEIGHT    (WM_USER + 34)
+#define LB_ITEMFROMPOINT    (WM_USER + 42)          /* Windows 95's */
 #define LB_ERRSPACE         (-2)
 #define LBN_ERRSPACE        (-2)
 #define LBN_SELCANCEL       3
 #define LBN_SETFOCUS        4
 #define LBN_KILLFOCUS       5
 #define LBS_OWNERDRAWFIXED  0x0010L
+#define LBS_OWNERDRAWVARIABLE 0x0020L
 #define LBS_HASSTRINGS      0x0040L
+#define LBS_USETABSTOPS     0x0080L
 #define LBS_NOINTEGRALHEIGHT 0x0100L
+#define LBS_MULTICOLUMN     0x0200L
 #define LBS_WANTKEYBOARDINPUT 0x0400L
+#define LBS_EXTENDEDSEL     0x0800L
+#define LBS_DISABLENOSCROLL 0x1000L
 
 #define SB_HORZ             0
 #define SB_VERT             1
@@ -1301,6 +1365,7 @@ int     WINAPI TranslateAccelerator(HWND hwnd, HACCEL h, LPMSG msg);
 #define CBS_DROPDOWN        0x0002L
 #define CBS_DROPDOWNLIST    0x0003L
 #define CBS_OWNERDRAWFIXED  0x0010L
+#define CBS_OWNERDRAWVARIABLE 0x0020L
 #define CBS_AUTOHSCROLL     0x0040L
 #define CBS_OEMCONVERT      0x0080L
 #define CBS_SORT            0x0100L
@@ -1326,6 +1391,10 @@ int     WINAPI TranslateAccelerator(HWND hwnd, HACCEL h, LPMSG msg);
 #define CB_GETITEMDATA      (WM_USER + 16)
 #define CB_SETITEMDATA      (WM_USER + 17)
 #define CB_GETDROPPEDCONTROLRECT (WM_USER + 18)
+#define CB_SETITEMHEIGHT    (WM_USER + 19)
+#define CB_GETITEMHEIGHT    (WM_USER + 20)
+#define CB_SETEXTENDEDUI    (WM_USER + 21)
+#define CB_GETEXTENDEDUI    (WM_USER + 22)
 #define CB_GETDROPPEDSTATE  (WM_USER + 23)
 #define CB_FINDSTRINGEXACT  (WM_USER + 24)
 #define CB_OKAY             0

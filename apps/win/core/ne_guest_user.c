@@ -32,7 +32,7 @@ void win_ne_user_start(win_ne_guest_api_context *ctx)
     if (!u)
         return;
     u->ctx = ctx;
-    u->task = GetCurrentTask();
+    u->task = ctx->host ? NE_HOST_TASK : GetCurrentTask();
     u->next = programs;
     programs = u;
     ctx->user = u;
@@ -61,7 +61,7 @@ void win_ne_user_end(win_ne_guest_api_context *ctx)
             ne_call_end(u);
             win_ne_abort_task_gone(ctx);
             ne_shell_task_end(u->task);
-            ne_more_task_end(u->task);
+            ne_more_end(ctx);
             win_free(u->local);
             win_free(u);
             break;
@@ -513,9 +513,7 @@ static uint8_t *template_at(args *a, uint32_t far, int global, uint32_t *n)
     if (!win_ne_guest_selector_get(g, (uint16_t)(far >> 16), &base, &limit, &code) ||
         (uint16_t)far > limit)
         return NULL;
-    *n = limit - (uint16_t)far + 1u;
-    if (*n > 4096u)
-        *n = 4096u;
+    *n = limit - (uint16_t)far < 4096u ? limit - (uint16_t)far + 1u : 4096u;
     uint8_t *d = (uint8_t *)malloc(*n);
     if (d && !win_ne_read(a->ctx, (uint16_t)(far >> 16), (uint16_t)far, d, *n)) {
         free(d);
@@ -810,26 +808,33 @@ static uint16_t load_shape(args *a, ne_user *u, uint16_t service, uint16_t inst,
  * dispatcher's, which nested window procedures stack up) */
 static __attribute__((noinline)) void set_dlg_text(args *a, win_ne_guest_api_context *ctx)
 {
-    uint32_t p = dw(a, 4);
-    char text[256];
-    if (!a->bad && win_ne_string(ctx, (uint16_t)(p >> 16), (uint16_t)p, text, sizeof(text)))
+    uint32_t p = dw(a, 4), n = a->bad ? 0 : ne_text_size(a, p);
+    char *text = n ? (char *)win_alloc(n) : NULL;
+    if (text && win_ne_string(ctx, (uint16_t)(p >> 16), (uint16_t)p, text, n))
         SetDlgItemText(w(a, 10), (int16_t)w(a, 8), text);
     else
         a->bad = 1;
+    win_free(text);
 }
 
 static __attribute__((noinline)) uint16_t get_dlg_text(args *a, win_ne_guest_api_context *ctx)
 {
-    int max = (int16_t)w(a, 4);
+    int max = w(a, 4);
     uint32_t p = dw(a, 6);
-    char text[256];
+    HWND item = GetDlgItem(w(a, 12), (int16_t)w(a, 10));
     if (a->bad || max <= 0)
         return 0;
-    if (max > (int)sizeof(text))
-        max = (int)sizeof(text);
+    int len = item ? (int)SendMessage(item, WM_GETTEXTLENGTH, 0, 0) + 1 : 1;
+    if (max > (len > 256 ? len : 256))      /* no more than there is */
+        max = len > 256 ? len : 256;
+    char *text = (char *)win_alloc((size_t)max);
+    if (!text)
+        return 0;
+    text[0] = 0;
     uint16_t v = (uint16_t)GetDlgItemText(w(a, 12), (int16_t)w(a, 10), text, max);
     if (!win_ne_write(ctx, (uint16_t)(p >> 16), (uint16_t)p, text, v + 1u))
         a->bad = 1;
+    win_free(text);
     return v;
 }
 

@@ -4,7 +4,9 @@
  * Text is one buffer with CR LF line breaks, as in Windows. Multi-line
  * controls without ES_AUTOHSCROLL wrap at the right edge, with it they
  * scroll sideways; line starts are recomputed after each change. Tabs stop
- * every 8 average characters. Cut, copy and paste go through the clipboard;
+ * every 8 average characters or where EM_SETTABSTOPS says; ES_CENTER and
+ * ES_RIGHT place wrapped lines; EM_SETRECT gives the text a rectangle of its
+ * own until the next WM_SIZE. Cut, copy and paste go through the clipboard;
  * one step of undo (a run of typing is one step), undo again redoes.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
@@ -35,7 +37,13 @@ typedef struct {
     char *u_text;               /* undo: the text before the last change */
     int   u_len, u_caret, u_anchor, u_valid;
     int   u_group, op_typing;   /* typing goes into one undo step */
+    int  *tabs, ntabs;          /* EM_SETTABSTOPS', pixels */
+    RECT  fmt;                  /* EM_SETRECT's, empty: the client's */
+    int   lm, rm;               /* EM_SETMARGINS', more than MARGIN */
+    int   fmtlines;             /* EM_FMTLINES: soft line breaks given out */
 } wedit;
+
+#define TRACK_TIMER 0x7c02
 
 static DWORD estyle(HWND h) { return (DWORD)GetWindowLong(h, GWL_STYLE); }
 static int multi(HWND h) { return (estyle(h) & ES_MULTILINE) != 0; }
@@ -52,11 +60,16 @@ static int smax(wedit *e) { return e->anchor > e->caret ? e->anchor : e->caret; 
 
 static void text_rect(HWND h, RECT *r)
 {
+    const wedit *e = (const wedit *)user_ctl_data(h);
+    if (e && !IsRectEmpty(&e->fmt)) {
+        *r = e->fmt;
+        return;
+    }
     GetClientRect(h, r);
-    InflateRect(r, -MARGIN, multi(h) ? 0 : 0);
-    if (!multi(h)) {
-        r->left = MARGIN;
-        r->right -= 0;
+    InflateRect(r, -MARGIN, 0);
+    if (e) {
+        r->left += e->lm;
+        r->right -= e->rm;
     }
 }
 
@@ -90,8 +103,13 @@ static int adv(wedit *e, unsigned char c, int x)
 {
     if (e->pwchar)
         return e->cw[(unsigned char)e->pwchar];
-    if (c == '\t')
-        return e->tabw - x % e->tabw;
+    if (c == '\t') {
+        for (int i = 0; e->ntabs > 1 && i < e->ntabs; i++)
+            if (e->tabs[i] > x)
+                return e->tabs[i] - x;
+        int every = e->ntabs == 1 ? e->tabs[0] : e->tabw;
+        return every - x % every;
+    }
     return e->cw[c];
 }
 
@@ -196,12 +214,25 @@ static int line_end(wedit *e, int l)
 static int visible_lines(HWND h, wedit *e)
 {
     RECT r;
-    GetClientRect(h, &r);
+    text_rect(h, &r);
     int n = (r.bottom - r.top) / e->lh;
     return n > 0 ? n : 1;
 }
 
 /* ---------------------------------------------------------------- positions */
+
+/* where line l begins in tr: ES_CENTER, ES_RIGHT in multi-line controls that wrap */
+static int line_left(HWND h, wedit *e, const RECT *tr, int l)
+{
+    DWORD st = estyle(h);
+    if (!(st & ES_MULTILINE) || !(st & (ES_CENTER | ES_RIGHT)) || (st & ES_AUTOHSCROLL))
+        return tr->left;
+    int s = e->lines[l], end = line_end(e, l);
+    while (end > s && e->text[end - 1] == ' ')
+        end--;
+    int room = tr->right - tr->left - width_of(0, e, e->text + s, end - s);
+    return tr->left + (room <= 0 ? 0 : st & ES_RIGHT ? room : room / 2);
+}
 
 static void pos_to_xy(HWND h, HDC dc, wedit *e, int pos, int *x, int *y)
 {
@@ -209,8 +240,8 @@ static void pos_to_xy(HWND h, HDC dc, wedit *e, int pos, int *x, int *y)
     text_rect(h, &tr);
     int l = line_of(e, pos);
     int s = e->lines[l];
-    *x = tr.left + width_of(dc, e, e->text + s, pos - s) - e->xscroll;
-    *y = multi(h) ? (l - e->top) * e->lh : (tr.bottom - tr.top - e->lh) / 2;
+    *x = line_left(h, e, &tr, l) + width_of(dc, e, e->text + s, pos - s) - e->xscroll;
+    *y = multi(h) ? tr.top + (l - e->top) * e->lh : (tr.bottom - tr.top - e->lh) / 2;
     if (!multi(h) && *y < 0)
         *y = 0;
 }
@@ -219,11 +250,12 @@ static int xy_to_pos(HWND h, wedit *e, int x, int y)
 {
     RECT tr;
     text_rect(h, &tr);
+    y -= tr.top;
     int l = multi(h) ? e->top + (y < 0 ? -1 : y / e->lh) : 0;
     if (l < 0) l = 0;
     if (l >= e->nlines) l = e->nlines - 1;
     int s = e->lines[l], end = line_end(e, l);
-    int px = x - tr.left + e->xscroll;
+    int px = x - line_left(h, e, &tr, l) + e->xscroll;
     int pos = s, acc = 0;
     while (pos < end) {
         int cw = adv(e, (unsigned char)e->text[pos], acc);
@@ -252,6 +284,13 @@ static void paint(HWND h, HDC dc, wedit *e)
     int last = multi(h) ? e->top + visible_lines(h, e) : 0;
     if (!IsWindowEnabled(h))
         fg = GetSysColor(COLOR_GRAYTEXT);
+    int own = e->lm || e->rm || !IsRectEmpty(&e->fmt);
+    if (own) {                          /* the text within its rectangle */
+        RECT t;
+        text_rect(h, &t);
+        SaveDC(dc);
+        IntersectClipRect(dc, t.left, t.top, t.right, t.bottom);
+    }
     for (int l = first; l <= last && l < e->nlines; l++) {
         int s = e->lines[l], end = line_end(e, l);
         int x, y;
@@ -273,10 +312,13 @@ static void paint(HWND h, HDC dc, wedit *e)
             SetBkColor(dc, sel ? GetSysColor(COLOR_HIGHLIGHT) : bk);
             int xa = x + width_of(dc, e, e->text + s, a - s);
             if (e->pwchar) {
-                char stars[128];
-                int n = b - a > 127 ? 127 : b - a;
-                memset(stars, e->pwchar, (size_t)n);
-                TextOut(dc, xa, y, stars, n);
+                char stars[64];
+                memset(stars, e->pwchar, sizeof(stars));
+                for (int n; b > a && xa < rc.right; a += n) {
+                    n = b - a > (int)sizeof(stars) ? (int)sizeof(stars) : b - a;
+                    TextOut(dc, xa, y, stars, n);
+                    xa += n * e->cw[(unsigned char)e->pwchar];
+                }
                 continue;
             }
             /* pieces between tabs; a tab is filled with the background */
@@ -300,6 +342,8 @@ static void paint(HWND h, HDC dc, wedit *e)
             }
         }
     }
+    if (own)
+        RestoreDC(dc, -1);
 }
 
 static void redraw(HWND h)
@@ -427,13 +471,11 @@ static void snapshot(wedit *e)
 /* Replace the selection with s (n bytes); single-line drops line breaks. */
 static int replace_sel(HWND h, wedit *e, const char *s, int n)
 {
-    char buf[256];
-    if (!multi(h)) {
+    int one = !multi(h);
+    if (one) {
         int k = 0;
-        for (int i = 0; i < n && k < (int)sizeof(buf); i++)
-            if (s[i] != '\r' && s[i] != '\n')
-                buf[k++] = s[i];
-        s = buf;
+        for (int i = 0; i < n; i++)
+            k += s[i] != '\r' && s[i] != '\n';
         n = k;
     }
     DWORD st = estyle(h);
@@ -443,6 +485,8 @@ static int replace_sel(HWND h, wedit *e, const char *s, int n)
         n -= nl - e->limit;
         if (n < 0) n = 0;
         nl = e->len - (b - a) + n;
+        if (e->op_typing)               /* a key's that finds no room */
+            MessageBeep(0);
         notify(h, EN_MAXTEXT);
     }
     if (!ensure_cap(e, nl))
@@ -452,11 +496,13 @@ static int replace_sel(HWND h, wedit *e, const char *s, int n)
     e->u_group = e->op_typing;
     e->op_typing = 0;
     memmove(e->text + a + n, e->text + b, (size_t)(e->len - b));
-    for (int i = 0; i < n; i++) {
-        char c = s[i];
+    for (int i = 0; i < n; s++) {
+        char c = *s;
+        if (one && (c == '\r' || c == '\n'))
+            continue;
         if (st & ES_UPPERCASE) c = (char)(uintptr_t)AnsiUpper((LPSTR)(uintptr_t)(unsigned char)c);
         if (st & ES_LOWERCASE) c = (char)(uintptr_t)AnsiLower((LPSTR)(uintptr_t)(unsigned char)c);
-        e->text[a + i] = c;
+        e->text[a + i++] = c;
     }
     e->len = nl;
     e->text[e->len] = 0;
@@ -679,6 +725,85 @@ static void char_in(HWND h, wedit *e, unsigned char c)
     }
 }
 
+/* the text as WM_GETTEXT gives it, with CR CR LF where a line was wrapped
+ * (EM_FMTLINES): up to max bytes with the NUL; its length. buf NULL: that */
+static int get_text(wedit *e, char *buf, int max)
+{
+    int k = 0;
+    for (int l = 0; l < (e->fmtlines ? e->nlines : 1); l++) {
+        int a = e->fmtlines ? e->lines[l] : 0;
+        int b = e->fmtlines && l + 1 < e->nlines ? e->lines[l + 1] : e->len;
+        for (int i = a; i < b && (!buf || k + 1 < max); i++, k++)
+            if (buf)
+                buf[k] = e->text[i];
+        if (e->fmtlines && l + 1 < e->nlines && (b == a || e->text[b - 1] != '\n'))
+            for (int i = 0; i < 3 && (!buf || k + 1 < max); i++, k++)
+                if (buf)
+                    buf[k] = "\r\r\n"[i];
+    }
+    if (buf)
+        buf[k] = 0;
+    return k;
+}
+
+/* n tab stops in dialog units (quarters of a character); 0: as ever */
+static int set_tabs(HWND h, wedit *e, int n, const void *units)
+{
+    if (!multi(h) || n < 0 || (n && !units))
+        return FALSE;
+    if (n) {
+        int *t = (int *)win_realloc(e->tabs, sizeof(int) * (size_t)n);
+        if (!t)
+            return FALSE;
+        memcpy(t, units, sizeof(int) * (size_t)n);
+        for (int i = 0; i < n; i++)
+            t[i] = t[i] * e->tabw / 32 > 0 ? t[i] * e->tabw / 32 : 1;
+        e->tabs = t;
+    }
+    e->ntabs = n;
+    relayout(h, e);
+    return TRUE;
+}
+
+static void end_track(HWND h, wedit *e)
+{
+    if (!e->tracking)
+        return;
+    e->tracking = 0;
+    KillTimer(h, TRACK_TIMER);
+    if (GetCapture() == h)
+        ReleaseCapture();
+}
+
+static void track(HWND h, wedit *e, int x, int y)
+{
+    int p = xy_to_pos(h, e, x, y);
+    if (p != e->caret) {
+        e->caret = p;
+        after_move(h, e, 0);
+    }
+}
+
+/* lines down (up), pixels right (left): the view alone */
+static int scroll_by(HWND h, wedit *e, int lines, int dx)
+{
+    int old = e->top, oldx = e->xscroll, max = hscroll_max(h, e);
+    e->top += lines;
+    if (e->top > e->nlines - 1) e->top = e->nlines - 1;
+    if (e->top < 0) e->top = 0;
+    if (dx) {
+        e->xscroll += dx;
+        if (e->xscroll > max) e->xscroll = max;
+        if (e->xscroll < 0) e->xscroll = 0;
+    }
+    if (e->top != old || e->xscroll != oldx) {
+        update_scrollbar(h, e);
+        redraw(h);
+        place_caret(h, e);
+    }
+    return e->top - old;
+}
+
 /* ---------------------------------------------------------------- window procedure */
 
 LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -707,6 +832,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             win_free(e->text);
             win_free(e->lines);
             win_free(e->u_text);
+            win_free(e->tabs);
             win_free(e);
         }
         user_ctl_set_data(h, NULL);
@@ -714,6 +840,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_SIZE:
         if (e) {
+            SetRectEmpty(&e->fmt);
             relayout(h, e);
             update_scrollbar(h, e);
         }
@@ -761,6 +888,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (!e)
             return 0;
         e->focus = 0;
+        end_track(h, e);
         DestroyCaret();
         redraw(h);
         notify(h, EN_KILLFOCUS);
@@ -788,6 +916,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         e->goal_x = -1;
         e->u_group = 0;
         SetCapture(h);
+        SetTimer(h, TRACK_TIMER, 100, NULL);
         after_move(h, e, 0);
         return 0;
     case WM_LBUTTONDBLCLK:
@@ -804,19 +933,28 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_MOUSEMOVE:
-        if (e && e->tracking) {
-            int p = xy_to_pos(h, e, (int16_t)LOWORD(lp), (int16_t)HIWORD(lp));
-            if (p != e->caret) {
-                e->caret = p;
-                after_move(h, e, 0);
-            }
-        }
+        if (e && e->tracking)
+            track(h, e, (int16_t)LOWORD(lp), (int16_t)HIWORD(lp));
         return 0;
-    case WM_LBUTTONUP:
-        if (e && e->tracking) {
-            e->tracking = 0;
-            ReleaseCapture();
+    case WM_TIMER:
+        if (e && wp == TRACK_TIMER) {   /* the mouse beyond an edge scrolls on */
+            RECT rc;
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(h, &p);
+            GetClientRect(h, &rc);
+            if (e->tracking && !PtInRect(&rc, p))
+                track(h, e, p.x, p.y);
+            return 0;
         }
+        break;
+    case WM_CANCELMODE:
+        if (e)
+            end_track(h, e);
+        break;
+    case WM_LBUTTONUP:
+        if (e)
+            end_track(h, e);
         return 0;
     case WM_VSCROLL: {
         if (!e || !multi(h))
@@ -841,6 +979,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             update_scrollbar(h, e);
             redraw(h);
             place_caret(h, e);
+            notify(h, EN_VSCROLL);
         }
         return 0;
     }
@@ -855,10 +994,9 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_GETTEXT:
         if (!e || !wp)
             return 0;
-        lstrcpyn((LPSTR)(intptr_t)lp, e->text, (int)wp);
-        return lstrlen((LPSTR)(intptr_t)lp);
+        return get_text(e, (char *)(intptr_t)lp, (int)wp);
     case WM_GETTEXTLENGTH:
-        return e ? e->len : 0;
+        return !e ? 0 : e->fmtlines ? get_text(e, NULL, 0) : e->len;
     case EM_GETSEL:
         return e ? MAKELONG(smin(e), smax(e)) : 0;
     case EM_SETSEL: {
@@ -870,6 +1008,11 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (a > e->len) a = e->len;
         e->anchor = a;
         e->caret = b;
+        if (wp) {                       /* not scrolled to it */
+            redraw(h);
+            place_caret(h, e);
+            return 0;
+        }
         after_move(h, e, 0);
         return 0;
     }
@@ -924,20 +1067,78 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(h, NULL, TRUE);
         }
         return 0;
-    case EM_LINESCROLL:
+    case EM_GETPASSWORDCHAR:
+        return e ? (unsigned char)e->pwchar : 0;
+    case EM_LINESCROLL:                 /* lines in the low word, characters in the high */
+        if (!e || !multi(h))
+            return FALSE;
+        scroll_by(h, e, (int16_t)LOWORD(lp), (int16_t)HIWORD(lp) * e->tabw / 8);
+        return TRUE;
+    case EM_SCROLL: {                   /* Win32's: as the scroll bar's arrows and pages */
+        if (!e || !multi(h) || wp > SB_PAGEDOWN)
+            return 0;
+        int vis = visible_lines(h, e), max = e->nlines - vis;
+        int by = wp == SB_LINEUP ? -1 : wp == SB_LINEDOWN ? 1 : wp == SB_PAGEUP ? -vis : vis;
+        if (by > 0 && e->top + by > max)
+            by = max > e->top ? max - e->top : 0;
+        return MAKELONG(scroll_by(h, e, by, 0), TRUE);
+    }
+    case EM_SCROLLCARET:
+        if (e)
+            after_move(h, e, 0);
+        return TRUE;
+    case EM_GETFIRSTVISIBLELINE:        /* one line: its first character in view */
+        return !e ? 0 : multi(h) ? e->top : xy_to_pos(h, e, 0, 0);
+    case EM_GETRECT:
+        if (lp) {
+            RECT r;
+            text_rect(h, &r);
+            memcpy((void *)(intptr_t)lp, &r, sizeof(r));
+        }
+        return 0;
+    case EM_SETRECT:
+    case EM_SETRECTNP:
         if (e && multi(h)) {
-            e->top += (int16_t)LOWORD(lp);
-            if (e->top > e->nlines - 1) e->top = e->nlines - 1;
-            if (e->top < 0) e->top = 0;
+            SetRectEmpty(&e->fmt);
+            if (lp)
+                memcpy(&e->fmt, (const void *)(intptr_t)lp, sizeof(RECT));
+            relayout(h, e);
             update_scrollbar(h, e);
-            redraw(h);
+            if (msg == EM_SETRECT)
+                InvalidateRect(h, NULL, TRUE);
             place_caret(h, e);
         }
         return 0;
-    case EM_GETRECT:
-        if (lp)
-            text_rect(h, (RECT *)(intptr_t)lp);
+    case EM_SETTABSTOPS:
+        return e ? set_tabs(h, e, (int16_t)wp, (const void *)(intptr_t)lp) : FALSE;
+    case EM_FMTLINES:
+        if (e)
+            e->fmtlines = wp != 0 && multi(h);
+        return wp != 0;
+    case EM_SETMARGINS:                 /* 1 the left, 2 the right; FFFF: the font's */
+        if (e) {
+            int l = LOWORD(lp) == 0xffff ? 0 : LOWORD(lp), r = HIWORD(lp) == 0xffff ? 0 : HIWORD(lp);
+            if (wp & 1) e->lm = l > MARGIN ? l - MARGIN : 0;
+            if (wp & 2) e->rm = r > MARGIN ? r - MARGIN : 0;
+            relayout(h, e);
+            InvalidateRect(h, NULL, TRUE);
+        }
         return 0;
+    case EM_GETMARGINS:
+        return e ? MAKELONG(e->lm + MARGIN, e->rm + MARGIN) : 0;
+    case EM_GETLIMITTEXT:
+        return e ? e->limit : 0;
+    case EM_POSFROMCHAR: {
+        int x, y;
+        if (!e || (int)wp < 0 || (int)wp > e->len)
+            return -1;
+        pos_to_xy(h, 0, e, (int)wp, &x, &y);
+        return MAKELONG(x, y);
+    }
+    case EM_CHARFROMPOS: {
+        int p = e ? xy_to_pos(h, e, (int16_t)LOWORD(lp), (int16_t)HIWORD(lp)) : 0;
+        return e ? MAKELONG(p, line_of(e, p)) : -1;
+    }
     case EM_CANUNDO:
         return e && e->u_valid;
     case EM_UNDO:
@@ -991,6 +1192,7 @@ LRESULT CALLBACK user_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             update_scrollbar(h, e);
             redraw(h);
             place_caret(h, e);
+            notify(h, EN_HSCROLL);
         }
         return 0;
     }

@@ -12,6 +12,7 @@
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
 #include <string.h>
+#include "dos_guest_ptr.h"
 #include "wincore.h"
 #include "ne_guest_api.h"
 #include "ne_guest_int.h"
@@ -56,10 +57,11 @@ static int get(args *a, uint32_t far, void *dst, uint32_t n)
 #define GND_FIRSTINSTANCEONLY 1
 #define GND_REVERSE 2
 
-/* the drivers open: their task, their DLL (its instance) and DriverProc,
- * what DRV_OPEN gave (dwDriverID), the name they were opened by */
+/* the drivers open: whose they are (the program's, or a guest of their
+ * own: win_ne_driver_open), their DLL (its instance) and DriverProc, what
+ * DRV_OPEN gave (dwDriverID), the name they were opened by */
 static struct {
-    HTASK task;
+    win_ne_guest_api_context *ctx;
     uint16_t inst;
     uint32_t proc, id;
     char alias[32];
@@ -68,104 +70,223 @@ static struct {
 static int drv_index(uint16_t h)
 {
     int i = h - DRV_HANDLE(0);
-    return i >= 0 && i < DRIVERS && drv[i].task ? i : -1;
+    return i >= 0 && i < DRIVERS && drv[i].ctx ? i : -1;
 }
 
-static uint32_t drv_send(args *a, int i, uint16_t msg, uint32_t l1, uint32_t l2,
-                         void *blob, uint16_t len)
+static uint32_t drv_send(int i, uint16_t msg, uint32_t l1, uint32_t l2, void *blob, uint16_t len)
 {
     const uint16_t words[8] = { (uint16_t)(drv[i].id >> 16), (uint16_t)drv[i].id,
                                 DRV_HANDLE(i), msg, (uint16_t)(l1 >> 16), (uint16_t)l1,
                                 (uint16_t)(l2 >> 16), (uint16_t)l2 };
-    return win_ne_call(a->ctx, drv[i].proc, words, 8, blob, len);
+    return win_ne_call(drv[i].ctx, drv[i].proc, words, 8, blob, len);
 }
 
 /* another open driver of the same DLL (the DLL is loaded, enabled) */
 static int drv_shared(int i)
 {
     for (int k = 0; k < DRIVERS; k++)
-        if (k != i && drv[k].task == drv[i].task && drv[k].inst == drv[i].inst)
+        if (k != i && drv[k].ctx == drv[i].ctx && drv[k].inst == drv[i].inst)
             return 1;
     return 0;
 }
 
-/* OpenDriver(name, section, lParam2): the name a key of SYSTEM.INI's
- * section ([drivers] by default) naming the file and its parameters, or the
- * file itself; DRV_LOAD and DRV_ENABLE the first time its DLL is, DRV_OPEN
- * (lParam1 the parameters) each time */
-static uint16_t open_driver(args *a)
+/* the file a driver's name is (a key of SYSTEM.INI's section, [drivers] by
+ * default, or the file itself), cut from its parameters: line's */
+static char *drv_file(const char *name, const char *section, char line[128], char **params)
 {
-    win_ne_guest_api_context *c = a->ctx;
+    GetPrivateProfileString(section && section[0] ? section : "drivers", name, "", line, 128,
+                            "SYSTEM.INI");
+    if (!line[0])
+        lstrcpyn(line, name, 128);
+    char *p = line;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (*p)
+        *p++ = 0;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    *params = p;
+    return line;
+}
+
+/* OpenDriver(name, section, lParam2) in a guest: DRV_LOAD and DRV_ENABLE the
+ * first time its DLL is, DRV_OPEN (lParam1 the parameters) each time; its
+ * place in drv, -1 if it cannot be */
+static int drv_open(win_ne_guest_api_context *c, const char *name, const char *section,
+                    uint32_t l2)
+{
     win_ne_guest_image *g = (win_ne_guest_image *)c->image;
-    char name[32], section[32], line[128];
-    uint32_t l2 = dw(a, 4);
-    if (!str_in(a, dw(a, 12), name, sizeof(name)) || !name[0])
-        return 0;
-    if (!str_in(a, dw(a, 8), section, sizeof(section)) || !section[0])
-        lstrcpy(section, "drivers");
-    GetPrivateProfileString(section, name, "", line, sizeof(line), "SYSTEM.INI");
-    char *file = line[0] ? line : name, *params = file;
-    while (*params && *params != ' ' && *params != '\t')
-        params++;
-    if (*params)
-        *params++ = 0;
-    while (*params == ' ' || *params == '\t')
-        params++;
+    char line[128], *params, *file = drv_file(name, section, line, &params);
     int i = 0;
-    while (i < DRIVERS && drv[i].task)
+    while (i < DRIVERS && drv[i].ctx)
         i++;
     if (i == DRIVERS)
-        return 0;
+        return -1;
     int d = win_ne_guest_load_library(g, file);
     if (d < 0)
-        return 0;
+        return -1;
     win_ne_dll_init(c);
     uint32_t proc = win_ne_guest_dll_proc(g, d, 0, "DriverProc");
     if (!proc)
-        return 0;
-    drv[i].task = GetCurrentTask();
+        return -1;
+    drv[i].ctx = c;
     drv[i].inst = win_ne_guest_dll_instance(g, d);
     drv[i].proc = proc;
     drv[i].id = 0;
     lstrcpyn(drv[i].alias, name, sizeof(drv[i].alias));
     if (!drv_shared(i)) {
-        if (!drv_send(a, i, DRV_LOAD, 0, 0, NULL, 0)) {
-            drv[i].task = 0;
-            return 0;
+        if (!drv_send(i, DRV_LOAD, 0, 0, NULL, 0)) {
+            drv[i].ctx = NULL;
+            return -1;
         }
-        drv_send(a, i, DRV_ENABLE, 0, 0, NULL, 0);
+        drv_send(i, DRV_ENABLE, 0, 0, NULL, 0);
     }
     uint16_t len = (uint16_t)((strlen(params) + 2) & ~1u);
     uint32_t far = params[0] ? win_ne_blob_far(c, len) : 0;
-    uint32_t id = drv_send(a, i, DRV_OPEN, far, l2, params[0] ? params : NULL,
-                           params[0] ? len : 0);
+    uint32_t id = drv_send(i, DRV_OPEN, far, l2, params[0] ? params : NULL, params[0] ? len : 0);
     if (!id) {                          /* it would not open */
         if (!drv_shared(i)) {
-            drv_send(a, i, DRV_DISABLE, 0, 0, NULL, 0);
-            drv_send(a, i, DRV_FREE, 0, 0, NULL, 0);
+            drv_send(i, DRV_DISABLE, 0, 0, NULL, 0);
+            drv_send(i, DRV_FREE, 0, 0, NULL, 0);
         }
-        drv[i].task = 0;
-        return 0;
+        drv[i].ctx = NULL;
+        return -1;
     }
     drv[i].id = id;
-    return DRV_HANDLE(i);
+    return i;
 }
 
-static uint32_t close_driver(args *a, int i, uint32_t l1, uint32_t l2)
+static uint16_t open_driver(args *a)
 {
-    uint32_t r = drv_send(a, i, DRV_CLOSE, l1, l2, NULL, 0);
+    char name[32], section[32];
+    if (!str_in(a, dw(a, 12), name, sizeof(name)) || !name[0])
+        return 0;
+    if (!str_in(a, dw(a, 8), section, sizeof(section)))
+        section[0] = 0;
+    int i = drv_open(a->ctx, name, section, dw(a, 4));
+    return i < 0 ? 0 : DRV_HANDLE(i);
+}
+
+static uint32_t close_driver(int i, uint32_t l1, uint32_t l2)
+{
+    uint32_t r = drv_send(i, DRV_CLOSE, l1, l2, NULL, 0);
     if (!drv_shared(i)) {
-        drv_send(a, i, DRV_DISABLE, 0, 0, NULL, 0);
-        drv_send(a, i, DRV_FREE, 0, 0, NULL, 0);
+        drv_send(i, DRV_DISABLE, 0, 0, NULL, 0);
+        drv_send(i, DRV_FREE, 0, 0, NULL, 0);
     }
-    drv[i].task = 0;
+    drv[i].ctx = NULL;
     return r;
+}
+
+/* ---------------------------------------------------------------- ... for native code */
+
+static win_ne_guest_api_context *busy;  /* the guest a message is in */
+
+static int guest_alive(const win_ne_guest_api_context *c)
+{
+    return !c->dead && !c->exited && !c->stopped;
+}
+
+/* what ended a driver (it faulted, or called what WINN has not), as of a
+ * program; path its file, taken before it is closed */
+static void driver_died(const win_ne_guest_api_context *c, const char *path)
+{
+    win_ne_result *r = c->dead ? (win_ne_result *)win_alloc(sizeof(*r)) : NULL;
+    if (!r)
+        return;
+    r->fault = c->fault;
+    r->unsupported = c->unsupported;
+    r->invalid_call = c->invalid_call;
+    memcpy(r->undefined, c->undefined, sizeof(r->undefined));
+    win_ne_report("A driver", path, !c->dead_call ? WIN_NE_EXEC_FAULT :
+                  c->unsupported ? WIN_NE_EXEC_UNSUPPORTED : WIN_NE_EXEC_BAD_ARGS, r);
+    win_free(r);
+}
+
+void *win_ne_driver_open(const char *name, const char *section, void *params, uint32_t n)
+{
+    char line[128], *rest, path[160];
+    if (!name || !name[0] || busy ||
+        !win_ne_guest_find_library(drv_file(name, section, line, &rest), path, sizeof(path)))
+        return NULL;
+    win_ne_guest_api_context *c = win_ne_host_open();
+    if (!c)
+        return NULL;
+    win_ne_guest_image *g = (win_ne_guest_image *)c->image;
+    uint16_t sel = n ? win_ne_guest_global_alloc(g, n) : 0;
+    int i = -1;
+    if (!n || (sel && win_ne_write(c, sel, 0, params, n))) {
+        busy = c;
+        i = drv_open(c, name, section, (uint32_t)sel << 16);
+        busy = NULL;
+        if (sel)
+            win_ne_read(c, sel, 0, params, n);
+    }
+    win_trace_event("driver-open", (uint32_t)i, c->dead ? c->fault.ip : 0);
+    if (i >= 0 && guest_alive(c))
+        return c;
+    if (i >= 0)
+        drv[i].ctx = NULL;
+    driver_died(c, path);
+    win_ne_host_close(c);
+    return NULL;
+}
+
+static int driver_of(const void *driver)
+{
+    for (int i = 0; driver && i < DRIVERS; i++)
+        if (drv[i].ctx == driver)
+            return i;
+    return -1;
+}
+
+int win_ne_driver_send(void *driver, uint16_t msg, uint32_t l1, uint32_t l2, uint32_t *result)
+{
+    win_ne_guest_api_context *c = (win_ne_guest_api_context *)driver;
+    int i = driver_of(driver);
+    *result = 0;
+    if (i < 0 || busy || !guest_alive(c))
+        return 0;
+    busy = c;
+    *result = drv_send(i, msg, l1, l2, NULL, 0);
+    busy = NULL;
+    if (guest_alive(c))
+        return 1;
+    const win_ne_guest_image *g = c->image;
+    driver_died(c, win_ne_guest_path_of(g, drv[i].inst, ""));
+    return 0;
+}
+
+uint32_t win_ne_driver_alloc(void *driver, uint32_t n, void **at)
+{
+    win_ne_guest_api_context *c = (win_ne_guest_api_context *)driver;
+    win_ne_guest_image *g = driver_of(driver) >= 0 ? (win_ne_guest_image *)c->image : NULL;
+    uint16_t sel = g && n ? win_ne_guest_global_alloc(g, n) : 0;
+    const win_ne_guest_segment *s = sel ? win_ne_guest_global(g, sel) : NULL;
+    if (!s)
+        return 0;
+    *at = dos_guest_linear_ptr(s->linear);
+    return (uint32_t)sel << 16;
+}
+
+void win_ne_driver_close(void *driver)
+{
+    win_ne_guest_api_context *c = (win_ne_guest_api_context *)driver;
+    int i = driver_of(driver);
+    if (i < 0 || busy == c)
+        return;
+    if (guest_alive(c)) {
+        busy = c;
+        close_driver(i, 0, 0);
+        busy = NULL;
+    }
+    drv[i].ctx = NULL;
+    win_ne_host_close(c);
 }
 
 static __attribute__((noinline)) int driver_service(args *a, uint16_t service, uint32_t *v,
                                                    int *dword)
 {
-    HTASK task = GetCurrentTask();
     int i;
     switch (service) {
     case 0x10fc:                        /* OpenDriver(LPCSTR, LPCSTR, LPARAM) */
@@ -173,13 +294,13 @@ static __attribute__((noinline)) int driver_service(args *a, uint16_t service, u
         return 1;
     case 0x10fd:                        /* CloseDriver(HDRVR, LPARAM, LPARAM) */
         i = drv_index(w(a, 12));
-        *v = i >= 0 && drv[i].task == task ? close_driver(a, i, dw(a, 8), dw(a, 4)) : 0;
+        *v = i >= 0 && drv[i].ctx == a->ctx ? close_driver(i, dw(a, 8), dw(a, 4)) : 0;
         *dword = 1;
         return 1;
     case 0x10fb:                        /* SendDriverMessage(HDRVR, msg, LPARAM, LPARAM) */
         i = drv_index(w(a, 14));
-        *v = i >= 0 && drv[i].task == task ?
-             drv_send(a, i, w(a, 12), dw(a, 8), dw(a, 4), NULL, 0) : 0;
+        *v = i >= 0 && drv[i].ctx == a->ctx ?
+             drv_send(i, w(a, 12), dw(a, 8), dw(a, 4), NULL, 0) : 0;
         *dword = 1;
         return 1;
     case 0x10fe:                        /* GetDriverModuleHandle(HDRVR) */
@@ -215,11 +336,11 @@ static __attribute__((noinline)) int driver_service(args *a, uint16_t service, u
         if (at < 0 && w(a, 8))
             return 1;
         for (int k = at + step; k >= 0 && k < DRIVERS; k += step) {
-            if (!drv[k].task)
+            if (!drv[k].ctx)
                 continue;
             int first = 1;              /* the first open of its DLL, in that order */
             for (int j = 0; (flags & GND_FIRSTINSTANCEONLY) && j < k; j++)
-                if (drv[j].task && drv[j].inst == drv[k].inst && drv[j].task == drv[k].task)
+                if (drv[j].inst == drv[k].inst && drv[j].ctx == drv[k].ctx)
                     first = 0;
             if (first) {
                 *v = DRV_HANDLE(k);
@@ -232,11 +353,11 @@ static __attribute__((noinline)) int driver_service(args *a, uint16_t service, u
     return 0;
 }
 
-void ne_more_task_end(HTASK task)
+void ne_more_end(const win_ne_guest_api_context *ctx)
 {
     for (int i = 0; i < DRIVERS; i++)    /* its DLLs went with it: no messages */
-        if (drv[i].task == task)
-            drv[i].task = 0;
+        if (drv[i].ctx == ctx)
+            drv[i].ctx = NULL;
 }
 
 /* ---------------------------------------------------------------- the input injected */

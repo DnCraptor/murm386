@@ -172,6 +172,9 @@ LRESULT WINAPI DefWindowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     case WM_GETFONT:
         return 0;
+    case WM_VKEYTOITEM:                 /* the list box does with the key as ever */
+    case WM_CHARTOITEM:
+        return -1;
     default:
         return 0;
     }

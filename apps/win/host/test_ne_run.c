@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "x86run/dos-api.h"
 #include "x86run/dos_guest_ptr.h"
@@ -31,6 +32,8 @@ uint32_t GetVersion(void) { return 0x07000a03; }
 uint16_t GetCurrentTask(void) { return 0x1234; }
 unsigned GetNumTasks(void) { return 2; }
 uint32_t GetTickCount(void) { return 1000; }
+void *win_alloc(size_t n) { return calloc(1, n); }
+void win_free(void *p) { free(p); }
 int GetSystemMetrics(int i) { return i == 0 ? 640 : i; }
 uint32_t GetSysColor(int i) { return (uint32_t)i; }
 int MessageBox(uint16_t owner, const char *text, const char *caption, unsigned type)

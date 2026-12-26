@@ -299,6 +299,8 @@ int      win_pe_file_resource(const char *path, uint16_t type, uint16_t id, uint
 /* profile.c: the Windows directory's file, or the system one's if only it
  * has it */
 void     win_find_path(const char *name, char *out, int size);
+/* a native module's: the system directory's file, or the Windows one's */
+void     win_module_path(const char *name, char *out, int size);
 
 /* logo.c */
 void     win_logo_skip(void);
@@ -574,6 +576,10 @@ int    win_file_environment(char *buf, int size);
 UINT   win_file_temp_name(LPCSTR prefix, UINT unique, LPSTR out);
 /* gdi_text.c: a character between Windows-1251 (ANSI) and CP866 (OEM) */
 uint8_t win_ansi_to_oem(uint8_t c);
+/* truetype.c: a Windows-1251 character's Unicode, a Unicode one's
+ * Windows-1251 (-1: it has none) */
+uint16_t win_ansi_unicode(uint8_t c);
+int      win_unicode_ansi(uint16_t u);
 uint8_t win_oem_to_ansi(uint8_t c);
 
 #if !(defined(__arm__) || defined(__thumb__))
