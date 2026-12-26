@@ -4,7 +4,7 @@
  * none does any more, as Windows 3.x does with its DLLs.
  *
  * A native DLL is an EZ image (built by sdk/windll.cmake, written to
- * apps/compiled/<NAME>.DLL) whose __ez_start begins with a branch over
+ * apps/compiled/win31x/SYSTEM/<NAME>.DLL) whose __ez_start begins with a branch over
  * WINDLL_MAGIC and is called with the core's win_dll_host: the API tables
  * (the DLL calls KERNEL, GDI, USER through them, as an application does)
  * and what it needs for Win16 programs' calls. It returns its

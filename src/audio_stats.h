@@ -1,6 +1,6 @@
 /* Audio timing counters for release builds (CMake AUDIO_STATS, off by
  * default): timer IRQ 0 delivery, the AdLib service and the 44.1-kHz
- * mixer. Read and cleared by INT 2Fh AX=E309h (tools/austat/AUSTAT.COM),
+ * mixer. Read and cleared by INT 2Fh AX=E309h (tools/austat, AUSTAT.COM),
  * so an intermittent fault can be checked right after it is heard,
  * without an XLAT_LOG build. Every DOS EXEC clears the live counters at
  * the child's start and keeps them at its end, with the program's name,

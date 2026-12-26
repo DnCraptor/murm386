@@ -709,13 +709,19 @@ EM_SETHANDLE: a copy in the program's local heap). A word break procedure
 
     WIN [:] [program [arguments]]
 
-Install `WIN.COM` and `WINN.EXE` together in the Windows directory.
-When installing over an existing Windows 3.x directory, replace its
-`WIN.COM`. `LH WIN` can place the launcher in an available UMB. Use the
-matching firmware for a shared PSRAM allocation map between XMS, WINN and
-its native DOS children.
+Copy `apps/compiled/win31x` over the Windows directory: `WIN.COM`,
+`WINN.EXE` and the applications into it, the native DLLs and display
+drivers into its `SYSTEM`. Over an installed Windows 3.x this replaces its
+`WIN.COM` and, in `SYSTEM`, COMMDLG, DDEML, LZEXPAND, MMSYSTEM, OLECLI,
+OLESVR and VER `.DLL`: Microsoft's Windows starts from that directory only
+with its own files put back, so keep a copy of them. The `.INI` files are
+samples: keep an installed Windows' own and take the lines needed
+(`apps/compiled/README.md`). Earlier versions had the DLLs and drivers beside
+`WINN.EXE`; delete those. `LH WIN` can place the launcher in an available UMB.
+Use the matching firmware for a shared PSRAM allocation map between XMS, WINN
+and its native DOS children.
 
-`WIN.INI` next to `WINN.EXE` (see the sample here) holds what programs
+`WIN.INI` next to `WINN.EXE` (sample: `apps/compiled/win31x`) holds what programs
 keep with GetProfileString and WriteProfileString: [windows] (the mouse),
 [Desktop] (the pattern, the wallpaper), [colors], [fonts] (font files) and
 [Extensions], the documents' programs ("hlp=winhelp.exe ^.hlp"): the File
@@ -723,7 +729,7 @@ Manager, the Program Manager (its items, Run) and ShellExecute open a
 document with them. Without it each setting has its default (text files
 open in Notepad).
 
-`SYSTEM.INI` next to `WINN.EXE` (see the sample here) names the shell
+`SYSTEM.INI` next to `WINN.EXE` (sample: `apps/compiled/win31x`) names the shell
 (`[boot] shell=`), started first; Windows ends when it ends. Without the key
 the shell is `PROGMAN.EXE`, if it is there, as in Windows 3.x; `shell=` with
 nothing leaves the program from the command line in that part (`WINN DEMO`).
@@ -774,7 +780,8 @@ it shows in full.
 Drivers can be separate files. A module is an EZ image built without crt0
 whose `__ez_start` takes the core's service table and returns its driver
 tables; the core reads it, relocates it and calls it itself, no firmware
-support involved. `SYSTEM.INI` next to `WINN.EXE` names the modules:
+support involved. `SYSTEM.INI` next to `WINN.EXE` names the modules, files
+of `SYSTEM` (or, if not there, of the Windows directory):
 
     [boot]
     display.drv=VGA800.DRV
@@ -1010,9 +1017,13 @@ block; DATA and POKE with fRelease are the receiver's). A block the
 program sends again goes with what it holds then (an installer writing its
 commands one after another into one block, not waiting for the ACKs).
 
-The core looks for `<NAME>.DLL` in the Windows directory (`WINN.EXE`'s),
-then its `SYSTEM`; a file there that is not a native DLL (Windows' own NE
-DLL of that name) is left to the Win16 loader, which then loads that one.
+The core looks for `<NAME>.DLL` in the Windows directory's `SYSTEM`, their
+place, then in the Windows directory (`WINN.EXE`'s); a file there that is
+not a native DLL (Windows' own NE DLL of that name) is left to the Win16
+loader, which then loads that one, for Win16 programs only. So a setup must
+not put its COMMDLG.DLL over WINN's: `VerInstallFile` leaves a native module
+as it is and answers VIF_SRCOLD (the file there is newer). A setup that
+copies by itself does replace it; copy WINN's again.
 There is one instance of a DLL for all tasks: what it keeps for a task it
 keeps by the task and lets go at the task's end (`task_end`); `term` is
 called as it is unloaded. A task uses a DLL by importing it (a Win16
@@ -1177,7 +1188,9 @@ mouse click, `SetFocus`); a control that asks for Enter in
 ## Building
 
 Everything at once, each project in a fresh build directory under
-`build/win`, into `apps/compiled`:
+`build/win`, into `apps/compiled/win31x`, laid out as the Windows directory
+(`apps/api/ez-publish.cmake` has the places, `apps/compiled/README.md` tells
+what goes where):
 
     apps/win/build_win.sh            # or apps\win\build_win.bat
 
@@ -1187,15 +1200,15 @@ and build type. The scripts fix the build type (MinSizeRel) and take the SDK
 `PICO_SDK_PATH` / `PICO_TOOLCHAIN_PATH`); they end with the compiler, the SDK
 and a SHA-256 of every file, so two builds can be compared. One project:
 
-    cmake -S apps/win -B build-win                 # apps/compiled/{win.com,winn.exe}
+    cmake -S apps/win -B build-win                 # win31x/{win.com,winn.exe}
     cmake --build build-win
-    cmake -S apps/windrv/vga800 -B build-vga800    # apps/compiled/VGA800.DRV
+    cmake -S apps/windrv/vga800 -B build-vga800    # win31x/SYSTEM/VGA800.DRV
     cmake --build build-vga800
-    cmake -S apps/winapps/progman -B build-pm      # apps/compiled/PROGMAN.exe
+    cmake -S apps/winapps/progman -B build-pm      # win31x/PROGMAN.exe
     cmake --build build-pm
-    cmake -S apps/winapps/notepad -B build-np      # apps/compiled/NOTEPAD.exe
+    cmake -S apps/winapps/notepad -B build-np      # win31x/NOTEPAD.exe
     cmake --build build-np
-    cmake -S apps/winapps/demo -B build-demo       # apps/compiled/DEMO.exe
+    cmake -S apps/winapps/demo -B build-demo       # win31x/DEMO.exe
     cmake --build build-demo
 
 Host (needs `gcc-multilib`, the core is built 32-bit like the target; tasks

@@ -8,8 +8,8 @@ original's logic is not yet read.
 
 Installing: keep the original `UFO2EXE\TACTICAL.EXE` as
 `UFO2EXE\TACTICAL.ORG` (its tables are read from it at run time, nothing of
-the game is in this repository) and put the built `TACTICAL.EXE` in its
-place. `UFOEXE\GEOSCAPE.ORG` (kept for the native GEOSCAPE) is read too, for
+the game is in this repository) and put the built `TACTICAL.EXE`
+(`apps/compiled/games/ufo/UFO2EXE`) in its place. `UFOEXE\GEOSCAPE.ORG` (kept for the native GEOSCAPE) is read too, for
 the fonts' metrics.
 
 A battle ends as the original's (tc_end.c) and its results are written for

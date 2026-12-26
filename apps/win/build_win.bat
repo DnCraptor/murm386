@@ -2,7 +2,8 @@
 rem Rebuild everything of the native Windows: WIN.COM and WINN.EXE (apps\win), the driver
 rem modules (apps\windrv\*), the native DLLs (apps\windll\*) and the
 rem applications (apps\winapps\*), each in a
-rem fresh build directory, into apps\compiled. Mirrors build_win.sh.
+rem fresh build directory, into apps\compiled\win31x (the DLLs and drivers in
+rem its SYSTEM), to copy over C:\WINDOWS. Mirrors build_win.sh.
 rem
 rem The same sources give byte-identical files only with the same toolchain,
 rem Pico SDK and build type. This script fixes the build type (MinSizeRel)
@@ -105,9 +106,9 @@ for %%F in (!OUTPUTS!) do (
         if not defined HASH set "HASH=%%H"
     )
     set "HASH=!HASH: =!"
-    set "NAME=%%~F            "
+    set "NAME=%%~F                          "
     for %%S in ("%COMPILED%\%%~F") do set "SIZE=        %%~zS"
-    echo !NAME:~0,12! !SIZE:~-8!  !HASH!
+    echo !NAME:~0,26! !SIZE:~-8!  !HASH!
 )
 exit /b 0
 
@@ -131,13 +132,10 @@ if errorlevel 1 (
     exit /b 1
 )
 findstr /c:"EZ image" /c:"warning" "!DIR!.log"
-if /i "!P!"=="%WIN_DIR%" (
-    set "OUTPUTS=!OUTPUTS! win.com winn.exe"
-    exit /b 0
-)
-rem the EZ file this project wrote: the newest file in apps\compiled
-for /f "delims=" %%F in ('dir /b /a-d /o-d "%COMPILED%"') do (
-    set "OUTPUTS=!OUTPUTS! "%%F""
-    exit /b 0
+rem the files this project wrote (apps\api\ez-publish.cmake)
+for /f "usebackq delims=" %%F in ("!DIR!\published.txt") do (
+    set "OUT=%%F"
+    set "OUT=!OUT:/=\!"
+    set "OUTPUTS=!OUTPUTS! "!OUT!""
 )
 exit /b 0

@@ -102,7 +102,7 @@ static const char *boot_module(const char *key, int want_display)
     GetPrivateProfileString("boot", key, "", name, sizeof(name), "SYSTEM.INI");
     if (!name[0])
         return NULL;
-    win_path(name, path, sizeof(path));
+    win_module_path(name, path, sizeof(path));
     const win_module_info *mi;
     int rc = win_load_module(path, &mi);
     if (rc) {

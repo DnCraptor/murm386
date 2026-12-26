@@ -17,7 +17,7 @@ and Git installed, run
     cmake --build apps/fc/build --target fc
 
 The default build and target fc both publish the following EZ commands to
-apps/compiled. The intermediate ARM ELF objects stay in the build tree.
+apps/compiled/fdos. The intermediate ARM ELF objects stay in the build tree.
 
 | Target | Output | Runtime |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Copy all three .com files together to the DOS tools directory. Update them
 as a set. This FDC looks for FDLUA.COM and FDMEDIA.COM. The two companions
 require the RP2350 firmware with FRANK EZ named imports.
 Add TCC.COM and FKAS.COM there or to PATH. Use the Frank headers
-in apps/compiled/INCLUDE. Set GCC_INCLUDE or use \GCC\INCLUDE on TCC's
+in apps/compiled/fdos/gcc/INCLUDE. Set GCC_INCLUDE or use \GCC\INCLUDE on TCC's
 drive or INCLUDE next to TCC.COM. The FDOS headers from \TCC\INCLUDE
 serve a different ABI. GCC.COM uses the existing Murm386 GCC installation.
 

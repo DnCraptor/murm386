@@ -31,8 +31,9 @@ cmake -S apps/winapps/fgen -B apps/winapps/fgen/build
 cmake --build apps/winapps/fgen/build
 ```
 
-The WINN SDK emits `apps/compiled/FGEN.exe`. Place it alongside WINN.EXE,
-MMSYSTEM.DLL and SBWAVE.DLL, or where Program Manager launches native apps.
+The WINN SDK emits `apps/compiled/win31x/FGEN.exe`. Place it alongside
+WINN.EXE, or where Program Manager launches native apps; MMSYSTEM.DLL and
+SBWAVE.DLL belong in the Windows directory's SYSTEM.
 `SYSTEM.INI` must have a supported `wave` driver in `[drivers]` and SB16
 emulation enabled. The wave device is exclusive: FGEN cannot play if already
 opened by another application.

@@ -2,7 +2,8 @@
 # Rebuild everything of the native Windows: WIN.COM and WINN.EXE (apps/win), the driver
 # modules (apps/windrv/*), the native DLLs (apps/windll/*) and the
 # applications (apps/winapps/*), each in a
-# fresh build directory, into apps/compiled. Mirrors build_win.bat.
+# fresh build directory, into apps/compiled/win31x (the DLLs and drivers in
+# its SYSTEM), to copy over C:\WINDOWS. Mirrors build_win.bat.
 #
 # The same sources give byte-identical files only with the same toolchain,
 # Pico SDK and build type. This script fixes the build type (MinSizeRel) and
@@ -25,7 +26,7 @@ JOBS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -j|--jobs) JOBS=(--parallel "$2"); shift 2 ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -61,13 +62,8 @@ for p in "${PROJECTS[@]}"; do
     # (the grep in braces: "|| true" after the pipe would reset PIPESTATUS)
     cmake --build "$dir" "${JOBS[@]}" 2>&1 | tee -a "$dir.log" | { grep -E "EZ image|warning|error" || true; }
     [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "build failed: $name (see $dir.log)" >&2; exit 1; }
-    if [[ "$p" == "$WIN_DIR" ]]; then
-        OUTPUTS+=(win.com winn.exe)
-    else
-        # the EZ file this project wrote: the newest file in apps/compiled
-        out="$(ls -t "$COMPILED" | head -n 1)"
-        OUTPUTS+=("$out")
-    fi
+    # the files this project wrote (apps/api/ez-publish.cmake)
+    while read -r out; do OUTPUTS+=("$out"); done <"$dir/published.txt"
 done
 
 CC="$(sed -n 's/^CMAKE_C_COMPILER:[A-Z]*=//p' "$BUILD_ROOT/$(basename "$WIN_DIR")/CMakeCache.txt")"
@@ -80,5 +76,5 @@ echo "Type     : $BUILD_TYPE"
 echo
 cd "$COMPILED"
 for f in "${OUTPUTS[@]}"; do
-    printf '%-12s %8s  %s\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+    printf '%-26s %8s  %s\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
 done

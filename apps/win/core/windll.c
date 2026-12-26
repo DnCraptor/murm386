@@ -68,8 +68,8 @@ int win_dll_find(const char *name)
 #ifdef DLL_FILES
 typedef const win_dll_info *(*dll_entry)(const win_dll_host *);
 
-/* <NAME>.DLL in the Windows directory or the system one: a native DLL's
- * image, called; its info */
+/* <NAME>.DLL in the system directory, the native DLLs' place, or else in
+ * the Windows one: a native DLL's image, called; its info */
 static const win_dll_info *load_file(const char *m, dslot *s)
 {
     static const win_dll_host host = {
@@ -84,7 +84,7 @@ static const win_dll_info *load_file(const char *m, dslot *s)
     char file[16], dir[128];
     wsprintf(file, "%s.DLL", m);
     for (int pass = 0; pass < 2; pass++) {
-        UINT n = pass ? GetSystemDirectory(dir, sizeof(dir)) : GetWindowsDirectory(dir, sizeof(dir));
+        UINT n = pass ? GetWindowsDirectory(dir, sizeof(dir)) : GetSystemDirectory(dir, sizeof(dir));
         if (!n || n + 14 >= sizeof(dir))
             continue;
         wsprintf(s->path, dir[n - 1] == '\\' ? "%s%s" : "%s\\%s", dir, file);
