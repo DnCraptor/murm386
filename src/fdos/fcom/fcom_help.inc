@@ -518,7 +518,7 @@ static const char fcom_text_cmdhelp_wifi[] =
   " ON         Joins the network that the modem has stored.\n"
   " OFF        Disconnects and gives the modem back to COM1.\n"
   " /L         Lists the networks in range.\n"
-  " /D         Address of the DNS server, if it is not the router.\n"
+  " /D         Address of the DNS server, if WIFI should not look for one.\n"
   " /B         Speed of the modem in baud, 230400 by default.\n"
   "\n"
   "WIFI without parameters shows the state of the connection.\n"

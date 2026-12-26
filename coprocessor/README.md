@@ -816,16 +816,17 @@ was reported in the captured benchmark round.
   at INT 60h (`netdrv.c`). It speaks PPP with the modem past COM1, at
   230400 baud by default, and answers ARP and DHCP itself. It takes no DOS
   memory.
-- [ ] To verify on hardware: `WIFI` with and without a stored network, after
-  a cold start and after a reset of the machine; 230400 baud through each
-  of the bridges (CH340, CP2102, FT232); DHCP, FTP and HTGET with disk
-  activity; `WIFI OFF` and then a terminal program on COM1; the driver
-  under EMM386 and in a DOS box of Windows.
+- [x] Verified on hardware with a CH340: `WIFI` with and without a stored
+  network, after a cold start and after a reset of the machine; 230400
+  baud; DHCP, FTP and HTGET; `WIFI OFF` and then a terminal on COM1.
+- [ ] To verify on hardware: the second try at joining a network and the
+  public DNS servers; 230400 baud through a CP2102 and an FT232; the
+  driver under EMM386 and in a DOS box of Windows.
 - [ ] ZiModem takes LCP code 8 for an echo request and answers with 9; the
   codes are 9 and 10. `WIFI` asks with an IPCP request instead.
 - [ ] ZiModem tells the PC neither the router nor the DNS server. `WIFI`
-  tries the first and the last address of the network; IPCP options 129
-  and 131 would tell.
+  tries the first and the last address of the network, then 1.1.1.1 and
+  8.8.8.8; IPCP options 129 and 131 would tell.
 - [ ] Native network programs: ping, HTTPS download through ZiModem, time.
 
 ## TODO: OSD
