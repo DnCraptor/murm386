@@ -331,6 +331,10 @@ void fast16_stats_reset(bool all)
     memset(&jit32_stats, 0, sizeof(jit32_stats));
     jit32_stats.live = live32;
 #endif
+#if F32_PAST_PAGES
+    memset(&past_stats, 0, sizeof(past_stats));
+    past_stats.since = timer_hw->timerawl;
+#endif
     fast16_stats_cache();
     fast16_stats.cached = fast16_stats.hits = 0;
     fast16_stats.start_us = timer_hw->timerawl;
@@ -391,6 +395,15 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 54: return s->rooms;
         case 55: fast16_stats_cache(); return f16_ms(s->cached);
         case 56: return f16_ms(s->cached - s->hits);
+#if F32_PAST_PAGES                          /* memory past the cache: past_pages.inl */
+        case 57: return past_stats.pages;
+        case 58: return (past_stats.us + (past_count ? timer_hw->timerawl - past_stats.since : 0u)) / 1000u;
+        case 59: return past_stats.begun;
+        case 60: return past_stats.touched << 16 | past_where >> 12;
+        case 61: return past_stats.spoilt;
+        case 62: return past_range[0].lo >> 12 << 16 | past_range[0].hi >> 12;
+        case 63: return past_range[1].lo >> 12 << 16 | past_range[1].hi >> 12;
+#endif
         case 64: return f16_ms(s->own_us);
         case 65: return f16_ms(s->own_insns);
         case 66: return f16_ms(s->far_us);

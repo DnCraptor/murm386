@@ -334,6 +334,9 @@ static struct jit32_memory {
     uint32_t epoch;
     uint8_t strange, resets;    /* so often the pages were others, and all traces went for that */
     bool same;                  /* they are as the traces know them */
+#if F32_PAST_PAGES
+    struct jit32_score score[PAGES];                    /* of physical pages: past_watch.inl */
+#endif
     struct { uint32_t base, mask; } stack[STACKS];      /* the segments that are not flat, from 1 */
     unsigned n_stacks;
 } *J;
@@ -586,6 +589,7 @@ uint32_t __attribute__((used)) jit32_look(const uint32_t *r, uint32_t ret)
 {
     const uint16_t *const code = (const uint16_t *)(uintptr_t)(ret & ~1u);
     const uint32_t word = f32p_look(r[saved_at[code[code[-3] == MOV_R0_LR ? -9 : -8] & 15u]]);
+    if (f32p_watched(r[saved_at[code[code[-3] == MOV_R0_LR ? -9 : -8] & 15u]])) return 0;
     if (word > 1u) return word;
     const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
     trace_t *const t = TRACE_AT(k);
@@ -609,9 +613,14 @@ static bool access_page(uint32_t *r, uint32_t ret, uint32_t address, uint32_t *v
         }
         return false;
     }
+    uint32_t value = *v;
+    if (f32p_sampled(address, &value, size, !load)) {
+        if (load) *v = load > 0 ? value : size == 1u ? (uint32_t)(int8_t)value : (uint32_t)(int16_t)value;
+        return false;
+    }
     if (!f32p_there(address, size, !load)) return true;
     if (load) {
-        const uint32_t value = jit32_read(address, size);
+        value = jit32_read(address, size);
         *v = load > 0 ? value : size == 1u ? (uint32_t)(int8_t)value : (uint32_t)(int16_t)value;
         (void)f32p_look(address);
         return false;
@@ -3287,6 +3296,17 @@ void jit32_tick(uint32_t count)
 }
 void *jit32_slots(void) { return SLOTS; }
 void jit32_abandon(void) { if (J) rec.on = false; }
+#if F32_PAST_PAGES
+struct jit32_score *jit32_scores(void) { return J && paged ? J->score : NULL; }
+void jit32_known(uint32_t *pages)       /* the physical pages whose address traces have, a bit for each */
+{
+    for (uint32_t k = 0; k < PAGES; ++k)
+        if (BIT(J->known_page, k)) {
+            const uint32_t p = (J->plain[k] + (k << 12) - (uint32_t)(uintptr_t)fast_memory) >> 12;
+            if (p < PAGES) SET(pages, p);
+        }
+}
+#endif
 
 /* Are all pages that traces know as they were? */
 static bool pages_same(void)

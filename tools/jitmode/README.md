@@ -30,8 +30,12 @@ a stack segment that is not flat, protected-mode code left to XRIP because neith
 ports, native DOS and BIOS calls, the OPL synthesis (it interrupts all others; 0 when core 1 does it) and
 the service of the devices between two bursts, with the poll of keyboards, mice and USB in it. Below
 that the most expensive INTs with ms/calls. `VRAM` in the line of the traces: how long, and how many
-times, a part of the display memory was lent to the 32-bit traces (156 KB in mode 13h, else 60 KB). All of it takes 14 lines, so what the program wrote last
-stays on the screen.
+times, a part of the display memory was lent to the 32-bit traces (156 KB in mode 13h, else 60 KB).
+`past the cache` (only for programs with paging, as Quake): memory that is mostly written, a screen or a
+z-buffer, goes past the cache of the PSRAM; how much of it and how long, how many times it was chosen,
+how many times that was no good any more (`spoilt`) or somebody used that memory by its usual addresses
+(`touched`, the last place behind `at`), and the pages. All of it takes 15 lines, so what the program
+wrote last stays on the screen.
 
 `PSRAM and flash` are the counters of the XIP cache, of both cores: what a miss costs times how many
 there were is the time that the guest waited for memory.
@@ -44,4 +48,4 @@ with `wait` there are 96 clocks of other work between two accesses, which shows 
 goes on without the CPU. `past` is the alias of PSRAM that does not use the cache, `drop` writes a line
 back and forgets it. `CS off` has the PSRAM deselected at once after each access (COOLDOWN 0).
 The last line is no time: 2000 blocks are filled and copied past the cache (`src/xrip386/past_cache.h`), and
-it is how many words were wrong then. Anything but 0.0 means that this must stay switched off (`F32_PAST_CACHE`).
+it is how many words were wrong then. Anything but 0.0 means that this must be switched off (`F32_PAST_CACHE`).

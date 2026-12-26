@@ -117,9 +117,11 @@ static uint32_t past_cache_check(uint32_t base)
         }
         const uint32_t v = NEXT();
         if (turn & 1u) {
-            if (past_fill((uint8_t *)&is[d], v, 4u * n)) for (uint32_t k = 0; k < n; ++k) want[d + k] = v;
-        } else if (past_copy((uint8_t *)&is[d], (const uint8_t *)&is[s], 4u * n)) {
-            for (uint32_t k = 0; k < n; ++k) want[d + k] = want[s + k];
+            const uint32_t done = past_fill((uint8_t *)&is[d], v, 4u * n) / 4u;
+            for (uint32_t k = 0; k < done; ++k) want[d + k] = v;
+        } else {
+            const uint32_t done = past_copy((uint8_t *)&is[d], (const uint8_t *)&is[s], 4u * n) / 4u;
+            for (uint32_t k = 0; k < done; ++k) want[d + k] = want[s + k];
         }
         for (uint32_t k = d > 4u ? d - 4u : 0u; k < d + n + 4u && k < CHECKED; ++k) wrong += is[k] != want[k];
     }

@@ -26,6 +26,7 @@ static unsigned now;            /* the program */
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { (void)s; (void)d; (void)n; return 0; }
+uint32_t pc_guest_video_write(uint32_t s, const uint8_t *p, uint32_t d, uint32_t n) { (void)s; (void)p; (void)d; (void)n; return 0; }
 bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
 #if FAST16_JIT
 timer_hw_t stub_timer;

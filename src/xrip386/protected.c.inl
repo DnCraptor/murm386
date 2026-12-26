@@ -71,11 +71,25 @@ static __attribute__((noreturn)) void page_fault(uint32_t linear, uint8_t error_
     raise_fault(14, error_code);
 }
 
+#if F32_PAST_PAGES
+#include "past_pages.inl"
+#else
+#define past_by(physical) 0u
+#define past_read(physical, width) \
+    ((width) == 1 ? physical_read8(physical) : (width) == 2 ? physical_read16(physical) : physical_read32(physical))
+#define past_write(physical, v, width) \
+    ((width) == 1 ? physical_write8(physical, (uint8_t) (v)) : (width) == 2 ? physical_write16(physical, (uint16_t) (v)) \
+                                                                         : physical_write32(physical, v))
+#define PHYSICAL(host) ((uint32_t) (uintptr_t) (host) - (uint32_t) (uintptr_t) fast_memory)
+#endif
+#define table_read32(physical) past_read(physical, 4u)
+#define table_write32(physical, v) past_write(physical, v, 4u)
+
 // The host's address of a whole page of plain guest memory, or NULL
 static uint8_t *direct_frame(uint32_t frame) {
-    if (frame < fast_size) return fast_memory + frame;
+    if (frame < fast_size) return fast_memory + frame + past_by(frame);
     if (frame - HMA_START < extended_size && extended_size - (frame - HMA_START) >= 0x1000u)
-        return extended_memory + (frame - HMA_START);
+        return extended_memory + (frame - HMA_START) + past_by(frame);
     return NULL;
 }
 
@@ -101,17 +115,17 @@ static __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write)
     const bool user = USER_ACCESS;
     const uint8_t error_code = (write ? 2 : 0) | (user ? 4 : 0);
     const uint32_t directory_address = (cr3 & PAGE_MASK) + (linear >> 22) * 4;
-    const uint32_t directory = physical_read32(directory_address);
+    const uint32_t directory = table_read32(directory_address);
     if (!(directory & 1)) page_fault(linear, error_code);
     const uint32_t table_address = (directory & PAGE_MASK) + ((linear >> 12) & 0x3FF) * 4;
-    const uint32_t table = physical_read32(table_address);
+    const uint32_t table = table_read32(table_address);
     if (!(table & 1)) page_fault(linear, error_code);
     const bool user_page = directory & table & 4, writable = directory & table & 2;
     if (user && (!user_page || (write && !writable))) page_fault(linear, error_code | 1);
     // the 386 sets the accessed bits, and the dirty bit on a write
-    if (!(directory & 0x20)) physical_write32(directory_address, directory | 0x20);
+    if (!(directory & 0x20)) table_write32(directory_address, directory | 0x20);
     const uint32_t new_table = table | 0x20 | (write ? 0x40 : 0);
-    if (new_table != table) physical_write32(table_address, new_table);
+    if (new_table != table) table_write32(table_address, new_table);
     const uint32_t frame = new_table & PAGE_MASK, page = linear & PAGE_MASK;
     uint8_t *const host = direct_frame(frame);
     if (host) { // for this level; the other one comes here for itself
@@ -119,6 +133,9 @@ static __attribute__((noinline)) uint32_t page_walk(uint32_t linear, bool write)
         entry->read = page | user;
         entry->write = new_table & 0x40 && (writable || !user) && !HAS_CODE(frame) ? page | user : TLB_NONE;
         entry->host = (uint32_t) (uintptr_t) host - page;
+#if F32_PAST_PAGES // (an interrupt came to past_fault() meanwhile)
+        if (host != direct_frame(frame)) entry->read = entry->write = TLB_NONE;
+#endif
     } else {
         device_tlb[(linear >> 12) & (DEVICE_TLB_SIZE - 1)] =
             (device_tlb_entry_t) {linear >> 12, frame, user_page, writable, new_table & 0x40};
@@ -140,11 +157,11 @@ static __attribute__((noinline)) uint32_t translate(uint32_t linear, bool write)
 static __attribute__((noinline)) uint32_t paged_read_slow(uint32_t a, uint32_t width) {
     if ((a & 0xFFF) + width > 0x1000u) {
         uint32_t value = 0;
-        for (uint32_t i = 0; i < width; i++) value |= (uint32_t) physical_read8(translate(a + i, false)) << i * 8;
+        for (uint32_t i = 0; i < width; i++) value |= (uint32_t) past_read(translate(a + i, false), 1u) << i * 8;
         return value;
     }
     const uint32_t physical = translate(a, false);
-    return width == 1 ? physical_read8(physical) : width == 2 ? physical_read16(physical) : physical_read32(physical);
+    return past_read(physical, width);
 }
 static __attribute__((noinline)) void paged_write_slow(uint32_t a, uint32_t v, uint32_t width) {
     if ((a & 0xFFF) + width > 0x1000u) {
@@ -153,15 +170,13 @@ static __attribute__((noinline)) void paged_write_slow(uint32_t a, uint32_t v, u
         for (uint32_t i = 0; i < width; i++) {
             const uint32_t physical = translate(a + i, true);
             const uint8_t byte = (uint8_t) (v >> i * 8);
-            if (!SAME_CODE(physical, byte, 1)) physical_write8(physical, byte);
+            if (!SAME_CODE(physical, byte, 1)) past_write(physical, byte, 1u);
         }
         return;
     }
     const uint32_t physical = translate(a, true);
     if (SAME_CODE(physical, v, width)) return;
-    if (width == 1) physical_write8(physical, (uint8_t) v);
-    else if (width == 2) physical_write16(physical, (uint16_t) v);
-    else physical_write32(physical, v);
+    past_write(physical, v, width);
 }
 
 // The page of the last byte is what has to match: another one than the first byte's never does.

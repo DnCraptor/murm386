@@ -185,6 +185,16 @@ int main(int argc, char **argv)
         if (traces)
             printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; VRAM %lu s, %lu times\n", number(14),
                    number(15), number(48), number(49), number(53) / 1000, number(54));
+        if (number(59)) {                   /* memory that is mostly written: Quake's screen */
+            printf("past the cache: %lu KB, %lu s; chosen %lu times, spoilt %lu, touched %lu;", number(57) * 4,
+                   number(58) / 1000, number(59), number(61), number(60) >> 16);
+            for (i = 62; i < 64; ++i)
+                if (number(i))
+                    printf(" %lX000-%lXFFF", number(i) >> 16, (number(i) & 0xFFFF) - 1);
+            if (number(60) >> 16)
+                printf(" (at %lX000)", number(60) & 0xFFFF);
+            printf("\n");
+        }
         if (number(8))
             printf("compiling %lu ms, %lu regions now, %lu dropped; JIT entries %lu, misses %lu\n",
                    number(7), number(11), number(12), number(8), number(9));

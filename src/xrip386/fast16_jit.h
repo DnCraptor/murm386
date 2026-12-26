@@ -67,7 +67,7 @@ void *jit16_table(void);                /* cpu_state.f16.table */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
 #ifndef JIT32_MEMORY
-#define JIT32_MEMORY 114688u            /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
+#define JIT32_MEMORY 122880u            /* PSRAM: the same as jit16_memory(); behind it is what the lent display memory had */
 #endif
 /* With so much room in SRAM (jit32_move()) the tables are larger ones. */
 #ifndef JIT32_BIG
@@ -120,6 +120,11 @@ uint32_t f32p_look(uint32_t offset);    /* fast32p.inl */
 uint8_t *f32p_direct_edge(uint32_t offset, uint32_t size, bool store);
 uint32_t f32p_plain(uint32_t offset, bool *writable);
 bool f32p_known(uint32_t k, uint32_t plain, bool store);
+bool f32p_watched(uint32_t offset);     /* past_watch.inl: C is to do the accesses to its page */
+bool f32p_sampled(uint32_t offset, uint32_t *value, uint32_t size, bool store);         /* did it? */
+struct jit32_score { int16_t sum; uint16_t n; };
+struct jit32_score *jit32_scores(void); /* of the physical pages; or NULL */
+void jit32_known(uint32_t *pages);
 void f32p_used(uint32_t offset, bool store);            /* accessed, dirty */
 bool f32p_there(uint32_t offset, uint32_t size, bool write);
 void f32p_protect(uint32_t physical);

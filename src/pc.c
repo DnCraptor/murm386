@@ -1695,7 +1695,7 @@ bool __not_in_flash_func(iomem_write_string)(void *iomem, uint32_t addr, uint32_
     return iomem_write_string_ptr(iomem, addr, PC_RAM + buf, len);
 }
 
-uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+uint32_t __not_in_flash_func(pc_guest_video_write)(uint32_t src, const uint8_t *data, uint32_t dst, uint32_t len)
 {
     if (src >= phys_mem_size || len > phys_mem_size - src ||
         (src < 0xc0000u && src + len > 0xa0000u))
@@ -1717,12 +1717,14 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
         return 0;
 #endif
 
-    uint32_t span;
-    const uint8_t *data = guest_span_ptr_read(src, &span);
-    if (span < len)
-        len = span & ~3u;
-    if (!len)
-        return 0;
+    if (!data) {
+        uint32_t span;
+        data = guest_span_ptr_read(src, &span);
+        if (span < len)
+            len = span & ~3u;
+        if (!len)
+            return 0;
+    }
 
 #ifdef MURM_EXT_HOST
     if (!ext_host_vga_write_string(pc->vga, dst - 0xa0000u, (uint8_t *)data, len))
@@ -1739,6 +1741,10 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
     cp_vga_w += len / 4u;
 #endif
     return len;
+}
+uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+{
+    return pc_guest_video_write(src, NULL, dst, len);
 }
 
 static void pc_reset_request(void *p)

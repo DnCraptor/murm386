@@ -25,7 +25,11 @@ if [[ "${1:-}" == --32 || "${1:-}" == --protected ]]; then
     exit
 fi
 if [[ "${1:-}" == --jit || "${1:-}" == --jit32 ]]; then
-    [[ "$1" == --jit ]] || { sources[0]=fast32_test.c; out="$out-jit32"; }
+    [[ "$1" == --jit ]] || {
+        sources[0]=fast32_test.c; out="$out-jit32"
+        flags+=(-DF32_PAST_PAGES=1 -DF32_PAST_CACHE=1 -DPAST_LEAST=1u -DPAST_WORTH=1 -DPAST_PAGE=0 -DPAST_ROUND=20000u -DPAST_FILL=0u
+            -DPAST_WAIT=0u -DPAST_WAIT_MAX=0u -DPAST_LOOK=0u -DPAST_LOOKS=4u -DPAST_TIME=0u)     # (in no time)
+    }
     shift
     flags+=(-DFAST16_JIT=1 -DJIT16_EXACT=1 -DJIT16_HOT=1u -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u
         -DXLAT_SLICE_US=400u -DXLAT_TRACES=1 -DXLAT_HLE=1 -I../../src/fdos/xlat)

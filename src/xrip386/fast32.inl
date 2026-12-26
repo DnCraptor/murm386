@@ -13,10 +13,12 @@
 #define F32_HOT(name) __attribute__((noinline, used, section(".fast32.both"))) name
 #define F32_FLAT(name) __attribute__((noinline, used, section(".fast32.text"))) name     /* only in this variant */
 #define F32_PAGED(name) __attribute__((noinline, used, section(".fast32p.text"))) name
+#define F32_PAGED_DATA __attribute__((section(".fast32p.data")))
 #else
 #define F32_HOT(name) F32_CODE(name)
 #define F32_FLAT(name) F32_CODE(name)
 #define F32_PAGED(name) F32_CODE(name)
+#define F32_PAGED_DATA
 #endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
 #include "fast32_arena.h"       /* tools/fast16_test: no access before fast32_load() */
@@ -370,11 +372,15 @@ static inline __attribute__((always_inline)) uint8_t *f32_direct(uint32_t addres
 
 #if F32_PAST_CACHE
 #include "past_cache.h"
+#ifndef PAST_ALLOWED    /* no IRQ reads the guest's memory then (pc_audio_pump()) */
+extern volatile unsigned char arm_native_app_depth;
+#define PAST_ALLOWED() (!arm_native_app_depth)
+#endif
 /* 64 bytes or more. Not where the last block was: that is in the cache still. */
 static bool f32_new_place(const uint8_t *d)
 {
     static const uint8_t *last;
-    const bool is = d != last;
+    const bool is = d != last && PAST_ALLOWED();
     last = d;
     return is;
 }
@@ -387,7 +393,10 @@ static inline __attribute__((always_inline)) void f32_fill(uint8_t *d, uint32_t 
 {
     uint32_t k = 0;
 #if F32_PAST_CACHE
-    if (bytes >= 64u) k = f32_fill_blocks(d, v, bytes);
+    if (bytes >= 64u) {
+        if ((uintptr_t)d & 4u && !((uintptr_t)d & 3u)) { __builtin_memcpy(d, &v, 4); d += 4; bytes -= 4u; }
+        k = f32_fill_blocks(d, v, bytes);
+    }
 #endif
     for (; k + 4u <= bytes; k += 4u) __builtin_memcpy(d + k, &v, 4);
     for (; k < bytes; ++k, v >>= 8) d[k] = (uint8_t)v;
@@ -400,7 +409,11 @@ static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t
 {
     uint32_t v[16], k = 0;
 #if F32_PAST_CACHE
-    if (f32_new_place(d) && (k = past_copy(d, s, bytes))) return k;
+    if (f32_new_place(d)) {
+        const uint32_t head = -(uintptr_t)d & 7u;
+        for (; k < head; ++k) d[k] = s[k];
+        k += past_copy(d + k, s + k, bytes - k);
+    }
 #endif
     for (; k + sizeof(v) <= bytes; k += sizeof(v)) {
         for (unsigned i = 0; i < 16u; ++i) __builtin_memcpy(&v[i], s + k + 4u * i, 4);
@@ -408,11 +421,16 @@ static uint32_t F32_CODE(f32_copy_blocks)(uint8_t *d, const uint8_t *s, uint32_t
     }
     return k;
 }
+#if F32_PAST_PAGES      /* (memory by either address) */
+#define F32_SAME_CHIP(d, s) (PHYSICAL(d) < 0x1000000u && ((uintptr_t)(d) >> 24 == (uintptr_t)(s) >> 24 || (uintptr_t)(d) - (uintptr_t)(s) + 0x1000000u - PAST_ALIAS < 0x2000000u || (uintptr_t)(s) - (uintptr_t)(d) + 0x1000000u - PAST_ALIAS < 0x2000000u))
+#else
+#define F32_SAME_CHIP(d, s) ((uintptr_t)(d) >> 24 == (uintptr_t)(s) >> 24)
+#endif
 /* MOVS of a block that does not start within what it is copied from */
 static inline __attribute__((always_inline)) void f32_copy(uint8_t *d, const uint8_t *s, uint32_t bytes)
 {
     uint32_t k = 0;
-    if (bytes >= 64u && (uintptr_t)d >> 24 == (uintptr_t)s >> 24)
+    if (bytes >= 64u && F32_SAME_CHIP(d, s))
         k = f32_copy_blocks(d, s, bytes);
     if (!(d < s && d + 4 > s))
         for (; k + 4u <= bytes; k += 4u) {
