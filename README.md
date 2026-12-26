@@ -91,3 +91,5 @@ firmware/m2p2p-386-HSTX-504-P66-27f622a-past-emm-stats.uf2: the same with EMM=ON
 firmware/m2p2p-386-HSTX-504-P66-e563ff2-idle-stats.uf2: 27f622a-past-stats with main 3f07f37 (packet driver, WIFI) plus: devices with nothing to do are not served (COM1 without a modem, the Sound Blaster between its transfers).
 firmware/m2p2p-386-HSTX-504-P66-e563ff2-idle-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/JITMODE.COM: tools/jitmode of 27f622a; shows the memory past the cache.
+firmware/m2p2p-386-HSTX-504-P66-77a1ee8-tick-stats.uf2: e563ff2-idle-stats plus: the interrupt of core 0 comes with the next IRQ 0 instead of every 22 us; JITMODE shows what fast32 waited for on the bus, JITMODE /M also what instructions cost (needs the JITMODE.COM of this directory).
+firmware/m2p2p-386-HSTX-504-P66-77a1ee8-tick-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
