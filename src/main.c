@@ -65,6 +65,7 @@
 #include "usbmsc_device.h"
 #include "usbhid.h"
 #endif
+#include "usbserial.h"
 #ifdef NESPAD_GPIO_CLK
 #include "nespad.h"
 #endif
@@ -1463,13 +1464,22 @@ bool xlat_platform_callbacks_safe(const PC *p)
 static void configure_guest_ram(void) {
     // Guest RAM follows the usable PSRAM. The optional
     // Lo-tech EMS board reserves its fixed 2 MiB backing store at the top.
+    // The modem's receive ring is above both; what it takes must not cost
+    // a 4 MiB board its EMS.
+    size_t serial_ring = 0;
+    if (config.enable_serial && psram_usable_size() >= (1u << 20)) {
+        serial_ring = USBSERIAL_RX_BUFFER_SIZE;
+        psram_reserve_top(serial_ring);
+        usbserial_set_rx_buffer((void *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size()),
+                                serial_ring);
+    }
     size_t detected_psram = psram_usable_size();
 #if !defined(NO_PAGING)
     if (guest_ram_base == ram_pages)
         detected_psram = ega128_paging_active() ? EGA128_VIRTUAL_RAM_SIZE : ram_pages_size;
 #endif
 #if EMULATE_LTEMS
-    if (detected_psram >= (4u << 20)) {
+    if (detected_psram + serial_ring >= (4u << 20)) {
         config.mem_size = detected_psram - (2u << 20);
         ems_backing_linear_base = (uint32_t)config.mem_size;
 #if !defined(NO_PAGING)
@@ -2391,13 +2401,13 @@ static bool init_emulator(void) {
     if (config_get_mpu401())
         gm_midi_load_sd();
 #endif
-    configure_guest_ram();
 
     /* USB modem is an optional COM1 mapping and is meaningful only while
      * TinyUSB owns the connector in HOST mode. Resolve it before pc_new() so
      * native POST/BDA/equipment data describe the same hardware the guest sees. */
     config.enable_serial = config_get_usb_modem() &&
                            config_get_usb_mode() == USB_MODE_HOST;
+    configure_guest_ram();
 
     /* init_hardware() already invalidates the PSRAM test cache on a real
      * power-on, but load_config_from_sd() above parses [murm-286] again and

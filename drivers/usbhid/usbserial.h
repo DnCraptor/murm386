@@ -7,9 +7,19 @@
 
 /* USB host serial backend for the emulated PC COM port.
  * Active only while the firmware runs in USB_MODE_HOST.
+ *
+ * Received bytes wait in a ring that the USB interrupt fills. Its default size
+ * is small; usbserial_set_rx_buffer() gives it a larger place (a power of two)
+ * and drops what it holds.
  */
+#define USBSERIAL_RX_BUFFER_SIZE (16u * 1024u)
+void usbserial_set_rx_buffer(void *buffer, uint32_t size);
+
 bool usbserial_connected(void);
 bool usbserial_read_byte(uint8_t *value);
+void usbserial_discard_input(void);
+/* The transmitter wants more data; false also until a new speed is set */
+bool usbserial_tx_ready(void);
 bool usbserial_write_byte(uint8_t value);
 void usbserial_set_baudrate(uint32_t baudrate);
 void usbserial_task(void);
