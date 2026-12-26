@@ -541,6 +541,17 @@ static const char fcom_text_cmdhelp_ping[] =
   "ERRORLEVEL is 0 when at least one answer has come. PING.EXE with the extension\n"
   "starts the program of that name.\n";
 
+static const char fcom_text_cmdhelp_web[] =
+  "Shows web pages as text. WIFI has to be connected.\n"
+  "\n"
+  "WEB [address | words]\n"
+  "\n"
+  " address    https://host/path or http://host/path. Without the first part it\n"
+  "            is https, and http if that fails.\n"
+  " words      Two words or more are searched for.\n"
+  "\n"
+  "F1 in WEB shows the keys. There are no pictures, scripts and logins. A page is\n"
+  "in XMS memory while WEB runs. DOS programs have no network in that time.\n";
 static const char fcom_text_cmdhelp_wget[] =
   "Downloads a file from a web server. WIFI has to be connected.\n"
   "\n"
@@ -634,6 +645,7 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"WIFI", fcom_text_cmdhelp_wifi},
   {"PING", fcom_text_cmdhelp_ping},
   {"WGET", fcom_text_cmdhelp_wget},
+  {"WEB", fcom_text_cmdhelp_web},
   {"COMMAND", fcom_text_cmdhelp_command},
   {"COMMAND.COM", fcom_text_cmdhelp_command},
   {NULL, NULL}
