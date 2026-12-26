@@ -6938,7 +6938,7 @@ struct fcom_net_context {
   const fcom_guest_ref *g;
 };
 
-static void fcom_net_print(void *context, const char *text)
+static void __hfa_func(fcom_net_print)(void *context, const char *text)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
 
@@ -6947,7 +6947,7 @@ static void fcom_net_print(void *context, const char *text)
 
 /* The idle interrupt lets the devices, the USB host among them, and the
    keyboard interrupt run.  ESC and Ctrl-C stop the command. */
-static bool fcom_net_wait(void *context)
+static bool __hfa_func(fcom_net_wait)(void *context)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
   CPU *cpu = c->cpu;
@@ -6961,7 +6961,7 @@ static bool fcom_net_wait(void *context)
   return CPU_AL == 0x1b || CPU_AL == 0x03;
 }
 
-static bool fcom_net_set_clock(void *context, const netdrv_clock *clock)
+static bool __hfa_func(fcom_net_set_clock)(void *context, const netdrv_clock *clock)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
   CPU *cpu = c->cpu;
@@ -6982,7 +6982,7 @@ static bool fcom_net_set_clock(void *context, const netdrv_clock *clock)
   return CPU_AL == 0;
 }
 
-static int fcom_net_open(void *context, const char *name, bool create)
+static int __hfa_func(fcom_net_open)(void *context, const char *name, bool create)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
 
@@ -6990,7 +6990,7 @@ static int fcom_net_open(void *context, const char *name, bool create)
                 : dos_open_read(c->cpu, c->command_psp, *c->g, name);
 }
 
-static int fcom_net_read(void *context, int handle, void *data, uint32_t len)
+static int __hfa_func(fcom_net_read)(void *context, int handle, void *data, uint32_t len)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
   uint32_t done = 0;
@@ -7010,7 +7010,7 @@ static int fcom_net_read(void *context, int handle, void *data, uint32_t len)
   return (int)done;
 }
 
-static int fcom_net_write(void *context, int handle, const void *data, uint32_t len)
+static int __hfa_func(fcom_net_write)(void *context, int handle, const void *data, uint32_t len)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
   uint32_t done = 0;
@@ -7029,14 +7029,14 @@ static int fcom_net_write(void *context, int handle, const void *data, uint32_t 
   return (int)done;
 }
 
-static void fcom_net_close(void *context, int handle)
+static void __hfa_func(fcom_net_close)(void *context, int handle)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
 
   fcom_close(c->cpu, c->command_psp, (UWORD)handle);
 }
 
-static void fcom_net_remove(void *context, const char *name)
+static void __hfa_func(fcom_net_remove)(void *context, const char *name)
 {
   const fcom_net_context *c = (const fcom_net_context *)context;
 
@@ -7044,8 +7044,8 @@ static void fcom_net_remove(void *context, const char *name)
 }
 
 /* WIFI, PING and WGET: see netdrv.c */
-static int builtin_net(CPU *cpu, UWORD command_psp,
-                       const fcom_guest_ref &g, char *args)
+static int __hfa_func(builtin_net)(CPU *cpu, UWORD command_psp,
+                                   const fcom_guest_ref &g, char *args)
 {
   const char *name = g.filename();
   const int wifi = command_is(name, "WIFI");
