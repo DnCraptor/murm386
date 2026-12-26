@@ -331,6 +331,8 @@ void fast16_stats_reset(bool all)
     memset(&jit32_stats, 0, sizeof(jit32_stats));
     jit32_stats.live = live32;
 #endif
+    fast16_stats_cache();
+    fast16_stats.cached = fast16_stats.hits = 0;
     fast16_stats.start_us = timer_hw->timerawl;
     fast16_stats.compile0_us = xlat_stats.translate_us;
 }
@@ -387,6 +389,8 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 52: return f16_ms(s->fast32_insns);
         case 53: return s->room_us / 1000u;
         case 54: return s->rooms;
+        case 55: fast16_stats_cache(); return f16_ms(s->cached);
+        case 56: return f16_ms(s->cached - s->hits);
         case 64: return f16_ms(s->own_us);
         case 65: return f16_ms(s->own_insns);
         case 66: return f16_ms(s->far_us);

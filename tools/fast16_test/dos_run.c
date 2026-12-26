@@ -66,6 +66,9 @@ void *g_pc = pc_block;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s\n", format); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n);
+#if FAST16_STATS
+void fast16_stats_cache(void) { }
+#endif
 #if XLAT
 timer_hw_t stub_timer;
 int config_mips_limit_milli;

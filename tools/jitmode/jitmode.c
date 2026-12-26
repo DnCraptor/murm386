@@ -3,6 +3,7 @@
  *   JITMODE n   0 the older translator (JIT) always, 1 the interpreter
  *               only, 2 the interpreter with the traces it translates;
  *               starts the counters anew
+ *   JITMODE /M  what accesses to PSRAM and flash cost (AX=E30Eh)
  *   JITMODE     the mode and the counters: of the last program that ran for
  *               3 seconds or more, if there was one */
 #include <dos.h>
@@ -45,14 +46,50 @@ static void cell(char *to, const char *name, unsigned long ms, unsigned long kin
     }
 }
 
+/* In the order of test[] in src/mem_cost.c */
+static const char *const costs[] = {
+    "read, cached", "read, random", "read, random, wait", "read, in a row", "read, in a row, wait",
+    "write, random", "write, random, wait", "write, in a row", "write, backwards", "write 8 bytes, random",
+    "past: read, random", "past: write, random", "past: write, random, wait", "past: write, in a row",
+    "past: write, backwards", "past: write bytes", "drop a line", "drop, past: random, wait",
+    "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait"
+};
+static int memory(void)
+{
+    union REGS r;
+    unsigned segment, i;
+    if (_dos_allocmem(0x1000, &segment)) {
+        puts("JITMODE /M needs 64 KB of free memory");
+        return 1;
+    }
+    puts("clocks of an access to PSRAM; past: past the cache; wait: 96 clocks between");
+    for (i = 0; i < sizeof(costs) / sizeof(costs[0]); ++i) {
+        unsigned long tenths;
+        r.x.bx = i;
+        r.x.cx = segment;
+        if (!call(0xE30E, &r)) {
+            puts("this firmware cannot tell (cmake -DFAST16_STATS=ON)");
+            return 1;
+        }
+        tenths = (unsigned long)r.x.dx << 16 | r.x.ax;
+        printf("%2u %-26s%5lu.%lu%s", i, costs[i], tenths / 10, tenths % 10, i & 1 ? "\n" : "   ");
+        fflush(stdout);
+    }
+    puts("");
+    _dos_freemem(segment);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     union REGS r;
     int set = argc > 1, traces;
+    if (set && (argv[1][0] == '/' || argv[1][0] == '-') && (argv[1][1] | 0x20) == 'm')
+        return memory();
     r.x.bx = 0xFFFF;
     if (set) {
         if (argv[1][0] < '0' || argv[1][0] > '2' || argv[1][1]) {
-            puts("JITMODE [0|1|2]\n 0 always the older translator\n 1 never translated code, the interpreter only\n 2 the interpreter with traces (older firmware: 0 where it is faster)");
+            puts("JITMODE [0|1|2|/M]\n 0 always the older translator\n 1 never translated code, the interpreter only\n 2 the interpreter with traces (older firmware: 0 where it is faster)");
             return 1;
         }
         r.x.bx = argv[1][0] - '0';
@@ -130,6 +167,8 @@ int main(int argc, char **argv)
             }
             printf("\n");
         }
+        if (number(55))
+            printf("PSRAM and flash: %lu M accesses, %lu M not in the cache\n", number(55) / 1000, number(56) / 1000);
         if (traces)
             printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; VRAM %lu s, %lu times\n", number(14),
                    number(15), number(48), number(49), number(53) / 1000, number(54));
