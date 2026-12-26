@@ -84,4 +84,6 @@ firmware/m2p2p-386-HSTX-504-P66-ca3f190-quakex87-stats.uf2: 37e4541-quakespeed-s
 firmware/m2p2p-386-HSTX-504-P66-ca3f190-quakex87-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-b8d2152-clocks-stats.uf2: ca3f190-quakex87-stats plus flash and PSRAM at the clocks of the settings (tried out at boot), less for XRIP to do under a DOS extender, 192 KiB of display memory for traces in mode 13h.
 firmware/m2p2p-386-HSTX-504-P66-b8d2152-clocks-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
-firmware/JITMODE.COM: tools/jitmode of b8d2152; it prints the clocks of CPU, PSRAM and flash.
+firmware/m2p2p-386-HSTX-504-P66-02c0519-core1-stats.uf2: b8d2152-clocks-stats plus: core 1 leaves the XIP cache to the guest, accesses at the edge of a page in assembly, fewer polls without input, 80-bit x87 numbers rounded to the nearest, JITMODE /M without pinned cache lines.
+firmware/m2p2p-386-HSTX-504-P66-02c0519-core1-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/JITMODE.COM: tools/jitmode of 02c0519; /M prints 26 lines, the last one is a check (0.0 is good).
