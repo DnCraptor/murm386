@@ -48,8 +48,19 @@ static int mix(SB16State *s)
 {
     int l=0,r=0; sb16_getsample(s,&r,&l); assert(l==r); return l;
 }
+/* The way of pc_service(): not when it can wait. */
+static bool lazy;
+static uint32_t services, waited;
 static void service(SB16State *s)
 {
+    ++services;
+    if (lazy) {
+        const unsigned later = sb16_later(s, now_us, SB16_SERVICE_US);
+        waited += later != 0;
+        i8257_dma_run_but(&dma, later); i8257_dma_run_but(&hdma, later >> 4);
+        if (!later) sb16_service(s, now_us);
+        return;
+    }
     i8257_dma_run(&dma); i8257_dma_run(&hdma); sb16_service(s,now_us);
 }
 /* Program exactly the masked mode/address/count/unmask sequence. */
@@ -156,7 +167,8 @@ static void periodic(unsigned block,unsigned period)
         int expected=n?pattern_pcm(b,n-1):b?pattern_pcm(b-1,block-1):0;
         assert(out==expected);
     }
-    printf("timer single-cycle %u bytes / %u us: %u starts, exact output\n",block,period,starts);
+    printf("timer single-cycle %u bytes / %u us: %u starts, exact output%s\n",block,period,starts,
+           lazy?", rare services":"");
 }
 static void auto_reissue(void)
 {
@@ -164,7 +176,7 @@ static void auto_reissue(void)
     s.freq=22050;
     for(unsigned i=0;i<512;i++) guest[i]=pattern(0,i);
     dma_cmd(&s,0xc6,0,511);
-    uint32_t next_svc=0,calls=0,seen_irq=0,seed=17;
+    uint32_t next_svc=0,calls=0,seen_irq=0,seed=17,ends=0,end=512;
     for(uint32_t k=0;k<441000u;k++) {
         const uint32_t t=usec(k);
         while(next_svc<=t) {
@@ -175,7 +187,20 @@ static void auto_reissue(void)
                 dma_cmd(&s,0xc6,0,511);
                 assert(s.dma_credit==credit && s.dma_clock_us==clock);
             }
-            assert(bytes_read == (uint32_t)((uint64_t)now_us*22050u/1000000u));
+            const uint32_t due=(uint32_t)((uint64_t)now_us*22050u/1000000u);
+            /* The interrupts come at the same services, the reads may be late */
+            if(due>=end) { ++ends; end=due+512u; } /* the reissue starts a block */
+            assert(irq_edges == ends);
+            assert(lazy ? bytes_read <= due && due-bytes_read <= SB16_SERVICE_US*22050ull/1000000u+1u
+                        : bytes_read == due);
+            if (lazy && calls%7u==3u) { /* the guest reads the count */
+                sb16_look(&s,&dma);
+                const int at=i8257_read_chan(&dma,3,1);
+                sb16_look(&s,&dma);
+                const int left=at | (int)i8257_read_chan(&dma,3,1)<<8;
+                const uint32_t seen=511u-(uint32_t)left, is=due%512u;
+                assert(((is-seen)&511u) <= SB16_LOOK_US*22050ull/1000000u+1u);
+            }
             seed=seed*1664525u+1013904223u;
             next_svc+=(++calls%241u==0)?12500u:310u+seed%491u;
         }
@@ -186,7 +211,8 @@ static void auto_reissue(void)
         assert(out==(n?pattern_pcm(0,(n-1u)%512u):0));
     }
     assert(seen_irq>400);
-    printf("auto-init 22050 Hz, %u reissues: exact DMA clock and output\n",seen_irq);
+    printf("auto-init 22050 Hz, %u reissues: exact DMA clock and output%s\n",seen_irq,
+           lazy?", rare services":"");
 }
 static void pause_mask_format(void)
 {
@@ -454,5 +480,13 @@ int main(void)
     snapshot_tail();
     head_after_start();
     resid_rearm();
+    lazy = true;
+    services = waited = 0;
+    periodic(513,71427); periodic(1025,137493); auto_reissue();
+    snapshot_tail();
+    head_after_start();
+    resid_rearm();
+    printf("%u of %u services waited\n", waited, services);
+    assert(waited > services / 2u);
     puts("SB16 timeline backend: PASS");
 }

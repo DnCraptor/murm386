@@ -688,6 +688,17 @@ void u8250_reg_write(U8250 *uart, int off, uint8_t val)
 	}
 }
 
+/* Does u8250_update() have more to do than to look at the clock? COM1 with no
+ * modem and no driver has not, and the function is 700 bytes of flash. */
+bool __not_in_flash_func(u8250_busy)(const U8250 *uart)
+{
+	return uart->tx_wait || uart->rx_count || ((uart->mcr & 0x08) && uart->ier)
+#if defined(RP2350_BUILD)
+	       || usbserial_rx_waiting()
+#endif
+	       ;
+}
+
 void u8250_update(U8250 *uart)
 {
 	if (uart->tx_wait && u8250_tx_ready())

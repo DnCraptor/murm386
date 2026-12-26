@@ -1,3 +1,4 @@
+#include <pico.h>
 #include "csm.h"
 #include "sram9.h"
 #include "csm_psg.h"
@@ -376,7 +377,15 @@ int csm_channel_c_output_enabled(void)
     return (csm_psg_get_bank_a_register(15) & 0x80) != 0;
 }
 
-void csm_service(void)
+static __attribute__((noinline)) void csm_service_due(void);
+
+void __not_in_flash_func(csm_service)(void)
+{
+    if (csm.consumer_done | csm.irq_pending)
+        csm_service_due();
+}
+
+static void csm_service_due(void)
 {
     /* The completion IRQ is latched at terminal count in csm_dma_transfer().
      * Here we only retire the consumer after it has drained the FIFO tail, and

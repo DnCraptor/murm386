@@ -17,6 +17,7 @@ void usbserial_set_rx_buffer(void *buffer, uint32_t size);
 
 bool usbserial_connected(void);
 bool usbserial_read_byte(uint8_t *value);
+bool usbserial_rx_waiting(void);        /* from SRAM: bytes that nobody has read */
 void usbserial_discard_input(void);
 /* The transmitter wants more data; false also until a new speed is set */
 bool usbserial_tx_ready(void);

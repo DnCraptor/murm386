@@ -477,6 +477,29 @@ static int SB_read_DMA(void *opaque, int nchan, int dma_pos, int dma_len)
     return dma_pos;
 }
 
+/* Can the service wait? 0: no. Else the channels that need no run either:
+ * bits 0-3 of the 8-bit controller, 4-7 of the other one. The reads are paced
+ * by time and have their timestamps, and the output is 16 ms late, so a few
+ * bytes more at once sound the same. But the end of a block is an interrupt:
+ * that one is not late. With no transfer the timeline only repeats its last
+ * level, four times as seldom. The code of a service is up to 2 KiB of flash,
+ * which costs the guest as much of the XIP cache each time. */
+unsigned __not_in_flash_func(sb16_later)(const SB16State *s, uint32_t now_us, uint32_t most_us)
+{
+    if (!s || (s->silence_pending && (int32_t)(now_us - s->silence_deadline_us) >= 0))
+        return 0;
+    if (!s->dma_running)
+        return !sb16_tl_started(&s->timeline) ||
+               (int32_t)(now_us - s->timeline.next_us) < (int32_t)(4u * most_us) ? 0x100u : 0u;
+    if (s->bytes_per_second <= 0 || s->left_till_irq <= 0 || s->snap_pending || s->resid != SB16_RESID_NONE)
+        return 0;
+    const uint32_t elapsed = now_us - s->dma_clock_us;
+    if (elapsed >= most_us || (uint64_t)elapsed * (uint32_t)s->bytes_per_second + s->dma_credit >=
+                              (uint64_t)(uint32_t)s->left_till_irq * SB16_DMA_CREDIT_SCALE)
+        return 0;
+    return s->use_hdma ? 0x10u << (s->hdma & 3) : 1u << (s->dma & 3);
+}
+
 void sb16_service(SB16State *s, uint32_t now_us)
 {
     if (!s)
@@ -518,6 +541,14 @@ void sb16_sync(SB16State *s)
     if (s->dma_running)
         i8257_dma_run(s->use_hdma ? s->isa_hdma : s->isa_dma);
     sb16_service(s, get_uticks());
+}
+
+/* Before the guest reads a count of the controller: where the transfer is now.
+ * Not between the two bytes of it. */
+void sb16_look(SB16State *s, const I8257State *d)
+{
+    if (s && s->dma_running && !d->flip_flop && !sb16_later(s, get_uticks(), SB16_LOOK_US))
+        sb16_sync(s);
 }
 
 /* Producer service without a guest access, from the core0 periodic IRQ

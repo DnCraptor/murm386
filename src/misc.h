@@ -1,6 +1,7 @@
 #ifndef MISC_H
 #define MISC_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct U8250 U8250;
@@ -8,6 +9,7 @@ U8250 *u8250_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int le
 uint8_t u8250_reg_read(U8250 *uart, int off);
 void u8250_reg_write(U8250 *uart, int off, uint8_t val);
 void u8250_update(U8250 *uart);
+bool u8250_busy(const U8250 *uart);
 void CaptureKeyboardInput();
 
 typedef struct CMOS CMOS;
