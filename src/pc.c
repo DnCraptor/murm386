@@ -1379,7 +1379,9 @@ static void __no_inline_not_in_flash_func(pc_service_due)(PC *pc)
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
     if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US) {
-        const uint32_t every = (uint32_t)(now - pc_last_input) < 1000000u ? PC_POLL_US : 2u * PC_POLL_US;
+        /* (the poll also sets the speed of the USB modem) */
+        const bool often = pc->enable_serial || (uint32_t)(now - pc_last_input) < 1000000u;
+        const uint32_t every = often ? PC_POLL_US : 2u * PC_POLL_US;
         pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= every);
     }
 #else
