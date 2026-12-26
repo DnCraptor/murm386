@@ -88,4 +88,6 @@ firmware/m2p2p-386-HSTX-504-P66-8cfe0e1-core1-stats.uf2: b8d2152-clocks-stats pl
 firmware/m2p2p-386-HSTX-504-P66-8cfe0e1-core1-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-27f622a-past-stats.uf2: 8cfe0e1-core1-stats plus: with paging (Quake) the screen and the z-buffer go past the XIP cache, and REP MOVS and REP STOS of 64 bytes or more in 32-bit code do.
 firmware/m2p2p-386-HSTX-504-P66-27f622a-past-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-e563ff2-idle-stats.uf2: 27f622a-past-stats with main 3f07f37 (packet driver, WIFI) plus: devices with nothing to do are not served (COM1 without a modem, the Sound Blaster between its transfers).
+firmware/m2p2p-386-HSTX-504-P66-e563ff2-idle-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/JITMODE.COM: tools/jitmode of 27f622a; shows the memory past the cache.
