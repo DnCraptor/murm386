@@ -93,7 +93,7 @@ if (NO_PAGING)
     option(XLAT_L1_MAIN_RAM "JIT SRAM code cache in main SRAM instead of RAM_4_EXT" OFF)
     option(FAST32 "Fast interpreter for flat protected-mode code (DOS extenders), in the SRAM of the traces" ON)
     option(FAST32_PAST_PAGES "With paging: memory that is mostly written goes past the XIP cache (needs XLAT_MPU)" ON)
-    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (INT 2Fh AX=E30Bh, tools/jitmode)" OFF)
+    option(FAST16_STATS "Count who runs the guest: fast16, JIT, XRIP (the command JITMODE)" OFF)
     option(XRIP_SRAM "XRIP interpreter loop in RAM_4_EXT (off: flash)" ON)
     option(XRIP_MAIN_RAM "XRIP interpreter loop in main SRAM instead of RAM_4_EXT (NO_PAGING)" ON)
     set(XLAT_HOST_SRAM_ARENA_KB 112 CACHE STRING "EXT HOST JIT SRAM code cache, KiB (0 disables)")
@@ -522,6 +522,7 @@ set(EMU_CORE_SOURCES
     src/fdos/task.c
     src/fdos/fcom/fcom.c
     src/fdos/fcom/fcom_guest.cpp
+    src/fdos/fcom/jit_shell.c    # JITMODE, JITMEM
     src/fdos/nls.c
     src/fdos/ioctl.c
     src/fdos/ioctl_guest_proxy.cpp

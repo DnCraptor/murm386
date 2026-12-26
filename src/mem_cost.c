@@ -1,5 +1,5 @@
 /* What an access to PSRAM and to flash costs on this board, in clocks of the
- * CPU: through the XIP cache, and past it. INT 2Fh AX=E30Eh, JITMODE /M
+ * CPU: through the XIP cache, and past it. JITMODE /M
  * (FAST16_STATS builds). The loops run in SRAM, on the stack. */
 #include <string.h>
 #include "mem_cost.h"

@@ -428,7 +428,7 @@ static inline bool xlat_load_page_test(uint32_t linear)
 bool xlat_load_target(uint32_t linear); /* exact range after page filter */
 #endif
 
-/* When translated code runs (INT 2Fh AX=E30Ah, tools/jitmode).
+/* When translated code runs (JITMODE, INT 2Fh AX=E30Ah).
  * ALWAYS: as soon as a region exists. NEVER: the interpreter runs all.
  * FASTER: with FAST16_JIT, fast16 and its traces (fast16_jit.c). Without: a
  * region that runs from PSRAM slower than fast16 would is dropped after
@@ -466,7 +466,7 @@ void fast16_bus_begin(void);
 void fast16_bus_end(uint32_t us);
 void fast16_bus_reset(void);
 uint32_t fast16_bus_number(unsigned idx, uint64_t all_us);
-/* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
+/* A number for JITMODE (fast16_stats_live()), and for the tops which opcode or INT: of the
  * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
 #define FAST16_STATS_LONG 3000000u
 #define FAST16_STATS_COUNT 102u
@@ -528,7 +528,7 @@ void xlat_stacks_leave(void);
 #define xlat_stacks_leave() ((void)0)
 #endif
 
-/* JIT memory, set at run time (INT 2Fh AX=E302h, tools/jitmem). Both
+/* JIT memory, set at run time (JITMEM, INT 2Fh AX=E302h). Both
  * live in one span of the native PSRAM pool, which XMS shares.
  * They are the older translator's: with FAST16_JIT it runs in JITMODE 0
  * only, and the traces (JITMODE 2) have a block of a fixed size instead.

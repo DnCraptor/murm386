@@ -493,7 +493,7 @@ static void shuffle(unsigned rarer)
     else if (what == 7u) xlat_set_policy(XLAT_POLICY_FASTER);
     else xlat_set_arenas(what == 3u ? 0 : what == 4u ? 65536u : 524288u, 393216u);
 }
-/* INT 2Fh AX=E3xxh as jit_2fh() (fdos_2fh.c) has it, for JITMEM.COM */
+/* INT 2Fh AX=E3xxh as jit_2fh() (fdos_2fh.c) has it */
 static void carry(bool set);
 static void jit_control(void)
 {

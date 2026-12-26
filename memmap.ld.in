@@ -106,6 +106,10 @@ SECTIONS
         *timezone.c.obj(.text* .rodata*)
         *timezone.c.o(.text* .rodata*)
 
+        /* JITMODE and JITMEM */
+        *jit_shell.c.obj(.text* .rodata*)
+        *jit_shell.c.o(.text* .rodata*)
+
         /* Diagnostics and XRIP's loop beside fast16 (a fallback then). */
         *hang_dump.c.obj(.text* .rodata*)
         *hang_dump.c.o(.text* .rodata*)

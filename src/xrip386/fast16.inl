@@ -256,7 +256,7 @@ unsigned long fast16_retired;
 #if FAST16_STATS
 /* Who ran the guest since the last reset, by timer_hw (1 us: single runs
  * are shorter, the sums are right on average), and what fast16 left to
- * XRIP, by opcode. Read by INT 2Fh AX=E30Bh (tools/jitmode). */
+ * XRIP, by opcode. Read by JITMODE (fdos/fcom/jit_shell.c). */
 fast16_stats_t fast16_stats;
 struct f16_more {
     struct { uint32_t us, calls; } native[64];  /* DOS and BIOS calls without the guest code they run, by INT */
@@ -416,7 +416,6 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
             return f16_ms(native);
         case 71: return s->stacks;
         case 72: return s->synth_us / 1000u;
-        case 73: return 0x4C;               /* there are 64 to 95 */
         case 77: return s->service_us / 1000u;
         case 78: return s->services;
         case 79: return s->poll_us / 1000u;

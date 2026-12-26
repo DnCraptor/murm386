@@ -9,7 +9,7 @@ directories, the firmware goes to `bin/`.
 |-----------|-------------|----------|
 | `win31x/` | the Windows directory (`C:\WINDOWS`) | native Windows: `win.com`, `winn.exe`, the applications, the start-up logos, sample `.INI` files |
 | `win31x/SYSTEM/` | its `SYSTEM` | the native DLLs and display drivers |
-| `fdos/` | a directory of PATH | DOS programs: `JITMEM`, `JITMODE`, `AUSTAT`, `DHRY16`, the commander `fdc` with `fdlua` and `fdmedia`; `FDAUTO.BAT` and `fdconfig.sys` are samples for the root directory |
+| `fdos/` | a directory of PATH | DOS programs: `AUSTAT`, `DHRY16`, the commander `fdc` with `fdlua` and `fdmedia`; `FDAUTO.BAT` and `fdconfig.sys` are samples for the root directory |
 | `fdos/gcc/` | `C:\GCC` | compilers: `gcc.com`, `CC1.EXE`, `tcc.com`, `fkas.com`, `elf2ez.com`, `INCLUDE/` (GCC_INCLUDE) |
 | `fdos/tiny/` | any | TINY and its data, `TINY.BIN` |
 | `fdos/test/` | any | test programs |
