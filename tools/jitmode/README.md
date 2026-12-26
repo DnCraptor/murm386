@@ -4,6 +4,7 @@
     JITMODE 0      the older translator (as before fast16; now from flash, slower)
     JITMODE 1      the interpreter fast16 only
     JITMODE 2      fast16 with the traces it translates (the default)
+    JITMODE /M     what an access to PSRAM and flash costs (below)
 
 Firmware without `FAST16_JIT` has other meanings: 0 always run translated
 code, 1 never, 2 only where it is faster than the interpreter.
@@ -31,3 +32,14 @@ the service of the devices between two bursts, with the poll of keyboards, mice 
 that the most expensive INTs with ms/calls. `VRAM` in the line of the traces: how long, and how many
 times, a part of the display memory was lent to the 32-bit traces (156 KB in mode 13h, else 60 KB). All of it takes 14 lines, so what the program wrote last
 stays on the screen.
+
+`PSRAM and flash` are the counters of the XIP cache, of both cores: what a miss costs times how many
+there were is the time that the guest waited for memory.
+
+`JITMODE /M` measures that (INT 2Fh AX=E30Eh, `src/mem_cost.c`; only with the counters): clocks of the
+CPU for one access, without the loop around it, of 2048 with the interrupts off, the best of three.
+It overwrites 64 KB of memory that it gets from DOS. `random` never finds the line in the cache, `in a row`
+goes through memory 8 bytes (reads) or 4 bytes (writes) at a time, `backwards` down 4 bytes at a time;
+with `wait` there are 96 clocks of other work between two accesses, which shows how much of the time a write
+goes on without the CPU. `past` is the alias of PSRAM that does not use the cache, `drop` writes a line
+back and forgets it. `CS off` has the PSRAM deselected at once after each access (COOLDOWN 0).

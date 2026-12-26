@@ -63,6 +63,10 @@
 #define f32j_slow f32pj_slow
 #define f32j_miss f32pj_miss
 #define f32j_compared f32pj_compared
+#define f32j_fld64 f32pj_fld64
+#define f32j_fld80 f32pj_fld80
+#define f32j_fst64 f32pj_fst64
+#define f32j_fst80 f32pj_fst80
 #endif
 #define F32_TRACES FAST16_JIT
     .syntax unified
@@ -1751,6 +1755,99 @@ fast32p_sync:
     pop     {r0, r1}
     bx      lr
 
+/* r12 = the float that the operand at the host's address r0 is; NE: it is
+ * none. lr is lost. */
+    FN      f32j_fld64
+    push    {r1, lr}
+    ldr     r12, [r0]
+    ldr     r1, [r0, #4]
+    lsls    lr, r12, #3
+    bne     9f
+    bic     lr, r1, #0x80000000
+    sub     lr, lr, #(896 << 20)
+    sub     lr, lr, #(1 << 20)
+    cmp     lr, #(254 << 20)
+    bhs     2f
+    add     lr, lr, #(1 << 20)
+    lsr     r12, r12, #29
+    orr     r12, r12, lr, lsl #3
+    and     r1, r1, #0x80000000
+    orrs    r12, r12, r1
+1:  cmp     r1, r1
+9:  pop     {r1, pc}
+2:  orrs    lr, r12, r1, lsl #1 /* 0 */
+    bne     9b
+    mov     r12, r1
+    b       9b
+    FN      f32j_fld80
+    push    {r1, r2, lr}
+    ldr     r12, [r0]
+    ldr     r1, [r0, #4]
+    ldrh    r2, [r0, #8]
+    orrs    r12, r12, r1, lsl #24
+    bne     9f
+    ubfx    lr, r2, #0, #15
+    lsrs    r2, r2, #15
+    lsls    r12, r2, #31
+    cmp     r1, #0
+    bpl     2f
+    sub     lr, lr, #(16383 - 127)
+    subs    r2, lr, #1
+    cmp     r2, #254
+    bhs     3f
+    orr     r12, r12, lr, lsl #23
+    ubfx    r1, r1, #8, #23
+    orr     r12, r12, r1
+    cmp     r1, r1
+9:  pop     {r1, r2, pc}
+2:  orrs    lr, lr, r1          /* 0 */
+    b       9b
+3:  movs    r1, #1
+    b       9b
+/* The float r12 there; NE: C must do it. r12 and lr are lost. */
+    FN      f32j_fst64
+    push    {r1, lr}
+    lsls    lr, r12, #1
+    beq     3f
+    sub     r1, lr, #0x01000000
+    cmp     r1, #0xFE000000
+    bhs     2f                  /* a denormal, infinite, NaN */
+    and     r1, r12, #0x80000000
+    orr     r1, r1, lr, lsr #4
+    add     r1, r1, #(896 << 20)
+    lsls    r12, r12, #29
+1:  str     r12, [r0]
+    str     r1, [r0, #4]
+    cmp     r1, r1
+9:  pop     {r1, pc}
+2:  movs    r1, #1
+    b       9b
+3:  mov     r1, r12
+    mov     r12, #0
+    b       1b
+    FN      f32j_fst80
+    push    {r1, r2, lr}
+    lsls    lr, r12, #1
+    lsr     r2, r12, #31
+    lsl     r2, r2, #15
+    mov     r1, lr
+    beq     1f
+    sub     r1, lr, #0x01000000
+    cmp     r1, #0xFE000000
+    bhs     2f
+    add     r2, r2, lr, lsr #24
+    add     r2, r2, #(16383 - 127)
+    lsls    r1, r12, #8
+    orr     r1, r1, #0x80000000
+1:  mov     r12, #0
+    str     r12, [r0]
+    str     r1, [r0, #4]
+    strh    r2, [r0, #8]
+    cmp     r1, r1
+9:  pop     {r1, r2, pc}
+2:  movs    r1, #1
+    b       9b
+
 /* The interpreter runs the instruction at the EIP behind the call. */
     FN      f32j_step
     ldr     r0, [lr, #-1]
@@ -3159,9 +3256,9 @@ fast32p_sync:
     movs    r2, #\op
     b.w     .Lf_c
 .endm
-.macro TOS slow, check=ldrb     /* r3 = the FPU, r2 = the number of ST0, r12 = its place */
+.macro TOS slow                 /* r3 = the FPU, r2 = the number of ST0, r12 = its place */
     ldr     r3, [r7, #X_FPU]
-    \check  r2, [r3, #FPU_WIDE]
+    ldrb     r2, [r3, #FPU_WIDE]
     cmp     r2, #0
     bne.w   \slow
     ldrb     r2, [r3, #FPU_TOP]
@@ -3197,9 +3294,10 @@ fast32p_sync:
     b       18f
 17: vdiv.f32 s2, s1, s0
 18: vmrs    r2, fpscr
+    eors    r2, r2, r12
     mov     r12, #0
     vmsr    fpscr, r12
-    tst     r2, #15             /* invalid, x/0, overflow, underflow */
+    tst     r2, #(15 + FPU_INEXACT)     /* invalid, x/0, overflow, underflow */
     bne     19f
     vstr    s2, [r0, #FPU_F]
 20: .if \pops
@@ -3277,7 +3375,7 @@ fast32p_sync:
 .Lo_d8:                         /* ST0 with ST(i), or a float */
     START
     MODRM   .Lm_d8
-    TOS     .Lc_d8, ldrh
+    TOS     .Lc_d8
     STI
     vldr    s1, [r0, #FPU_F]
 2:  vldr    s0, [r12, #FPU_F]
@@ -3286,7 +3384,7 @@ fast32p_sync:
 .Lm_d8:
     RD32    r2
     vmov    s1, r2
-    TOS     .Lc_d8, ldrh
+    TOS     .Lc_d8
     b       2b
 .Lc_d8:
     FPU_C   0
@@ -3296,14 +3394,14 @@ fast32p_sync:
     cmp     r3, #0x2000000      /* a float has it */
     bhs.w   .Lc_da
     vmov    s1, r2
-    TOS     .Lc_da, ldrh
+    TOS     .Lc_da
 1:  vcvt.f32.s32 s1, s1
     b       2b
 .Lm_de:
     RD16    r2
     sxth    r2, r2
     vmov    s1, r2
-    TOS     .Lc_de, ldrh
+    TOS     .Lc_de
     b       1b
 .macro FLOAT64 c, wide           /* r0 = the bits of the float that the double at r0 is; to \wide: r3 and r2 have it */
     RD32    r3
@@ -3331,17 +3429,17 @@ fast32p_sync:
 .endm
 .Lm_dc:
     ldr     r3, [r7, #X_FPU]
-    ldrh    r2, [r3, #FPU_WIDE]
+    ldrb    r2, [r3, #FPU_WIDE]
     cmp     r2, #0
     bne     .Lc_dc
     FLOAT64 .Lc_dc, .Lc_dc
     vmov    s1, r0
-    TOS     .Lc_dc, ldrh
+    TOS     .Lc_dc
     b       2b
 .Lo_dc:
     START
     MODRM   .Lm_dc
-    TOS     .Lc_dc, ldrh
+    TOS     .Lc_dc
     STI
     vldr    s0, [r12, #FPU_F]
     vldr    s1, [r0, #FPU_F]
@@ -3351,7 +3449,7 @@ fast32p_sync:
 .Lo_de:
     START
     MODRM   .Lm_de
-    TOS     .Lc_de, ldrh
+    TOS     .Lc_de
     STI
     vldr    s0, [r12, #FPU_F]
     vldr    s1, [r0, #FPU_F]
@@ -3439,6 +3537,9 @@ fast32p_sync:
     rbit    r12, r2
     lsl     r12, r12, #2
     and     r12, r12, #0xC00000
+    tst     r2, #0x300
+    it      eq
+    orreq   r12, r12, #FPU_INEXACT
     str     r12, [r3, #FPU_MODE]
     ubfx    r12, r2, #8, #2
     strb    r12, [r3, #FPU_WIDE + 1]

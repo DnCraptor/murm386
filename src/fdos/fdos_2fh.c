@@ -11,6 +11,7 @@
 #include "../bios/bios.h"
 #include "../audio_trace.h"
 #include "../audio_stats.h"
+#include "../mem_cost.h"
 #include "xlat/stream_trace.h"
 #include "xlat/workload.h"
 #if XLAT
@@ -1131,6 +1132,10 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             order; of the last DOS program that ran for 3 s or more, if
  *             any. BX=FFFFh starts anew.
  *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
+ *   AX=E30Eh  what an access to PSRAM or flash costs (FAST16_STATS builds;
+ *             JITMODE /M): BX = the test, CX = segment of 64 KB below A000h
+ *             that it overwrites; DX:AX = tenths of a clock, CF=0; CF=1: no
+ *             such test (src/mem_cost.c), or no such memory.
  *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
  *             older translator's arena only, which is JITMODE 0), SI = what
  *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
@@ -1256,6 +1261,19 @@ static void jit_2fh(CPU *cpu)
         cf = 1;
 #endif
         break;
+#if FAST16_STATS
+    case 0x0E: {
+        uint32_t tenths;
+        if (CPU_CX > 0x9000u || !psram_detected_size() || !mem_cost(CPU_BX, PC_RAM + ((uint32_t)CPU_CX << 4), &tenths)) {
+            cf = 1;
+            return;
+        }
+        CPU_AX = (UWORD)tenths;
+        CPU_DX = (UWORD)(tenths >> 16);
+        cf = 0;
+        break;
+    }
+#endif
     case 0x0A:
         if (CPU_BX < XLAT_POLICIES) {
             xlat_set_policy((uint8_t)CPU_BX);

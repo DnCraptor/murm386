@@ -456,9 +456,11 @@ typedef struct {
     volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
     uint32_t service_us, services, poll_us;     /* pc_service_impl(); of it the platform's poll */
     uint32_t room_us, rooms;            /* display memory was lent to the traces (vga_lend()) */
+    uint64_t cached, hits;              /* accesses to PSRAM and flash, of both cores; found in the XIP cache */
 } fast16_stats_t;
 extern fast16_stats_t fast16_stats;
 void fast16_stats_reset(bool all);        /* all: also the last program */
+void fast16_stats_cache(void);          /* adds the counters of the XIP cache, before they are full */
 /* A number of INT 2Fh AX=E30Bh, and for the tops which opcode or INT: of the
  * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
 #define FAST16_STATS_LONG 3000000u

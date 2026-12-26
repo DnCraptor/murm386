@@ -1,0 +1,125 @@
+/* What an access to PSRAM and to flash costs on this board, in clocks of the
+ * CPU: through the XIP cache, and past it. INT 2Fh AX=E30Eh, JITMODE /M
+ * (FAST16_STATS builds). The loops run in SRAM, on the stack. */
+#include <string.h>
+#include "mem_cost.h"
+#include "hardware/clocks.h"
+#include "hardware/regs/addressmap.h"
+#include "hardware/structs/qmi.h"
+#include "hardware/structs/xip_ctrl.h"
+#include "hardware/sync.h"
+#include "hardware/timer.h"
+#include "hardware/xip_cache.h"
+#include "fdos/xlat/xlat.h"
+
+#define PAST (XIP_NOCACHE_NOALLOC_BASE - XIP_BASE)
+#define CARE (XIP_MAINTENANCE_BASE - XIP_BASE)
+#define COUNT 2048u
+#define LOOP_BYTES 64u
+
+typedef struct {
+    uint32_t base, count, step, mask, clean, drop, wait;
+} loop_t;
+
+/* r0 base, r1 how many, r2 step, r3 mask, r4 and r5 the maintenance
+ * addresses of base, r6 turns of 3 clocks between two accesses, ip offset */
+#define LOOP(name, what) \
+static void __attribute__((naked, noinline, aligned(4))) name(const loop_t *l) \
+{ \
+    (void)l; \
+    __asm volatile("push {r4-r7, lr}\n ldmia r0, {r0-r6}\n mov.w ip, #0\n" \
+                   "1: add.w ip, ip, r2\n and.w ip, ip, r3\n" what \
+                   "cbz r6, 3f\n mov r7, r6\n" \
+                   "2: subs r7, #1\n bne 2b\n" \
+                   "3: subs r1, #1\n bne 1b\n" \
+                   "dsb\n pop {r4-r7, pc}\n"); \
+}
+LOOP(nothing, "")
+LOOP(read32, "ldr.w r7, [r0, ip]\n")
+LOOP(write32, "str.w r1, [r0, ip]\n")
+LOOP(write8, "strb.w r1, [r0, ip]\n")
+LOOP(write64, "add.w r7, r0, ip\n strd r1, r1, [r7]\n")
+LOOP(drop, "strb.w r1, [r4, ip]\n strb.w r1, [r5, ip]\n")
+LOOP(drop_write32, "strb.w r1, [r4, ip]\n strb.w r1, [r5, ip]\n str.w r1, [r0, ip]\n")
+
+enum { CACHED, UNCACHED, FLASH, LET_GO };
+#define RANDOM 0x5A48u                  /* 8 * odd: each line once, none after the one before */
+#define ALL 0xFFFFu
+static const struct { void (*loop)(const loop_t *); int32_t step; uint16_t mask; uint8_t wait, where; } test[] = {
+    { read32, 8, 0x3F8, 0, CACHED },    /* 0: in the cache */
+    { read32, RANDOM, ALL, 0, CACHED },
+    { read32, RANDOM, ALL, 32, CACHED },
+    { read32, 8, ALL, 0, CACHED },
+    { read32, 8, ALL, 32, CACHED },
+    { write32, RANDOM, ALL, 0, CACHED },        /* 5 */
+    { write32, RANDOM, ALL, 32, CACHED },
+    { write32, 4, ALL, 0, CACHED },
+    { write32, -4, ALL, 0, CACHED },
+    { write64, RANDOM, ALL, 0, CACHED },
+    { read32, RANDOM, ALL, 0, UNCACHED },       /* 10 */
+    { write32, RANDOM, ALL, 0, UNCACHED },
+    { write32, RANDOM, ALL, 32, UNCACHED },
+    { write32, 4, ALL, 0, UNCACHED },
+    { write32, -4, ALL, 0, UNCACHED },
+    { write8, 1, ALL, 0, UNCACHED },            /* 15 */
+    { drop, RANDOM, ALL, 0, UNCACHED },
+    { drop_write32, RANDOM, ALL, 32, UNCACHED },
+    { drop_write32, 4, ALL, 0, UNCACHED },
+    { read32, RANDOM, ALL, 0, FLASH },
+    { read32, 8, ALL, 0, FLASH },               /* 20 */
+    { read32, RANDOM, ALL, 0, LET_GO },
+    { read32, 8, ALL, 32, LET_GO },
+};
+
+static uint32_t best_us(void (*loop)(const loop_t *), const loop_t *l, bool let_go)
+{
+    uint32_t code[LOOP_BYTES / 4u];
+    memcpy(code, (const void *)((uintptr_t)loop & ~1u), sizeof(code));
+    __dsb();
+    __isb();
+    void (*const run)(const loop_t *) = (void (*)(const loop_t *))((uintptr_t)code | 1u);
+    uint32_t best = UINT32_MAX;
+    for (unsigned k = 0; k < 4u; ++k) {
+        const uint32_t irq = save_and_disable_interrupts();
+        const uint32_t timing = qmi_hw->m[1].timing;
+        if (let_go) qmi_hw->m[1].timing = timing & ~QMI_M1_TIMING_COOLDOWN_BITS;
+        const uint32_t t0 = timer_hw->timerawl;
+        run(l);
+        const uint32_t us = timer_hw->timerawl - t0;
+        if (let_go) qmi_hw->m[1].timing = timing;
+        restore_interrupts(irq);
+        if (k && us < best) best = us;          /* (the first finds the cache as it was) */
+    }
+    return best;
+}
+
+/* 64 KB at `at` are overwritten. */
+bool mem_cost(unsigned idx, uint8_t *at, uint32_t *tenths)
+{
+    if (idx >= sizeof(test) / sizeof(test[0])) return false;
+    const uint32_t base = test[idx].where == FLASH ? XIP_BASE : (uint32_t)(uintptr_t)at & ~7u;
+    const loop_t l = {
+        .base = test[idx].where == UNCACHED ? base + PAST : base,
+        .count = COUNT, .step = (uint32_t)test[idx].step, .mask = test[idx].mask,
+        .clean = base + CARE + 3u, .drop = base + CARE + 2u, .wait = test[idx].wait
+    };
+    if (test[idx].where != FLASH) {
+        xip_cache_clean_range(base - XIP_BASE, 0x10000u);
+        xip_cache_invalidate_range(base - XIP_BASE, 0x10000u);
+    }
+    const uint32_t us = best_us(test[idx].loop, &l, test[idx].where == LET_GO), of_loop = best_us(nothing, &l, false);
+    if (test[idx].where != FLASH) {
+        xip_cache_clean_range(base - XIP_BASE, 0x10000u);
+        xip_cache_invalidate_range(base - XIP_BASE, 0x10000u);
+    }
+    *tenths = us > of_loop ? (uint32_t)((uint64_t)(us - of_loop) * (clock_get_hz(clk_sys) / 100000u) / COUNT) : 0;
+    return true;
+}
+
+void fast16_stats_cache(void)
+{
+    const uint32_t hits = xip_ctrl_hw->ctr_hit, all = xip_ctrl_hw->ctr_acc;
+    xip_ctrl_hw->ctr_hit = xip_ctrl_hw->ctr_acc = 0;            /* (any value clears it) */
+    fast16_stats.cached += all;
+    fast16_stats.hits += hits;
+}

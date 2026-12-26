@@ -1415,6 +1415,7 @@ static void platform_poll(void *opaque) {
 #endif
 #if FAST16_STATS
     hang_dump_poll();
+    fast16_stats_cache();
 #endif
 #ifdef MURM_EXT_HOST
     /* Native ELF/EZ code can yield here without returning to main(). Do
