@@ -97,3 +97,5 @@ firmware/m2p2p-386-HSTX-504-P66-5ec3a2b-shell-stats.uf2: 77a1ee8-tick-stats with
 firmware/m2p2p-386-HSTX-504-P66-5ec3a2b-shell-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-d0c00b8-ports-stats.uf2: 5ec3a2b-shell-stats plus: larger tables of traces in mode X too, ports of the VGA and the AdLib and DIV/IDIV within traces, REP MOVS/STOS blocks of fast32 in SRAM.
 firmware/m2p2p-386-HSTX-504-P66-d0c00b8-ports-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-stats.uf2: d0c00b8-ports-stats plus: a read of the SD card goes on for the sectors that follow (fewer commands); JITMODE shows the card's sectors, commands and time.
+firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
