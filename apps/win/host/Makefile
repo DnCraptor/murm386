@@ -119,9 +119,10 @@ test_ne_rm_gate: ../core/ne_exec.c ../core/ne_guest_api.c test_ne_rm_gate.c
 X86RUN_CFLAGS = -m32 -O1 -g -w -Ui386 -DNO_PAGING -DI386_MODE -include x86run/pico.h -Ix86run -I../../../src
 i386-host.o: ../../../src/i386.c x86run/pico.h
 	$(CC) $(X86RUN_CFLAGS) -c -o $@ $<
-# and its coprocessor (WIN87EM's programs)
+# and its coprocessor (WIN87EM's programs); doubles aligned as on the ARM,
+# whose offsets src/fpu_state.h has (struct FPU is fpu.c's own)
 fpu-host.o: ../../../src/fpu.c x86run/pico.h
-	$(CC) $(X86RUN_CFLAGS) -c -o $@ $<
+	$(CC) $(X86RUN_CFLAGS) -malign-double -c -o $@ $<
 
 X86RUN   = x86run/i386_host.c x86run/ne_host.c i386-host.o fpu-host.o
 # The same on XRIP with fast16 and fast32, what the firmware has: ARM code, so
