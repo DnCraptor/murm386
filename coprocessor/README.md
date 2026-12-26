@@ -830,8 +830,13 @@ was reported in the captured benchmark round.
 - [x] ZiModem 4.0.3.4 answers an LCP echo (the codes are 9 and 10, it had 8
   and 9). `WIFI` still tests the link with an IPCP request: that works with
   older versions, too, and tells whether the modem has lost the Wi-Fi.
-- [ ] To verify on hardware: the DNS server from ZiModem 4.0.3.4.
-- [ ] Native network programs: ping, HTTPS download through ZiModem, time.
+- [x] Verified on hardware: `WIFI` with ZiModem 4.0.3.4.
+- [x] `WIFI /T`, also `WIFI ON /T`, sets the DOS clock: SNTP to pool.ntp.org,
+  the time zone from `TZ` (`timezone.c`). Without `/T` the clock stays as it
+  is.
+- [ ] To verify on hardware: `WIFI ON /T` and `WIFI /T`, then `DATE` and
+  `TIME`.
+- [ ] Native network programs: ping, HTTPS download through ZiModem.
 
 ## TODO: OSD
 

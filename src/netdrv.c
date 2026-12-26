@@ -21,6 +21,8 @@
 #include <string.h>
 
 #include "netdrv.h"
+#include "timezone.h"
+#include "misc.h"
 #include "pc.h"
 #include "mem.h"
 #include "286/cpu.h"
@@ -40,7 +42,11 @@ extern uint16_t fdos_dos_cu_psp(void);
 #define NET_HANDLES     8u
 #define NET_CLASS       1u              /* DIX Ethernet */
 #define NET_TYPE        1u
-#define PROBE_PORT      0xC386u         /* our own DNS question */
+#define PROBE_PORT      0xC386u         /* our own questions: DNS and the time */
+#define DNS_ID          0x386Du
+#define DNS_QUESTION    18u             /* pool.ntp.org, type and class */
+#define TIME_SERVERS    4u
+#define TIME_COOKIE     0x6D333836u
 
 /* Entry of INT 60h for the guest: a jump to the native stub, the signature that
  * programs look for at offset 3, the name and the statistics. The place is
@@ -60,6 +66,9 @@ enum { IPCP_IP = 3, IPCP_DNS = 129 };
 
 /* What the bytes from the modem are */
 enum { MODE_AT = 0, MODE_PPP };
+
+/* The answer that the driver waits for */
+enum { PROBE_NONE = 0, PROBE_DNS, PROBE_TIME };
 
 struct handle {
     bool used;
@@ -88,11 +97,16 @@ static struct netdrv {
     uint8_t mode;
     bool lcp_ours, lcp_theirs, ipcp_ours;
     bool answered;                      /* to the last IPCP request */
-    bool probing;                       /* waits for the answer of a DNS server */
+    uint8_t probing;
     uint8_t request_id;
     uint8_t ip[4], dns[4], mac[6];
     uint8_t modem_dns[4];               /* what the modem says, or 0.0.0.0 */
     uint32_t baud;
+
+    uint8_t time_server[TIME_SERVERS][4];
+    uint8_t time_servers;               /* how many */
+    uint32_t time_asked, time_received; /* get_uticks() */
+    uint32_t time_utc, time_fraction;   /* Unix time, and its 1/2^32 s */
 
     struct handle handles[NET_HANDLES];
     uint16_t receive_mode;
@@ -110,6 +124,8 @@ static const uint8_t peer_mac[6] = { 0x02, 0x4D, 0x33, 0x38, 0x36, 0x01 };
 
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)get16(p) << 16 | get16(p + 2); }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v >> 16); put16(p + 2, v & 0xFFFFu); }
 
 /* ---- PPP frames --------------------------------------------------------- */
 
@@ -250,18 +266,63 @@ static void rx_control(uint16_t protocol, const uint8_t *p, uint32_t len)
 }
 
 /* The answer to our own question to a DNS server */
+/* The addresses in the answer to ask_dns() */
+static void rx_time_servers(const uint8_t *p, uint32_t len)
+{
+    uint32_t at = 12 + DNS_QUESTION;
+    for (unsigned i = get16(p + 6); i && net->time_servers < TIME_SERVERS; --i) {
+        /* The name: labels, and the end or a reference to another name */
+        while (at < len && p[at] && p[at] < 0xC0u)
+            at += p[at] + 1u;
+        at += at < len && p[at] ? 2u : 1u;
+        if (at + 10u > len)
+            return;
+        const uint8_t *record = p + at;
+        const uint32_t size = get16(record + 8);
+        at += 10u + size;
+        if (at > len)
+            return;
+        if (get16(record) == 1 && get16(record + 2) == 1 && size == 4)
+            memcpy(net->time_server[net->time_servers++], record + 10, 4);
+    }
+}
+
+/* An answer of the time server: SNTP, RFC 4330 */
+static void rx_time(const uint8_t *p, uint32_t len)
+{
+    /* No synchronous clock, or "ask somebody else": stratum 0 */
+    if (len < 48 || (p[0] & 7u) != 4 || p[0] >> 6 == 3 || !p[1] || p[1] > 15 ||
+        get32(p + 24) != TIME_COOKIE || get32(p + 28) != net->time_asked)
+        return;
+    /* Seconds since 1900; since 2036 they start again, and this still fits */
+    net->time_utc = get32(p + 40) - 2208988800u;
+    net->time_fraction = get32(p + 44);
+    net->time_received = get_uticks();
+    net->probing = PROBE_NONE;
+}
+
+/* What the driver itself has asked for */
 static bool rx_probe(const uint8_t *p, uint32_t len)
 {
     const uint32_t header = (p[0] & 15u) * 4u;
-    if (!net->probing || p[9] != 17 || (get16(p + 6) & 0x1FFFu) || len < header + 20u)
+    if (net->probing == PROBE_NONE || p[9] != 17 || (get16(p + 6) & 0x3FFFu) ||
+        len < header + 20u)
         return false;
     const uint8_t *udp = p + header;
-    if (get16(udp) != 53 || get16(udp + 2) != PROBE_PORT)
+    if (get16(udp + 2) != PROBE_PORT)
         return false;
-    const uint8_t result = udp[11] & 15u;
-    if (result == 0 || result == 3) {
-        memcpy(net->dns, p + 12, 4);
-        net->probing = false;
+    const uint16_t port = get16(udp);
+    udp += 8;
+    len -= header + 8u;
+    if (port == 53 && net->probing == PROBE_DNS && get16(udp) == DNS_ID) {
+        const uint8_t result = udp[3] & 15u;
+        if (result == 0 || result == 3) {
+            memcpy(net->dns, p + 12, 4);
+            rx_time_servers(udp, len);
+            net->probing = PROBE_NONE;
+        }
+    } else if (port == 123 && net->probing == PROBE_TIME) {
+        rx_time(udp, len);
     }
     return true;
 }
@@ -968,26 +1029,30 @@ static int start_ppp(const struct netdrv_shell *shell)
     return net->ip[0] ? DONE : FAILED;
 }
 
-/* Asks for the address of example.com */
-static void ask_dns(const uint8_t server[4])
+static void send_udp(const uint8_t to[4], uint16_t port, const uint8_t *data, uint32_t len)
 {
-    static const uint8_t question[] = {
-        0x38, 0x6D, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
-        7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1
-    };
-    uint8_t p[20 + 8 + sizeof(question)] = { 0x45 };
-    put16(p + 2, sizeof(p));
+    uint8_t p[20 + 8] = { 0x45 };
+    put16(p + 2, sizeof(p) + len);
     p[8] = 64;
     p[9] = 17;
     memcpy(p + 12, net->ip, 4);
-    memcpy(p + 16, server, 4);
+    memcpy(p + 16, to, 4);
     put16(p + 10, ip_checksum(p, 20));
     put16(p + 20, PROBE_PORT);
-    put16(p + 22, 53);
-    put16(p + 24, 8 + sizeof(question));
-    memcpy(p + 28, question, sizeof(question));
-    if (tx_room(sizeof(p)))
-        tx_end(tx_data(tx_begin(PPP_IP), p, sizeof(p)));
+    put16(p + 22, port);
+    put16(p + 24, 8 + len);
+    if (tx_room(sizeof(p) + len))
+        tx_end(tx_data(tx_data(tx_begin(PPP_IP), p, sizeof(p)), data, len));
+}
+
+/* Asks for the addresses of pool.ntp.org, the time servers */
+static void ask_dns(const uint8_t server[4])
+{
+    static const uint8_t question[12 + DNS_QUESTION] = {
+        DNS_ID >> 8, DNS_ID & 0xFFu, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+        4, 'p', 'o', 'o', 'l', 3, 'n', 't', 'p', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1
+    };
+    send_udp(server, 53, question, sizeof(question));
 }
 
 /* An older modem does not tell its DNS server. At home that is mostly the
@@ -995,7 +1060,8 @@ static void ask_dns(const uint8_t server[4])
  * does not answer, the public ones 1.1.1.1 and 8.8.8.8 are left. */
 static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
 {
-    net->probing = true;
+    net->time_servers = 0;
+    net->probing = PROBE_DNS;
     for (unsigned i = 0; i < 4 && net->probing; ++i) {
         for (unsigned j = 0; j < 2; ++j) {
             uint8_t server[4];
@@ -1018,10 +1084,86 @@ static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
                 return CANCELLED;
     }
     const bool found = !net->probing;
-    net->probing = false;
+    net->probing = PROBE_NONE;
     if (!found)
         memcpy(net->dns, wanted[0] ? wanted : net->modem_dns, 4);
     return found ? DONE : FAILED;
+}
+
+/* Sets the clock of the PC. Right after connecting the time servers are known
+ * from find_dns(). */
+static bool set_clock(const struct netdrv_shell *shell)
+{
+    int32_t offset;
+    if (!shell->time_zone || !*shell->time_zone) {
+        print("The clock is not set: the variable TZ is to name the time zone.\n"
+              "UTC+2 with summer time is SET TZ=EET-2EEST, without it SET TZ=EET-2.\n");
+        return false;
+    }
+    if (!timezone_offset(shell->time_zone, 0, &offset)) {
+        print("The clock is not set: TZ is not a time zone like EET-2EEST.\n");
+        return false;
+    }
+    if (!net->time_servers) {
+        uint8_t dns[4];
+        memcpy(dns, net->dns, 4);
+        if (find_dns(shell, dns) == CANCELLED)
+            return false;
+    }
+
+    const unsigned servers = net->time_servers;
+    net->time_servers = 0;
+    net->time_received = 0;
+    net->probing = servers ? PROBE_TIME : PROBE_NONE;
+    for (unsigned i = 0; i < 3 && net->probing; ++i) {
+        uint8_t request[48] = { 0x23 };             /* version 4, a client */
+        net->time_asked = get_uticks();
+        put32(request + 40, TIME_COOKIE);           /* the answer repeats them */
+        put32(request + 44, net->time_asked);
+        send_udp(net->time_server[i % servers], 123, request, sizeof(request));
+        const uint32_t end = deadline(1000);
+        while (net->probing && !expired(end))
+            if (shell->wait(shell->context)) {
+                net->probing = PROBE_NONE;
+                print("The clock is not set.\n");
+                return false;
+            }
+    }
+    const bool answered = servers && !net->probing;
+    net->probing = PROBE_NONE;
+    if (!answered) {
+        print("No time server answers. The clock is not set.\n");
+        return false;
+    }
+
+    /* Half of the way there and back, and what has passed since */
+    const uint32_t microseconds = (uint32_t)((uint64_t)net->time_fraction * 1000000u >> 32) +
+                                  (net->time_received - net->time_asked) / 2u +
+                                  (get_uticks() - net->time_received);
+    const uint32_t utc = net->time_utc + microseconds / 1000000u;
+    timezone_offset(shell->time_zone, utc, &offset);
+    const int64_t local = (int64_t)utc + offset;
+    const uint32_t second = (uint32_t)(local % 86400);
+    struct netdrv_clock clock = {
+        .hour = (uint8_t)(second / 3600u), .minute = (uint8_t)(second / 60u % 60u),
+        .second = (uint8_t)(second % 60u),
+        .hundredth = (uint8_t)(microseconds % 1000000u / 10000u)
+    };
+    int32_t year;
+    uint32_t month, day;
+    rtc_civil_from_days((int32_t)(local / 86400), &year, &month, &day);
+    clock.year = (uint16_t)year;
+    clock.month = (uint8_t)month;
+    clock.day = (uint8_t)day;
+    if (!shell->set_clock(shell->context, &clock)) {
+        print("DOS does not take the time.\n");
+        return false;
+    }
+    const uint32_t minutes = (uint32_t)(offset < 0 ? -offset : offset) / 60u;
+    print_format("The clock is set: %04u-%02u-%02u %02u:%02u:%02u, UTC%c%02u:%02u.\n",
+                 clock.year, clock.month, clock.day, clock.hour, clock.minute, clock.second,
+                 offset < 0 ? '-' : '+', (unsigned)(minutes / 60u), (unsigned)(minutes % 60u));
+    return true;
 }
 
 /* ZiModem confirms our address at any time, or tells the one it has now:
@@ -1066,7 +1208,7 @@ static int show_state(const struct netdrv_shell *shell)
 
 struct options {
     const char *name, *password;        /* no name: the stored network */
-    bool list, store;
+    bool list, store, clock;
     uint8_t dns[4];
     uint32_t baud;
 };
@@ -1219,6 +1361,8 @@ static bool parse_option(const char *p, struct options *o)
         return o->store = true;
     if (option == 'L' && !p[2])
         return o->list = true;
+    if (option == 'T' && !p[2])
+        return o->clock = true;
     if (p[1] == 0 || (p[2] != ':' && p[2] != '='))
         return false;
     p += 3;
@@ -1261,6 +1405,7 @@ int netdrv_command(CPU *cpu, const struct netdrv_shell *shell, char *args)
         o.password = "";
     /* The modem's command is ATW"name,password" */
     if (!valid || on + off + o.list + (o.name != NULL) > 1 || (o.store && !o.name) ||
+        (o.clock && (off || o.list)) ||
         (o.name && (!*o.name || strlen(o.name) > 32 || strlen(o.password) > 64 ||
                     strpbrk(o.name, ",\"") || strchr(o.password, '"')))) {
         print("Invalid parameters. WIFI /? shows them.\n");
@@ -1275,14 +1420,21 @@ int netdrv_command(CPU *cpu, const struct netdrv_shell *shell, char *args)
         print("Disconnected. COM1 has the modem again.\n");
         return 0;
     }
-    if (!on && !o.list && !o.name)
+    if (!on && !o.list && !o.name) {
+        if (o.clock && connected() && modem_answers(shell) && net->ip[0])
+            return set_clock(shell) ? 0 : 1;
         return show_state(shell);
+    }
     if (o.list && connected()) {
         print("Disconnect first: WIFI OFF\n");
         return 1;
     }
-    if (on && connected() && modem_answers(shell) && net->ip[0])
-        return show_state(shell);
+    if (on && connected() && modem_answers(shell) && net->ip[0]) {
+        const int result = show_state(shell);
+        if (o.clock)
+            set_clock(shell);
+        return result;
+    }
 
     int result;
     uint32_t baud = o.baud;
@@ -1302,6 +1454,9 @@ int netdrv_command(CPU *cpu, const struct netdrv_shell *shell, char *args)
             snprintf(net->ssid, sizeof(net->ssid), "%.35s", o.name);
         install(cpu);
         print("The packet driver is at INT 60h.\n");
+        if (o.clock)
+            set_clock(shell);
+        net->time_servers = 0;          /* others the next time */
         return 0;
     }
     if (result == TIMEOUT)

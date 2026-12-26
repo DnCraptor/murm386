@@ -6961,13 +6961,37 @@ static bool fcom_wifi_wait(void *context)
   return CPU_AL == 0x1b || CPU_AL == 0x03;
 }
 
+static bool fcom_wifi_set_clock(void *context, const netdrv_clock *clock)
+{
+  const fcom_wifi_context *c = (const fcom_wifi_context *)context;
+  CPU *cpu = c->cpu;
+
+  CPU_CX = clock->year;
+  CPU_DH = clock->month;
+  CPU_DL = clock->day;
+  CPU_AH = 0x2b;
+  fcom_intcall(cpu, c->command_psp, 0x21, "FCOM WIFI date");
+  if (CPU_AL != 0)
+    return false;
+  CPU_CH = clock->hour;
+  CPU_CL = clock->minute;
+  CPU_DH = clock->second;
+  CPU_DL = clock->hundredth;
+  CPU_AH = 0x2d;
+  fcom_intcall(cpu, c->command_psp, 0x21, "FCOM WIFI time");
+  return CPU_AL == 0;
+}
+
 static void builtin_wifi(CPU *cpu, UWORD command_psp,
                          const fcom_guest_ref &g, char *args)
 {
   fcom_wifi_context context = { cpu, command_psp, &g };
-  const netdrv_shell shell = { &context, fcom_wifi_print, fcom_wifi_wait };
+  char *time_zone = fcom_env_alloc_value(command_psp, "TZ", 64u);
+  const netdrv_shell shell = { &context, fcom_wifi_print, fcom_wifi_wait,
+                               fcom_wifi_set_clock, time_zone };
 
   g.errorlevel() = (UBYTE)netdrv_command(cpu, &shell, args);
+  free(time_zone);
 }
 
 static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
