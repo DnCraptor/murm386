@@ -11,9 +11,6 @@
 #include "../bios/bios.h"
 #include "../audio_trace.h"
 #include "../audio_stats.h"
-#include "../mem_cost.h"
-#include "hardware/clocks.h"
-#include "hardware/structs/qmi.h"
 #include "xlat/stream_trace.h"
 #include "xlat/workload.h"
 #if XLAT
@@ -1110,7 +1107,8 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
 
 #if XLAT
 /*
- * INT 2Fh AH=E3h: JIT memory (tools/jitmem/README.md).
+ * INT 2Fh AH=E3h: the JIT, for programs (docs/JIT-commands.md); the commands
+ * JITMODE and JITMEM of the shell do the same (fcom/jit_shell.c).
  *   AX=E300h  installation check: AL=FFh, BX=4A54h ('JT'), CX=version
  *   AX=E301h  query, KiB: BX=arena, CX=PM32 cap (configured),
  *             DX=arena, SI=PM32 (allocated now), DI=largest free block of
@@ -1123,32 +1121,19 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             it (as Win+F9), at the next safe point. AX=0, BX=4C47h
  *             ('LG'), CF=0; CF=1 without XLAT_LOG. For benchmarks timing
  *             their own loop (tools/dhry16).
- *   AX=E30Ah  when translated real-mode code runs (tools/jitmode): BX=0
+ *   AX=E30Ah  when translated real-mode code runs: BX=0
  *             always, 1 never, 2 only where it is faster than the
  *             interpreter (xlat_policy); BX=FFFFh asks. BX = the policy,
  *             CX=4650h ('PF') if the build has fast16 (0 if not),
  *             DX=5452h ('RT') if 2 means the traces of fast16, CF=0;
  *             CF=1 for another BX.
- *   AX=E30Bh  who ran the guest (FAST16_STATS builds; tools/jitmode):
- *             BX=0..95 a number in DX:AX (fast16_stats_live(), fast16.inl),
- *             from 16 on also an opcode in BX and from 80 on an INT, in
- *             order; of the last DOS program that ran for 3 s or more, if
- *             any. BX=FFFFh starts anew.
- *             CX=5354h ('ST'), CF=0; CF=1 without FAST16_STATS.
- *   AX=E30Eh  what an access to PSRAM or flash costs (FAST16_STATS builds;
- *             JITMODE /M): BX = the test, CX = segment of 64 KB below A000h
- *             that it overwrites; DX:AX = tenths of a clock, CF=0; CF=1: no
- *             such test (src/mem_cost.c), or no such memory.
- *   AX=E30Fh  the clocks, in MHz: AX of the CPU, BX of PSRAM (0: none), CX
- *             of flash as they are (the settings are a limit; qspi_tune()).
- *             DX=5153h ('QS'), CF=0.
  *   AX=E30Ch  all the JIT memory allocated now, KiB: BX (E301h has the
  *             older translator's arena only, which is JITMODE 0), SI = what
  *             XMS lacks for it, DI=4D58h ('XM') if SI is valid. CX = the
  *             JITMODE, DX=5452h ('RT') if 2 means the traces. CF=0.
  *   AX=E30Dh  from a native program that runs guest programs itself (WINN):
  *             BX=1 it does from here on, and the traces and the counters of
- *             E30Bh may have memory while it runs; BX=2 it wrote code into
+ *             JITMODE may have memory while it runs; BX=2 it wrote code into
  *             the guest's memory: nothing translated is good any more.
  *             AX=0, CF=0; CF=1 for another BX.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
@@ -1247,39 +1232,6 @@ static void jit_2fh(CPU *cpu)
         cf = 0;
         break;
     }
-    case 0x0B:
-#if FAST16_STATS
-        {
-            uint32_t v = 0;
-            unsigned code = CPU_BX;
-            if (CPU_BX == 0xFFFFu) fast16_stats_reset(true);
-            else if (!fast16_stats_number(CPU_BX, &v, &code)) {
-                cf = 1;
-                return;
-            }
-            CPU_BX = (UWORD)code;
-            CPU_AX = (UWORD)v;
-            CPU_DX = (UWORD)(v >> 16);
-            CPU_CX = 0x5354;
-            cf = 0;
-        }
-#else
-        cf = 1;
-#endif
-        break;
-#if FAST16_STATS
-    case 0x0E: {
-        uint32_t tenths;
-        if (CPU_CX > 0x9000u || !psram_detected_size() || !mem_cost(CPU_BX, PC_RAM + ((uint32_t)CPU_CX << 4), &tenths)) {
-            cf = 1;
-            return;
-        }
-        CPU_AX = (UWORD)tenths;
-        CPU_DX = (UWORD)(tenths >> 16);
-        cf = 0;
-        break;
-    }
-#endif
     case 0x0A:
         if (CPU_BX < XLAT_POLICIES) {
             xlat_set_policy((uint8_t)CPU_BX);
@@ -1306,17 +1258,6 @@ static void jit_2fh(CPU *cpu)
         CPU_AX = 0;
         cf = 0;
         break;
-    case 0x0F: {
-        const uint32_t hz = clock_get_hz(clk_sys) + 500000u;
-        const uint32_t flash = qmi_hw->m[0].timing & QMI_M0_TIMING_CLKDIV_BITS;
-        const uint32_t psram = qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS;
-        CPU_AX = (UWORD)(hz / 1000000u);
-        CPU_BX = (UWORD)(psram_detected_size() ? hz / 1000000u / (psram ? psram : 256u) : 0u);
-        CPU_CX = (UWORD)(hz / 1000000u / (flash ? flash : 256u));
-        CPU_DX = 0x5153;
-        cf = 0;
-        break;
-    }
     case 0x0D:
         if (CPU_BX == 1) {
             xlat_native_guests();
@@ -1366,7 +1307,7 @@ static void jit_2fh(CPU *cpu)
 #if XLAT_PM32
     case 0x04: {
         /* Read cumulative counters between runs, with no reset or new
-         * instrumentation in the dispatcher. See tools/jitmem/README.md. */
+         * instrumentation in the dispatcher. See docs/JIT-commands.md. */
         uint32_t value;
         switch (CPU_BX) {
         case 0: value = pm32_stats.translations; break;

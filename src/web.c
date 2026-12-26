@@ -28,7 +28,7 @@
 
 int snprintf(char *s, size_t n, const char *fmt, ...);
 
-#define WEB_OWNER       0xfffau         /* not a DOS segment */
+#define WEB_OWNER       0xfff9u         /* not a DOS segment; 0xfffa is JITMODE */
 #define NONE            0xFFFFFFFFu
 #define WIDTH           80u
 #define HEIGHT_MAX      60u

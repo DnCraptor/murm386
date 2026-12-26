@@ -32,6 +32,7 @@ extern "C" {
 #include "fdos/guest_ref.hpp"
 #include "netdrv.h"
 #include "web.h"
+#include "fdos/fcom/jit_shell.h"
 #include "fcom_help.inc"
 
 static inline int fcom_ascii_isalpha(int c)
@@ -6694,8 +6695,8 @@ static void builtin_question(CPU *cpu, UWORD command_psp,
     "LH", "LOADHIGH", "LOADFIX", "MEMORY", "MD", "MKDIR", "PATH", "PAUSE",
     "PROMPT", "PUSHD", "POPD", "RD", "REM", "REN", "RENAME", "RMDIR",
     "SET", "SHIFT", "TIME", "TITLE", "TRUENAME", "TYPE", "VER", "VERIFY",
-    "VOL", "?", "FDDEBUG", "WHICH", "WIFI", "PING", "WGET",
-    "WEB"
+    "VOL", "?", "FDDEBUG", "WHICH", "WIFI", "PING", "WGET", "WEB",
+    "JITMODE", "JITMEM"
   };
   unsigned i;
 
@@ -7093,6 +7094,23 @@ static int __hfa_func(builtin_net)(CPU *cpu, UWORD command_psp,
   return 1;
 }
 
+/* JITMODE and JITMEM: see fcom/jit_shell.c */
+static int __hfa_func(builtin_jit)(CPU *cpu, UWORD command_psp,
+                                   const fcom_guest_ref &g, char *args)
+{
+  const int mode = command_is(g.filename(), "JITMODE");
+
+  if (!mode && !command_is(g.filename(), "JITMEM"))
+    return 0;
+
+  fcom_net_context context = { cpu, command_psp, &g };
+  const jit_shell shell = { &context, fcom_net_print };
+
+  g.errorlevel() = (UBYTE)(mode ? jitmode_command(&shell, args)
+                                : jitmem_command(&shell, args));
+  return 1;
+}
+
 static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
                        const fcom_guest_ref &g, char *args)
 {
@@ -7305,7 +7323,8 @@ static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
     return 1;
   }
 
-  if (builtin_net(cpu, command_psp, g, args))
+  if (builtin_net(cpu, command_psp, g, args) ||
+      builtin_jit(cpu, command_psp, g, args))
     return 1;
 
   if (command_is(g.filename(), "CTTY")) {

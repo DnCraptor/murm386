@@ -256,7 +256,7 @@ unsigned long fast16_retired;
 #if FAST16_STATS
 /* Who ran the guest since the last reset, by timer_hw (1 us: single runs
  * are shorter, the sums are right on average), and what fast16 left to
- * XRIP, by opcode. Read by INT 2Fh AX=E30Bh (tools/jitmode). */
+ * XRIP, by opcode. Read by JITMODE (fdos/fcom/jit_shell.c). */
 fast16_stats_t fast16_stats;
 struct f16_more {
     struct { uint32_t us, calls; } native[64];  /* DOS and BIOS calls without the guest code they run, by INT */
@@ -336,6 +336,7 @@ void fast16_stats_reset(bool all)
     past_stats.since = timer_hw->timerawl;
 #endif
     fast16_stats_cache();
+    fast16_bus_reset();
     fast16_stats.cached = fast16_stats.hits = 0;
     fast16_stats.start_us = timer_hw->timerawl;
     fast16_stats.compile0_us = xlat_stats.translate_us;
@@ -415,10 +416,10 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
             return f16_ms(native);
         case 71: return s->stacks;
         case 72: return s->synth_us / 1000u;
-        case 73: return 0x4C;               /* there are 64 to 95 */
         case 77: return s->service_us / 1000u;
         case 78: return s->services;
         case 79: return s->poll_us / 1000u;
+        case 96: case 97: case 98: case 99: case 100: case 101: return fast16_bus_number(idx - 96u, s->fast32_us);
         default: return 0;                  /* (74 to 76: the name of the program) */
     }
 }
@@ -639,6 +640,7 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
         return 0;
     }
     F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
+    F16_STAT(fast16_bus_begin();)
 #if FAST16_JIT
     const bool busy = jit16_busy;
     jit16_busy = true;                          /* no traces from a port handler either */
@@ -696,6 +698,7 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
     }
     F16_JIT(jit16_busy = busy;)
     F16_STAT(const uint32_t took = timer_hw->timerawl - t0;
+             fast16_bus_end(took);
              fast16_stats.fast32_us += took;
              fast16_stats.fast32_insns += ran;
              if (flat && (F32_SS || F32_SM != UINT32_MAX)) { fast16_stats.own_us += took; fast16_stats.own_insns += ran; })

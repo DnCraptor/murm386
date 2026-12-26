@@ -541,6 +541,8 @@ static const char fcom_text_cmdhelp_ping[] =
   "ERRORLEVEL is 0 when at least one answer has come. PING.EXE with the extension\n"
   "starts the program of that name.\n";
 
+/* In the upper flash block, as WEB is (memmap.ld.in) */
+__attribute__((section(".hfa.fcom_text_cmdhelp_web")))
 static const char fcom_text_cmdhelp_web[] =
   "Shows web pages as text. WIFI has to be connected.\n"
   "\n"
@@ -569,6 +571,32 @@ static const char fcom_text_cmdhelp_wget[] =
   "ESC stops. The modem encrypts HTTPS, but it does not check who the server is.\n"
   "While WGET runs, no other program has the network.\n"
   "ERRORLEVEL is 0 when the file is complete.\n";
+
+static const char fcom_text_cmdhelp_jitmode[] =
+  "Shows or sets what runs the programs, and shows who ran the last one.\n"
+  "\n"
+  "JITMODE [0|1|2|/M]\n"
+  "\n"
+  " 0          The older translator to ARM code.\n"
+  " 1          The interpreter only.\n"
+  " 2          The interpreter with the traces it translates, the default.\n"
+  " /M         What accesses to PSRAM and flash cost, and instructions.\n"
+  "\n"
+  "The mode lasts until the next reset. The counters and /M are in firmware built\n"
+  "with FAST16_STATS; the counters are of the last program that ran for 3 seconds\n"
+  "or more, or since JITMODE with a number.\n";
+
+static const char fcom_text_cmdhelp_jitmem[] =
+  "Shows or sets the memory for translated code. What it leaves is XMS.\n"
+  "\n"
+  "JITMEM [arena [pm32]] | OFF | DEFAULT\n"
+  "\n"
+  " OFF, 0     No such memory: the interpreter only, in any JITMODE.\n"
+  " arena      KiB, 64 to 8192. JITMODE 2 takes a fixed size with any arena but 0.\n"
+  " pm32       The part for 32-bit protected mode at most, KiB, 0 to 1024.\n"
+  " DEFAULT    The sizes of the firmware.\n"
+  "\n"
+  "They last until the next reset. ERRORLEVEL is 0 when it is done.\n";
 
 static const char fcom_text_msg_showcmd_internal_commands[] =
   "Internal commands available:\n";
@@ -646,6 +674,8 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"PING", fcom_text_cmdhelp_ping},
   {"WGET", fcom_text_cmdhelp_wget},
   {"WEB", fcom_text_cmdhelp_web},
+  {"JITMODE", fcom_text_cmdhelp_jitmode},
+  {"JITMEM", fcom_text_cmdhelp_jitmem},
   {"COMMAND", fcom_text_cmdhelp_command},
   {"COMMAND.COM", fcom_text_cmdhelp_command},
   {NULL, NULL}

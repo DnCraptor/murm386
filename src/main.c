@@ -2732,6 +2732,8 @@ static bool __attribute__((noinline, noclone)) __not_in_flash_func(timer_callbac
  * state and native IRQ callbacks must not silently migrate to another core.
  * Claim one otherwise unused hardware alarm; the SDK keeps its own pool. */
 #define TSR0_PERIOD_US (1000000u / 44100u)
+#define TSR0_IDLE_US   1000u    /* the longest pause */
+extern volatile unsigned char arm_native_app_depth;     /* fdos/task.c */
 static volatile bool core0_periodic_direct;
 static unsigned core0_periodic_alarm, core0_periodic_irq;
 static uint32_t core0_periodic_mask;
@@ -2750,6 +2752,17 @@ static inline __attribute__((always_inline)) void core0_periodic_arm(uint32_t de
         timer_hw->armed = core0_periodic_mask;
         irq_set_pending(core0_periodic_irq);
     }
+}
+
+/* Most of 45000 interrupts a second only looked at the clock. Without a
+ * native program (its audio) and without other callbacks the next one comes
+ * with the next IRQ 0. */
+static inline __attribute__((always_inline)) uint32_t core0_tsr_next(uint32_t deadline)
+{
+    if (arm_native_app_depth || tsr0_callback != default_tsr0 || cmos_periodic(pc->cmos))
+        return deadline + TSR0_PERIOD_US;
+    const uint32_t idle = i8254_idle_us(pc->pit, TSR0_IDLE_US);
+    return timer_hw->timerawl + (idle > 8u ? idle : 8u);
 }
 
 static void __not_in_flash_func(core0_periodic_isr)(void)
@@ -2782,8 +2795,8 @@ static void __not_in_flash_func(core0_periodic_isr)(void)
              * 44.1 kHz. Like the SDK, advance from the old deadline. */
             core0_audio_deadline += 0u - (uint32_t)core0_audio_rt.delay_us;
         } else {
-            core0_tsr_deadline += TSR0_PERIOD_US;
             timer_callback_core0(NULL);
+            core0_tsr_deadline = core0_tsr_next(deadline);
         }
         /* Catch up in deadline order; no tick is discarded on IRQ latency.
          * As with the SDK negative-delay timer, callbacks must keep up. */
@@ -2874,6 +2887,20 @@ static bool __noinline core1_mixer_start(void)
     return true;
 }
 #endif
+
+/* The guest has written to the PIT or to the RTC: the next IRQ may be nearer
+ * than core0_tsr_next() thought. On core 0. */
+void core0_tick_soon(void)
+{
+#if CORE0_DIRECT_PERIODIC
+    if (!core0_periodic_direct)
+        return;
+    const uint32_t save = save_and_disable_interrupts();
+    core0_tsr_deadline = timer_hw->timerawl;
+    irq_set_pending(core0_periodic_irq);
+    restore_interrupts(save);
+#endif
+}
 
 void __not_in_flash_func(tsr1_dispatch)(void)
 {
@@ -3342,7 +3369,8 @@ static void __attribute__((noinline, noreturn)) main_after_hardware(void)
 #endif
     initialized = true;
 
-    /* TSR0 must stay on core 0 with its legacy 22-us period. The audio
+    /* TSR0 must stay on core 0 with its legacy 22-us period while anybody but
+     * the PIT needs it (core0_tsr_next()). The audio
      * clock has its own independent deadlines, including fractional ticks. */
 #if CORE0_DIRECT_PERIODIC
     if (core0_periodic_direct)

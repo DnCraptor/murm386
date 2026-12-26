@@ -6,6 +6,7 @@
 #include "dss.h"
 #include "csm.h"
 #include "misc.h"
+#include "core0_periodic.h"
 #include "netdrv.h"
 #include "profile_subsys.h"
 #include "codeprofile.h"
@@ -467,7 +468,8 @@ static inline __attribute__((always_inline)) void pc_dev_leave(void)
 }
 
 /* The VGA's own ports: a program that draws in planes selects one for each
- * column, millions of times. From SRAM, past the list of all ports. */
+ * column, millions of times. From SRAM, past the list of all ports; and so
+ * is the status of the AdLib. */
 #define PC_VGA_PORT(addr) (((addr) & ~0x1F) == 0x3C0)
 
 static __attribute__((noinline)) u8 pc_io_read_any(void *o, int addr) {
@@ -482,7 +484,10 @@ static __attribute__((noinline)) u8 pc_io_read_any(void *o, int addr) {
 }
 
 static u8 __not_in_flash_func(pc_io_read)(void *o, int addr) {
-	if (PC_VGA_PORT(addr)) return vga_ioport_read(((PC *)o)->vga, addr);
+	PC *const pc = o;
+	if (PC_VGA_PORT(addr)) return vga_ioport_read(pc->vga, addr);
+	if (addr == 0x388 && pc->adlib_enabled && !COVOX_IS_SOUND_MASTER(pc->covox_enabled))
+		return adlib_read(pc->adlib, addr);
 	return pc_io_read_any(o, addr);
 }
 
@@ -893,9 +898,13 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		return;
 	case 0x40: case 0x41: case 0x42: case 0x43:
 		i8254_ioport_write(pc->pit, addr, val);
+		if (addr == 0x40)
+			core0_tick_soon();
 		return;
 	case 0x70: case 0x71:
 		cmos_ioport_write(pc->cmos, addr, val);
+		if (addr == 0x71 && cmos_periodic(pc->cmos))
+			core0_tick_soon();
 		return;
 	/* IDE ports */
 	case 0x1f0: case 0x1f1: case 0x1f2: case 0x1f3:
