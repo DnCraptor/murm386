@@ -331,6 +331,10 @@ void fast16_stats_reset(bool all)
     memset(&jit32_stats, 0, sizeof(jit32_stats));
     jit32_stats.live = live32;
 #endif
+#if F32_PAST_PAGES
+    memset(&past_stats, 0, sizeof(past_stats));
+    past_stats.since = timer_hw->timerawl;
+#endif
     fast16_stats_cache();
     fast16_stats.cached = fast16_stats.hits = 0;
     fast16_stats.start_us = timer_hw->timerawl;
@@ -391,6 +395,15 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 54: return s->rooms;
         case 55: fast16_stats_cache(); return f16_ms(s->cached);
         case 56: return f16_ms(s->cached - s->hits);
+#if F32_PAST_PAGES                          /* memory past the cache: past_pages.inl */
+        case 57: return past_stats.pages;
+        case 58: return (past_stats.us + (past_count ? timer_hw->timerawl - past_stats.since : 0u)) / 1000u;
+        case 59: return past_stats.begun;
+        case 60: return past_stats.touched << 16 | past_where >> 12;
+        case 61: return past_stats.spoilt;
+        case 62: return past_range[0].lo >> 12 << 16 | past_range[0].hi >> 12;
+        case 63: return past_range[1].lo >> 12 << 16 | past_range[1].hi >> 12;
+#endif
         case 64: return f16_ms(s->own_us);
         case 65: return f16_ms(s->own_insns);
         case 66: return f16_ms(s->far_us);
@@ -594,6 +607,16 @@ static __attribute__((noinline)) uint32_t jit32_record(CPU *c, uint32_t count, b
 }
 #endif
 
+/* An instruction of real mode that fast16 does not take, while fast32 is
+ * there: a DOS extender's way through real mode. How many are left to run. */
+static uint32_t F32_HOT(f32_real)(CPU *c, uint32_t count)
+{
+    const uint32_t ran = f32_step(c, count);
+    F16_STAT(fast16_stats.fast32_insns += ran;)
+    if (XRIP_IP > 0xFFFFu && !protected_mode) XRIP_IP &= 0xFFFFu;
+    return ran && (c->native_done || halted) ? 0u : count - ran;
+}
+
 /* Protected mode: fast32 where it can, fast16 for 16-bit code. How many it
  * ran; XRIP takes n more. */
 static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
@@ -606,12 +629,13 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
     }
     F16_STAT(f16_far = !flat && !paged && !f16_protected_ready(c);)
     if (!flat && !paged && !f16_protected_ready(c)) {
-        if (f32_step(c)) {
-            F16_STAT(fast16_stats.fast32_insns++;)
+        const uint32_t ran = f32_step(c, count);
+        if (ran) {
+            F16_STAT(fast16_stats.fast32_insns += ran;)
             *n = 0;
-            return 1;
+            return ran;
         }
-        *n = c->i286_irq_shadow ? 1u : count < 64u ? count : 64u;
+        *n = 1;
         return 0;
     }
     F16_STAT(const uint32_t t0 = timer_hw->timerawl;)
@@ -654,7 +678,7 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
         cpu_state.f16.sreg = segregs;
         cpu_state.f16.code_map = F16_CODE_MAP;
         cpu_state.f16.armed = 0;
-        cpu_state.f16.extended = extended_memory_size - 4u;
+        cpu_state.f16.extended = extended_memory_size ? extended_memory_size - 4u : 0u;     /* (none with paging) */
 #if FAST16_JIT
         cpu_state.f16.table = NULL;
         cpu_state.f16.killed = 0;
@@ -679,11 +703,11 @@ static uint32_t F32_HOT(run_protected)(CPU *c, uint32_t count, uint32_t *n)
     fast16_retired += ran;
 #endif
     if (ran >= count) return count;
-    if (again || f32_step(c)) {
-        ran += !again;
-        F16_STAT(fast16_stats.fast32_insns += !again;)
+    const uint32_t more = again ? 0u : f32_step(c, count - ran);
+    if (again || more) {
+        F16_STAT(fast16_stats.fast32_insns += more;)
         *n = 0;
-        return ran;
+        return ran + more;
     }
     *n = 1;                     /* (coming back costs less than an instruction of XRIP) */
     F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
@@ -798,6 +822,13 @@ static __time_critical_func() void run_guest(uint32_t count)
         F16_STAT(if (c->intr && ifl) fast16_stats.irqs++;
                  else f16_note_left(CS_BASE + XRIP_IP);)
         F16_STAT(f16_far = false;)
+#if FAST32
+        if (f32_there()) {
+            const uint32_t left = f32_real(c, count);
+            if (!left) return;
+            if (left != count) { count = left; continue; }
+        }
+#endif
         if (!run_left(c, &count, dense < count ? dense : count))
             return;
     }

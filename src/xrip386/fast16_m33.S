@@ -2381,6 +2381,8 @@ f16_address32:
     bne     3f
     ldr     r3, [r6, #S_OVR]
     cbnz    r3, 3f
+    ldr     r3, [r6, #S_EXT]    /* 0: with paging, f32_step() does it */
+    cbz     r3, 3f
     adds    r3, r4, #1
     ldrb    r0, [r3], #1
     movs    r2, #2

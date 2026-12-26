@@ -114,6 +114,8 @@
 #define X_AT      -100          /* for a page fault: r6, r8, */
 #define X_NZ      -108          /* r9, r10 */
 #define X_FRAME   -112          /* sp, for K_RET */
+#define X_MEMORY  -120          /* where address 0 is */
+#define X_EDGES   -184          /* f32p_edges */
 /* both */
 #define X_FPT     -116          /* struct FPU for traces, or something with another word at FPU_WIDE */
 /* the frame: what a trace has there */
@@ -1490,8 +1492,39 @@ fast32p_sync:
     NEXT
 /* ---- calls of the C side ---- */
 #ifdef F32_PAGED
+/* f32p_edge() for four bytes at r0; r3 = 2 to read, 0 to write. EQ: they are
+ * at r12 + r0. r1 and r3 are lost. */
+.macro EDGE
+    lsrs    r1, r0, #12
+    eor     r12, r1, r1, lsr #4
+    and     r12, r12, #15
+    add     r12, r7, r12, lsl #2
+    ldr     r12, [r12, #X_EDGES]
+    eor     r1, r12, r1, lsl #2
+    orrs    r1, r1, r3
+    uxth    r1, r1
+    ubfx    r3, r0, #0, #12
+    adds    r3, r3, #3
+    subs    r1, r1, #3
+    orrs    r1, r1, r3, lsr #12
+    lsr     r12, r12, #16
+    ldr     r3, [r7, #X_MEMORY]
+    sub     r12, r12, r0, lsr #12
+    add     r12, r3, r12, lsl #12
+    bx      lr
+.endm
 .macro READER where, name, ld
 .L\where\()read\name:          /* r12 = [r0], the others stay */
+    .if \name == 32
+    push    {r1, r3, lr}
+    movs    r3, #2
+    bl      .Ledge
+    bne     1f
+    ldr     r12, [r12, r0]
+    add     lr, r7, #T_EA
+    pop     {r1, r3, pc}
+1:  pop     {r1, r3, lr}
+    .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
     bl      f32p_read\name
@@ -1499,7 +1532,17 @@ fast32p_sync:
     b       .L\where\()pop_call
 .endm
 .macro WRITER where, name, st, ext
-.L\where\()write\name:         /* [r0] = r2 */
+.L\where\()write\name:         /* [r0] = r2; r12 stays, too (XCHG) */
+    .if \name == 32
+    push    {r1, r3, r12, lr}
+    movs    r3, #0
+    bl      .Ledge
+    bne     1f
+    str     r2, [r12, r0]
+    add     lr, r7, #T_EA
+    pop     {r1, r3, r12, pc}
+1:  pop     {r1, r3, r12, lr}
+    .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
     \ext    r1, r2
@@ -1583,15 +1626,25 @@ fast32p_sync:
 .macro CALLS where              /* (lr is ea_tab again) */
     READER  \where, 8, ldrb
     READER  \where, 16, ldrh
-    READER  \where, 32, ldr
     WRITER  \where, 8, strb, uxtb
     WRITER  \where, 16, strh, uxth
+#ifdef F32_PAGED
+    .ifb    \where
+#endif
+    READER  \where, 32, ldr
     WRITER  \where, 32, str, mov
+#ifdef F32_PAGED
+    .endif
+#endif
 .L\where\()pop_call:
     add     lr, r7, #T_EA
     pop     {r0-r3, r12, pc}
 .endm
     CALLS
+#ifdef F32_PAGED
+.Ledge:
+    EDGE
+#endif
 .Lhot_rotate:
     ldr     pc, =.Lrotate + 1
 .irp n, c1, d1, d3
@@ -1882,8 +1935,38 @@ fast32p_sync:
  * has them. */
     FN      f32pj_look          /* the word r0 of the table is 0 or 1: the page of the register that USAT had */
     ldr     pc, =.Ltrace_look + 1
-    FN      f32j_slow           /* the access before the call: C does it */
-    ldr     pc, =.Ltrace_slow + 1
+    FN      f32j_slow           /* the access before the call: C does it, or: */
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    bic     r4, lr, #1
+    ldrh    r1, [r4, #-6]
+    movw    r2, #0x46F4         /* MOV r12, lr: for a store of lr */
+    cmp     r1, r2
+    itttt   eq
+    subeq   r4, r4, #2
+    ldrheq  r1, [r4, #-6]
+    ldreq   r2, [sp, #36]
+    streq   r2, [sp, #40]
+    ldrh    r3, [r4, #-8]       /* the access: bit 4 is set for a load, */
+    and     r1, r1, #15         /* and its last register has the offset */
+    adr     r0, .Lsaved_at
+    ldrb    r1, [r0, r1]
+    ldr     r7, =fast32_tables
+    ldr     r0, [sp, r1, lsl #2]
+    and     r3, r3, #16
+    lsrs    r3, r3, #3
+    bl      .Ledge
+    bne     1f
+    str     r12, [sp, #36]
+    subs    r4, r4, #9          /* the IT before the access once more, */
+    str     r4, [sp, #44]
+    cmp     r4, #1              /* with HI, and r12 as the table would have it */
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    pop     {pc}
+1:  ldr     pc, =.Ltrace_slow + 1
+    .balign 4
+.Lsaved_at:                     /* as the C side has it */
+    .byte   0, 1, 2, 3, 4, 5, 0, 6, 0, 7, 8, 0, 9, 0, 10, 0
     FN      f32pj_leave         /* the interpreter runs on with this instruction (site_t) */
     ldr     pc, =.Ltrace_leave + 1
     .ltorg
@@ -1905,13 +1988,11 @@ fast32p_sync:
     str     r0, [sp]
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
-.Ltrace_slow:
-    push    {lr}
-    push    {r0-r5, r7, r9, r10, r12, lr}
+.Ltrace_slow:                   /* (lr is on the stack already) */
     vpush   {s8-s15}
     vmrs    r4, fpscr
     add     r0, sp, #32
-    mov     r1, lr
+    ldr     r1, [r0, #44]
     bl      jit32_access
     vpop    {s8-s15}
     cbnz    r0, .Ltrace_leaves
@@ -3889,6 +3970,9 @@ fast32p_sync:
 .endm
     TO      batch, fallback, fallback_start, leave, goto, flags_in, flags_out, push2, taken, undo_modrm
     TO      ea4_0, ea4_1, ea4_2
+#ifdef F32_PAGED
+    TO      read32, write32
+#endif
 .Lcold_next:
     NEXT
     .ltorg
@@ -3898,7 +3982,10 @@ fast32p_sync:
 /* ---- tables ---- */
     .section HOT_DATA, "aw", %progbits
     .balign 8
-    .space  44                  /* the state, from X_FPT on */
+#ifdef F32_PAGED
+    .space  64                  /* X_EDGES */
+#endif
+    .space  44                  /* the state, from X_MEMORY on */
     .space  8                   /* the state */
     .word   0xFFFFFFFF, 0       /* X_SM, X_SS: flat */
     .space  28

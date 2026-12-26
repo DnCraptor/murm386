@@ -39,7 +39,7 @@ static F80 tof80(double val)
 		// zero or subnormal
 		if (mant80 != 0) {
 			// subnormal
-			int shift = 64 - __builtin_ffsll(mant80);
+			int shift = __builtin_clzll(mant80);
 			mant80 <<= shift;
 			exp += BIAS80 - BIAS64 + 1 - shift;
 		}
@@ -74,31 +74,34 @@ static double fromf80(F80 f80)
 	} else if (exp == 0x7fff) {
 		// inf or nan
 		exp = (1 << 11) - 1;
-		mant64 = mant80 >> 11;
-		if (mant64 == 0 && mant80 != 0)
+		mant64 = (mant80 << 1) >> 12;
+		if (mant64 == 0 && mant80 << 1)
 			mant64 = 1;
 	} else {
-		// normal
+		// normal: to the nearest, 0.1 has to be the 0.1 of a double
+		// (printf() multiplies 10 by it and wants 1)
 		exp += BIAS64 - BIAS80;
-		if (exp <= -52) {
+		if (exp < -52) {
 			// => f64 zero
 			exp = 0;
 			mant64 = 0;
-		} else if (exp <= 0) {
-			// => f64 subnormal
-			mant64 = mant80 >> (12 - exp);
-			exp = 0;
 		} else if (exp >= (1 << 11) - 1) {
 			// => f64 inf
 			exp = (1 << 11) - 1;
 			mant64 = 0;
 		} else {
-			mant64 = mant80 >> 11;
-			mant64 &= ((uint64_t) 1 << 52) - 1;
+			// exp <= 0: f64 subnormal
+			const int shift = exp > 0 ? 11 : 12 - exp;
+			mant80 |= (uint64_t) 1 << 63;
+			const uint64_t rest = shift < 64 ? mant80 << (64 - shift) : mant80;
+			mant64 = shift < 64 ? mant80 >> shift : 0;
+			mant64 += rest > (uint64_t) 1 << 63 || (rest == (uint64_t) 1 << 63 && (mant64 & 1));
+			// bit 52 is there, or a carry goes to the exponent
+			exp = exp > 0 ? exp - 1 : 0;
 		}
 	}
 
-	uint64_t res = ((uint64_t) sign << 63) | ((uint64_t) exp << 52) | mant64;
+	uint64_t res = (((uint64_t) sign << 63) | ((uint64_t) exp << 52)) + mant64;
 	union union64 u = { .i = res };
 	return u.f;
 }

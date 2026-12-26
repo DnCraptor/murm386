@@ -17,6 +17,9 @@
 #include <string.h>
 #include "../../src/fpu_state.h"
 #define CHECK_RAM_BOARDER_ENABLED 1      /* a wild address must not reach this program */
+#if F32_PAST_PAGES
+#include "past_stand.h"
+#endif
 #include "../../src/xrip386/cpu.c"
 
 #define RAM_SIZE 0x140000u
@@ -27,7 +30,7 @@ unsigned long phys_mem_size = RAM_SIZE;
 static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
 static uint8_t *ram;
-static unsigned now;
+static unsigned now, past_begun, past_inside;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 #if FAST16_JIT
@@ -85,14 +88,15 @@ static bool to_planes(uint32_t a, uint32_t v, unsigned bytes)
 IOMEM(8, uint8_t) IOMEM(16, uint16_t) IOMEM(32, uint32_t)
 /* Like VBE 101h (vga.c): a copy ends with a band, here of 64 bytes, also in the
  * middle of an element. */
-uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n)
+uint32_t pc_guest_video_write(uint32_t s, const uint8_t *data, uint32_t d, uint32_t n)
 {
     if (!vga_direct.base || vga_direct.shift || d - 0xA0000u >= 0x10000u || n > 0xB0000u - d ||
         s >= phys_mem_size || n > phys_mem_size - s || (s < 0x100000u && s + n > 0xA0000u)) return 0;
     if (n > 64u - (d & 63u)) n = 64u - (d & 63u);
-    for (uint32_t k = 0; k < n; ++k) to_planes(d + k, ram[s + k], 1);
+    for (uint32_t k = 0; k < n; ++k) to_planes(d + k, data[k], 1);
     return n;
 }
+uint32_t pc_guest_video_copy(uint32_t s, uint32_t d, uint32_t n) { return pc_guest_video_write(s, ram + s, d, n); }
 /* A native program that waits for some ports (WINN's bridge): the CPU stops
  * right after the instruction, and the answer changes registers. */
 static void port_waits(int p) { if ((p & 0x1F) == 6) active_cpu->native_done = true; }
@@ -834,6 +838,21 @@ static int program(uint32_t seed)
 #endif
         set(&t);
         const unsigned long r0 = retired, f0 = fast16_retired;
+#if F32_PAST_PAGES                                  /* some memory is past the cache; or fast32p finds some */
+        if (paging && below(4)) {
+            static const uint8_t parts[3][2] = { { 0, 0x4F }, { 0x50, 0x9F }, { 0x100 - 0xA0, 0x140 - 0xA0 } };  /* (no VGA) */
+            const unsigned n = 1u + below(2), first = below(4u - n);
+            for (unsigned k = 0; k < n; ++k) {
+                const uint8_t *const p = parts[first + k];
+                const uint32_t from = p[0] + below(p[1] - p[0]), most = p[1] - from, other = first + k == 2u ? 0xA0u : 0u;
+                const uint32_t many = 1u + below(below(2) && most > 4u ? 4u : most);
+                past_range[k].lo = (from + other) << 12;
+                past_range[k].hi = (from + other + many) << 12;
+            }
+            if (past_touched) past_settle();
+            past_begun += past_begin(n);
+        }
+#endif
         run(true, 5000, t.ip);
         fast_ran += fast16_retired - f0;
         slow_ran += retired - r0 - (fast16_retired - f0);
@@ -891,6 +910,15 @@ static int program(uint32_t seed)
 
 static void crash(int signal, siginfo_t *info, void *context)
 {
+#if F32_PAST_PAGES
+    if (signal == SIGSEGV && past_stand_fault((uint32_t)(uintptr_t)info->si_addr)) {
+        if (past_touched && f32p_running) {                         /* C has a way there that does not know of these pages */
+            const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
+            if (!past_inside++) fprintf(stderr, "program %u: %p from %lx, lr %lx\n", now, info->si_addr, m->arm_pc, m->arm_lr);
+        }
+        return;
+    }
+#endif
     const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
     fprintf(stderr, "signal %d, address %p, at %lx, lr %lx\n", signal, info->si_addr, m->arm_pc, m->arm_lr);
 #if FAST16_JIT
@@ -899,13 +927,47 @@ static void crash(int signal, siginfo_t *info, void *context)
     printf("program %u\n", now); show_code(0);
     panic("crash");
 }
+#if F32_PAST_CACHE
+/* f32_fill() and f32_copy() alone: any address, length and overlap */
+static bool block_test(void)
+{
+    enum { SIZE = 4096 };
+    static uint8_t want[SIZE];
+    uint8_t *const is = ram + 0x10000;
+    for (unsigned turn = 0; turn < 200000u; ++turn) {
+        const uint32_t bytes = 1u + rnd() % (turn & 7u ? 300u : 1500u), v = rnd();
+        const uint32_t d = rnd() % (SIZE - bytes);
+        uint32_t s = rnd() % (SIZE - bytes);
+        if (turn & 8u) s = (d & ~7u) + rnd() % 64u;                     /* near it */
+        if (s + bytes > SIZE || (d > s && d < s + bytes)) continue;     /* (nobody calls it for these) */
+        if (!(turn & 1023u)) for (unsigned k = 0; k < SIZE; ++k) is[k] = (uint8_t)rnd();
+        memcpy(want, is, SIZE);
+        if (turn & 16u) {
+            for (uint32_t k = 0; k < bytes; ++k) want[d + k] = (uint8_t)(v >> 8u * (k & 3u));
+            f32_fill(is + d, v, bytes);
+        } else {
+            memmove(want + d, is + s, bytes);
+            f32_copy(is + d, is + s, bytes);
+        }
+        if (!memcmp(want, is, SIZE)) continue;
+        printf("%s of %u bytes from %x to %x differs\n", turn & 16u ? "fill" : "copy", bytes, s, d);
+        return false;
+    }
+    return true;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     const struct sigaction to_crash = { .sa_sigaction = crash, .sa_flags = SA_SIGINFO };
     sigaction(SIGSEGV, &to_crash, NULL);
     sigaction(SIGILL, &to_crash, NULL);
     setvbuf(stdout, NULL, _IOLBF, 0);
+#if F32_PAST_PAGES
+    ram = past_stand_memory(RAM_SIZE + 0x1000);
+#else
     ram = mmap((void *)0x11000000, RAM_SIZE + 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+#endif
     if (ram != (uint8_t *)0x11000000) { perror("mmap"); return 2; }
     before = malloc(RAM_SIZE); after = malloc(RAM_SIZE);
     CPU_CB *cb;
@@ -931,6 +993,10 @@ int main(int argc, char **argv)
         else if (v % 5u == 2) { const float f = (float)((int32_t)v >> 8) / 256.0f; memcpy(&v, &f, 4); }
         memcpy(ram + i, &v, 4);
     }
+#if F32_PAST_CACHE
+    if (!block_test()) return 1;
+    past_stand_blocks = 0;
+#endif
     /* GDT: 8 code, 10h data, flat; every vector: HLT */
     /* and for the stack: 16-bit at 21230h, 32-bit at 104560h, 16-bit at 0, 16-bit at 110000h */
     static const uint32_t gdt[] = { 0, 0, 0x0000FFFF, 0x00CF9B00, 0x0000FFFF, 0x00CF9300, 0x1230FFFF, 0x00009302,
@@ -951,6 +1017,10 @@ int main(int argc, char **argv)
     }
     printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
+#if F32_PAST_PAGES
+    printf("past the cache: %u sets of pages by the test, %u by fast32p; %u touched, %u of them within fast32p; %u pieces moved; %u accesses timed; %u blocks\n",
+           past_begun, past_stats.begun - past_begun, past_stats.touched, past_inside, past_stats.moved, past_stats.timed, past_stand_blocks / 2u);
+#endif
 #if FAST16_JIT
     printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions, %u flushes\n", jit32_stats.traces,
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,

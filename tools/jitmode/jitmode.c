@@ -4,7 +4,7 @@
  *               only, 2 the interpreter with the traces it translates;
  *               starts the counters anew
  *   JITMODE /M  what accesses to PSRAM and flash cost (AX=E30Eh)
- *   JITMODE     the mode and the counters: of the last program that ran for
+ *   JITMODE     the mode, the clocks (AX=E30Fh) and the counters: of the last program that ran for
  *               3 seconds or more, if there was one */
 #include <dos.h>
 #include <stdio.h>
@@ -32,6 +32,14 @@ static unsigned long number(unsigned idx)
     return (unsigned long)r.x.dx << 16 | r.x.ax;
 }
 
+static void clocks(const char *before, const char *after)
+{
+    union REGS r;
+    r.x.dx = 0;
+    if (call(0xE30F, &r) && r.x.dx == 0x5153)
+        printf("%sCPU %u MHz, PSRAM %u, flash %u%s", before, r.x.ax, r.x.bx, r.x.cx, after);
+}
+
 /* Time, share, instructions, clocks of each (504 MHz): 38 characters. All of
  * it has to fit below what the program wrote last. */
 static void cell(char *to, const char *name, unsigned long ms, unsigned long kinsn, unsigned long all)
@@ -52,7 +60,9 @@ static const char *const costs[] = {
     "write, random", "write, random, wait", "write, in a row", "write, backwards", "write 8 bytes, random",
     "past: read, random", "past: write, random", "past: write, random, wait", "past: write, in a row",
     "past: write, backwards", "past: write bytes", "drop a line", "drop, past: random, wait",
-    "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait"
+    "drop, past: in a row", "flash, random", "flash, in a row", "CS off: read, random", "CS off: in a row, wait",
+    "past: in a row, wait 24", "past: in a row, wait",
+    "past: WRONG words (0 = ok)"
 };
 static int memory(void)
 {
@@ -62,6 +72,7 @@ static int memory(void)
         puts("JITMODE /M needs 64 KB of free memory");
         return 1;
     }
+    clocks("", "\n");
     puts("clocks of an access to PSRAM; past: past the cache; wait: 96 clocks between");
     for (i = 0; i < sizeof(costs) / sizeof(costs[0]); ++i) {
         unsigned long tenths;
@@ -103,8 +114,10 @@ int main(int argc, char **argv)
     if (traces) {
         const unsigned mode = r.x.bx;
         r.x.bx = 1;
-        printf("mode %s%s\n", text_traces[mode],
+        printf("mode %s%s", text_traces[mode],
                mode != 1 && call(0xE301, &r) && !r.x.bx ? "; off now (JITMEM 0): interpreter only" : "");
+        clocks("; ", "");
+        puts("");
     }
     else
         printf("translated code %s; fast16 interpreter: %s\n", text[r.x.bx], r.x.cx == 0x4650 ? "yes" : "no");
@@ -172,6 +185,16 @@ int main(int argc, char **argv)
         if (traces)
             printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; VRAM %lu s, %lu times\n", number(14),
                    number(15), number(48), number(49), number(53) / 1000, number(54));
+        if (number(59)) {                   /* memory that is mostly written: Quake's screen */
+            printf("past the cache: %lu KB, %lu s; chosen %lu times, spoilt %lu, touched %lu;", number(57) * 4,
+                   number(58) / 1000, number(59), number(61), number(60) >> 16);
+            for (i = 62; i < 64; ++i)
+                if (number(i))
+                    printf(" %lX000-%lXFFF", number(i) >> 16, (number(i) & 0xFFFF) - 1);
+            if (number(60) >> 16)
+                printf(" (at %lX000)", number(60) & 0xFFFF);
+            printf("\n");
+        }
         if (number(8))
             printf("compiling %lu ms, %lu regions now, %lu dropped; JIT entries %lu, misses %lu\n",
                    number(7), number(11), number(12), number(8), number(9));

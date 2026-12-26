@@ -1250,7 +1250,14 @@ static uint32_t pc_last_full_service;
  * pc_service() from native code always polls. */
 #define PC_POLL_US 4000u
 static uint32_t pc_last_poll;
+static uint32_t pc_last_input;          /* a second without: half as often */
 #endif
+void pc_input_seen(void)
+{
+#if XLAT
+    pc_last_input = get_uticks();
+#endif
+}
 
 /* One shared token bucket, including reentrant BIOS/DOS pc_step calls.
  * Credit is in thousandths of an instruction; milli-MIPS = tokens/us.
@@ -1369,13 +1376,17 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
 #endif
 }
 
-static void __not_in_flash_func(pc_service_due)(PC *pc)
+static void __no_inline_not_in_flash_func(pc_service_due)(PC *pc)
 {
 #if XLAT
     const uint32_t now = get_uticks();
     const bool full = (uint32_t)(now - pc_last_full_service) >= PC_FULL_SERVICE_US;
-    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US)
-        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= PC_POLL_US);
+    if (full || (uint32_t)(now - pc_last_device_service) >= PC_RATE_WINDOW_US) {
+        /* (the poll also sets the speed of the USB modem) */
+        const bool often = pc->enable_serial || (uint32_t)(now - pc_last_input) < 1000000u;
+        const uint32_t every = often ? PC_POLL_US : 2u * PC_POLL_US;
+        pc_service_impl(pc, full, full && (uint32_t)(now - pc_last_poll) >= every);
+    }
 #else
     pc_service_impl(pc, true, true);
 #endif
@@ -1687,7 +1698,7 @@ bool __not_in_flash_func(iomem_write_string)(void *iomem, uint32_t addr, uint32_
     return iomem_write_string_ptr(iomem, addr, PC_RAM + buf, len);
 }
 
-uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+uint32_t __not_in_flash_func(pc_guest_video_write)(uint32_t src, const uint8_t *data, uint32_t dst, uint32_t len)
 {
     if (src >= phys_mem_size || len > phys_mem_size - src ||
         (src < 0xc0000u && src + len > 0xa0000u))
@@ -1709,12 +1720,14 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
         return 0;
 #endif
 
-    uint32_t span;
-    const uint8_t *data = guest_span_ptr_read(src, &span);
-    if (span < len)
-        len = span & ~3u;
-    if (!len)
-        return 0;
+    if (!data) {
+        uint32_t span;
+        data = guest_span_ptr_read(src, &span);
+        if (span < len)
+            len = span & ~3u;
+        if (!len)
+            return 0;
+    }
 
 #ifdef MURM_EXT_HOST
     if (!ext_host_vga_write_string(pc->vga, dst - 0xa0000u, (uint8_t *)data, len))
@@ -1731,6 +1744,10 @@ uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, ui
     cp_vga_w += len / 4u;
 #endif
     return len;
+}
+uint32_t __not_in_flash_func(pc_guest_video_copy)(uint32_t src, uint32_t dst, uint32_t len)
+{
+    return pc_guest_video_write(src, NULL, dst, len);
 }
 
 static void pc_reset_request(void *p)

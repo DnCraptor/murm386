@@ -147,9 +147,29 @@ void nespad_read_finish(void)
     nespad_state2 = (raw >> 1) & 0x00555555u;
 }
 
-/* Convenience: trigger + block. Use start/finish for overlapped reads. */
+static bool reading;            /* nespad_poll() started one */
+
+/* For a caller that comes back all the time: what the read that the last call
+ * started has found, and the next one. A read takes some 200 us of the PIO. */
+void nespad_poll(void)
+{
+    if (!pad_initialized || sm < 0)
+        return;
+    if (reading) {
+        if (pio_sm_is_rx_fifo_empty(pio, sm))
+            return;
+        nespad_read_finish();
+    }
+    reading = true;
+    nespad_read_start();
+}
+
+/* Convenience: trigger + block. */
 void nespad_read(void)
 {
+    if (reading)
+        nespad_read_finish();   /* the FIFO is empty then */
+    reading = false;
     nespad_read_start();
     nespad_read_finish();
 }

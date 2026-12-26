@@ -189,6 +189,15 @@ unsigned pm32_mpu_prepare(uint32_t lo,uint32_t hi,uint32_t pass,
 unsigned pm32_mpu_share(uint32_t lo,uint32_t hi,uint32_t *token);
 static inline uint32_t pm32_mpu_tick(void) { return ++pm32_mpu_clock; }
 void pm32_mpu_clear(void);
+/* No access at all to n ranges of host addresses in the PSRAM: whoever does it
+ * comes to past_fault(), in the exception, before the access; that is done
+ * again behind it. It has to move the hole, or to open them all. False: no
+ * room. While there are holes nobody else gets a region. */
+#define PM32_MPU_HOLES 7u
+bool pm32_mpu_shut(const uint32_t (*range)[2],unsigned n);
+void pm32_mpu_open(void);
+void pm32_mpu_move(unsigned hole,uint32_t lo,uint32_t hi);
+void past_fault(uint32_t host,unsigned hole);
 /* Cache owner: a native writer may only fault on an as-yet unvalidated
  * page. Return false rather than resume stale published native links. */
 bool pm32_mpu_fault_safe(uint32_t lo,uint32_t hi);
