@@ -56,6 +56,7 @@ extern uint16_t fdos_dos_cu_psp(void);
 enum { PPP_IP = 0x0021, PPP_IPCP = 0x8021, PPP_LCP = 0xC021 };
 enum { CONF_REQ = 1, CONF_ACK, CONF_NAK, CONF_REJ, TERM_REQ, TERM_ACK,
        ECHO_REQ = 9, ECHO_REPLY };
+enum { IPCP_IP = 3, IPCP_DNS = 129 };
 
 /* What the bytes from the modem are */
 enum { MODE_AT = 0, MODE_PPP };
@@ -90,6 +91,7 @@ static struct netdrv {
     bool probing;                       /* waits for the answer of a DNS server */
     uint8_t request_id;
     uint8_t ip[4], dns[4], mac[6];
+    uint8_t modem_dns[4];               /* what the modem says, or 0.0.0.0 */
     uint32_t baud;
 
     struct handle handles[NET_HANDLES];
@@ -202,9 +204,12 @@ static void request_lcp(void)
 
 static void request_ipcp(void)
 {
-    uint8_t option[6] = { 3, 6 };
-    memcpy(option + 2, net->ip, 4);
-    send_control(PPP_IPCP, CONF_REQ, ++net->request_id, option, sizeof(option));
+    /* 0.0.0.0 asks the modem for its value. Before version 4.0.3.4 it does not
+     * know the DNS option and confirms that as it is. */
+    uint8_t options[12] = { IPCP_IP, 6, 0, 0, 0, 0, IPCP_DNS, 6 };
+    memcpy(options + 2, net->ip, 4);
+    memcpy(options + 8, net->modem_dns, 4);
+    send_control(PPP_IPCP, CONF_REQ, ++net->request_id, options, sizeof(options));
 }
 
 static void rx_control(uint16_t protocol, const uint8_t *p, uint32_t len)
@@ -230,8 +235,15 @@ static void rx_control(uint16_t protocol, const uint8_t *p, uint32_t len)
         net->answered = true;
         if (code == CONF_ACK) {
             net->ipcp_ours = true;
-        } else if (code == CONF_NAK && len >= 6 && p[0] == 3 && p[1] == 6) {
-            memcpy(net->ip, p + 2, 4);
+        } else if (code == CONF_NAK) {
+            while (len >= 6 && p[1] == 6) {
+                if (p[0] == IPCP_IP)
+                    memcpy(net->ip, p + 2, 4);
+                else if (p[0] == IPCP_DNS)
+                    memcpy(net->modem_dns, p + 2, 4);
+                p += 6;
+                len -= 6;
+            }
             request_ipcp();
         }
     }
@@ -912,10 +924,9 @@ static int find_modem(const struct netdrv_shell *shell)
     return FAILED;
 }
 
-/* The modem gives a network 10 s, for the address, too, and the first try is
- * sometimes not enough: the router may still hold the connection from before
- * the modem's reset. ATC joins the network that is stored: the modem has done
- * that at its start, and repeats it only a minute later. */
+/* The modem gives a network 10 s, for the address, too. With a weak signal the
+ * first try is sometimes not enough. ATC joins the network that is stored: the
+ * modem has done that at its start, and repeats it only a minute later. */
 static int join(const struct netdrv_shell *shell, const char *name, const char *password)
 {
     int result = FAILED;
@@ -979,9 +990,9 @@ static void ask_dns(const uint8_t server[4])
         tx_end(tx_data(tx_begin(PPP_IP), p, sizeof(p)));
 }
 
-/* The modem does not tell its DNS server. At home that is mostly the router,
- * and the router is the first address or the last one. If neither answers,
- * the public servers 1.1.1.1 and 8.8.8.8 are left. */
+/* An older modem does not tell its DNS server. At home that is mostly the
+ * router, and the router is the first address or the last one. If the server
+ * does not answer, the public ones 1.1.1.1 and 8.8.8.8 are left. */
 static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
 {
     net->probing = true;
@@ -990,6 +1001,8 @@ static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
             uint8_t server[4];
             if (wanted[0]) {
                 memcpy(server, wanted, 4);
+            } else if (i < 2 && net->modem_dns[0]) {
+                memcpy(server, net->modem_dns, 4);
             } else if (i < 2) {
                 memcpy(server, net->ip, 3);
                 server[3] = j ? 254 : 1;
@@ -1007,7 +1020,7 @@ static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
     const bool found = !net->probing;
     net->probing = false;
     if (!found)
-        memcpy(net->dns, wanted, 4);
+        memcpy(net->dns, wanted[0] ? wanted : net->modem_dns, 4);
     return found ? DONE : FAILED;
 }
 
@@ -1099,7 +1112,7 @@ static int connect(const struct netdrv_shell *shell, const struct options *o, ui
     if (result == CANCELLED)
         return result;
     if (result) {
-        print("No connection. Check the name, the password and the router.\n");
+        print("No connection. Check the name, the password and the signal (WIFI /L).\n");
         return FAILED;
     }
     /* Before the speed changes: AT&W stores that, too */
@@ -1140,7 +1153,7 @@ static int connect(const struct netdrv_shell *shell, const struct options *o, ui
         print_format("DNS server %u.%u.%u.%u.\n",
                      net->dns[0], net->dns[1], net->dns[2], net->dns[3]);
     else if (result == FAILED)
-        print(o->dns[0] ? "The DNS server does not answer.\n"
+        print(net->dns[0] ? "The DNS server does not answer.\n"
                         : "No DNS server found. Give its address: /D:address\n");
     return result == CANCELLED ? result : DONE;
 }
