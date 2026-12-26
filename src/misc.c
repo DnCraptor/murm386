@@ -1,4 +1,5 @@
 #include "misc.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include "ff.h"  // FatFS for SD card access
 #include "debug.h"
 #include "usbserial.h"
+extern uint32_t get_uticks(void);
 #ifndef EIO
 #define EIO 5
 #endif
@@ -95,18 +97,39 @@ static int IsKBHit()
 #endif
 
 /* sysprog21/semu */
+/*
+ * COM1 as a 16550A.
+ *
+ * This is the guest's end of a byte channel to the USB-UART bridge and not a
+ * model of a serial line. Nothing gets lost here: received bytes wait in the
+ * backend's ring until the guest takes them, there are no overruns, and THRE
+ * reflects the room in the transmit ring.
+ *
+ * Received bytes do keep a pace, a little above the programmed speed. A driver
+ * takes them in its interrupt handler while there are any and puts them in a
+ * buffer of its own. After a pause (disk access) the ring can hold more than
+ * that buffer does.
+ */
+#define UART_FIFO 16u
+
 struct U8250 {
 	uint8_t dll, dlh;
 	uint8_t lcr;
 	uint8_t ier;
+	uint8_t fcr;
 	uint8_t mcr;
 	uint8_t msr;
-	uint8_t ioready;
+	uint8_t scr;
+	uint8_t ioready;	/* requests: bit 1 THR empty, bit 3 modem status */
+	uint8_t tx_wait;	/* the backend had no room for more */
+	uint8_t rx_irq;		/* the receiver requests an interrupt */
+	uint8_t rx_count, rx_first;
+	uint8_t rx_fifo[UART_FIFO];
 	int out_fd;
-	uint8_t in;
 #if defined(RP2350_BUILD)
-	uint8_t tx_pending;
-	uint8_t tx_byte;
+	uint32_t rx_char_us;	/* time of a character */
+	uint32_t rx_next;	/* when the next one may come */
+	uint32_t rx_used;	/* last time the guest looked at the receiver */
 #endif
 
 	int irq;
@@ -123,6 +146,9 @@ U8250 *u8250_init(int irq, void *pic, void (*set_irq)(void *pic, int irq, int le
 	 * Keep the traditional connected-modem defaults used by this emulator:
 	 * CTS, DSR and DCD asserted, RI deasserted. */
 	s->msr = 0xb0;
+#if defined(RP2350_BUILD)
+	s->rx_char_us = 12u * 78u;
+#endif
 
 	s->irq = irq;
 	s->pic = pic;
@@ -381,20 +407,31 @@ CMOS *cmos_init(long mem_size, int irq, void *pic, void (*set_irq)(void *pic, in
 	return c;
 }
 
+static unsigned u8250_rx_depth(const U8250 *uart)
+{
+	return (uart->fcr & 0x01) ? UART_FIFO : 1u;
+}
+
+static bool u8250_rx_level(const U8250 *uart)
+{
+	static const uint8_t trigger[4] = { 1, 4, 8, 14 };
+	return uart->rx_count >= ((uart->fcr & 0x01) ? trigger[uart->fcr >> 6] : 1u);
+}
+
 static uint8_t u8250_iir(U8250 *uart)
 {
-	/* 8250 interrupt priority: receiver line status, received data,
-	 * transmitter holding register empty, modem status.  We do not
-	 * currently model receiver error interrupts, so the remaining
-	 * sources map directly onto ioready bits 0, 1 and 3. */
-	uint8_t pending = uart->ier & uart->ioready;
-	if (pending & 0x01)
-		return 0x04; /* received data available */
+	/* Interrupt priority: receiver line status, received data,
+	 * transmitter holding register empty, modem status.  There are no
+	 * receiver errors here. */
+	const uint8_t fifo = (uart->fcr & 0x01) ? 0xc0 : 0x00;
+	const uint8_t pending = uart->ier & uart->ioready;
+	if ((uart->ier & 0x01) && uart->rx_irq)
+		return fifo | (u8250_rx_level(uart) ? 0x04 : 0x0c);
 	if (pending & 0x02)
-		return 0x02; /* THR empty */
+		return fifo | 0x02; /* THR empty */
 	if (pending & 0x08)
-		return 0x00; /* modem status */
-	return 0x01;     /* no interrupt pending */
+		return fifo; /* modem status */
+	return fifo | 0x01; /* no interrupt pending */
 }
 
 static void u8250_update_interrupts(U8250 *uart)
@@ -406,6 +443,71 @@ static void u8250_update_interrupts(U8250 *uart)
 	uart->set_irq(uart->pic, uart->irq, level);
 }
 
+static void u8250_rx_put(U8250 *uart, uint8_t value)
+{
+	uart->rx_fifo[(uart->rx_first + uart->rx_count) % UART_FIFO] = value;
+	++uart->rx_count;
+}
+
+/* Move received bytes from the backend to the guest's registers. While the
+ * guest reads, the request comes back at the trigger level only. The rest of
+ * the FIFO asks for it at the next device service (the character timeout). */
+static void u8250_rx_fill(U8250 *uart, bool timeout)
+{
+#if defined(RP2350_BUILD)
+	const uint32_t now = get_uticks();
+	/* What was not used in time may follow at once, up to one FIFO: devices
+	 * are served every few hundred microseconds, which is several characters. */
+	if ((int32_t)(now - uart->rx_next) > (int32_t)(UART_FIFO * uart->rx_char_us) ||
+	    (int32_t)(now - uart->rx_next) < -(int32_t)uart->rx_char_us)
+		uart->rx_next = now - UART_FIFO * uart->rx_char_us;
+#endif
+	if (!(uart->mcr & 0x10)) {
+#if defined(RP2350_BUILD)
+		const unsigned depth = u8250_rx_depth(uart);
+		uint8_t value;
+		while (uart->rx_count < depth && (int32_t)(now - uart->rx_next) >= 0 &&
+		       usbserial_read_byte(&value)) {
+			u8250_rx_put(uart, value);
+			uart->rx_next += uart->rx_char_us;
+		}
+#elif !defined(_WIN32) && !defined(__wasm__)
+		if (uart->rx_count < u8250_rx_depth(uart) && IsKBHit())
+			u8250_rx_put(uart, ReadKBByte());
+#endif
+	}
+	if (!uart->rx_irq && uart->rx_count && (timeout || u8250_rx_level(uart))) {
+		uart->rx_irq = 1;
+		u8250_update_interrupts(uart);
+	}
+}
+
+static bool u8250_tx_ready(void)
+{
+#if defined(RP2350_BUILD)
+	return usbserial_tx_ready();
+#else
+	return true;
+#endif
+}
+
+/* The THR is empty, or will be when the backend has room */
+static void u8250_thr_empty(U8250 *uart)
+{
+	uart->tx_wait = !(uart->mcr & 0x10) && !u8250_tx_ready();
+	if (!uart->tx_wait)
+		uart->ioready |= 0x02;
+	u8250_update_interrupts(uart);
+}
+
+static void u8250_rx_look(U8250 *uart)
+{
+#if defined(RP2350_BUILD)
+	uart->rx_used = get_uticks();
+#endif
+	u8250_rx_fill(uart, false);
+}
+
 uint8_t u8250_reg_read(U8250 *uart, int off)
 {
 	uint8_t val;
@@ -415,9 +517,18 @@ uint8_t u8250_reg_read(U8250 *uart, int off)
 			val = uart->dll;
 			break;
 		}
-		val = uart->in;
-		uart->ioready &= ~1;
-		u8250_update_interrupts(uart);
+		val = uart->rx_fifo[uart->rx_first];
+		if (uart->rx_count) {
+			uart->rx_first = (uart->rx_first + 1u) % UART_FIFO;
+			--uart->rx_count;
+			/* The next request must be a new edge for the PIC, also for
+			 * a character that is already here. */
+			if (uart->rx_irq && !u8250_rx_level(uart)) {
+				uart->rx_irq = 0;
+				u8250_update_interrupts(uart);
+			}
+		}
+		u8250_rx_look(uart);
 		break;
 	case 1:
 		if (uart->lcr & (1 << 7)) { /* DLAB */
@@ -427,12 +538,13 @@ uint8_t u8250_reg_read(U8250 *uart, int off)
 		val = uart->ier;
 		break;
 	case 2:
+		u8250_rx_look(uart);
 		val = u8250_iir(uart);
 		/* Reading IIR acknowledges a THRE interrupt.  The THR itself stays
 		 * empty (LSR.THRE/TEMT remain set); only this interrupt request is
 		 * cleared until another THR write completes or THRE IRQ is enabled
 		 * again. */
-		if (val == 0x02) {
+		if ((val & 0x0f) == 0x02) {
 			uart->ioready &= (uint8_t)~0x02;
 			u8250_update_interrupts(uart);
 		}
@@ -444,14 +556,10 @@ uint8_t u8250_reg_read(U8250 *uart, int off)
 		val = uart->mcr;
 		break;
 	case 5:
-		/* THRE/TEMT stay clear while the one-byte THR is waiting for the
-		 * USB backend to accept it. Once accepted, the physical USB-UART
-		 * owns the character timing and the emulated 8250 is ready again. */
-#if defined(RP2350_BUILD)
-		val = (uart->tx_pending ? 0x00 : 0x60) | (uart->ioready & 1);
-#else
-		val = 0x60 | (uart->ioready & 1);
-#endif
+		u8250_rx_look(uart);
+		val = uart->rx_count ? 0x01 : 0x00;
+		if ((uart->mcr & 0x10) || u8250_tx_ready())
+			val |= 0x60;
 		break;
 	case 6:
 		if (uart->mcr & 0x10) {
@@ -468,7 +576,9 @@ uint8_t u8250_reg_read(U8250 *uart, int off)
 			u8250_update_interrupts(uart);
 		}
 		break;
-		/* no scratch register, so we should be detected as a plain 8250. */
+	case 7:
+		val = uart->scr;
+		break;
 	default:
 		val = 0;
 	}
@@ -482,64 +592,59 @@ void u8250_reg_write(U8250 *uart, int off, uint8_t val)
 		if (uart->lcr & (1 << 7)) {
 			uart->dll = val;
 			break;
-		} else {
-			/* A THR write consumes the current THRE interrupt request.  This
-			 * emulator has no character-time delay, so after handing the byte
-			 * to the backend THR is empty again and a fresh THRE request can be
-			 * generated.  The low-high IRQ transition is important to drivers
-			 * which transmit one byte per interrupt. */
-			uart->ioready &= (uint8_t)~0x02;
-			u8250_update_interrupts(uart);
-
-			if (uart->mcr & 0x10) {
-				/* Internal loopback passes the transmitted character through the
-				 * active word length, just like the real serial datapath. */
-				static const uint8_t data_mask[4] = { 0x1f, 0x3f, 0x7f, 0xff };
-				uart->in = val & data_mask[uart->lcr & 0x03];
-				uart->ioready |= 0x01;
-			} else {
-#if defined(RP2350_BUILD)
-				if (usbserial_connected()) {
-					if (!usbserial_write_byte(val)) {
-						uart->tx_byte = val;
-						uart->tx_pending = 1;
-					}
-				}
-#elif !defined(__wasm__)
-				ssize_t r;
-				do {
-					r = write(uart->out_fd, &val, 1);
-				} while (r == -1 && errno == EINTR);
-#endif
-			}
-
-#if defined(RP2350_BUILD)
-			if (!uart->tx_pending)
-				uart->ioready |= 0x02;
-#else
-			uart->ioready |= 0x02;
-#endif
-			u8250_update_interrupts(uart);
 		}
+		/* A THR write consumes the current THRE interrupt request, and a
+		 * fresh one follows while the backend takes more.  The low-high IRQ
+		 * transition is important to drivers which transmit one byte per
+		 * interrupt. */
+		uart->ioready &= (uint8_t)~0x02;
+		u8250_update_interrupts(uart);
+
+		if (uart->mcr & 0x10) {
+			/* Internal loopback passes the transmitted character through the
+			 * active word length, just like the real serial datapath. */
+			static const uint8_t data_mask[4] = { 0x1f, 0x3f, 0x7f, 0xff };
+			if (uart->rx_count < u8250_rx_depth(uart))
+				u8250_rx_put(uart, val & data_mask[uart->lcr & 0x03]);
+		} else {
+#if defined(RP2350_BUILD)
+			/* No bridge: the byte leaves for a line with no cable */
+			usbserial_write_byte(val);
+#elif !defined(__wasm__)
+			ssize_t r;
+			do {
+				r = write(uart->out_fd, &val, 1);
+			} while (r == -1 && errno == EINTR);
+#endif
+		}
+		u8250_thr_empty(uart);
 		break;
 	case 1:
 		if (uart->lcr & (1 << 7)) {
 			uart->dlh = val;
 			break;
+		}
+		uart->ier = val & 0x0f;
+		if (uart->ier & 2) {
+			u8250_thr_empty(uart);
 		} else {
-			uart->ier = val & 0x0f;
-			if (uart->ier & 2) {
-#if defined(RP2350_BUILD)
-				if (!uart->tx_pending)
-					uart->ioready |= 2;
-#else
-				uart->ioready |= 2;
-#endif
-			} else {
-				uart->ioready &= ~2;
-			}
+			uart->ioready &= (uint8_t)~0x02;
+			uart->tx_wait = 0;
 			u8250_update_interrupts(uart);
 		}
+		break;
+	case 2:
+		if (((val ^ uart->fcr) & 0x01) || (val & 0x02)) {
+			uart->rx_count = 0;
+			uart->rx_irq = 0;
+#if defined(RP2350_BUILD)
+			/* A driver that starts wants no bytes from before */
+			if (!(uart->ier & 0x01) && !(uart->mcr & 0x10))
+				usbserial_discard_input();
+#endif
+		}
+		uart->fcr = val & 0xc1;
+		u8250_update_interrupts(uart);
 		break;
 	case 3: {
 #if defined(RP2350_BUILD)
@@ -553,56 +658,60 @@ void u8250_reg_write(U8250 *uart, int off, uint8_t val)
 		 */
 		if ((old_lcr & 0x80) && !(val & 0x80)) {
 			uint16_t divisor = (uint16_t)uart->dll | ((uint16_t)uart->dlh << 8);
-			if (divisor)
+			if (divisor) {
+				/* 9 bit times for the 10 of a character */
+				const uint32_t char_us = divisor * 78u;
+				if (uart->rx_char_us != char_us) {
+					uart->rx_char_us = char_us;
+					uart->rx_next = get_uticks();
+					uart->rx_count = 0;
+					uart->rx_irq = 0;
+					u8250_update_interrupts(uart);
+				}
 				usbserial_set_baudrate(115200u / divisor);
+			}
 		}
 #endif
 		break;
 	}
 	case 4:
-		/* MCR is part of the emulated 8250 only.  Do not mirror guest DTR/RTS
+		/* MCR is part of the emulated UART only.  Do not mirror guest DTR/RTS
 		 * onto the USB-UART adapter: the physical bridge is a transport layer,
 		 * not the guest's RS-232 connector.
 		 */
 		uart->mcr = val & 0x1f;
 		u8250_update_interrupts(uart);
 		break;
+	case 7:
+		uart->scr = val;
+		break;
 	}
 }
 
 void u8250_update(U8250 *uart)
 {
+	if (uart->tx_wait && u8250_tx_ready())
+		u8250_thr_empty(uart);
 #if defined(RP2350_BUILD)
-	if (uart->tx_pending) {
-		/* Keep exactly one byte in the emulated THR until TinyUSB accepts it.
-		 * If the USB serial interface disappears, release THR just as a real
-		 * UART would continue shifting data with no cable attached. */
-		if (!usbserial_connected() || usbserial_write_byte(uart->tx_byte)) {
-			uart->tx_pending = 0;
-			uart->ioready |= 0x02;
-			u8250_update_interrupts(uart);
+	/* Nobody listens. The end of the modem's last reply is not for the
+	 * program that opens the port next. */
+	if (!(uart->ier & 0x01) && !(uart->mcr & 0x10)) {
+		const uint32_t now = get_uticks();
+		if (now - uart->rx_used > 1000000u) {
+			uart->rx_used = now - 1000000u;
+			uart->rx_count = 0;
+			uart->rx_irq = 0;
+			usbserial_discard_input();
 		}
 	}
-
-	if (!(uart->mcr & 0x10) && !(uart->ioready & 1)) {
-		uint8_t value;
-		if (usbserial_read_byte(&value)) {
-			uart->in = value;
-			uart->ioready |= 1;
-			u8250_update_interrupts(uart);
-		}
-	}
-#elif !defined(_WIN32) && !defined(__wasm__)
-	if (IsKBHit()) {
-		if (!(uart->ioready & 1)) {
-			uart->in = ReadKBByte();
-			uart->ioready |= 1;
-			u8250_update_interrupts(uart);
-		}
-	}
-#else
-	(void)uart;  // Suppress unused parameter warning
 #endif
+	u8250_rx_fill(uart, true);
+	/* The PIC sees edges only.  A handler that serves one cause or a fixed
+	 * number of bytes and leaves the rest behind gets another one. */
+	if ((uart->mcr & 0x08) && !(u8250_iir(uart) & 0x01)) {
+		uart->set_irq(uart->pic, uart->irq, 0);
+		uart->set_irq(uart->pic, uart->irq, 1);
+	}
 }
 
 #define CMOS_FREQ 32768

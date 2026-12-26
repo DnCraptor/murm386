@@ -85,8 +85,10 @@ extern "C" {
 #define CFG_TUH_CDC_CH34X 1
 #define CFG_TUH_CDC_CP210X 1
 #define CFG_TUH_CDC_FTDI 1
-#define CFG_TUH_CDC_RX_BUFSIZE 2048
-#define CFG_TUH_CDC_TX_BUFSIZE 2048
+// TinyUSB's own buffers stay unused: usbserial.c carries the data. One packet
+// is the least that lets the driver start its first transfer.
+#define CFG_TUH_CDC_RX_BUFSIZE 64
+#define CFG_TUH_CDC_TX_BUFSIZE 64
 #define CFG_TUH_CDC_LINE_CONTROL_ON_ENUM 0x00
 #define CFG_TUH_CDC_LINE_CODING_ON_ENUM \
     { 1200, CDC_LINE_CODING_STOP_BITS_1, CDC_LINE_CODING_PARITY_NONE, 8 }

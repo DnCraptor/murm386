@@ -240,7 +240,7 @@ size_t psram_usable_size(void) {
 }
 
 void psram_reserve_top(size_t size) {
-    psram_reserved_top = size;
+    psram_reserved_top += size;
 }
 
 static uint32_t probe_readback;
