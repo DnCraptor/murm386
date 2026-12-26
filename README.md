@@ -86,4 +86,6 @@ firmware/m2p2p-386-HSTX-504-P66-b8d2152-clocks-stats.uf2: ca3f190-quakex87-stats
 firmware/m2p2p-386-HSTX-504-P66-b8d2152-clocks-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-8cfe0e1-core1-stats.uf2: b8d2152-clocks-stats plus: core 1 leaves the XIP cache to the guest, accesses at the edge of a page in assembly, fewer polls without input, 80-bit x87 numbers rounded to the nearest, JITMODE /M without pinned cache lines; with main 6782ad0 (COM port for the ESP32 modem).
 firmware/m2p2p-386-HSTX-504-P66-8cfe0e1-core1-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
-firmware/JITMODE.COM: tools/jitmode of 8cfe0e1; /M prints 26 lines, the last one is a check (0.0 is good).
+firmware/m2p2p-386-HSTX-504-P66-27f622a-past-stats.uf2: 8cfe0e1-core1-stats plus: with paging (Quake) the screen and the z-buffer go past the XIP cache, and REP MOVS and REP STOS of 64 bytes or more in 32-bit code do.
+firmware/m2p2p-386-HSTX-504-P66-27f622a-past-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/JITMODE.COM: tools/jitmode of 27f622a; shows the memory past the cache.
