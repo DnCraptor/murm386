@@ -54,17 +54,22 @@ uint8_t *vga_vbe101_write_span(VGAState *s, uint32_t addr, uint32_t *len);
 #endif
 
 /* The last part of the display memory (planes: from C400h on, behind three
- * pages of 320x200 or Wolfenstein's) is lent to the traces of fast32
- * (xlat_cache.c) while nothing of it is shown. What the guest has there is
- * in PSRAM then; the accesses in vga.c go there. */
+ * pages of 320x200 or Wolfenstein's; in mode 13h, which has 64 KB, much more)
+ * is lent to the traces of fast32 (xlat_cache.c) while nothing of it is
+ * shown. What the guest has there is in PSRAM then; the accesses in vga.c
+ * go there. */
 #if FAST16_JIT && FAST32 && !defined(MURM_EXT_HOST) && !defined(MURM_EXT_SLAVE)
 #define VGA_LENDS 1
 #define VGA_LENT_FROM 0x31000u
-#define VGA_LENT_BYTES (0x40000u - VGA_LENT_FROM)
+#ifndef VGA_LENT_CHAINED
+#define VGA_LENT_CHAINED 0x19000u       /* (as much as PSRAM has room for: TRACES_BLOCK) */
+#endif
+#define VGA_LENT_BYTES (0x40000u - VGA_LENT_CHAINED)    /* at most */
+/* From where on it can be lent now, or 0 */
+uint32_t vga_can_lend(void);
 /* NULL if it cannot be. copy: VGA_LENT_BYTES in PSRAM */
-uint8_t *vga_lend(uint8_t *copy);
+uint8_t *vga_lend(uint8_t *copy, uint32_t *size);
 void vga_take_back(void);
-bool vga_can_lend(void);
 extern uint32_t vga_lent_accesses;      /* since vga_lend() */
 extern volatile bool vga_lent_look;     /* vga_can_lend() may have changed: fast32_room() */
 /* For who uses the memory past vga.c: all is in its place. for_good: and
@@ -109,7 +114,12 @@ void vga_load_default_palette(VGAState *s, VGADefaultPalette palette);
 const uint8_t *vga_get_palette(VGAState *s);  // 768-byte RGB palette (256 x 3)
 int vga_is_palette_dirty(VGAState *s);        // Check and clear palette dirty flag
 void vga_get_palette16(VGAState *s, uint8_t *palette16);  // 48-byte EGA palette (16 x 3)
-int vga_get_graphics_mode(VGAState *s, int *width, int *height);  // 0=text,1=CGA4,2=EGA,3=VGA256,4=CGA2,5=ModeX,7=VBE packed8,9=VBE planar4
+int vga_get_graphics_mode(VGAState *s, int *width, int *height);  // 0=text,1=CGA4,2=EGA,3=VGA256,4=CGA2,5=ModeX,7=VBE packed8,9=VBE planar4,11=Hercules
+/* Hercules, machine reset. The character generator ROM has 256 characters of 14 lines,
+ * bit 7 leftmost. */
+void vga_hercules_reset(VGAState *s, const uint8_t *font);
+/* The same for TGA. Its character generator is in vga_tga.c. */
+void vga_tga_reset(VGAState *s);
 int vga_get_line_offset(VGAState *s);    // Line offset in words
 int vga_get_line_compare(VGAState *s);   // Scanline where address resets to 0
 bool vga_in_retrace(VGAState *s);        // Check if in vertical retrace
@@ -237,10 +247,61 @@ struct VGAState {
     /* Raw 6845 geometry is independent of VGA CRTC write protection. */
     uint8_t cga_cr1, cga_cr6;
     uint8_t cga_text_cols, cga_text_rows; /* zero cols = VGA/EGA path */
-    uint8_t cga_mode_control; /* legacy 3D8h color-burst selection */
+    uint8_t cga_mode_control; /* 3D8h: legacy color-burst selection, all of it for TGA; 3B8h of Hercules */
     uint8_t cga_color_select; /* last explicit 3D9h write */
     uint8_t cga_color_select_valid;
+    uint8_t hercules_config; /* 3BFh: 1 = allow graphics, 2 = allow page 1 (B8000) */
+    uint8_t tga_mode;  /* TGA register 3, see below */
+    uint8_t tga_pages; /* 3DFh of TGA */
 };
+
+/* Hercules only. Characters or 16-dot words of a row, which is also the
+ * distance between rows, and the first cell of the graphics page shown. */
+#define HERC_MODE_PAGE1 0x80    /* 3B8h */
+
+static inline int vga_hercules_columns(const VGAState *s)
+{
+    return s->cr[0x01];
+}
+
+static inline uint32_t vga_hercules_page(const VGAState *s)
+{
+    return s->cga_mode_control & HERC_MODE_PAGE1 ? 0x4000u : 0u;
+}
+
+/* Where the bare 6845 of Hercules and TGA has the cursor; false for a hidden one. */
+static inline __attribute__((always_inline)) bool vga_6845_cursor_info(
+        const VGAState *s, int *x, int *y, int *start, int *end)
+{
+    const int offset = (s->cr[0x0e] << 8 | s->cr[0x0f]) - (s->cr[0x0c] << 8 | s->cr[0x0d]);
+    const int width = s->cr[0x01] ? s->cr[0x01] : 80;
+    *x = offset % width;
+    *y = offset / width;
+    *start = s->cr[0x0a] & 0x1f;
+    *end = s->cr[0x0b] & 0x1f;
+    /* Bits 5-6 of register 10: 1 is a hidden cursor, 3 a blinking one. */
+    return (s->cr[0x0a] & 0x60) != 0x20 && *start <= *end;
+}
+
+/* TGA only. The registers of its video array are kept where the same ones of
+ * the VGA are: palette in ar[0-15], border in ar[11h], palette mask in ar[12h],
+ * index in ar_index. */
+#define TGA_MODE_FAST       0x01    /* 3D8h: 80 columns, or 160 bytes a line */
+#define TGA_MODE_GRAPHICS   0x02
+#define TGA_MODE_NO_BURST   0x04
+#define TGA_MODE_VIDEO      0x08
+#define TGA_MODE_640        0x10
+#define TGA_MODE_BLINK      0x20
+#define TGA_MODE2_HIRES_4   0x08    /* register 3: 640x200, 4 colours */
+#define TGA_MODE2_16_COLORS 0x10
+
+/* 3DFh: bits 0-2 are the page shown, 3-5 the page at B8000, in 16 KiB. With
+ * bit 7 pages have 32 KiB, and bit 0 of the number does not count. Offset of
+ * the page in the low three bits of PAGE. */
+static inline uint32_t vga_tga_page(const VGAState *s, unsigned page)
+{
+    return (uint32_t)(page & (s->tga_pages & 0x80 ? 6u : 7u)) << 14;
+}
 
 uint32_t get_uticks();
 

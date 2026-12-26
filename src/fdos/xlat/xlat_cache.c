@@ -550,13 +550,14 @@ bool fast32_loaded;
 #define ROOM_WAIT (1u << 20)            /* us */
 #define ROOM_WAIT_MAX (64u << 20)
 #endif
-static uint32_t room_next, room_wait, room_from;        /* us */
+static uint32_t room_next, room_wait, room_from, room_less;     /* us */
 #if FAST16_STATS
 static uint32_t room_at;
 #endif
 static bool room_lent, room_never;
 static uint8_t *traces_block;
-static uint8_t *room_copy(void) { return traces_block + ALIGN8(jit16_memory_size); }
+static uint8_t *room_copy(void) { return traces_block + JIT32_MEMORY; }
+static uint32_t room_begins;            /* in the display memory */
 static uint8_t *room_l1;                /* what the traces have otherwise */
 static uint32_t room_l1_size;
 static void fast32_room_back(void)
@@ -567,6 +568,20 @@ static void fast32_room_back(void)
     room_lent = false;
     room_next = timer_hw->timerawl + room_wait;
     if (room_wait < ROOM_WAIT_MAX) room_wait *= 2u;
+}
+static void lend_room(uint32_t now)
+{
+    uint32_t size;
+    uint8_t *const place = vga_lend(room_copy(), &size);
+    if (!place) return;
+    room_begins = 0x40000u - size;
+    room_from = room_less = now;
+    room_lent = true;
+#if FAST16_STATS
+    room_at = now;
+    fast16_stats.rooms++;
+#endif
+    jit32_move(place, size);
 }
 /* run_guest(), when vga_lent_look is set and no trace is on the stack */
 void fast32_room(void)
@@ -585,7 +600,16 @@ void fast32_room(void)
             vga_lent_accesses = 0;
             room_from = now;
         }
-        if (busy || room_never || !vga_can_lend()) fast32_room_back();
+        const uint32_t begins = vga_can_lend();
+        if (busy || room_never || !begins || begins > room_begins) fast32_room_back();
+        else if (begins == room_begins) room_less = now;
+        else if (now - room_less > ROOM_WAIT) {         /* mode 13h since then: there is more */
+            const uint32_t wait = room_wait;
+            fast32_room_back();
+            room_wait = wait;
+            room_next = now;
+            lend_room(now);
+        }
         return;
     }
     if (room_never) return;
@@ -593,16 +617,7 @@ void fast32_room(void)
         if ((int32_t)(room_next - now) < (int32_t)room_wait) room_next = now + room_wait;
         return;
     }
-    if ((int32_t)(now - room_next) < 0 || !jit32_full()) return;
-    uint8_t *const place = vga_lend(room_copy());
-    if (!place) return;
-    room_from = now;
-    room_lent = true;
-#if FAST16_STATS
-    room_at = now;
-    fast16_stats.rooms++;
-#endif
-    jit32_move(place, VGA_LENT_BYTES);
+    if ((int32_t)(now - room_next) >= 0 && jit32_full()) lend_room(now);
 }
 void vga_whole(bool for_good)
 {
@@ -737,14 +752,20 @@ static uint8_t *traces_block;
 /* It is where the native programs have their stacks, not in XMS, while none
  * of them runs (xlat_stacks_enter()). */
 static bool traces_in_stacks;
+#if FAST32                      /* the traces of fast32, and the display memory's copy */
+#define TRACES_FAST32 (JIT32_MEMORY + ROOM_COPY)
+#else
+#define TRACES_FAST32 0u
+#endif
+#define TRACES_MEMORY (ALIGN8(jit16_memory_size) > TRACES_FAST32 ? ALIGN8(jit16_memory_size) : TRACES_FAST32)
 #if FAST16_STATS
-#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY + FAST16_STATS_MEMORY)
+#define TRACES_BLOCK (TRACES_MEMORY + FAST16_STATS_MEMORY)
 void *fast16_stats_memory(void)
 {
-    return st ? st->stats : traces_block ? traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY : NULL;
+    return st ? st->stats : traces_block ? traces_block + TRACES_MEMORY : NULL;
 }
 #else
-#define TRACES_BLOCK (ALIGN8(jit16_memory_size) + ROOM_COPY)
+#define TRACES_BLOCK TRACES_MEMORY
 #endif
 /* What a native program that runs guest programs (WINN) must have left */
 #define NATIVE_SPARE (1024u << 10)
@@ -769,7 +790,7 @@ void *jit16_memory(uint32_t size)
         return NULL;
     }
 #if FAST16_STATS
-    xlat_memset(traces_block + ALIGN8(jit16_memory_size) + ROOM_COPY, 0, FAST16_STATS_MEMORY);
+    xlat_memset(traces_block + TRACES_MEMORY, 0, FAST16_STATS_MEMORY);
 #endif
     return traces_block;
 }
@@ -1686,8 +1707,7 @@ void xlat_stacks_leave(void)
      * programs: they go to the block that is there from now on. */
     uint8_t *const next = release_pending || gap_rt ? NULL : fdos_native_stack_arena_idle(TRACES_BLOCK);
     if (next) {
-        const uint32_t at = ALIGN8(jit16_memory_size) + ROOM_COPY;
-        xlat_memcpy(next + at, traces_block + at, FAST16_STATS_MEMORY);
+        xlat_memcpy(next + TRACES_MEMORY, traces_block + TRACES_MEMORY, FAST16_STATS_MEMORY);
         give_back();
         if (traces_block || release_pending) return;
         traces_block = next;

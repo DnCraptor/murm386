@@ -17,6 +17,13 @@
 /* Shared PIO and HSTX VGA row: clk_hstx = 504/4 MHz, three cycles/pixel. */
 #define MURM_TIMING_800_60_VGA(X) X(42000000u, 800, 600, 48, 154, 106, 1, 4, 23, 1, 4)
 #define MURM_TIMING_800_60_DVI(X) X(33600000u, 800, 600, 8, 48, 40, 1, 4, 20, 1, 0)
+/* Hercules. HDMI, PIO and HSTX: the clock and the totals of 640x480, with the
+ * blanking cut to 80 pixels, so neither the divider nor the audio changes. */
+#define MURM_TIMING_720_HDMI(X) X(25200000u, 720, 480, 8, 48, 24, 10, 2, 33, 0, 4)
+/* VGA, PIO and HSTX: 720 of 900 pixels, the same part of the line as 640 of
+ * 800. An even number of lines, for the two buffers of the PIO output.
+ * HSTX: clk_hstx = 504/3 MHz, six cycles/pixel. */
+#define MURM_TIMING_720_VGA(X) X(28000000u, 720, 480, 20, 108, 52, 10, 2, 32, 0, 3)
 
 #define MURM_TIMING_PCLK(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) (p)
 #define MURM_TIMING_HTOTAL(p, w, h, fp, hs, bp, vf, vs, vb, pos, div) ((w) + (fp) + (hs) + (bp))

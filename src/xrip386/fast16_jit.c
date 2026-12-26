@@ -215,16 +215,23 @@ static struct jit16_memory {
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[JIT16_TRACES];          /* compact() */
 } *J;
-#if FAST32
-const uint32_t jit16_memory_size = sizeof(struct jit16_memory) > JIT32_MEMORY ? sizeof(struct jit16_memory) : JIT32_MEMORY;
-#else
 const uint32_t jit16_memory_size = sizeof(struct jit16_memory);
-#endif
 bool jit16_busy, jit16_on, jit16_stale;
 #define rec (J->path)
 #define CS_OF(i) rec.cs[i]
 #define T (J->t)
 #define trace (J->traces)
+#define HEATS table.heat
+#define COUNTS table.count
+#define SLOTS table.slot
+#define N_SLOTS (1u << JIT16_BITS)
+#define MAX_TRACES JIT16_TRACES
+#define TRACE_AT(k) (&trace[number[k] & ~GOES])
+#define RANGE(t, r) ((t)->range[r])
+#define SITE(t, i) ((t)->site[i])
+#define MOVE_FACTS(k, to) ((void)0)
+#define HOT JIT16_HOT
+#define BATCH JIT16_BATCH
 
 #define HEAD 4u
 #define STATS jit16_stats

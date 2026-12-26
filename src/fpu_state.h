@@ -7,4 +7,8 @@
 #define FPU_CW    8
 #define FPU_SW    10
 #define FPU_F     12            /* the registers as floats */
+#define FPU_ST    48            /* as doubles, */
+#define FPU_RAW   112           /* with 80 bits (12 bytes each); */
+#define FPU_TAGR  208           /* FPU_ST has it, from FPU_RAW; */
+#define FPU_TAGW  209           /* FPU_ST has it, and FPU_RAW not */
 #endif

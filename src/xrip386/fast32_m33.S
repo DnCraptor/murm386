@@ -96,7 +96,7 @@
 
 #define X_WLO     -48           /* where a store needs no look at translated code: from here, */
 #define X_WSIZE   -44           /* so many bytes */
-#define X_TABLE   -52           /* the traces (jit16_tables.slot), or 0 */
+#define X_TABLE   -52           /* the traces (jit32_place.slot), or 0 */
 #define X_CUT     -56           /* a trace should start at EIP */
 #define X_SS      -64           /* the base of the stack segment */
 #define X_SM      -68           /* the part of ESP that is the stack pointer */
@@ -543,7 +543,9 @@ fast32_cold:
 .Llook:
     ldr     r1, [r7, #X_TABLE]
     cbz     r1, .Lnext
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r2, =jit32_place
+    ldr     r2, [r2, #8]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1645,8 +1647,9 @@ fast32p_sync:
 /* To EIP r0 */
     FN      f32j_goto
     push    {r1, r2}
-    ldr     r1, =jit16_tables + JIT16_HEAT
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r1, =jit32_place
+    ldrd    r1, r2, [r1, #4]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1665,8 +1668,9 @@ fast32p_sync:
     FN      f32j_link
     ldr     r0, [lr, #-1]
     push    {r1, r2}
-    ldr     r1, =jit16_tables + JIT16_HEAT
-    ubfx    r2, r0, #0, #JIT16_BITS
+    ldr     r1, =jit32_place
+    ldrd    r1, r2, [r1, #4]
+    ands    r2, r2, r0
     add     r1, r1, r2, lsl #3
     .rept JIT16_PROBES
     ldrd    r2, r12, [r1], #8
@@ -1689,7 +1693,8 @@ fast32p_sync:
     push    {r1-r3, lr}
     ldr     r12, =fast32_tables
     ldrh    r2, [lr, #-19]      /* its number */
-    ldr     r1, =jit16_tables
+    ldr     r1, =jit32_place
+    ldr     r1, [r1]
     ldrh    r3, [r1, r2, lsl #1]
     adds    r3, r3, #(JIT32_RUN / 64)
     strh    r3, [r1, r2, lsl #1]
@@ -3285,9 +3290,57 @@ fast32p_sync:
     b       2b
 .Lc_d8:
     FPU_C   0
+.Lm_da:                         /* integers */
+    RD32    r2
+    add     r3, r2, #0x1000000
+    cmp     r3, #0x2000000      /* a float has it */
+    bhs.w   .Lc_da
+    vmov    s1, r2
+    TOS     .Lc_da, ldrh
+1:  vcvt.f32.s32 s1, s1
+    b       2b
+.Lm_de:
+    RD16    r2
+    sxth    r2, r2
+    vmov    s1, r2
+    TOS     .Lc_de, ldrh
+    b       1b
+.macro FLOAT64 c, wide           /* r0 = the bits of the float that the double at r0 is; to \wide: r3 and r2 have it */
+    RD32    r3
+    adds    r0, r0, #4
+    RD32    r2
+    subs    r0, r0, #4
+    lsls    r12, r3, #3
+    bne.w   \wide
+    bic     r12, r2, #0x80000000
+    sub     r12, r12, #(896 << 20)
+    sub     r12, r12, #(1 << 20)
+    cmp     r12, #(254 << 20)
+    bhs     95f
+    add     r12, r12, #(1 << 20)
+    and     r0, r2, #0x80000000
+    orr     r0, r0, r12, lsl #3
+    orr     r0, r0, r3, lsr #29
+94:
+    .subsection 1
+95: orrs    r12, r3, r2, lsl #1 /* 0 */
+    bne.w   \c
+    mov     r0, r2
+    b.w     94b
+    .previous
+.endm
+.Lm_dc:
+    ldr     r3, [r7, #X_FPU]
+    ldrh    r2, [r3, #FPU_WIDE]
+    cmp     r2, #0
+    bne     .Lc_dc
+    FLOAT64 .Lc_dc, .Lc_dc
+    vmov    s1, r0
+    TOS     .Lc_dc, ldrh
+    b       2b
 .Lo_dc:
     START
-    MODRM   .Lc_dc              /* (a double) */
+    MODRM   .Lm_dc
     TOS     .Lc_dc, ldrh
     STI
     vldr    s0, [r12, #FPU_F]
@@ -3297,7 +3350,7 @@ fast32p_sync:
     FPU_C   4
 .Lo_de:
     START
-    MODRM   .Lc_de              /* (a word) */
+    MODRM   .Lm_de
     TOS     .Lc_de, ldrh
     STI
     vldr    s0, [r12, #FPU_F]
@@ -3403,13 +3456,14 @@ fast32p_sync:
     cmp     r2, #1
     beq     .Lc_db
     cmp     r2, #3
-    bhi     .Lc_db
+    bhi     .Lm_real80
     cmp     r2, #0
     bne     2f
     RD32    r2                  /* FILD */
     add     r3, r2, #0x1000000
     cmp     r3, #0x2000000      /* a float has it */
     bhs     .Lc_db
+.Lf_int:
     vmov    s0, r2
     ldr     r3, [r7, #X_FPU]
     vcvt.f32.s32 s0, s0
@@ -3427,10 +3481,184 @@ fast32p_sync:
     bne     .Lc_db
     vmov    r2, s0
     b       3b
+.Lm_real80:
+    cmp     r2, #7
+    beq     .Lfstp80
+    cmp     r2, #5
+    bne     .Lc_db
+    RD32    r3                  /* FLD, 80 bits: as setraw() */
+    cmp     r3, #0
+    bne     .Lc_db
+    adds    r0, r0, #4
+    RD32    r2
+    adds    r0, r0, #4
+    RD16    r3
+    subs    r0, r0, #8
+    lsls    r12, r2, #24
+    bne     .Lc_db
+    ubfx    r12, r3, #0, #15
+    cmp     r2, #0
+    bpl     1f
+    sub     r12, r12, #(16383 - 127)
+    subs    r12, r12, #1
+    cmp     r12, #254
+    bhs     .Lc_db
+    add     r12, r12, #1
+    lsrs    r0, r3, #15
+    lsls    r0, r0, #31
+    orr     r0, r0, r12, lsl #23
+    ubfx    r2, r2, #8, #23
+    orrs    r0, r0, r2
+2:  ldr     r3, [r7, #X_FPU]
+    b       .Lf_push
+1:  orrs    r12, r12, r2        /* 0 */
+    bne     .Lc_db
+    lsrs    r0, r3, #15
+    lsls    r0, r0, #31
+    b       2b
 
+/* ST0 is a wide one, or another is (r2 = FPU_WIDE); \d = its number, and
+ * back with its place at 1b, if it is not the one. */
+.macro WIDE_ST0 d
+    ldrb    \d, [r3, #FPU_TOP]
+    lsrs    r2, r2, \d
+    lsls    r2, r2, #31
+    itt     pl
+    addpl   \d, r3, \d, lsl #2
+    bpl     1b
+.endm
+.Lfstp80:
+    TOS     5f
+1:  ldr     r2, [r12, #FPU_F]
+    lsls    r12, r2, #1
+    beq     3f
+    sub     r3, r12, #0x01000000
+    cmp     r3, #0xFE000000
+    bhs     .Lc_db              /* a denormal, infinite, NaN */
+    lsrs    r12, r12, #24
+    add     r12, r12, #(16383 - 127)
+    lsrs    r3, r2, #31
+    orr     r12, r12, r3, lsl #15
+    lsls    r3, r2, #8
+    orr     r3, r3, #0x80000000
+    movs    r2, #0
+2:  push    {r3, r12}           /* r2, r3, r12: the 80 bits */
+    WR32
+    ldr     r2, [sp]
+    adds    r0, r0, #4
+    WR32
+    pop     {r2, r3}
+    mov     r2, r3
+    adds    r0, r0, #4
+    WR16
+    b       .Lf_stored
+3:  lsrs    r12, r2, #31
+    lsls    r12, r12, #15
+    movs    r3, #0
+    movs    r2, #0
+    b       2b
+5:  WIDE_ST0 r12
+    ldrb    r2, [r3, #FPU_TAGW]
+    lsrs    r2, r2, r12
+    lsls    r2, r2, #31
+    bmi     4f
+    add     r12, r12, r12, lsl #1
+    add     r12, r3, r12, lsl #2
+    ldr     r2, [r12, #FPU_RAW]
+    ldr     r3, [r12, #FPU_RAW + 4]
+    ldrh    r12, [r12, #FPU_RAW + 8]
+    b       2b
+4:  add     r12, r3, r12, lsl #3
+    ldr     r2, [r12, #FPU_ST]
+    ldr     r3, [r12, #FPU_ST + 4]
+    ubfx    r12, r3, #20, #11
+    add     r12, r12, #1
+    lsrs    r12, r12, #1
+    lsls    r12, r12, #22       /* 0, a denormal, infinite, NaN */
+    beq     .Lc_db
+    ubfx    r12, r3, #20, #11
+    add     r12, r12, #(16383 - 1023)
+    cmp     r3, #0
+    it      mi
+    orrmi   r12, r12, #0x8000
+    lsls    r3, r3, #11
+    orr     r3, r3, #0x80000000
+    orr     r3, r3, r2, lsr #21
+    lsls    r2, r2, #11
+    b       2b
+
+.Lm_dd:
+    ubfx    r2, r1, #3, #3
+    cmp     r2, #0
+    beq     .Lfld64
+    subs    r2, r2, #2
+    cmp     r2, #1
+    bhi     .Lc_dd
+    TOS     5f                  /* FST, FSTP, a double */
+1:  ldr     r2, [r12, #FPU_F]
+    lsls    r12, r2, #1
+    beq     3f
+    sub     r3, r12, #0x01000000
+    cmp     r3, #0xFE000000
+    bhs     .Lc_dd              /* a denormal, infinite, NaN */
+    and     r3, r2, #0x80000000
+    orr     r3, r3, r12, lsr #4
+    add     r3, r3, #(896 << 20)
+    lsls    r2, r2, #29
+2:  push    {r3, r12}           /* r2, r3: the 64 bits */
+    WR32
+    pop     {r2, r3}
+    adds    r0, r0, #4
+    WR32
+.Lf_stored:                     /* FSTP: it goes, maybe a wide one */
+    lsls    r1, r1, #28
+    bpl     4f
+    ldr     r3, [r7, #X_FPU]
+    ldrb    r2, [r3, #FPU_TOP]
+    ldrb    r0, [r3, #FPU_WIDE]
+    movs    r1, #1
+    lsls    r1, r1, r2
+    bics    r0, r0, r1
+    strb    r0, [r3, #FPU_WIDE]
+    POP_ST
+4:  NEXT
+3:  mov     r3, r2
+    movs    r2, #0
+    b       2b
+5:  WIDE_ST0 r12
+    ldrh    r2, [r3, #FPU_TAGR]
+    orr     r2, r2, r2, lsr #8
+    lsrs    r2, r2, r12
+    lsls    r2, r2, #31
+    bpl     .Lc_dd              /* (only with 80 bits) */
+    add     r12, r3, r12, lsl #3
+    ldr     r2, [r12, #FPU_ST]
+    ldr     r3, [r12, #FPU_ST + 4]
+    b       2b
+.Lfld64:
+    FLOAT64 .Lc_dd, 6f
+    ldr     r3, [r7, #X_FPU]
+    b       .Lf_push
+6:  ldr     r0, [r7, #X_FPU]    /* as fpset() */
+    ldrb    r12, [r0, #FPU_TOP]
+    sub     r12, r12, #1
+    and     r12, r12, #7
+    strb    r12, [r0, #FPU_TOP]
+    add     r1, r0, r12, lsl #3
+    str     r3, [r1, #FPU_ST]
+    str     r2, [r1, #FPU_ST + 4]
+    movs    r1, #1
+    lsl     r1, r1, r12
+    ldrb    r2, [r0, #FPU_WIDE]
+    ldrb    r3, [r0, #FPU_TAGW]
+    orrs    r2, r2, r1
+    orrs    r3, r3, r1
+    strb    r2, [r0, #FPU_WIDE]
+    strb    r3, [r0, #FPU_TAGW]
+    NEXT
 .Lo_dd:
     START
-    MODRM   .Lc_dd
+    MODRM   .Lm_dd
     ubfx    r2, r1, #3, #3
     subs    r2, r2, #2
     cmp     r2, #1
@@ -3447,12 +3675,62 @@ fast32p_sync:
     FPU_C   5
 .Lo_da:
     START
-    MODRM   .Lc_da
+    MODRM   .Lm_da
+    cmp     r1, #0xE9           /* FUCOMPP */
+    bne     .Lc_da
+    TOS     .Lc_da
+    STI
+    vldr    s0, [r12, #FPU_F]
+    vldr    s1, [r0, #FPU_F]
+    bl      .Lf_compare
+    add     lr, r7, #T_EA
+    ldrb    r2, [r3, #FPU_TOP]
+    adds    r2, r2, #2
+    and     r2, r2, #7
+    strb    r2, [r3, #FPU_TOP]
+    NEXT
 .Lc_da:
     FPU_C   2
+.Lm_df:
+    ubfx    r2, r1, #3, #3
+    cmp     r2, #5
+    beq     1f
+    cmp     r2, #7
+    beq     2f
+    cmp     r2, #0
+    bne     .Lc_df
+    RD16    r2                  /* FILD */
+    sxth    r2, r2
+    b       .Lf_int
+1:  RD32    r2                  /* FILD, 64 bits */
+    adds    r0, r0, #4
+    RD32    r3
+    subs    r0, r0, #4
+    cmp     r3, r2, asr #31
+    bne     .Lc_df
+    add     r3, r2, #0x1000000
+    cmp     r3, #0x2000000
+    bhs     .Lc_df
+    b       .Lf_int
+2:  TOS     .Lc_df              /* FISTP, 64 bits */
+    ldr     r2, [r3, #FPU_MODE]
+    vldr    s0, [r12, #FPU_F]
+    vmsr    fpscr, r2
+    vcvtr.s32.f32 s0, s0
+    vmrs    r3, fpscr
+    movs    r2, #0
+    vmsr    fpscr, r2
+    lsls    r3, r3, #31
+    bne     .Lc_df
+    vmov    r2, s0
+    WR32
+    asrs    r2, r2, #31
+    adds    r0, r0, #4
+    WR32
+    b       .Lf_stored
 .Lo_df:
     START
-    MODRM   .Lc_df
+    MODRM   .Lm_df
     cmp     r1, #0xE0
     bne     .Lc_df
     ldr     r3, [r7, #X_FPU]    /* FNSTSW AX */

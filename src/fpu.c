@@ -148,7 +148,9 @@ struct FPU {
 _Static_assert(offsetof(struct FPU, mode) == FPU_MODE && offsetof(struct FPU, wide) == FPU_WIDE &&
 	       offsetof(struct FPU, precise) == FPU_WIDE + 1 && offsetof(struct FPU, cw) == FPU_CW &&
 	       offsetof(struct FPU, sw) == FPU_SW && offsetof(struct FPU, top) == FPU_TOP &&
-	       offsetof(struct FPU, f) == FPU_F, "fpu_state.h");
+	       offsetof(struct FPU, f) == FPU_F && offsetof(struct FPU, st) == FPU_ST &&
+	       offsetof(struct FPU, rawst) == FPU_RAW && sizeof(F80) == 12 && offsetof(struct FPU, rawtagr) == FPU_TAGR &&
+	       offsetof(struct FPU, rawtagw) == FPU_TAGW, "fpu_state.h");
 
 static void setcw(FPU *fpu, u16 cw)
 {
@@ -248,6 +250,12 @@ static void setraw(FPU *fpu, unsigned int idx, F80 raw)
 	if (!raw.mant0 && !(raw.mant1 & 0xff) && raw.mant1 >> 31 && (raw.high & 0x7fffu) - (BIAS80 - 126u) < 254u) {
 		const union union32 u = { .i = (uint32_t)(raw.high >> 15) << 31 |
 			((raw.high & 0x7fffu) - (BIAS80 - 127u)) << 23 | (raw.mant1 >> 8 & 0x7fffffu) };
+		fpu->f[idx] = u.f;
+		fpu->wide &= ~mask;
+		return;
+	}
+	if (!(raw.mant0 | raw.mant1 | (raw.high & 0x7fffu))) {
+		const union union32 u = { .i = (uint32_t)raw.high << 16 };
 		fpu->f[idx] = u.f;
 		fpu->wide &= ~mask;
 		return;

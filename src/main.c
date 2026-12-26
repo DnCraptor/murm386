@@ -2536,7 +2536,7 @@ static bool init_emulator(void) {
     pc->pcspk_enabled = config_get_pcspeaker();
     pc->adlib_enabled = config_get_adlib();
     pc->sb16_enabled = config_get_soundblaster();
-    pc->tandy_enabled = config_get_tandy();
+    pc->tandy_enabled = config_get_tandy() || video_profile_is_tga();
     pc->covox_enabled = config_get_covox();
     pc->mpu401_enabled = config_get_mpu401();
     pc->dss_enabled = config_get_dss();
@@ -3140,7 +3140,7 @@ int main(void) {
         guest_ram_base == (uint8_t *)PSRAM_BASE_ADDR && !ega128_paging_active()) {
         extern uint8_t gfx_buffer[];
         extern uint8_t __gfx_buffer_end__;
-        core0_stack_floor_runtime = (uintptr_t)gfx_buffer + video_profile_vram_size();
+        core0_stack_floor_runtime = (uintptr_t)gfx_buffer + video_profile_tail_offset();
         core0_stack_top_runtime = (uintptr_t)&__gfx_buffer_end__;
         core0_stack_uses_gfx_buffer = true;
         core0_stack_switch_and_continue(core0_stack_top_runtime);

@@ -1,7 +1,9 @@
 /*
  * Traces for fast32: hot paths of flat 32-bit protected-mode code as
  * Cortex-M33 code in SRAM. What a trace is, fast16_jit.c tells; the two share
- * jit_traces.inl and, one at a time, the tables in SRAM.
+ * jit_traces.inl and, one at a time, the tables in SRAM. With the room of
+ * the lent display memory the tables are larger ones, there and in the SRAM
+ * that the traces had before (use_room()).
  *
  * All eight guest registers are in host registers throughout, so traces link
  * to each other and to themselves by one branch:
@@ -141,6 +143,7 @@ static void insn_flags(const pm32_insn_t *in, unsigned *def, unsigned *use)
     case PM32_STRING:
         if (!in->rep && (in->sub & ~9u) == 0xA6) d = F_ALL;
         break;
+    case PM32_BIT: d = F_C; break;
     case PM32_MOV: case PM32_LEA: case PM32_MOVZX: case PM32_MOVSX: case PM32_XCHG: case PM32_NOT: case PM32_PUSH:
     case PM32_POP: case PM32_CALL: case PM32_JMP: case PM32_NOP: case PM32_LEAVE: case PM32_CBW: case PM32_CWD:
     case PM32_CLD: case PM32_STD: case PM32_STACK: case PM32_XLAT: case PM32_IO:
@@ -190,28 +193,39 @@ static unsigned flags_read_at(uint32_t ip, unsigned depth)
 /* ---- traces ---- */
 /* A call out of a trace that may end it, by its return address: the next
  * instruction, and how many the trace has left */
-typedef struct { uint16_t off; uint8_t rest, x87; uint32_t ip; } site_t;       /* x87: which one of the trace's x87_out, from 1 */
+typedef struct __attribute__((packed)) { uint16_t off; uint8_t rest, x87; uint32_t ip; } site_t;       /* x87: which one of the trace's x87_out, from 1 */
 /* What s9 to s23 have that goes to struct FPU at an exit: for each register
  * four bits, 0 or which one, from 1; and TOP, or X87_SAME */
-typedef struct { uint32_t in; uint8_t top; } x87_out_t;
+typedef struct __attribute__((packed)) { uint32_t in; uint8_t top; } x87_out_t;
 #define X87_SAME 0xFFu
 #define X87_OUTS 12u
-typedef struct {
+typedef struct __attribute__((packed)) { uint32_t lo, hi; } range_t;
+/* The facts of a trace are in PSRAM, where its code is in the arena, times
+ * 7/4 bytes a word: they are in one row, too. */
+typedef struct __attribute__((packed)) {
     uint32_t base, ip;          /* base: stack_key when it was made */
     uint16_t len;
-    uint8_t live, n, n_sites, n_ranges;
-    struct { uint32_t lo, hi; } range[12];
-    site_t site[JIT32_SITES];
-    uint32_t x87_in[X87_OUTS];  /* x87_out_t */
-    uint8_t x87_top[X87_OUTS];
+    uint8_t live, n, n_sites, n_ranges, n_outs;
+    uint8_t misses;             /* checks before a loop that failed, lately */
+    range_t range[];            /* then its sites, then x87_out_t of some of them */
 } trace_t;
+#define RANGES 12u
+#define FACTS(words) ((words) * 7u / 4u)
+#define FACT_WORDS(bytes) (((bytes) * 4u + 6u) / 7u)
 #define slot_t jit16_slot_t
-#define table jit16_tables
-#define start jit16_start
-#define number jit16_number
-static unsigned n_traces;
-static uint8_t *arena;
-static uint32_t arena_size;
+static uint16_t *start = jit16_start, *number = jit16_number;
+static unsigned n_traces, max_traces = JIT16_TRACES;
+static uint8_t *arena, *home;                   /* home: what they have when no more is lent */
+static uint32_t arena_size, home_size;
+struct jit32_place jit32_place = { jit16_tables.heat, jit16_tables.slot, (1u << JIT16_BITS) - 1u };
+#ifndef JIT32_ROOM                              /* of the arena, at most */
+#if VGA_LENDS
+#define JIT32_ROOM VGA_LENT_BYTES
+#else
+#define JIT32_ROOM 0x9000u
+#endif
+#endif
+#define MOST(a, b) ((a) > (b) ? (a) : (b))
 
 /* In PSRAM */
 struct rec {
@@ -297,16 +311,16 @@ struct translation {
     bool keep[JIT16_MAX];       /* the word looked up here is used again */
     uint8_t favourite;          /* the register for r6 */
     bool lr_stays;              /* it has what is to be stored */
+    uint32_t lo_at;             /* there r12 is a register and the lowest displacement of its room */
     want_t want[8];
 };
 static struct jit32_memory {
     struct rec path;
     struct translation t;
-    trace_t traces[JIT16_TRACES];
+    uint8_t facts[FACTS(JIT32_ROOM / 4u)];
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
-    uint16_t to[JIT16_TRACES];
-    uint8_t misses[JIT16_TRACES];       /* checks before a loop that failed, lately */
+    uint16_t to[MOST(JIT16_TRACES, JIT32_TRACES)];
     uint32_t mixed[MIXED];      /* heads of loops whose checks failed often; instructions with such a look() */
     unsigned n_mixed;
     uint32_t soft[SOFT];        /* constants that the program patches */
@@ -325,8 +339,21 @@ _Static_assert(sizeof(struct jit32_memory) <= JIT32_MEMORY, "");
 #define rec (J->path)
 #define CS_OF(i) 0u
 #define T (J->t)
-#define trace (J->traces)
+#define HEATS (jit32_place.heat)
+#define COUNTS ((uint8_t *)jit32_place.slot - N_COUNTS)
+#define SLOTS (jit32_place.slot)
+#define N_SLOTS (jit32_place.slots + 1u)
+#define MAX_TRACES max_traces
+#define TRACE_AT(k) ((trace_t *)(void *)(J->facts + FACTS((uint32_t)start[k])))
+#define RANGE(t, r) ((t)->range[r])
+#define SITES(t) ((site_t *)(void *)((t)->range + (t)->n_ranges))
+#define SITE(t, i) (SITES(t)[i])
+#define OUTS(t) ((x87_out_t *)(void *)(SITES(t) + (t)->n_sites))
+#define FACTS_SIZE(ranges, sites, outs) (sizeof(trace_t) + (ranges) * sizeof(range_t) + (sites) * sizeof(site_t) + (outs) * sizeof(x87_out_t))
+#define MOVE_FACTS(k, to) memmove(J->facts + FACTS((uint32_t)(to)), t, FACTS_SIZE(t->n_ranges, t->n_sites, t->n_outs))
 
+#define HOT (max_traces > JIT16_TRACES ? JIT32_HOT : JIT16_HOT)
+#define BATCH (max_traces > JIT16_TRACES ? JIT32_BATCH : JIT16_BATCH)
 #define HEAD 8u                 /* its number, its EIP */
 #define STATS jit32_stats
 #define UNLINKED(at, x) branch_bits(at, (uint32_t)(uintptr_t)H->link, true)
@@ -478,13 +505,13 @@ static void put_exit(uint32_t at, uint32_t ip)
  * SUBS, IT and BL (nothing returns there but after them) */
 static void kill(unsigned k)
 {
-    trace_t *const t = &trace[number[k]];
+    trace_t *const t = TRACE_AT(k);
     const uint32_t at = (uint32_t)(uintptr_t)arena + 4u * start[k] + HEAD;
     slot_t *const s = slot_of(t->base, t->ip);
     if (s && (s->code & ~1u) == at) s->tag = GONE;
     put_exit(at, t->ip);
     t->live = 0;
-    table.heat[number[k]] = 0;
+    HEATS[number[k]] = 0;
     jit32_stats.live--;
     jit32_stats.killed++;
 }
@@ -497,8 +524,8 @@ uint64_t __attribute__((used)) jit32_store(uint32_t address, uint32_t value, uin
     if (size == 4u && address - jit32_code < jit32_code_size && is_soft(address)) {
         /* The trace is older than that: a new one writes it itself. */
         const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
-        trace_t *const t = &trace[number[k]];
-        if (t->live && ++J->misses[number[k]] >= 32u) { kill(k); jit32_killed = 1; }
+        trace_t *const t = TRACE_AT(k);
+        if (t->live && ++t->misses >= 32u) { kill(k); jit32_killed = 1; }
     }
     if (!jit32_killed) return 0;
     jit32_killed = 0;
@@ -538,9 +565,8 @@ uint32_t __attribute__((used)) jit32_access(uint32_t *r, uint32_t ret)
 void __attribute__((used)) jit32_missed(uint32_t ret)
 {
     const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
-    trace_t *const t = &trace[number[k]];
-    uint8_t *const misses = &J->misses[number[k]];
-    if (!t->live || ++*misses < 32u || *misses * 8u < table.heat[number[k]]) return;
+    trace_t *const t = TRACE_AT(k);
+    if (!t->live || ++t->misses < 32u || t->misses * 8u < HEATS[number[k]]) return;
     J->mixed[J->n_mixed++ % MIXED] = t->ip;
     kill(k);
 }
@@ -560,7 +586,8 @@ uint32_t __attribute__((used)) jit32_look(const uint32_t *r, uint32_t ret)
     const uint32_t word = f32p_look(r[saved_at[code[code[-3] == MOV_R0_LR ? -9 : -8] & 15u]]);
     if (word > 1u) return word;
     const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
-    if (trace[number[k]].live && ++J->misses[number[k]] >= 32u) {       /* the next one has another way there */
+    trace_t *const t = TRACE_AT(k);
+    if (t->live && ++t->misses >= 32u) {                /* the next one has another way there */
         const uint32_t ip = site_at(ret)->ip;
         if (!is_mixed(ip)) J->mixed[J->n_mixed++ % MIXED] = ip;
         kill(k);
@@ -582,7 +609,8 @@ static bool access_page(uint32_t *r, uint32_t ret, uint32_t address, uint32_t *v
     (void)f32p_look(address);
     if (size == 4u && address - J->code_lo < J->code_hi - J->code_lo && is_soft(address)) {
         const unsigned k = index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2);
-        if (trace[number[k]].live && ++J->misses[number[k]] >= 32u) { kill(k); jit32_killed = 1; }
+        trace_t *const t = TRACE_AT(k);
+        if (t->live && ++t->misses >= 32u) { kill(k); jit32_killed = 1; }
     }
     if (!jit32_killed) return false;
     jit32_killed = 0;
@@ -594,8 +622,8 @@ uint64_t __attribute__((used)) jit32_leave(const uint32_t *v, uint32_t ret, uint
 {
     const site_t *const s = site_at(ret);
     if (s->x87) {
-        const trace_t *const t = &trace[number[index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2)]];
-        const uint32_t in = t->x87_in[s->x87 - 1u], top = t->x87_top[s->x87 - 1u];
+        const trace_t *const t = TRACE_AT(index_at(((ret & ~1u) - (uint32_t)(uintptr_t)arena) >> 2));
+        const uint32_t in = OUTS(t)[s->x87 - 1u].in, top = OUTS(t)[s->x87 - 1u].top;
         for (unsigned p = 0; p < 8u; ++p)
             if (in >> 4u * p & 15u) ((uint32_t *)(void *)(fpu + FPU_F))[p] = v[in >> 4u * p & 15u];
         if (top != X87_SAME) fpu[FPU_TOP] = (uint8_t)top;
@@ -614,7 +642,7 @@ static bool translatable(const pm32_insn_t *in, bool x87)
     switch (in->op) {
     case PM32_ALU: case PM32_INCDEC: case PM32_NOT: case PM32_NEG: case PM32_MOV: case PM32_MOVZX: case PM32_MOVSX:
     case PM32_XCHG: case PM32_SHIFT: case PM32_SHLD: case PM32_SHRD: case PM32_IMUL: case PM32_MULDIV: case PM32_NOP:
-    case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_XLAT: case PM32_STRING:
+    case PM32_CBW: case PM32_CWD: case PM32_CLD: case PM32_XLAT: case PM32_STRING: case PM32_BIT:
         return true;
     case PM32_LEA: case PM32_PUSH: case PM32_POP: case PM32_CALL: case PM32_JMP: case PM32_CALL_IND: case PM32_JMP_IND:
     case PM32_RET: case PM32_LEAVE: case PM32_STACK:
@@ -1020,6 +1048,7 @@ static unsigned effect(const pm32_insn_t *in, unsigned g, int32_t *by)
         *by = (int32_t)(4u + in->a.imm);
         return g == SP;
     case PM32_LOOP: *by = -1; return g == CX;
+    case PM32_BIT: return to_a && in->sub ? 2 : 0;
     case PM32_XCHG: return to_a || (in->b.kind == PM32_REG && (in->b.width == 8 ? in->b.reg & 3u : in->b.reg) == g) ? 2 : 0;
     case PM32_LEAVE: case PM32_STACK: case PM32_STRING: case PM32_MULDIV: case PM32_CBW: case PM32_CWD: case PM32_XLAT:
     case PM32_IO: case PM32_FPU: case PM32_FLAGS:
@@ -1118,6 +1147,16 @@ static void look_room(unsigned g, int32_t d)
     T.p = (uint8_t)(WORD_OF + g);
     if (T.q == g) T.q = NOWHERE;        /* (that was for other pages) */
     keep_word(g, false);
+    T.lo_at = lo ? E->pos : UINT32_MAX;
+}
+/* Is this the last access by register g before it has another value? */
+static bool once(unsigned g)
+{
+    int32_t d;
+    for (unsigned k = T.i;;) {
+        if (effect(&rec.in[k], g, &d) == 2u || ++k == T.n) return true;
+        if (access_by(k, g, &d)) return false;
+    }
 }
 static bool page_known(unsigned g, int32_t d) { return T.room[g].where == PAGE && d >= T.room[g].lo && d < T.room[g].hi; }
 /* A host address near register g + d, which is in reg then; where that is from it */
@@ -1148,6 +1187,15 @@ static int32_t point_page(unsigned g, int32_t d, bool exactly, int *reg)
             }
         }
         const bool near = d >= -255 && d < 4096 && !(exactly && d);
+        const int32_t lo = T.room[g].lo;
+        if (!near && T.lo_at == E->pos && (d == lo || !exactly)) {      /* r12 is register g + lo */
+            const int to = g == T.favourite ? A_R6 : A_R0;
+            arm_dp_reg(E, DP_ADD, 0, to, A_R0, A_R12, SH_LSL, 0);
+            if (to == A_R6) { T.q = (uint8_t)g; T.q_d = lo; }
+            else { T.p = (uint8_t)g; T.p_d = lo; }
+            *reg = to;
+            return d - lo;
+        }
         if (g == T.favourite) {
             arm_dp_reg(E, DP_ADD, 0, A_R6, A_R0, R(g), SH_LSL, 0);
             T.q = (uint8_t)g;
@@ -1251,6 +1299,12 @@ static place_t locate_page(const pm32_insn_t *in, unsigned size, bool store, boo
         if (index != PM32_NO_REG) arm_dp_reg(E, DP_ADD, 0, to, to, R(index), SH_LSL, (int)scale);
         reg = to;
     } else if (index == PM32_NO_REG && base != PM32_NO_REG) {
+        if (!slow && !certain && base != T.favourite && !page_known(base, d) && once(base)) {
+            wanted(base, d, 0, PAGE);
+            if (d) add_imm(A_R12, R(base), d);
+            look(reg = d ? A_R12 : R(base));
+            return (place_t){ AT_TABLE, A_R0, (uint8_t)reg, 0, 0, 0 };
+        }
         if (!slow) {
             const int32_t off = point_page(base, d, false, &reg);
             return (place_t){ AT_HOST, (uint8_t)reg, 0, 0, off, 0 };
@@ -2094,6 +2148,39 @@ static void shift(const pm32_insn_t *in)
     T.max[in->a.reg] = max;
 }
 
+/* BT, BTS, BTR, BTC: only C changes */
+static void bit(const pm32_insn_t *in)
+{
+    const bool by_imm = in->b.kind == PM32_IMM;
+    const unsigned n = in->b.imm & 31u;
+    if (in->a.width != 32 || (in->a.kind == PM32_MEM && (in->sub || !by_imm))) { step(); return; }
+    const bool need = T.need[T.i] & F_C, kept = need && must_keep(F_C, HOST_ADD, F_C);
+    const int a = value(in, &in->a, 32, A_LR, false);
+    if (!need && !in->sub) return;
+    if (by_imm) {
+        if (need && n) arm_lsr(E, A_LR, a, (int)n);
+        else if (need && a != A_LR) arm_mov(E, A_LR, a);
+        if (in->sub) arm_dp_imm(E, in->sub == 1 ? DP_ORR : in->sub == 2 ? DP_BIC : DP_EOR, 0, a, a, 1u << n);
+    } else {
+        arm_dp_imm(E, DP_AND, 0, A_R12, R(in->b.reg), 31);
+        arm_shift_reg(E, SH_ROR, A_LR, a, A_R12);       /* the bit is bit 0 */
+        if (in->sub) {
+            arm_dp_imm(E, in->sub == 1 ? DP_ORR : in->sub == 2 ? DP_BIC : DP_EOR, 0, a, A_LR, 1);
+            arm_dp_imm(E, DP_RSB, 0, A_R12, A_R12, 32);
+            arm_shift_reg(E, SH_ROR, a, a, A_R12);
+        }
+    }
+    if (in->sub) wrote(in->a.reg);
+    if (!need) return;
+    if (kept) {
+        arm_ls_imm(E, LS_LDR, A_R12, A_SP, K_NZ);
+        arm_bfi(E, A_R12, A_LR, 29, 1);
+        arm_ls_imm(E, LS_STR, A_R12, A_SP, K_NZ);
+    }
+    arm_dp_reg(E, DP_ORR, 1, A_LR, A_PC, A_LR, SH_LSR, 1);
+    host_flags(HOST_ADD, F_C);
+}
+
 static void double_shift(const pm32_insn_t *in)
 {
     if (T.need[T.i] || in->a.kind != PM32_REG || in->a.width != 32 || in->c.kind != PM32_IMM) { step(); return; }
@@ -2620,6 +2707,7 @@ static void translate_insn(const pm32_insn_t *in)
     case PM32_NEG: negate(in); break;
     case PM32_SHIFT: shift(in); break;
     case PM32_SHLD: case PM32_SHRD: double_shift(in); break;
+    case PM32_BIT: bit(in); break;
     case PM32_IMUL: case PM32_MULDIV: multiply(in); break;
     case PM32_MOV: move(in); break;
     case PM32_MOVZX: case PM32_MOVSX: extend(in); break;
@@ -2831,6 +2919,7 @@ static void translate(unsigned before, const int32_t *down, const int32_t *up)
     T.failed = T.left = T.again = false;
     memset(&T.x87, 0, sizeof(T.x87));
     T.n_outs = 0;
+    T.lo_at = UINT32_MAX;
     T.e = (arm_emit_t){ .buf = T.code, .cap = sizeof(T.code) };
     T.i = 0;
     forget_registers();
@@ -2933,32 +3022,40 @@ bool jit32_record_end(bool stuck)
         translate(before, down, up);
     }
     if (E->pos & 2u) arm_e16(E, 0xBF00);
-    const uint32_t len = E->pos, words = (len + HEAD) / 4u;
-    if (T.failed || E->full || !wins_room(words)) return false;
-    unsigned id = 0;
-    while (table.heat[id] != FREE) ++id;
-    trace_t *const t = &trace[id];
-    t->n_ranges = 0;
+    range_t range[RANGES];
+    unsigned n_ranges = 0;
     for (unsigned i = 0; i < T.n; ++i) {
         const uint32_t lo = rec.in[i].ip, hi = lo + rec.in[i].len;
-        if (t->n_ranges && t->range[t->n_ranges - 1u].hi == lo) t->range[t->n_ranges - 1u].hi = hi;
-        else if (t->n_ranges < 12u) { t->range[t->n_ranges].lo = lo; t->range[t->n_ranges++].hi = hi; }
+        if (n_ranges && range[n_ranges - 1u].hi == lo) range[n_ranges - 1u].hi = hi;
+        else if (n_ranges < RANGES) range[n_ranges++] = (range_t){ lo, hi };
         else return false;
-        mark(lo, hi);
     }
+    const uint32_t len = E->pos, code_words = (len + HEAD) / 4u;
+    const uint32_t fact_words = FACT_WORDS(FACTS_SIZE(n_ranges, T.n_sites, T.n_outs)), words = MOST(code_words, fact_words);
+    if (T.failed || E->full || !wins_room(words)) return false;
+    unsigned id = 0;
+    while (HEATS[id] != FREE) ++id;
+    trace_t *const t = TRACE_AT(n_traces);
+    for (unsigned r = 0; r < n_ranges; ++r) {
+        t->range[r] = range[r];
+        mark(range[r].lo, range[r].hi);
+    }
+    t->n_ranges = (uint8_t)n_ranges;
     t->base = rec.head_cs;
     t->ip = rec.head;
     t->len = (uint16_t)len;
     t->n = (uint8_t)T.n;
     t->live = 1;
-    J->misses[id] = 0;
+    t->misses = 0;
     t->n_sites = (uint8_t)T.n_sites;
-    memcpy(t->site, T.site, T.n_sites * sizeof(site_t));
-    for (unsigned k = 0; k < T.n_outs; ++k) { t->x87_in[k] = T.out[k].in; t->x87_top[k] = T.out[k].top; }
+    t->n_outs = (uint8_t)T.n_outs;
+    memcpy(SITES(t), T.site, T.n_sites * sizeof(site_t));
+    memcpy(OUTS(t), T.out, T.n_outs * sizeof(x87_out_t));
     const uint32_t at = (uint32_t)(uintptr_t)arena + 4u * start[n_traces] + HEAD;
     put_code(at - 8u, id);
     put_code(at - 4u, rec.head);
     memcpy((void *)(uintptr_t)at, T.code, len);
+    memset((void *)(uintptr_t)(at + len), 0, 4u * (words - code_words));        /* (compact() reads it) */
     for (unsigned k = 0; k < T.n_calls; ++k)
         put_code(at + T.call[k].pos, branch_bits(at + T.call[k].pos, T.call[k].to, T.call[k].link));
     xlat_sync_code((void *)(uintptr_t)(at - 8u), len + 8u);
@@ -2966,7 +3063,7 @@ bool jit32_record_end(bool stuck)
     start[n_traces + 1u] = (uint16_t)(start[n_traces] + words);
     n_traces++;
     const uint32_t heat = rec.jumps * T.n * JIT16_WORTH / 128u;
-    table.heat[id] = (uint16_t)(heat < 0x9000u ? heat : 0x9000u);
+    HEATS[id] = (uint16_t)(heat < 0x9000u ? heat : 0x9000u);
     enter(rec.head_cs, rec.head, at | 1u);
     jit32_stats.traces++;
     jit32_stats.insns += T.n;
@@ -2993,6 +3090,36 @@ static void reset(void)
     jit32_window = EXT;
     jit32_window_size = jit32_extended > MARGIN ? jit32_extended - MARGIN : 0;
 }
+/* A part of what is free for a table */
+static void *part(uint8_t **at, uint32_t *left, uint32_t bytes)
+{
+    bytes = (bytes + 3u) & ~3u;
+    if (*left >= bytes) { *left -= bytes; *at += bytes; return *at - bytes; }
+    arena += bytes;
+    arena_size -= bytes;
+    return arena - bytes;
+}
+static void use_room(uint8_t *where, uint32_t size)
+{
+    arena = where;
+    arena_size = (size < JIT32_ROOM ? size : JIT32_ROOM) & ~3u;
+    if (where != home && size >= JIT32_BIG) {
+        uint8_t *at = home;
+        uint32_t left = home_size;
+        max_traces = JIT32_TRACES;
+        jit16_slot_t *const slot = (jit16_slot_t *)(void *)((uint8_t *)part(&at, &left, N_COUNTS +
+                                    (JIT32_SLOTS + JIT16_PROBES - 1u) * sizeof(jit16_slot_t)) + N_COUNTS);
+        jit32_place = (struct jit32_place){ part(&at, &left, JIT32_TRACES * 2u), slot, JIT32_SLOTS - 1u };
+        start = part(&at, &left, (JIT32_TRACES + 1u) * 2u);
+        number = part(&at, &left, JIT32_TRACES * 2u);
+    } else {
+        max_traces = JIT16_TRACES;
+        jit32_place = (struct jit32_place){ jit16_tables.heat, jit16_tables.slot, (1u << JIT16_BITS) - 1u };
+        start = jit16_start;
+        number = jit16_number;
+    }
+    n_traces = 0;
+}
 void jit32_start(uint8_t *where, uint32_t size, bool with_paging)
 {
     paged = with_paging;
@@ -3004,28 +3131,31 @@ void jit32_start(uint8_t *where, uint32_t size, bool with_paging)
     stack_narrow = false;
     if (!J) return;
     memset(J, 0, sizeof(*J));
-    arena = where;
-    arena_size = size & ~3u;
-    n_traces = 0;
+    home = where;
+    home_size = size;
+    use_room(where, size);
     reset();
 }
 /* The traces have their place elsewhere from here on; none is on the stack. */
 void jit32_move(uint8_t *where, uint32_t size)
 {
     if (!J) return;
-    arena = where;
-    arena_size = size & ~3u;
+    if (n_traces) jit32_stats.flushes++;
+    use_room(where, size);
     if (stale) { reset(); return; }
     forget_all();
     J->soft_direct = 0;
 }
-bool jit32_full(void) { return J && 4u * start[n_traces] > arena_size / 4u * 3u; }
+#ifndef JIT32_ENOUGH                            /* bytes of traces, to ask for more room */
+#define JIT32_ENOUGH (arena_size / 4u * 3u)
+#endif
+bool jit32_full(void) { return J && 4u * start[n_traces] > JIT32_ENOUGH; }
 void jit32_flush(void)
 {
     if (!J) return;
     if (!jit32_running) { reset(); return; }
     /* No trace is entered from here on, and one that waits ends after it. */
-    memset(table.slot, 0xFF, sizeof(table.slot));
+    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(slot_t));
     jit32_killed = 1;
     rec.spoiled = stale = true;
 }
@@ -3053,9 +3183,9 @@ void jit32_tick(uint32_t count)
 {
     if (!J) return;
     tick(count);
-    if (!ticks) for (unsigned k = 0; k < JIT16_TRACES; ++k) J->misses[k] >>= 1;
+    if (!ticks) for (unsigned k = 0; k < n_traces; ++k) TRACE_AT(k)->misses >>= 1;
 }
-void *jit32_slots(void) { return table.slot; }
+void *jit32_slots(void) { return SLOTS; }
 void jit32_abandon(void) { if (J) rec.on = false; }
 
 /* Are all pages that traces know as they were? */
@@ -3064,6 +3194,7 @@ static bool pages_same(void)
     for (uint32_t k = 0; k < PAGES; ++k) {
         if (!J->known_page[k >> 5]) { k |= 31u; continue; }
         if (!BIT(J->known_page, k)) continue;
+        if (f32p_known(k, J->plain[k], BIT(J->stored_page, k))) continue;
         bool writable;
         if (f32p_plain(k << 12, &writable) != J->plain[k] || (BIT(J->stored_page, k) && !writable)) return false;
         if (!BIT(J->code_page, k)) f32p_used(k << 12, BIT(J->stored_page, k));
@@ -3091,7 +3222,7 @@ void *jit32_piece(uint32_t host, uint32_t offset, uint32_t size, uint32_t epoch)
     }
     piece_from = offset;
     piece_size = size;
-    return J->same ? table.slot : NULL;
+    return J->same ? SLOTS : NULL;
 }
 /* fast32 has another stack segment from here on (often twice for each
  * interrupt: the traces stay). */
@@ -3110,7 +3241,7 @@ void jit32_stack(uint32_t base, uint32_t mask)
         key = (k + 1u) << 28;
     }
     const uint32_t change = key ^ stack_key;
-    for (slot_t *s = table.slot; s != table.slot + sizeof(table.slot) / sizeof(*table.slot); ++s)
+    for (slot_t *s = SLOTS; s != SLOTS + N_SLOTS + JIT16_PROBES - 1u; ++s)
         if (s->tag < GONE) s->tag ^= change;
     stack_key = key;
     stack_base = base;
@@ -3124,10 +3255,10 @@ void jit32_dump(const char *name)
 {
     FILE *f = fopen(name, "w");
     for (unsigned k = 0; k < n_traces; ++k) {
-        const trace_t *const t = &trace[number[k]];
+        const trace_t *const t = TRACE_AT(k);
         fprintf(f, "%x %x %08X %u insns heat %u%s", (unsigned)(uintptr_t)arena + 4u * start[k] + HEAD, t->len, t->ip, t->n,
-                table.heat[number[k]], !t->live ? " dead" : t->base ? " stack" : "");
-        for (unsigned r = 0; r < t->n_ranges; ++r) fprintf(f, " %X-%X", (unsigned)t->range[r].lo, (unsigned)t->range[r].hi);
+                HEATS[number[k]], !t->live ? " dead" : t->base ? " stack" : "");
+        for (unsigned r = 0; r < t->n_ranges; ++r) fprintf(f, " %X-%X", (unsigned)RANGE(t, r).lo, (unsigned)RANGE(t, r).hi);
         fputc('\n', f);
     }
     fclose(f);

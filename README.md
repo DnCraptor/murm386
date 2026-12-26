@@ -30,6 +30,8 @@ Every firmware contains all the video profiles; there is no build option for the
 
 | Runtime profile | Guest video RAM | Notes |
 |---|---:|---|
+| `HERCULES` | 64 KiB | Hercules Graphics Card and MDA text, monochrome; also `HGC`, `MDA` |
+| `TGA` | 128 KiB | Tandy 1000: CGA with 16 colors in 320×200; also `TANDY` |
 | `MCGA` | 64 KiB | MCGA capabilities |
 | `EGA128` | 128 KiB | EGA, 128 KiB |
 | `EGA256` | 256 KiB | EGA capabilities with the 256 KiB physical layout |
@@ -38,6 +40,10 @@ Every firmware contains all the video profiles; there is no build option for the
 | `VGA512` | 512 KiB | VGA/VBE 1.2, direct QSPI guest RAM only |
 
 `VGA512` adds VBE 101h (640×480, 256 colors); every other mode is the same as with `VGA256`. The first 256 KiB of video RAM are SRAM, the rest takes 262 KiB of PSRAM out of the shared native/XMS pool from boot on. No other profile takes PSRAM. The profile needs guest RAM in QSPI PSRAM: with guest-RAM paging Win+F11 does not offer it, and a stored `VGA512` works as `VGA256`. PIO HDMI shows every second pixel of 101h, as for VBE 100h.
+
+`HERCULES` has a 6845 at 3B4h, the registers 3B8h, 3BAh and 3BFh, 80×25 text in cells of 9×14 dots (720×350) and 720×348 graphics with two pages (B0000, B8000). There are no color ports, no memory at A0000 and no EGA/VGA BIOS functions; INT 10h has mode 07h only, which the modes 00h–03h give as well. Text and graphics are shown dot for dot, in the middle of a physical 720×480 output: 31.5 kHz / 60.0 Hz on HDMI, 31.1 kHz / 59.4 Hz on VGA. The OSD stays in 640×480, so the monitor resynchronizes when it opens and closes.
+
+`TGA` is the video of the Tandy 1000: the CGA registers 3D4h, 3D8h and 3D9h, the video array at 3DAh/3DEh with its 16 palette registers, and the page register 3DFh. To the modes 00h–06h of the CGA it adds 08h (160×200, 16 colors), 09h (320×200, 16 colors) and 0Ah (640×200, 4 colors); characters are 8×8 in all of them. INT 10h AH=05h with AL=80h–83h sets the pages, AH=10h with AL=00h–02h the palette. The video RAM is separate from the 640 KiB: one page of 16 or 32 KiB is at B8000, and programs that write to the video pages through conventional RAM do not work. In this profile the machine identifies itself as a Tandy 1000 (F000:FFFE is FFh, F000:C000 is 21h) and the Tandy sound chip is always on. 640×200 in 16 colors (Tandy 1000 SL/TL) is not there.
 
 When a program asks the BIOS for a video mode that the adapter does not have and does not set another graphics mode within a second, the guest is paused and a notice names the mode and, if there is one, the profile that has it. The same happens when a program finds no suitable VBE mode, sets none and still switches VBE banks (Heroes of Might and Magic). Any key closes it, otherwise it goes away after 5 seconds.
 
@@ -50,7 +56,7 @@ The production build has two memory-model classes:
 - `NO_PAGING=OFF` — normal paging firmware;
 - `NO_PAGING=ON` — separate direct-QSPI guest-RAM firmware, named with the `-np` suffix. The video profile does not change its SRAM layout.
 
-In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
+In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. HERCULES and TGA get 120 KiB / 60 pages: the other 8 KiB hold the code of the profile, which stays in flash with every other one. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
 
 The paging implementation lives in `src/ega128_paging.c`. SD-backed paging uses `tmp/pagefile.sys`; supported hardware can use its PSRAM paging backend when available.
 

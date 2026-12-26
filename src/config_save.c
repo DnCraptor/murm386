@@ -267,7 +267,7 @@ void config_set_soundblaster(int enabled) {
 
 int config_get_tandy(void) { return cfg_tandy; }
 void config_set_tandy(int enabled) {
-    if (pc) pc->tandy_enabled = enabled;
+    if (pc) pc->tandy_enabled = enabled || video_profile_is_tga();
     if (cfg_tandy != enabled) {
         cfg_tandy = enabled;
         cfg_changed = true;
@@ -471,7 +471,7 @@ void config_set_voltage(int v) {
 }
 int config_get_video_adapter(void) { return cfg_video_adapter; }
 void config_set_video_adapter(int profile) {
-    if (profile < VIDEO_ADAPTER_MCGA || profile >= VIDEO_ADAPTER_COUNT)
+    if (profile < 0 || profile >= VIDEO_ADAPTER_COUNT)
         return;
     if (cfg_video_adapter != profile) {
         cfg_video_adapter = profile;

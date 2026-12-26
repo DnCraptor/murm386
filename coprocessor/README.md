@@ -781,6 +781,23 @@ was reported in the captured benchmark round.
   `render_text_line_to()` (HDMI) for CGA text. `font_8x16` lives in
   `.data` for this reason. Moving it costs 2 KiB SRAM: coordinate with
   the SRAM budget of each build (or reuse an existing RAM font copy).
+- [ ] Hercules in physical 720x480 (`video=HERCULES`): to verify on
+  monitors, HDMI and VGA. An analog monitor may take 31 kHz / 60 Hz with
+  negative syncs for 640x480 and sample 640 columns; the standard 720x400
+  at 70 Hz would avoid that.
+- [ ] INT 33h draws no pointer in Hercules graphics. The Microsoft driver
+  does when the program writes 6 (page 0) or 5 (page 1) to 0040:0049.
+- [ ] TGA (`video=TGA`): to verify on hardware, on HDMI, HSTX and VGA:
+  text in 40 and 80 columns, modes 04h-06h and 08h-0Ah, page flipping
+  through 3DFh, games that look for a Tandy, and the sound chip. In the
+  modes 640 dots wide PIO HDMI approximates pairs of color 11 with 12-15,
+  as it does for the EGA.
+- [ ] TGA: 640x200x16 of the Tandy 1000 SL/TL (array registers 5 and 8) is
+  not there, and INT 33h draws no pointer in modes 04h-06h and 08h-0Ah.
+- [ ] TGA: the video RAM is not part of the 640 KiB. Games that draw into
+  the page at the top of conventional RAM (int 12h size and up) show
+  nothing.
+- [ ] EXT HOST/SLAVE has no Hercules and no TGA profile.
 
 ## TODO: OSD
 

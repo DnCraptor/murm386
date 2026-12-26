@@ -388,6 +388,32 @@ SECTIONS
         __ram_4_ext_end__ = .;
     } > RAM_4_EXT
 
+    /* The code of the Hercules and of the TGA profile (HERCULES_CODE and
+     * TGA_CODE in video_profile.h). video_profile_set() copies the one of the
+     * selected profile behind its 128 KiB of VRAM; with the other profiles
+     * both stay in flash. */
+    .hercules_code ORIGIN(GFX_BUFFER) + 128K : {
+        __hercules_code_start__ = .;
+        *(.hercules_code .hercules_code.*)
+        . = ALIGN(4);
+        __hercules_code_end__ = .;
+    } AT > HIGH_FLASH_AREA
+    __hercules_code_source__ = LOADADDR(.hercules_code);
+    .tga_code ORIGIN(GFX_BUFFER) + 128K : {
+        __tga_code_start__ = .;
+        *(.tga_code .tga_code.*)
+        . = ALIGN(4);
+        __tga_code_end__ = .;
+    } AT > HIGH_FLASH_AREA
+    __tga_code_source__ = LOADADDR(.tga_code);
+    /* The place reserved for them. The linker takes the overlap with
+     * .gfx_buffer for a mistake unless two sections begin at one address. */
+    .profile_code_area ORIGIN(GFX_BUFFER) + 128K (NOLOAD) : {
+        . += SIZEOF(.hercules_code) != 0 ? 8K : 0;
+    }
+    ASSERT(SIZEOF(.hercules_code) <= 8K, "Hercules code exceeds VIDEO_PROFILE_CODE_BYTES")
+    ASSERT(SIZEOF(.tga_code) <= 8K, "TGA code exceeds VIDEO_PROFILE_CODE_BYTES")
+
     /* fast32 (src/xrip386/fast32_m33.S): fast32_load() copies it over the
      * arena of the translators while a protected-mode program runs: what is
      * for both of its variants, and behind that one of them. That for paging
@@ -419,7 +445,9 @@ SECTIONS
     __fast32p_source__ = LOADADDR(.fast32p);
     ASSERT(SIZEOF(.fast32) == 0 || (__fast32f_end__ <= __xlat_arena_end__ && __fast32p_end__ + 8192 <= __xlat_arena_end__), "fast32 does not fit the SRAM of the translators")
     /* (a build without fast32 has empty sections, and that of the overlay may have any address then) */
-    __ez_flash_start = ALIGN(MAX(MAX(__hfa_end__, LOADADDR(.fast32) + SIZEOF(.fast32)),
+    __ez_flash_start = ALIGN(MAX(MAX(MAX(MAX(__hfa_end__, LOADADDR(.hercules_code) + SIZEOF(.hercules_code)),
+                                         LOADADDR(.tga_code) + SIZEOF(.tga_code)),
+                                     LOADADDR(.fast32) + SIZEOF(.fast32)),
                                  SIZEOF(.fast32p) != 0 ? LOADADDR(.fast32p) + SIZEOF(.fast32p) : 0), 4096);
     ASSERT(__ez_flash_start <= __ez_flash_end, "high flash firmware overlaps EZ space")
 

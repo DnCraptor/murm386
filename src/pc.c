@@ -22,6 +22,9 @@
 #include "psram_init.h"
 #include "config_save.h"
 #include "csm_psg.h"
+#include "font8x14.h"
+#include "font8x8.h"
+#include "../drivers/vga/vga_tga.h"
 #ifdef MURM_EXT_HOST
 #include "ext_host_vga.h"
 /* Only guest callbacks are redirected. Local renderer/OSD keep their
@@ -314,6 +317,8 @@ static __always_inline u8 _pc_io_read(void *o, int addr)
 		                    phys_mem_size >= 0x90000u ? 0x08 :
 		                    phys_mem_size >= 0x80000u ? 0x04 : 0x00);
 		if (pc->fpu_enabled) switches |= 0x02;
+		if (video_profile_is_hercules()) switches |= 0x30;	/* monochrome */
+		if (video_profile_is_tga()) switches |= 0x20;		/* 80x25 color */
 		if (pc->fdc) switches |= 0x40;
 		return pcspk_xt_port_c(pc->pcspk, switches);
 	}
@@ -906,7 +911,7 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 		if (pc->fdc)
 			fdc_ioport_write(pc->fdc, addr, val);
 		return;
-	case 0x3b4: case 0x3b5: case 0x3ba:
+	case 0x3b4: case 0x3b5: case 0x3b8: case 0x3ba: case 0x3bf:
 	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
 	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
 	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
@@ -1148,7 +1153,7 @@ static void pc_io_write16(void *o, int addr, u16 val)
 		pc_io_write(o, addr, (uint8_t) val);
 		pc_io_write(o, addr + 1, val >> 8);
         return;
-	case 0x3b4: case 0x3b5: case 0x3ba:
+	case 0x3b4: case 0x3b5: case 0x3b8: case 0x3ba: case 0x3bf:
 	case 0x3c0: case 0x3c1: case 0x3c2: case 0x3c3:
 	case 0x3c4: case 0x3c5: case 0x3c6: case 0x3c7:
 	case 0x3c8: case 0x3c9: case 0x3ca: case 0x3cb:
@@ -1918,12 +1923,14 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	 *   bit 1     : math coprocessor
 	 *   bit 2     : keyboard present
 	 *   bit 3     : display enabled
-	 *   bits 5-4  : 00 = EGA/VGA
+	 *   bits 5-4  : 00 = EGA/VGA, 10 = 80x25 color, 11 = monochrome
 	 *   bits 7-6  : (число FDD - 1)
 	 */
 	uint8_t nfd = 2;                        /* эмулируем два дисковода */
 	uint8_t eq  = 0x01 | 0x04 | 0x08;
 	if (conf->fpu) eq |= 0x02;
+	if (video_profile_is_hercules()) eq |= 0x30;
+	if (video_profile_is_tga()) eq |= 0x20;
 	eq |= (uint8_t)((nfd - 1) << 6);
 	cmos_set(pc->cmos, 0x14, eq);
 
@@ -2489,7 +2496,7 @@ void bios_post(PC *pc) {
 	   печатает "does not work on the Monochrome Display Adapter" и
 	   выходит. Раньше здесь стояло 00b как обход snow-checking в
 	   Norton SI; с 10b SI (NU 6.0) перепроверен - работает нормально. */
-	equipment |= 0x0020;
+	equipment |= video_profile_is_hercules() ? 0x0030 : 0x0020;   /* 11b = 80x25 mono */
 	if (pc->enable_serial)
 		equipment |= 0x0200;                              /* one serial port */
     if (pc->mouse_enabled)
@@ -2590,6 +2597,24 @@ void bios_post(PC *pc) {
 	   0x77 (два дисковода) относится к 40:8F - SeaBIOS block.c:297. */
 	pstore8 (0x48E, 0x00);                               /* disk_interrupt_flag */
 	pstore8 (0x48F, 0x77);                               /* floppy_harddisk_info */
+	if (video_profile_is_tga()) {
+		/* No EGA BIOS either. The BIOS keeps the page register in 40:8A. */
+		pstore16(0x485, 8);
+		pstore8 (0x487, 0);
+		pstore8 (0x488, 0);
+		pstore8 (0x489, 0);
+	}
+	if (video_profile_is_hercules()) {
+		/* No EGA BIOS: its bytes stay zero. */
+		pstore8 (0x449, 0x07);
+		pstore16(0x460, 0x0B0C);
+		pstore16(0x463, 0x03B4);
+		pstore8 (0x484, 0);
+		pstore16(0x485, 0);
+		pstore8 (0x487, 0);
+		pstore8 (0x488, 0);
+		pstore8 (0x489, 0);
+	}
 	pstore8(0x496, 0x10);   /* KF1: bit4 = enhanced (101/102-key) keyboard */
 	pstore8(0x497, 0x00);   /* LED flags */
 
@@ -2673,9 +2698,11 @@ void bios_post(PC *pc) {
 // INT 15h support:
     const uint32_t table = 0xFFF10;
     pstore16(table + 0x00, 0x0008); /* number of bytes following */
-    pstore8 (table + 0x02, 0xFC);   /* model: IBM PC AT */
-    pstore8 (table + 0x03, 0x01);   /* submodel */
-    pstore8 (table + 0x04, 0x01);   /* BIOS revision */
+    /* model: IBM PC AT; with the Tandy adapter Tandy 1000, see FFFFE */
+    const bool tandy = video_profile_is_tga();
+    pstore8 (table + 0x02, tandy ? 0xFF : 0xFC);
+    pstore8 (table + 0x03, tandy ? 0x00 : 0x01);   /* submodel */
+    pstore8 (table + 0x04, tandy ? 0x00 : 0x01);   /* BIOS revision */
 	/*
 	bit 7 = DMA channel 3 used by fixed disk BIOS
 	bit 6 = второй 8259 PIC установлен
@@ -2812,7 +2839,9 @@ void bios_post(PC *pc) {
 
     rom_bios_date(0xFFFF5);                          /* F000:FFF5 "MM/DD/YY" */
     pstore8(0xFFFFD, 0x00);                          /* checksum-заглушка    */
-    pstore8(0xFFFFE, 0xFC);                          /* model byte: IBM AT   */
+    /* model byte: IBM AT. Programs look for the Tandy adapter and its sound
+       chip by the PC's FF here and 21h at FC000 (bios_10h_install_rom_fonts) */
+    pstore8(0xFFFFE, tandy ? 0xFF : 0xFC);
     pstore8(0xFFFFF, 0x01);                          /* submodel/revision    */
 
 /* --- Канонические IBM PC/AT точки входа BIOS в F000 ---------------------
@@ -2901,6 +2930,15 @@ void load_bios_and_reset(PC *pc)
 	i8042_xt_mode(pc->i8042, 0);
 	pc->vga->cga_text_cols = 0;
 	pc->vga->cga_cr1 = pc->vga->cga_cr6 = 0;
+	/* Hercules and TGA are served by the system BIOS and have no ROM of
+	 * their own. */
+	const bool vga_rom = pc->vga_bios && pc->vga_bios[0] && !video_profile_has_6845();
+	if (video_profile_is_hercules())
+		vga_hercules_reset(pc->vga, font_8x14);
+	if (video_profile_is_tga()) {
+		vga_tga_load_font(font_8x8);
+		vga_tga_reset(pc->vga);
+	}
 	int bios_size = 0;
 	int vga_loaded = 0;
 	if (pc->bios && pc->bios[0]) {
@@ -2909,10 +2947,10 @@ void load_bios_and_reset(PC *pc)
 		// Only load VGA BIOS if main BIOS doesn't overlap with 0xC0000
 		// 256KB BIOS starts at 0xC0000, so VGA BIOS would overwrite it
 		int bios_start = 0x100000 - bios_size;
-		if (pc->vga_bios && pc->vga_bios[0] && bios_start >= 0xC8000) {
+		if (vga_rom && bios_start >= 0xC8000) {
 			load_rom(PC_RAM, pc->vga_bios, 0xc0000, 0);
 			vga_loaded = 1;
-		} else if (pc->vga_bios && pc->vga_bios[0]) {
+		} else if (vga_rom) {
 			printf("Skipping VGA BIOS - main BIOS overlaps at 0x%x\n", bios_start);
 		}
 		umb_select_map(0, (uint32_t)bios_start, vga_loaded);

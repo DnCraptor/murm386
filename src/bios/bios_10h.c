@@ -621,6 +621,10 @@ static const VgaMode vga_modes[] = {
     {0x05,0,40,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_320x200x4},
     {0x06,0,80,24,8, 0x4000,0x3D4,0xB8000,0x4000,&vga_640x200x2},
     {0x07,1,80,24,16,0x1000,0x3B4,0xB0000,0x8000,&vga_80x25_mono},
+    /* Tandy; the registers are in bios10_tga_set_mode() */
+    {0x08,0,20,24,8, 0x4000,0x3D4,0xB8000,0x4000,NULL},
+    {0x09,0,40,24,8, 0x8000,0x3D4,0xB8000,0x8000,NULL},
+    {0x0A,0,80,24,8, 0x8000,0x3D4,0xB8000,0x8000,NULL},
 
     {0x0D,0,40,24,8, 0x2000,0x3D4,0xA0000,0x20000,&vga_320x200x16},
     {0x0E,0,80,24,8, 0x4000,0x3D4,0xA0000,0x20000,&vga_640x200x16},
@@ -651,11 +655,18 @@ static void bios10_mode_refused(uint16_t mode)
     bios10_refused_last_us = now;
 }
 
+extern PC *pc;
 uint16_t bios_10h_take_refused_mode(void)
 {
     if (!bios10_refused_mode || bios10_refused_taken ||
         get_uticks() - bios10_refused_first_us < 1000000u)
         return 0;
+    /* Hercules graphics is set in the registers. FRACTINT asks the BIOS for
+     * mode 08h just before that. */
+    if (video_profile_is_hercules() && vga_get_mode(pc->vga) == 2) {
+        bios10_refused_mode = 0;
+        return 0;
+    }
     bios10_refused_taken = true;
     return bios10_refused_mode;
 }
@@ -753,6 +764,8 @@ static uint32_t bios_10h_text_base(uint8_t mode)
 #define BIOS10_GFX_MONO        2   /* 11h: one bit plane at A000 */
 #define BIOS10_GFX_PLANAR      3   /* 0Dh/0Eh/0Fh/10h/12h: four planes at A000 */
 #define BIOS10_GFX_LINEAR      4   /* 13h: one byte per pixel at A000 */
+#define BIOS10_GFX_TGA16       5   /* 08h/09h: 4 bpp, 2 or 4 banks at B800 */
+#define BIOS10_GFX_TGA4        6   /* 0Ah: bit 0 of 8 pixels, then bit 1, 4 banks */
 #define BIOS10_GFX_MAX_CHEIGHT 32u
 
 typedef struct {
@@ -762,6 +775,7 @@ typedef struct {
     uint8_t  cols;          /* character grid */
     uint8_t  rows;
     uint8_t  page;
+    uint8_t  banks;         /* of 8 KiB, which the scanlines take in turn; 1 = none */
     uint16_t width;         /* pixels */
     uint16_t height;        /* scanlines */
     uint16_t stride;        /* bytes per scanline */
@@ -798,6 +812,7 @@ static bool bios10_gfx_get(CPU* cpu, Bios10Gfx *g, uint8_t page)
     g->height = (uint16_t)((m->rows_minus_1 + 1u) * m->char_height);
     g->page = 0;
     g->base = VGA_MEM_BASE_GFX;
+    g->banks = 1;
     g->cell_bytes = 1;
     g->stride = 80;
 
@@ -807,10 +822,27 @@ static bool bios10_gfx_get(CPU* cpu, Bios10Gfx *g, uint8_t page)
         g->kind = BIOS10_GFX_CGA4;
         g->cell_bytes = 2;
         g->base = VGA_MEM_BASE_CGA;
+        g->banks = 2;
         break;
     case 0x06:
         g->kind = BIOS10_GFX_CGA2;
         g->base = VGA_MEM_BASE_CGA;
+        g->banks = 2;
+        break;
+    case 0x08:
+    case 0x09:
+        g->kind = BIOS10_GFX_TGA16;
+        g->cell_bytes = 4;
+        g->base = VGA_MEM_BASE_CGA;
+        g->banks = mode == 0x08 ? 2 : 4;
+        g->stride = mode == 0x08 ? 80 : 160;
+        break;
+    case 0x0A:
+        g->kind = BIOS10_GFX_TGA4;
+        g->cell_bytes = 2;
+        g->base = VGA_MEM_BASE_CGA;
+        g->banks = 4;
+        g->stride = 160;
         break;
     case 0x11:
         g->kind = BIOS10_GFX_MONO;
@@ -852,19 +884,19 @@ static bool bios10_gfx_get(CPU* cpu, Bios10Gfx *g, uint8_t page)
 
 static inline uint32_t bios10_gfx_scan_addr(const Bios10Gfx *g, unsigned scan)
 {
-    if (g->kind <= BIOS10_GFX_CGA2)
-        return g->base + ((scan & 1u) ? 0x2000u : 0u) + (scan >> 1) * 80u;
-    return g->base + (uint32_t)scan * g->stride;
+    return g->base + (scan & (g->banks - 1u)) * 0x2000u +
+           (uint32_t)(scan / g->banks) * g->stride;
 }
 
 /*
  * Glyph source, as SeaBIOS get_font_data(): INT 43h points at the table for
  * the current character height; with 8-line cells the characters 80h..FFh
- * come from INT 1Fh.  POST and mode set point both at the ROM fonts.
+ * come from INT 1Fh.  POST and mode set point both at the ROM fonts.  The
+ * Tandy BIOS has INT 44h in the place of INT 43h.
  */
 static uint32_t bios10_gfx_font_addr(uint8_t ch, unsigned cheight)
 {
-    unsigned vec = 0x43u, index = ch;
+    unsigned vec = video_profile_is_tga() ? 0x44u : 0x43u, index = ch;
 
     if (cheight == 8u && ch >= 128u) {
         vec = 0x1Fu;
@@ -949,6 +981,18 @@ static inline void bios10_planar_plane(CPU* cpu, unsigned plane)
     bios10_gc_write(cpu, 4, (uint8_t)plane);
 }
 
+/* Tandy modes: byte B of a cell whose set bits in BITS have the color COLOR
+ * and whose others are 0. */
+static uint8_t bios10_tga_pixels(const Bios10Gfx *g, unsigned b,
+                                 uint8_t bits, uint8_t color)
+{
+    if (g->kind == BIOS10_GFX_TGA4)
+        return (color >> b) & 1u ? bits : 0u;
+    bits = (uint8_t)(bits << (b * 2u));
+    return (uint8_t)((bits & 0x80u ? (color & 15u) << 4 : 0u) |
+                     (bits & 0x40u ? color & 15u : 0u));
+}
+
 /*
  * Draw CNT copies of character CH starting at cell (ROW, COL); the run
  * continues into the following rows.  ATTR is the BL of AH=09h/0Ah/0Eh:
@@ -1002,6 +1046,13 @@ static void bios10_gfx_write_chars(CPU* cpu, const Bios10Gfx *g,
                             if (bits & (0x80u >> (b * 4u + px)))
                                 pixels |= (uint8_t)(color << (6u - 2u * px));
                         }
+                        if (xor_mode)
+                            pixels ^= read86(addr + b);
+                        write86(addr + b, pixels);
+                    }
+                } else if (g->kind >= BIOS10_GFX_TGA16) {
+                    for (unsigned b = 0; b < g->cell_bytes; ++b) {
+                        uint8_t pixels = bios10_tga_pixels(g, b, bits, attr);
                         if (xor_mode)
                             pixels ^= read86(addr + b);
                         write86(addr + b, pixels);
@@ -1078,11 +1129,24 @@ static void bios10_gfx_scroll(CPU* cpu, const Bios10Gfx *g,
         const unsigned scan = down ? scan_top + scans - 1u - i : scan_top + i;
         const uint32_t dst = bios10_gfx_scan_addr(g, scan) + x0;
         for (unsigned b = 0; b < bytes; ++b)
-            write86(dst + b, fill);
+            write86(dst + b, g->kind >= BIOS10_GFX_TGA16 ?
+                             bios10_tga_pixels(g, b % g->cell_bytes, 0xFF, attr) : fill);
     }
 
     if (planar)
         bios10_planar_leave(cpu, &st);
+}
+
+/* Pixel X of the Tandy scanline at LINE */
+static uint8_t bios10_tga_pixel_read(CPU* cpu, const Bios10Gfx *g,
+                                     uint32_t line, unsigned x)
+{
+    if (g->kind == BIOS10_GFX_TGA16)
+        return (read86(line + (x >> 1)) >> (x & 1u ? 0 : 4)) & 15u;
+    const unsigned shift = 7u - (x & 7u);
+    line += (x >> 3) * 2u;
+    return (uint8_t)(((read86(line) >> shift) & 1u) |
+                     ((read86(line + 1u) >> shift) & 1u) << 1);
 }
 
 /*
@@ -1134,6 +1198,14 @@ static void bios10_gfx_read_char(CPU* cpu, const Bios10Gfx *g,
                             lines[y] |= (uint8_t)(0x80u >> (b * 4u + px));
                             fg = c;
                         }
+                    }
+                }
+            } else if (g->kind >= BIOS10_GFX_TGA16) {
+                for (unsigned px = 0; px < 8u; ++px) {
+                    const uint8_t c = bios10_tga_pixel_read(cpu, g, addr, px);
+                    if (c) {
+                        lines[y] |= (uint8_t)(0x80u >> px);
+                        fg = c;
                     }
                 }
             } else {
@@ -1249,6 +1321,19 @@ static void bios10_gfx_put_pixel(CPU* cpu, const Bios10Gfx *g,
         (void)read86(addr);                 /* load the latches */
         write86(addr, value & 0x0Fu);
         bios10_planar_leave(cpu, &st);
+    } else if (g->kind >= BIOS10_GFX_TGA16) {
+        /* The pixel is one bit of the cell. */
+        const uint8_t bit = (uint8_t)(0x80u >> (x & 7u));
+        const uint32_t addr = line + (x >> 3) * g->cell_bytes;
+
+        for (unsigned b = 0; b < g->cell_bytes; ++b) {
+            const uint8_t mask = bios10_tga_pixels(g, b, bit, 0x0F);
+            if (!mask)
+                continue;
+            const uint8_t pix = bios10_tga_pixels(g, b, bit, value);
+            const uint8_t old = read86(addr + b);
+            write86(addr + b, (uint8_t)(xor_mode ? old ^ pix : (old & ~mask) | pix));
+        }
     } else {
         const uint32_t addr = line + (x >> 3);
         const uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
@@ -1279,6 +1364,8 @@ static uint8_t bios10_gfx_get_pixel(CPU* cpu, const Bios10Gfx *g,
         return read86(line + x);
     if (g->kind == BIOS10_GFX_CGA4)
         return (read86(line + (x >> 2)) >> ((3u - (x & 3u)) * 2u)) & 3u;
+    if (g->kind >= BIOS10_GFX_TGA16)
+        return bios10_tga_pixel_read(cpu, g, line, x);
 
     const uint32_t addr = line + (x >> 3);
     const uint8_t mask = (uint8_t)(0x80u >> (x & 7u));
@@ -1446,6 +1533,146 @@ static void bios10_set_int43_rom_font(uint8_t height)
     writew86(0x43 * 4 + 2, BIOS_FONT_SEG);
 }
 
+/* Mode 07h of the monochrome adapter, the only one. The colour text modes
+ * give it as well: like the PC BIOS with the monochrome adapter in the
+ * equipment word. A graphics mode is refused; Hercules graphics is set by
+ * the programs themselves. */
+static bool bios10_hercules_set_mode(CPU *cpu, uint8_t raw_mode)
+{
+    static const uint8_t text_6845[16] = {
+        0x61, 0x50, 0x52, 0x0F, 0x19, 0x06, 0x19, 0x19,
+        0x02, 0x0D, 0x0B, 0x0C, 0x00, 0x00, 0x00, 0x00
+    };
+    const uint8_t mode = raw_mode & 0x7F;
+
+    if (mode > 0x03 && mode != 0x07) {
+        bios10_mode_refused(mode);
+        cf = 1;
+        return true;
+    }
+
+    frank_overlay_reset();
+    /* 3BFh is left alone, as the PC BIOS does not know it. */
+    cpu_portout8(0x3B8, 0x01);                  /* video off */
+    for (unsigned i = 0; i < sizeof(text_6845); ++i) {
+        cpu_portout8(0x3B4, (uint8_t)i);
+        cpu_portout8(0x3B5, text_6845[i]);
+    }
+
+    write86 (0x449, 0x07);
+    writew86(0x44A, 80);
+    writew86(0x44C, 0x1000);
+    writew86(0x44E, 0x0000);
+    for (uint8_t page = 0; page < 8; page++)
+        writew86(0x450 + page * 2, 0x0000);
+    writew86(0x460, 0x0B0C);
+    write86 (0x462, 0x00);
+    writew86(0x463, 0x3B4);
+    write86 (BIOS10_BDA_VIDEO_MSR, 0x29);
+    write86 (0x466, 0x30);
+
+    if (!(raw_mode & 0x80)) {
+        for (uint32_t off = 0; off < 0x8000u; off += 2) {
+            write86(0xB0000u + off + 0, ' ');
+            write86(0xB0000u + off + 1, 0x07);
+        }
+    }
+    cpu_portout8(0x3B8, 0x29);                  /* 80x25, video, blinking */
+
+    CPU_AL = 0x30;
+    cf = 0;
+    return true;
+}
+
+/* Write a register of the Tandy video array. */
+static void bios10_tga_register(CPU* cpu, uint8_t index, uint8_t value)
+{
+    cpu_portout8(0x3DA, index);
+    cpu_portout8(0x3DE, value);
+}
+
+/* The page register 3DFh and its shadow 40:8A. */
+static void bios10_tga_pages(CPU* cpu, uint8_t value)
+{
+    write86(0x48A, value);
+    cpu_portout8(0x3DF, value);
+}
+
+/* The modes of the Tandy 1000: those of the CGA in cells of 8 lines, 08h
+ * (160x200x16), 09h (320x200x16) and 0Ah (640x200x4). */
+static bool bios10_tga_set_mode(CPU *cpu, uint8_t raw_mode)
+{
+    /* Total and shown characters, cursor included, for 40 and 80 columns of
+     * text, 16 and 32 KiB of graphics. */
+    static const uint8_t crtc[4][16] = {
+        { 0x38, 0x28, 0x2D, 0x0A, 0x1F, 0x06, 0x19, 0x1C,
+          0x02, 0x07, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00 },
+        { 0x71, 0x50, 0x5A, 0x0A, 0x1F, 0x06, 0x19, 0x1C,
+          0x02, 0x07, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00 },
+        { 0x38, 0x28, 0x2D, 0x0A, 0x7F, 0x06, 0x64, 0x70,
+          0x02, 0x01, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00 },
+        { 0x71, 0x50, 0x5A, 0x0A, 0x3F, 0x06, 0x32, 0x38,
+          0x02, 0x03, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00 },
+    };
+    static const uint8_t mode_3d8[11] =
+        { 0x2C, 0x28, 0x2D, 0x29, 0x2A, 0x2E, 0x1E, 0x29, 0x2A, 0x2B, 0x3B };
+    const uint8_t mode = raw_mode & 0x7F;
+    const VgaMode *m = vga_find_mode(mode);
+
+    if (!m) {
+        bios10_mode_refused(mode);
+        cf = 1;
+        return true;
+    }
+    if (!m->text)
+        bios10_refused_mode = 0;
+
+    const uint8_t color = mode == 0x06 || mode == 0x0A ? 0x3F : 0x30;
+    const uint8_t *regs = crtc[m->text ? mode >> 1 : mode < 0x09 ? 2 : 3];
+
+    frank_overlay_reset();
+    cpu_portout8(0x3D8, mode_3d8[mode] & ~0x08u);   /* video off */
+    for (uint8_t i = 0; i < 16; ++i) {
+        cpu_portout8(0x3D4, i);
+        cpu_portout8(0x3D5, regs[i]);
+    }
+    cpu_portout8(0x3D9, color);
+    bios10_tga_register(cpu, 0x01, 0x0F);       /* all of the palette */
+    bios10_tga_register(cpu, 0x02, 0x00);       /* border */
+    bios10_tga_register(cpu, 0x03, mode < 0x08 ? 0x00 : mode < 0x0A ? 0x14 : 0x0C);
+    for (uint8_t i = 0; i < 16; ++i)
+        bios10_tga_register(cpu, 0x10 + i, i);
+    /* The last page of 16 KiB, or of 32 KiB and four banks: where the memory
+     * of a Tandy 1000 has the screen. */
+    bios10_tga_pages(cpu, mode < 0x09 ? 0x3F : 0xF6);
+
+    write86 (0x449, mode);
+    writew86(0x44A, m->cols);
+    writew86(0x44C, m->page_size);
+    writew86(0x44E, 0x0000);
+    for (uint8_t page = 0; page < 8; page++)
+        writew86(0x450 + page * 2, 0x0000);
+    writew86(0x460, 0x0607);
+    write86 (0x462, 0x00);
+    writew86(0x463, 0x3D4);
+    write86 (BIOS10_BDA_VIDEO_MSR, mode_3d8[mode]);
+    write86 (0x466, color);
+    write86 (0x484, m->rows_minus_1);
+    writew86(0x485, 8);
+
+    if (!(raw_mode & 0x80)) {
+        for (uint32_t off = 0; off < (m->text ? 0x4000u : m->clear_size); off += 2) {
+            write86(0xB8000u + off + 0, m->text ? ' ' : 0);
+            write86(0xB8000u + off + 1, m->text ? 0x07 : 0);
+        }
+    }
+    cpu_portout8(0x3D8, mode_3d8[mode]);
+
+    CPU_AL = mode == 0x06 ? 0x3F : mode < 0x08 ? 0x30 : 0x20;
+    cf = 0;
+    return true;
+}
+
 /*
 VIDEO - SET VIDEO MODE
 AH = 00h
@@ -1465,6 +1692,10 @@ static bool bios_10h_00h(CPU* cpu)
     uint8_t raw_mode = CPU_AL;
     uint8_t mode = raw_mode & 0x7F;
     bool no_clear = (raw_mode & 0x80) != 0;
+
+    if (video_profile_has_6845())
+        return video_profile_is_tga() ? bios10_tga_set_mode(cpu, raw_mode)
+                                      : bios10_hercules_set_mode(cpu, raw_mode);
 
     const VgaMode *m = vga_find_mode(mode);
     if (!m) {
@@ -2113,11 +2344,27 @@ Selects which page is displayed.  Cursor coordinates for every page are
 still stored independently in BDA 40:50..5F.  Text modes have eight pages;
 of the graphics modes only the planar ones with a page size (0Dh, 0Eh, 0Fh,
 10h) have more than one.
+
+Tandy: AL = 80h reads the page register, 81h sets the page at B800h from BL,
+82h the page shown from BH, 83h both; BH and BL return them.
 */
 static bool bios_10h_05h(CPU* cpu)
 {
     uint8_t page = CPU_AL;
     uint8_t mode = read86(0x449);
+
+    if (video_profile_is_tga() && page >= 0x80 && page <= 0x83) {
+        uint8_t pages = read86(0x48A);
+        if (page & 1)
+            pages = (pages & ~0x38u) | (CPU_BL & 7u) << 3;
+        if (page & 2)
+            pages = (pages & ~0x07u) | (CPU_BH & 7u);
+        bios10_tga_pages(cpu, pages);
+        CPU_BL = (pages >> 3) & 7u;
+        CPU_BH = pages & 7u;
+        cf = 0;
+        return true;
+    }
 
     if (page > 7) {
         cf = 1;
@@ -2902,6 +3149,16 @@ by Attribute Controller palette registers 1..3.
 */
 static bool bios_10h_0Bh(CPU* cpu)
 {
+    /* The register itself, and the shadow that the VGA has of it. */
+    if (video_profile_is_tga() && CPU_BH <= 1) {
+        const uint8_t select = CPU_BH ?
+            (read86(0x466) & 0xDFu) | ((CPU_BL & 1u) << 5) :
+            (read86(0x466) & 0xE0u) | (CPU_BL & 0x1Fu);
+        write86(0x466, select);
+        cpu_portout8(0x3D9, select);
+        cf = 0;
+        return true;
+    }
     switch (CPU_BH) {
     case 0x00: {
         const uint8_t mode = read86(0x449);
@@ -2960,7 +3217,10 @@ static bool bios_10h_1000h(CPU* cpu)
         cf = 1;
         return true;
     }
-    bios_10h_attr_write(cpu, CPU_BL, CPU_BH & 0x3F);
+    if (video_profile_is_tga())
+        bios10_tga_register(cpu, 0x10 + CPU_BL, CPU_BH);
+    else
+        bios_10h_attr_write(cpu, CPU_BL, CPU_BH & 0x3F);
     cf = 0;
     return true;
 }
@@ -2982,7 +3242,10 @@ palette indexes select one of 64 DAC entries.
 */
 static bool bios_10h_1001h(CPU* cpu)
 {
-    bios_10h_attr_write(cpu, VGA_ATTR_OVERSCAN_COLOR_REG, CPU_BH & 0x3F);
+    if (video_profile_is_tga())
+        bios10_tga_register(cpu, 0x02, CPU_BH);
+    else
+        bios_10h_attr_write(cpu, VGA_ATTR_OVERSCAN_COLOR_REG, CPU_BH & 0x3F);
     cf = 0;
     return true;
 }
@@ -3007,6 +3270,13 @@ to existing DAC indexes.
 static bool bios_10h_1002h(CPU* cpu)
 {
     uint32_t table = ((uint32_t)CPU_ES << 4) + CPU_DX;
+    if (video_profile_is_tga()) {
+        for (uint8_t i = 0; i < 16; i++)
+            bios10_tga_register(cpu, 0x10 + i, read86(table + i));
+        bios10_tga_register(cpu, 0x02, read86(table + 16));
+        cf = 0;
+        return true;
+    }
     for (uint8_t i = 0; i < 16; i++) {
         bios_10h_attr_write(cpu, i, read86(table + i) & 0x3F);
     }
@@ -4380,6 +4650,11 @@ static bool bios_10h_1130h(CPU* cpu) {
 
 bool bios_10h(CPU* cpu) {
     uint16_t flags_on_stack = readw86((CPU_SS << 4) + CPU_SP + 4);
+    /* The functions of the EGA BIOS and later. AH=13h is in the AT BIOS, the
+     * first three of AH=10h are in the one of the Tandy 1000. */
+    if (video_profile_has_6845() && CPU_AH >= 0x10 && CPU_AH != 0x13 &&
+        !(video_profile_is_tga() && CPU_AH == 0x10 && CPU_AL <= 2))
+        goto err;
     switch(CPU_AH) {
         case 0x00:
             bios_10h_00h(cpu); // SET VIDEO MODE
@@ -4623,6 +4898,28 @@ void bios_10h_install_rom_fonts(CPU* cpu) // calling from load_bios_and_reset
     writew86(0x1F * 4 + 0, BIOS_FONT8X8_OFF + 128u * 8u);
     writew86(0x1F * 4 + 2, BIOS_FONT_SEG);
     bios10_set_int43_rom_font(16);
+
+    if (video_profile_has_6845()) {
+        write86(BIOS10_BDA_MODESET_CTL, 0);
+        write86(0x48A, 0);
+    }
+    if (video_profile_is_tga()) {
+        /* FC000h identifies the Tandy 1000, and the 8x8 font lies there. It
+         * takes the place of the 8x14 one, which nothing can ask for, and its
+         * first half stands also where the PC BIOS has it. */
+        static const char id[] = "!BIOS ROM version 02.00.00\r\nTandy 1000 compatible, MURM-386";
+        for (unsigned i = 0; i < 256u * 8u; ++i) {
+            pstore8(((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X14_OFF + i, font_8x8[i]);
+            pstore8(((uint32_t)BIOS_FONT_SEG << 4) + BIOS_FONT8X8_OFF + i, 0);
+            if (i < 128u * 8u)
+                pstore8(0xFFA6Eu + i, font_8x8[i]);
+        }
+        for (unsigned i = 0; id[i]; ++i)
+            pstore8(0xFC000u + i, (uint8_t)id[i]);
+        writew86(0x1F * 4 + 0, BIOS_FONT8X14_OFF + 128u * 8u);
+        writew86(0x44 * 4 + 0, 0xFA6E);
+        writew86(0x44 * 4 + 2, 0xF000);
+    }
 }
 
 void vga_bios_baner(CPU* cpu)
@@ -4642,7 +4939,8 @@ void vga_bios_baner(CPU* cpu)
         snprintf(banner, sizeof(banner), "RP2350%c %u MHz %s",
                  get_rp2350_package_letter(), mhz, core);
 
-    const uint8_t attr = 0x61; // bg=yellow(6), fg=blue(1)
+    // bg=yellow(6), fg=blue(1); reversed on a monochrome adapter
+    const uint8_t attr = video_profile_is_hercules() ? 0x70 : 0x61;
     const uint8_t row  = 0;
     const uint8_t cols = 80;
     uint8_t len = (uint8_t)strlen(banner);
@@ -4698,7 +4996,9 @@ void vga_bios_baner(CPU* cpu)
     bios_10h(cpu);
 
     // Restore normal 80x25 cursor shape.
-    CPU_AH = 0x01; CPU_CH = 0x0E; CPU_CL = 0x0F;
+    CPU_AH = 0x01;
+    CPU_CX = video_profile_is_hercules() ? 0x0B0C :
+             video_profile_is_tga() ? 0x0607 : 0x0E0F;
     bios_10h(cpu);
 }
 
@@ -4768,7 +5068,7 @@ void frank_bios_text_shape(uint16_t shape)
 
 bool frank_bios_text_color(unsigned index, unsigned rgb, uint32_t *saved)
 {
-    if (!pc || !pc->cpu || index >= 16 || !saved) return false;
+    if (!pc || !pc->cpu || index >= 16 || !saved || video_profile_has_6845()) return false;
     CPU *cpu = pc->cpu;
     /* Resolve the logical color just like the VGA renderer (including
      * Attribute Controller color-select and PEL mask). */
@@ -4846,7 +5146,7 @@ uint8_t *frank_bios_gfx_buffer(size_t *capacity)
         *capacity = 500u * 1024u; /* all supported modes fit in SLAVE SRAM */
     return NULL;
 #else
-    if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem ||
+    if (!pc || !pc->cpu || !pc->vga || !pc->vga_mem || video_profile_has_6845() ||
         video_profile_is_ega() || video_profile_is_mcga() ||
         pc->vga_mem_size < FRANK_GFX_BYTES) return NULL;
     vga_whole(false);

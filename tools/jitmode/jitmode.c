@@ -73,8 +73,10 @@ int main(int argc, char **argv)
         printf("translated code %s; fast16 interpreter: %s\n", text[r.x.bx], r.x.cx == 0x4650 ? "yes" : "no");
     r.x.bx = set ? 0xFFFF : 0;
     r.x.cx = 0;
-    if (!call(0xE30B, &r) || r.x.cx != 0x5354)
-        return 0;                       /* no FAST16_STATS */
+    if (!call(0xE30B, &r) || r.x.cx != 0x5354) {
+        puts("no counters: the firmware is built without them (cmake -DFAST16_STATS=ON)");
+        return 0;
+    }
     if (set) {
         puts("counters start now");
         return 0;
@@ -129,7 +131,7 @@ int main(int argc, char **argv)
             printf("\n");
         }
         if (traces)
-            printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; +60K %lu s, %lu times\n", number(14),
+            printf("traces: %lu made, %lu now, %lu made room, %lu overwritten; VRAM %lu s, %lu times\n", number(14),
                    number(15), number(48), number(49), number(53) / 1000, number(54));
         if (number(8))
             printf("compiling %lu ms, %lu regions now, %lu dropped; JIT entries %lu, misses %lu\n",
