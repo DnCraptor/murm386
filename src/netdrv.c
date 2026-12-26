@@ -912,19 +912,19 @@ static int find_modem(const struct netdrv_shell *shell)
     return FAILED;
 }
 
-/* The network that the modem has stored: it may still be joining */
-static int wait_for_address(const struct netdrv_shell *shell)
+/* The modem gives a network 10 s, for the address, too, and the first try is
+ * sometimes not enough: the router may still hold the connection from before
+ * the modem's reset. ATC joins the network that is stored: the modem has done
+ * that at its start, and repeats it only a minute later. */
+static int join(const struct netdrv_shell *shell, const char *name, const char *password)
 {
-    const uint32_t end = deadline(15000);
-    for (;;) {
-        const int result = AT(2000, "ATI2\r");
-        if (result == CANCELLED || (result == DONE && strcmp(net->text, "0.0.0.0")))
-            return result;
-        if (expired(end))
-            return FAILED;
-        if (pause_ms(shell, 500))
-            return CANCELLED;
+    int result = FAILED;
+    for (unsigned i = 0; i < 2 && result == FAILED; ++i) {
+        if (i)
+            print("No connection yet, trying once more...\n");
+        result = name ? AT(20000, "ATW\"%s,%s\"\r", name, password) : AT(20000, "ATC\r");
     }
+    return result;
 }
 
 static int start_ppp(const struct netdrv_shell *shell)
@@ -957,10 +957,13 @@ static int start_ppp(const struct netdrv_shell *shell)
     return net->ip[0] ? DONE : FAILED;
 }
 
-/* Asks for the name servers of the root zone: any server knows them */
+/* Asks for the address of example.com */
 static void ask_dns(const uint8_t server[4])
 {
-    static const uint8_t question[17] = { 0x38, 0x6D, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1 };
+    static const uint8_t question[] = {
+        0x38, 0x6D, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+        7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1
+    };
     uint8_t p[20 + 8 + sizeof(question)] = { 0x45 };
     put16(p + 2, sizeof(p));
     p[8] = 64;
@@ -976,22 +979,25 @@ static void ask_dns(const uint8_t server[4])
         tx_end(tx_data(tx_begin(PPP_IP), p, sizeof(p)));
 }
 
-/* The modem does not tell its DNS server. At home that is the router, and the
- * router is the first address or the last one. */
+/* The modem does not tell its DNS server. At home that is mostly the router,
+ * and the router is the first address or the last one. If neither answers,
+ * the public servers 1.1.1.1 and 8.8.8.8 are left. */
 static int find_dns(const struct netdrv_shell *shell, const uint8_t wanted[4])
 {
     net->probing = true;
     for (unsigned i = 0; i < 4 && net->probing; ++i) {
-        uint8_t server[4];
-        if (wanted[0]) {
-            ask_dns(wanted);
-        } else {
-            memcpy(server, net->ip, 3);
-            for (unsigned host = 1; host < 255; host += 253) {
-                server[3] = (uint8_t)host;
-                if (server[3] != net->ip[3])
-                    ask_dns(server);
+        for (unsigned j = 0; j < 2; ++j) {
+            uint8_t server[4];
+            if (wanted[0]) {
+                memcpy(server, wanted, 4);
+            } else if (i < 2) {
+                memcpy(server, net->ip, 3);
+                server[3] = j ? 254 : 1;
+            } else {
+                memset(server, j ? 8 : 1, 4);
             }
+            if (memcmp(server, net->ip, 4))
+                ask_dns(server);
         }
         const uint32_t end = deadline(1000);
         while (net->probing && !expired(end))
@@ -1068,14 +1074,15 @@ static int connect(const struct netdrv_shell *shell, const struct options *o, ui
     if (o->list) {
         snprintf(net->command, sizeof(net->command), "ATW\r");
         result = at_command(shell, 30000, true);
-        if (result == FAILED || result == TIMEOUT)
-            print("The modem cannot list the networks.\n");
-        return result;
+        if (result == DONE || result == CANCELLED)
+            return result;
+        print("The modem cannot list the networks.\n");
+        return FAILED;
     }
 
     if (o->name) {
         print_format("Joining \"%s\"...\n", o->name);
-        result = AT(30000, "ATW\"%s,%s\"\r", o->name, o->password);
+        result = join(shell, o->name, o->password);
     } else {
         result = AT(1000, "ATI3\r");
         if (result == DONE && !net->text[0]) {
@@ -1085,12 +1092,15 @@ static int connect(const struct netdrv_shell *shell, const struct options *o, ui
         snprintf(net->ssid, sizeof(net->ssid), "%.35s", net->text);
         print_format("Joining \"%s\"...\n", net->ssid);
         if (result == DONE)
-            result = wait_for_address(shell);
+            result = AT(1000, "ATI2\r");
+        if (result == DONE && !strcmp(net->text, "0.0.0.0"))
+            result = join(shell, NULL, NULL);
     }
-    if (result) {
-        if (result != CANCELLED)
-            print("No connection. Check the name, the password and the router.\n");
+    if (result == CANCELLED)
         return result;
+    if (result) {
+        print("No connection. Check the name, the password and the router.\n");
+        return FAILED;
     }
     /* Before the speed changes: AT&W stores that, too */
     if (o->store && (result = AT(10000, "AT&W\r")) != DONE) {
