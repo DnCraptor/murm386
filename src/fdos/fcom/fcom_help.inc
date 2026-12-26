@@ -504,6 +504,27 @@ static const char fcom_text_cmdhelp_which[] =
   "\n"
   "WHICH command...\n";
 
+static const char fcom_text_cmdhelp_wifi[] =
+  "Connects DOS programs to the network through the USB modem (ZiModem).\n"
+  "\n"
+  "WIFI name [password] [/S] [/D:address] [/B:speed]\n"
+  "WIFI ON [/D:address] [/B:speed]\n"
+  "WIFI OFF\n"
+  "WIFI /L\n"
+  "WIFI\n"
+  "\n"
+  " name       Joins this Wi-Fi network. A name with spaces goes in quotes.\n"
+  " /S         Stores the name and the password in the modem.\n"
+  " ON         Joins the network that the modem has stored.\n"
+  " OFF        Disconnects and gives the modem back to COM1.\n"
+  " /L         Lists the networks in range.\n"
+  " /D         Address of the DNS server, if it is not the router.\n"
+  " /B         Speed of the modem in baud, 230400 by default.\n"
+  "\n"
+  "WIFI without parameters shows the state of the connection.\n"
+  "Programs find the network as a packet driver at INT 60h, and their address\n"
+  "with DHCP. ERRORLEVEL is 0 when the network is there.\n";
+
 static const char fcom_text_msg_showcmd_internal_commands[] =
   "Internal commands available:\n";
 
@@ -576,6 +597,7 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"?", fcom_text_cmdhelp_question},
   {"FDDEBUG", fcom_text_cmdhelp_fddebug},
   {"WHICH", fcom_text_cmdhelp_which},
+  {"WIFI", fcom_text_cmdhelp_wifi},
   {"COMMAND", fcom_text_cmdhelp_command},
   {"COMMAND.COM", fcom_text_cmdhelp_command},
   {NULL, NULL}

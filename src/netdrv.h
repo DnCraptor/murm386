@@ -1,0 +1,47 @@
+/*
+ * Network for DOS programs through the USB modem: a packet driver at INT 60h
+ * and the WIFI command of the native shell.
+ */
+#ifndef NETDRV_H
+#define NETDRV_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct CPU;
+
+/* PSRAM for the driver's queues and state, reserved together with the modem's
+ * receive ring. Without it there is no driver. */
+#define NETDRV_MEMORY_SIZE (16u * 1024u)
+void netdrv_set_memory(void *memory);
+
+/* The driver has the modem: netdrv_service() is to be called with the devices */
+extern volatile bool netdrv_active;
+void netdrv_service(void);
+
+/* The machine is reset */
+void netdrv_reset(void);
+
+/* The memory of a DOS process is freed, its receivers with it */
+void netdrv_process_end(uint16_t psp);
+
+/* What the WIFI command needs from the shell */
+struct netdrv_shell {
+    void *context;
+    void (*print)(void *context, const char *text);
+    /* Lets the devices run; true when the user wants to stop */
+    bool (*wait)(void *context);
+};
+/* Returns the ERRORLEVEL */
+int netdrv_command(struct CPU *cpu, const struct netdrv_shell *shell, char *args);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NETDRV_H */

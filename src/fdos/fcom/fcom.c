@@ -30,6 +30,7 @@ extern "C" {
 #include "fdos/fcom/fcom_guest.h"
 #include "fdos/mcb_proxy.h"
 #include "fdos/guest_ref.hpp"
+#include "netdrv.h"
 #include "fcom_help.inc"
 
 static inline int fcom_ascii_isalpha(int c)
@@ -6692,7 +6693,7 @@ static void builtin_question(CPU *cpu, UWORD command_psp,
     "LH", "LOADHIGH", "LOADFIX", "MEMORY", "MD", "MKDIR", "PATH", "PAUSE",
     "PROMPT", "PUSHD", "POPD", "RD", "REM", "REN", "RENAME", "RMDIR",
     "SET", "SHIFT", "TIME", "TITLE", "TRUENAME", "TYPE", "VER", "VERIFY",
-    "VOL", "?", "FDDEBUG", "WHICH"
+    "VOL", "?", "FDDEBUG", "WHICH", "WIFI"
   };
   unsigned i;
 
@@ -6931,6 +6932,44 @@ static int __hfa_func(builtin_loadfix)(CPU *cpu, UWORD command_psp,
 }
 
 
+struct fcom_wifi_context {
+  CPU *cpu;
+  UWORD command_psp;
+  const fcom_guest_ref *g;
+};
+
+static void fcom_wifi_print(void *context, const char *text)
+{
+  const fcom_wifi_context *c = (const fcom_wifi_context *)context;
+
+  fcom_output_resource(c->cpu, c->command_psp, *c->g, text);
+}
+
+/* The idle interrupt lets the devices, the USB host among them, and the
+   keyboard interrupt run.  ESC and Ctrl-C stop the command. */
+static bool fcom_wifi_wait(void *context)
+{
+  const fcom_wifi_context *c = (const fcom_wifi_context *)context;
+  CPU *cpu = c->cpu;
+
+  ifl = 1; /* allow IRQs while waiting */
+  fcom_intcall(cpu, c->command_psp, 0x28, "FCOM WIFI idle");
+  if (readw86(0x41a) == readw86(0x41c))
+    return false;
+  CPU_AH = 0;
+  fcom_intcall(cpu, c->command_psp, 0x16, "FCOM WIFI key");
+  return CPU_AL == 0x1b || CPU_AL == 0x03;
+}
+
+static void builtin_wifi(CPU *cpu, UWORD command_psp,
+                         const fcom_guest_ref &g, char *args)
+{
+  fcom_wifi_context context = { cpu, command_psp, &g };
+  const netdrv_shell shell = { &context, fcom_wifi_print, fcom_wifi_wait };
+
+  g.errorlevel() = (UBYTE)netdrv_command(cpu, &shell, args);
+}
+
 static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
                        const fcom_guest_ref &g, char *args)
 {
@@ -7140,6 +7179,11 @@ static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
 
   if (command_is(g.filename(), "WHICH")) {
     builtin_which(cpu, command_psp, g, args);
+    return 1;
+  }
+
+  if (command_is(g.filename(), "WIFI")) {
+    builtin_wifi(cpu, command_psp, g, args);
     return 1;
   }
 

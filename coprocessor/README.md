@@ -812,8 +812,21 @@ was reported in the captured benchmark round.
   avoids that.
 - [ ] Nothing here can stop the ESP32: the bridge's RTS is its reset. A
   sender faster than the guest for longer than 16 KB of data loses bytes.
-- [ ] An idea: a packet driver (INT 60h) in the firmware, with PPP or SLIP
-  behind it. DOS programs would need no UART and no resident EPPPDD.
+- [x] The shell's `WIFI` command joins a network and starts a packet driver
+  at INT 60h (`netdrv.c`). It speaks PPP with the modem past COM1, at
+  230400 baud by default, and answers ARP and DHCP itself. It takes no DOS
+  memory.
+- [ ] To verify on hardware: `WIFI` with and without a stored network, after
+  a cold start and after a reset of the machine; 230400 baud through each
+  of the bridges (CH340, CP2102, FT232); DHCP, FTP and HTGET with disk
+  activity; `WIFI OFF` and then a terminal program on COM1; the driver
+  under EMM386 and in a DOS box of Windows.
+- [ ] ZiModem takes LCP code 8 for an echo request and answers with 9; the
+  codes are 9 and 10. `WIFI` asks with an IPCP request instead.
+- [ ] ZiModem tells the PC neither the router nor the DNS server. `WIFI`
+  tries the first and the last address of the network; IPCP options 129
+  and 131 would tell.
+- [ ] Native network programs: ping, HTTPS download through ZiModem, time.
 
 ## TODO: OSD
 
