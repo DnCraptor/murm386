@@ -80,3 +80,6 @@ firmware/m2p2p-386-HSTX-504-P66-41aa2b5-pagingtraces-stats.uf2: 964ddeb-paging-s
 firmware/m2p2p-386-HSTX-504-P66-41aa2b5-pagingtraces-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-37e4541-quakespeed-stats.uf2: 41aa2b5-pagingtraces-stats plus speed for Quake: 156 KiB of display memory for traces in mode 13h, slow x87 instructions in assembly, BT in traces, page tables compared instead of forgotten at each interrupt.
 firmware/m2p2p-386-HSTX-504-P66-37e4541-quakespeed-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-ca3f190-quakex87-stats.uf2: 37e4541-quakespeed-stats plus x87 arithmetic of extended precision on the Cortex-M33's FPU where the result is exact, more x87 operands and rotates in traces, pages at the edge of contiguous memory without the slow path; JITMODE shows the misses of the XIP cache, JITMODE /M measures PSRAM and flash (JITMODE.COM beside it).
+firmware/m2p2p-386-HSTX-504-P66-ca3f190-quakex87-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/JITMODE.COM: tools/jitmode of ca3f190.
