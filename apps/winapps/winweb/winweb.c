@@ -38,10 +38,10 @@
 #define STORE_SIZE  (256u * 1024u)      /* localStorage, sessionStorage of all servers */
 #define LOG_SIZE    8192                /* the messages of the scripts */
 #define FIELDS_SIZE 6000                /* of the head of a request */
-#ifndef WINWEB_STACK
-#define WINWEB_STACK (256u * 1024u)     /* CMakeLists.txt has the same */
+#ifndef WINAPP_STACK                    /* STACK in CMakeLists.txt */
+#define WINAPP_STACK (256u * 1024u)
 #endif
-#define STACK_LEFT  (72u * 1024u)       /* what is not for scripts: a layout may need it */
+#define STACK_LEFT  (WINAPP_STACK / 16 * 5)     /* what is not for scripts: a layout may need it */
 
 #define TOOLS       32                  /* the height of the tool bar */
 #define BUTTON      26
@@ -4284,7 +4284,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show_how)
     TEXTMETRIC tm;
     (void)prev;
     hinst = inst;
-    stack_end = (uintptr_t)(void *)&wc + 1024 - WINWEB_STACK + 2048;
+    stack_end = (uintptr_t)(void *)&wc + 1024 - WINAPP_STACK + 2048;
     net = dos_net();                    /* its reader of tags is needed for files, too */
     if (!net) {
         MessageBox(0, "The firmware of murm386 is too old for WinWeb, or has been built without "

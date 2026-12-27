@@ -74,6 +74,7 @@ static const dos_js_api api = {
 
 const dos_js_api *dos_api_js(void) { return &api; }
 
+#ifndef JS_API_HOST                     /* else apps/win/host/host_js.c has them */
 /* ---- The clock and chance ----------------------------------------------- */
 
 /* Last: the names of the registers are macros, the engine uses some of them */
@@ -130,3 +131,4 @@ static int js_getentropy(void *to, size_t len)
     }
     return 0;
 }
+#endif

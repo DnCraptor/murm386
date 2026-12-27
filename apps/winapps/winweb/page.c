@@ -643,6 +643,7 @@ typedef struct parser {
     bool first;                 /* a new line here belongs to the tag: <pre> */
     bool raw;                   /* it is a script or a style sheet */
     bool in_comment;
+    uint8_t doctype;            /* so much of "<!DOCTYPE" has been seen */
     uint32_t form;              /* the number of the open one */
 } parser;
 
@@ -1373,6 +1374,7 @@ page *page_new(int charset, bool html, bool styles, bool scripts)
     node_insert(p, p->root, p->html, NULL);
     node_insert(p, p->html, p->head, NULL);
     node_insert(p, p->html, p->body, NULL);
+    p->quirks = html;
     p->in = parser_new(p, html ? &events : &text_events, charset, html ? TAG_ROOM : 0);
     if (!p->in)
         goto failed;
@@ -1393,10 +1395,27 @@ void page_free(page *p)
         pool_drop(p->mem);              /* it was in it itself */
 }
 
+/* The reader of tags does not tell of it. It stands before the first one. */
+static void look_for_doctype(page *p, const char *t, uint32_t len)
+{
+    static const char what[] = "<!doctype";
+    for (uint8_t at = p->in->doctype; len && p->quirks && at != 255; p->in->doctype = at, t++, len--) {
+        const char c = *t >= 'A' && *t <= 'Z' ? *t + 0x20 : *t;
+        if (c == what[at])
+            p->quirks = what[++at] != 0;
+        else if (at == 1 && c != '?')
+            at = 255;
+        else
+            at = c == '<';
+    }
+}
+
 void page_data(page *p, const void *data, uint32_t len)
 {
-    if (p->in)
-        net->html_feed(p->in->html, data, len);
+    if (!p->in)
+        return;
+    look_for_doctype(p, (const char *)data, len);
+    net->html_feed(p->in->html, data, len);
 }
 
 void page_end(page *p)

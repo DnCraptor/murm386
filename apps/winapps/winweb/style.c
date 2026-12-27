@@ -2046,8 +2046,10 @@ static void sheet_free(page *p, sheet *s)
     pool_put(p->mem, s);
 }
 
-/* It goes, with those that it has as @import */
-static void sheet_drop(page *p, sheet *s)
+static void sheet_drop(page *p, sheet *s);
+
+/* Those that it has as @import */
+static void sheet_drop_parts(page *p, const sheet *s)
 {
     for (sheet **at = &p->sheets; *at; )
         if ((*at)->of == s) {
@@ -2056,6 +2058,12 @@ static void sheet_drop(page *p, sheet *s)
         } else {
             at = &(*at)->next;
         }
+}
+
+/* It goes, with those that it has as @import */
+static void sheet_drop(page *p, sheet *s)
+{
+    sheet_drop_parts(p, s);
     for (sheet **at = &p->sheets; *at; at = &(*at)->next)
         if (*at == s) {
             *at = s->next;
@@ -2394,6 +2402,30 @@ void sheet_ready(page *p, sheet *s, const char *text, uint32_t len, const char *
     char *own = text ? keep(p, text, len) : NULL;
     if (!own)
         return;
+    sheet_read(p, s, own);
+    pool_put(p->mem, own);
+    sheet_changed(p);
+}
+
+/* CSSStyleSheet.insertRule() and the like: others for <style>, whose text stays */
+void sheet_rules(page *p, node *n, const char *text, uint32_t len)
+{
+    sheet *s = p->sheets;
+    while (s && (s->n != n || s->of))
+        s = s->next;
+    if (!s && in_document(n) && p->styles_on) {
+        element_sheets(p, n);           /* it was not CSS, or there was no memory */
+        for (s = p->sheets; s && (s->n != n || s->of); s = s->next) {}
+    }
+    char *own = s ? keep(p, text, len) : NULL;
+    if (!own)
+        return;
+    sheet_drop_parts(p, s);
+    pieces_drop(p, &s->memory);
+    s->memory = NULL;
+    s->rules = s->last_rule = NULL;
+    s->all_media = NULL;
+    s->order = 0;
     sheet_read(p, s, own);
     pool_put(p->mem, own);
     sheet_changed(p);
