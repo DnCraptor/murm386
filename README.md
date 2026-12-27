@@ -101,3 +101,5 @@ firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-stats.uf2: d0c00b8-ports-stats plus
 firmware/m2p2p-386-HSTX-504-P66-1e822a9-card-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-stats.uf2: 1e822a9-card-stats plus: DOS walks the FAT chain of a file sector by sector; JITMODE shows INT 21h by function and the SD card.
 firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-e4844ee-soft-stats.uf2: main 60e56f1 plus: a trace that begins at a store to a constant the program patches (Doom's column drawer) is not dropped and made again hundreds of times.
+firmware/m2p2p-386-HSTX-504-P66-e4844ee-soft-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
