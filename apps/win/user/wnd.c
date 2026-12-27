@@ -1556,6 +1556,50 @@ void user_icon_slot(wwnd *w, RECT *r)
     }
 }
 
+/* where the window goes as it is maximized, by its own word if it has one */
+static void maximized_place(wwnd *w, MINMAXINFO *mm)
+{
+    RECT r;
+    user_work_area(&r);
+    if (w->style & WS_CHILD)
+        GetClientRect(w->parent->h, &r);
+    int fw = user_frame_width(w->style, w->exstyle);
+    InflateRect(&r, fw, fw);
+    memset(mm, 0, sizeof(*mm));
+    mm->ptMaxSize.x = r.right - r.left; mm->ptMaxSize.y = r.bottom - r.top;
+    mm->ptMaxPosition.x = r.left; mm->ptMaxPosition.y = r.top;
+    mm->ptMaxTrackSize = mm->ptMaxSize;
+    SendMessage(w->h, WM_GETMINMAXINFO, 0, (LPARAM)(intptr_t)mm);
+}
+
+/* SPI_SETWORKAREA's: the maximized windows as large as it, the icons at
+ * its foot */
+void user_work_area_changed(void)
+{
+    HWND list[32];
+    int n = 0;
+    for (wwnd *w = U.desktop->child; w && n < 32; w = w->next)
+        if ((w->style & WS_VISIBLE) && ((w->style & WS_MAXIMIZE) ||
+                                        ((w->style & WS_MINIMIZE) && !U.hide_min)))
+            list[n++] = w->h;
+    while (n-- > 0) {
+        wwnd *w = user_wnd(list[n]);
+        RECT r;
+        MINMAXINFO mm;
+        if (!w)
+            continue;
+        if (w->style & WS_MINIMIZE) {
+            user_icon_slot(w, &r);
+        } else {
+            maximized_place(w, &mm);
+            SetRect(&r, mm.ptMaxPosition.x, mm.ptMaxPosition.y, mm.ptMaxPosition.x + mm.ptMaxSize.x,
+                    mm.ptMaxPosition.y + mm.ptMaxSize.y);
+        }
+        SetWindowPos(list[n], 0, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 static BOOL show_window(HWND h, int cmd)
 {
     wwnd *w = user_wnd(h);
@@ -1603,18 +1647,8 @@ static BOOL show_window(HWND h, int cmd)
         }
         w->style |= WS_MAXIMIZE;
         w->style &= ~WS_MINIMIZE;
-        RECT r;
-        user_work_area(&r);
-        if (w->style & WS_CHILD)
-            GetClientRect(w->parent->h, &r);
-        int fw = user_frame_width(w->style, w->exstyle);
-        InflateRect(&r, fw, fw);
         MINMAXINFO mm;
-        memset(&mm, 0, sizeof(mm));
-        mm.ptMaxSize.x = r.right - r.left; mm.ptMaxSize.y = r.bottom - r.top;
-        mm.ptMaxPosition.x = r.left; mm.ptMaxPosition.y = r.top;
-        mm.ptMaxTrackSize = mm.ptMaxSize;
-        SendMessage(h, WM_GETMINMAXINFO, 0, (LPARAM)(intptr_t)&mm);
+        maximized_place(w, &mm);
         if (!was)
             SendMessage(h, WM_SHOWWINDOW, TRUE, 0);
         SetWindowPos(h, 0, mm.ptMaxPosition.x, mm.ptMaxPosition.y, mm.ptMaxSize.x, mm.ptMaxSize.y,

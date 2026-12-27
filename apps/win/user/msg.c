@@ -255,7 +255,10 @@ int user_keyboard_layout(void) { return GetKeyboardLayoutN(); }
 
 void WINAPI SetKeyboardLayoutN(int russian)
 {
-    U.layout = russian != 0;
+    if (U.layout != (russian != 0)) {
+        U.layout = russian != 0;
+        user_shell_notify(HSHELL_LANGUAGE, NULL);
+    }
 }
 void user_set_keyboard_layout(int russian) { SetKeyboardLayoutN(russian); }
 

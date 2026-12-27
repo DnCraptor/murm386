@@ -1191,12 +1191,16 @@ static void on_key(int vk)
         unsigned char ch;
         if (!user_vk_to_char(vk, 0, &ch))
             return;
-        int i = find_mnemonic(top, ch);
+        int i = find_mnemonic(top, ch), latin = U.layout && vk >= 'A' && vk <= 'Z' ? vk : 0;
+        if (i < 0 && latin)             /* a Latin menu, typed in Russian */
+            i = find_mnemonic(top, latin);
         if (i >= 0) {
             set_sel(T.depth - 1, i);
             choose(T.depth - 1, i);
         } else if (U.look95) {
             int l = T.depth - 1, n = find_first_letter(top, ch, &i);
+            if (!n && latin)
+                n = find_first_letter(top, latin, &i);
             if (n)
                 set_sel(l, i);
             if (n == 1)

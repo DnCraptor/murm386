@@ -177,6 +177,7 @@ HICON   user_window_icon(const wwnd *w, int big);   /* WM_SETICON's or its class
  * top-level windows (HSHELL_), the icons beside its clock (Shell_NotifyIcon) */
 void    user_work_area(RECT *r);        /* the screen without the taskbar */
 void    user_set_shell_wnd(HWND h);     /* wnd.c */
+void    user_work_area_changed(void);   /* the maximized windows, the icons */
 /* a window the taskbar and Alt+Tab have */
 int     user_task_window(const wwnd *w);
 int     user_posted(HWND h, UINT m, WPARAM wp, LPARAM lp);  /* msg.c: in the queue already */

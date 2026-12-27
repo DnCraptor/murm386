@@ -115,6 +115,12 @@ int user_task_window(const wwnd *w)
             (!w->owner && !(w->exstyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))));
 }
 
+HICON WINAPI GetWindowIconN(HWND h, BOOL big)
+{
+    wwnd *w = user_wnd(h);
+    return w ? user_window_icon(w, big != 0) : 0;
+}
+
 /* ---------------------------------------------------------------- shell hooks */
 
 #define HOOKS 4

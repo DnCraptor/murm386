@@ -1660,6 +1660,9 @@ BOOL    WINAPI SetShellWindow(HWND h);
  * SC_TASKLIST */
 BOOL    WINAPI SetTaskmanWindow(HWND h);
 HWND    WINAPI GetTaskmanWindow(void);
+/* the icon a window has in its caption (WM_SETICON's, its class's; 0 none),
+ * without a message to its program */
+HICON   WINAPI GetWindowIconN(HWND h, BOOL big);
 /* the desktop's colour, pattern and wallpaper in the DC's clipping area */
 BOOL    WINAPI PaintDesktop(HDC dc);
 /* the registered message "SHELLHOOK" posted to the window: wParam HSHELL_

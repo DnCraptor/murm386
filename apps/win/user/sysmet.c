@@ -31,7 +31,7 @@ static COLORREF sys_colors[COLOR_MAX] = {
     RGB(255, 255, 255),   /* BTNHIGHLIGHT */
 };
 
-static HBRUSH sys_brushes[COLOR_MAX];
+static HBRUSH sys_brushes[COLOR_MAX], info_brush;
 
 void user_init_sysmet(void)
 {
@@ -40,6 +40,8 @@ void user_init_sysmet(void)
         sys_brushes[i] = CreateSolidBrush(sys_colors[i]);
         win_handle_set_stock(sys_brushes[i]);
     }
+    info_brush = CreateSolidBrush(GetSysColor(COLOR_INFOBK));
+    win_handle_set_stock(info_brush);
 }
 
 DWORD WINAPI GetSysColor(int i)
@@ -53,7 +55,18 @@ DWORD WINAPI GetSysColor(int i)
     }
 }
 
-HBRUSH user_sys_brush(int i) { return (i >= 0 && i < COLOR_MAX) ? sys_brushes[i] : 0; }
+HBRUSH user_sys_brush(int i)
+{
+    if (i >= 0 && i < COLOR_MAX)
+        return sys_brushes[i];
+    switch (i) {
+    case COLOR_3DLIGHT:    return sys_brushes[COLOR_BTNFACE];
+    case COLOR_INFOBK:     return info_brush;
+    case COLOR_3DDKSHADOW:
+    case COLOR_INFOTEXT:   return GetStockObject(BLACK_BRUSH);
+    default:               return 0;
+    }
+}
 HBRUSH WINAPI GetSysColorBrush(int i) { return user_sys_brush(i); }
 
 /* WIN.INI [colors] key names, in COLOR_xxx order (as in Windows 3.1) */
@@ -445,6 +458,7 @@ BOOL WINAPI SystemParametersInfo(UINT action, UINT param, LPVOID pv, UINT ini)
         RECT all = { 0, 0, win_sys.screen.width, win_sys.screen.height };
         if (!pv || !IntersectRect(&U.work, (const RECT *)pv, &all))
             SetRectEmpty(&U.work);
+        user_work_area_changed();
         break;
     }
     case SPI_SETDOUBLECLICKTIME:
