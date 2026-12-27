@@ -114,3 +114,5 @@ firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-stats.uf2: 9e04792-watch-stats plus:
 firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 
 firmware/m2p2p-386-HSTX-504-P66-e92015d-umb-stats.uf2, firmware/m2p2p-386-HSTX-504-P66-e92015d-umb-emm-stats.uf2 (EMM=ON): the fast interpreter also runs code in upper memory (Volkov Commander, everything loaded with LH); with main up to 4375058, the USB guard and the boot watch of 934c9df.
+
+firmware/m2p2p-386-HSTX-504-P66-ff48715-quake-stats.uf2, firmware/m2p2p-386-HSTX-504-P66-ff48715-quake-emm-stats.uf2 (EMM=ON): what Quake needs between its traces is in SRAM, and a trace has two frames of time to become hot, not less than one (docs/FDOS-JIT-architecture.md, 79.16); with main up to 7ca6341.
