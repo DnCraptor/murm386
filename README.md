@@ -124,3 +124,5 @@ firmware/m2p2p-386-HSTX-504-P66-2b8bfc6f-traps-stats.uf2 (without EMM, with main
 firmware/m2p2p-386-HSTX-504-P66-e52cff90-anew-stats.uf2 (without EMM, main b060851b and this step): the pages past the cache stay there while a new choice is made, and a page seen seldom does not count; tables by registers below 64 KB (docs/FDOS-JIT-architecture.md, 79.19).
 
 firmware/m2p2p-386-HSTX-504-P66-35a14162-goon-stats.uf2 (without EMM, main cbb5560f and this step): shorter exits of the traces of fast32p; after a trap the trace goes on; flags that only the host has are saved at an exit (docs/FDOS-JIT-architecture.md, 79.20).
+
+firmware/m2p2p-386-HSTX-504-P66-56b71050-carry-stats.uf2 (without EMM, with main up to b6ecadd1): as 35a14162, and ADC or SBB from memory keeps the carry at an exit of a trace (docs/FDOS-JIT-architecture.md, 79.20).
