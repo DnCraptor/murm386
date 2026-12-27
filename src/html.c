@@ -140,6 +140,8 @@ static uint8_t raw_kind(const char *name)
 
 const char *html_attribute(const struct html *h, const char *name)
 {
+    if (*name == '/')
+        return h->slash ? "" : NULL;
     for (uint32_t i = 0; i < h->used;) {
         const char *key = h->tag + i;
         const char *value = key + strlen(key) + 1;
@@ -183,6 +185,7 @@ static void finish_tag(struct html *h)
         h->state = IN_RAW;
     }
     h->used = 0;
+    h->slash = false;
 }
 
 static void take_text(struct html *h, uint32_t c)
@@ -346,17 +349,22 @@ static void take_char(struct html *h, uint32_t c)
         }
         return;
     case IN_TAG_NAME:
-        if (c == '>')
+        if (c == '>') {
             finish_tag(h);
-        else if (is_space(c) || c == '/')
+        } else if (is_space(c) || c == '/') {
             h->state = IN_SPACE;
-        else if (h->name_len < sizeof(h->name) - 1u)
+            h->slash = c == '/';
+        } else if (h->name_len < sizeof(h->name) - 1u) {
             h->name[h->name_len++] = (char)(c >= 'A' && c <= 'Z' ? c + 0x20u : c < 0x80 ? c : '?');
+        }
         return;
     case IN_SPACE:
         if (c == '>') {
             finish_tag(h);
-        } else if (!is_space(c) && c != '/') {
+        } else if (c == '/') {
+            h->slash = true;
+        } else if (!is_space(c)) {
+            h->slash = false;
             if (h->used + HTML_NAME_SIZE + 8u > h->tag_size)
                 return;                 /* no room for more */
             h->attribute_at = h->used;

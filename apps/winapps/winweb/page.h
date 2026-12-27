@@ -211,6 +211,7 @@ struct page {
     name_table names;
     bool full, plain;
     bool quirks;                        /* it has no <!DOCTYPE> */
+    bool drawings;                      /* there has been an <svg> */
     bool scripts_on, styles_on;
     int charset;
     struct parser *in;                  /* of what comes from the network */

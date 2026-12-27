@@ -8,6 +8,7 @@
  *   X.GZ                the file X, sent compressed
  *   X.HDR               lines of the head of the answer, besides
  *   http://echo/...     answers what it was asked
+ *   http://log/...      prints the body it was sent
  *   http://dead/...     does not answer
  * HOSTNET_OFFLINE=1: no Wi-Fi until wifi() is called. HOSTNET_DELAY=ms: so long
  * for each 255 bytes.
@@ -193,6 +194,12 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
             h->print(h->context, "answer.\r\n");
             return h->wait(h->context) ? DOS_NET_CANCELLED : DOS_NET_FAILED;
         }
+        if (!strncmp(host, "log/", 4)) {
+            fprintf(stderr, "%s\n", r->body ? r->body : "");
+            sink->field(h->context, url, "Access-Control-Allow-Origin: *");
+            dos_net_answer a = { 200, "text/plain", url, 0, 0, 0, { 0, 0 } };
+            return sink->begin(h->context, &a) ? DOS_NET_DONE : DOS_NET_CANCELLED;
+        }
         if (!strncmp(host, "echo/", 5)) {
             sink->field(h->context, url, "Set-Cookie: seen=1; path=/");
             dos_net_answer a = { 200, "text/html; charset=utf-8", url, 0, 0, 0, { 0, 0 } };
@@ -253,6 +260,8 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
         uint8_t *data = malloc(a.length + 1);
         const size_t size = fread(data, 1, a.length, f);
         fclose(f);
+        snprintf(text, sizeof(text), "Content-Type: %s", a.type);
+        sink->field(h->context, url, text);
         const int result = !sink->begin(h->context, &a) ? DOS_NET_CANCELLED : send_all(h, sink, data, size);
         free(data);
         return result;

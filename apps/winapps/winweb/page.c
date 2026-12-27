@@ -643,6 +643,7 @@ typedef struct parser {
     bool first;                 /* a new line here belongs to the tag: <pre> */
     bool raw;                   /* it is a script or a style sheet */
     bool in_comment;
+    bool drawing;               /* the piece of HTML is for one */
     uint8_t doctype;            /* so much of "<!DOCTYPE" has been seen */
     uint32_t form;              /* the number of the open one */
 } parser;
@@ -771,6 +772,28 @@ static void attributes_take(parser *r, node *n, bool only_new)
     }
 }
 
+/* An outline is long, and nothing draws it: scripts only want to find the element */
+static void outline_drop(page *p, node *n)
+{
+    static const char *const names[] = { "d", "points" };
+    for (int i = 0; i < 2; i++) {
+        const name what = name_find(p, names[i], (uint32_t)strlen(names[i]));
+        const char *t = what ? attribute_get(n, what) : NULL;
+        if (t && strlen(t) > 40)
+            attribute_set(p, n, what, "");
+    }
+}
+
+static bool in_drawing(const parser *r)
+{
+    if (r->drawing)
+        return true;
+    for (const node *n = r->p->drawings ? r->now : NULL; n; n = n->parent)
+        if (is(n, N_svg))
+            return true;
+    return false;
+}
+
 static node *enter(parser *r, name tag, bool with_attributes)
 {
     node *n = r->p->full ? NULL : node_new(r->p, ELEMENT, tag);
@@ -825,6 +848,17 @@ static void start_tag(parser *r, name tag)
 {
     page *p = r->p;
     const uint8_t kind = tag < N_KNOWN ? kinds[tag] : 0;
+    if (tag != N_svg && in_drawing(r)) {        /* none of the rules counts there */
+        const bool closed = net->html_attribute(r->html, "/") != NULL;
+        end_text(r);
+        node *n = enter(r, tag, true);
+        if (n)
+            outline_drop(p, n);
+        if (n && closed && r->now == n)
+            close_to(r, around(n));
+        r->raw = n && !closed && (tag == N_style || tag == N_script);
+        return;
+    }
     switch (tag) {
     case N_html:
         attributes_take(r, p->html, true);
@@ -966,7 +1000,15 @@ static void start_tag(parser *r, name tag)
             refresh_read(p, content);
         break;
     }
-    case N_svg: case N_iframe: case N_object: case N_audio: case N_video: case N_applet:
+    case N_svg:
+        if (p->scripts_on) {
+            p->drawings = true;
+            if (net->html_attribute(r->html, "/"))
+                close_to(r, around(n));
+            break;
+        }
+        /* fall through */
+    case N_iframe: case N_object: case N_audio: case N_video: case N_applet:
     case N_noembed: case N_noframes:
         /* What is in them is for those who can do nothing with them, or a
          * drawing: it is not shown here */
@@ -1145,6 +1187,8 @@ node *html_read(page *p, const char *text, uint32_t len, const node *context)
     r->now = top;
     if (context && context->type == ELEMENT && (in_table(context) || is(context, N_select)))
         top->name = context->name;
+    for (const node *n = p->drawings ? context : NULL; n && !r->drawing; n = n->parent)
+        r->drawing = is(n, N_svg);
     net->html_feed(r->html, text, len);
     net->html_end(r->html);
     end_text(r);
@@ -1448,7 +1492,7 @@ const char *page_title(page *p)
     uint32_t c;
     p->title[0] = 0;
     for (const node *n = p->head; n; n = next_node(p->root, n)) {
-        if (!is(n, N_title))
+        if (!is(n, N_title) || is(n->parent, N_svg))
             continue;
         const char *t = n->first && n->first->type == TEXT ? n->first->text : "";
         while ((c = net->utf8_get(&t)) != 0) {

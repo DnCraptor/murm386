@@ -46,7 +46,7 @@ struct scripts {
     JSClassID node_class, form_class, list_class, style_class, names_class;
     JSValue tools;                      /* what prelude.js has returned */
     JSValue protos[N_KNOWN];            /* by the names of elements; 0: any other */
-    JSValue of_text, of_comment, of_fragment, of_document, of_list, of_nodes, of_style;
+    JSValue of_text, of_comment, of_fragment, of_document, of_list, of_nodes, of_radios, of_style, of_drawing;
     JSValue document;
     uint8_t phase;
     int depth;                          /* how many calls into the engine are not over */
@@ -124,6 +124,14 @@ static void tie(scripts *j, node *n)
     JS_DupValue(j->ctx, OBJECT(n->parent));
 }
 
+static bool in_svg(const page *p, const node *n)
+{
+    for (; p->drawings && n; n = n->parent)
+        if (is(n, N_svg))
+            return true;
+    return false;
+}
+
 static JSValueConst proto_of(const scripts *j, const node *n)
 {
     switch (n->type) {
@@ -131,8 +139,11 @@ static JSValueConst proto_of(const scripts *j, const node *n)
     case COMMENT: return j->of_comment;
     case FRAGMENT: return j->of_fragment;
     case DOCUMENT: return j->of_document;
-    default: return n->name < N_KNOWN && !JS_IsUndefined(j->protos[n->name]) ? j->protos[n->name] : j->protos[0];
+    default: break;
     }
+    if (n->name != N_svg && in_svg(j->p, n))
+        return j->of_drawing;
+    return n->name < N_KNOWN && !JS_IsUndefined(j->protos[n->name]) ? j->protos[n->name] : j->protos[0];
 }
 
 static JSValue object_new(scripts *j, node *n)
@@ -569,6 +580,8 @@ static JSValue node_near(JSContext *ctx, JSValueConst self, int what)
 {
     SELF(self);
     node *m = NULL;
+    if (is(n, N_template) && what >= G_FIRST && what != G_NEXT && what != G_PREV && what < G_NEXT_E)
+        return JS_NULL;                 /* it is in .content */
     switch (what) {
     case G_PARENT: m = n->parent; break;
     case G_PARENT_ELEMENT: m = n->parent && n->parent->type == ELEMENT ? n->parent : NULL; break;
@@ -787,8 +800,8 @@ METHOD(node_normalize)
 
 /* ------------------------------------------------------------------------ lists */
 
-/* Those that change with the tree. The others are arrays. */
-enum { LIST_NODES, LIST_CHILDREN, LIST_TAG, LIST_CLASS, LIST_OPTIONS, LIST_FIELDS };
+/* LIST_FIXED: what querySelectorAll() has found. The others change with the tree. */
+enum { LIST_NODES, LIST_CHILDREN, LIST_TAG, LIST_CLASS, LIST_OPTIONS, LIST_FIELDS, LIST_FIXED };
 
 typedef struct list {
     JSValue of;                         /* the object of `top` */
@@ -798,6 +811,7 @@ typedef struct list {
     name what[4];
     uint32_t changes;                   /* `item` is right for this state of the page */
     node **item;
+    JSValue *kept;                      /* LIST_FIXED: references, a node may leave the tree */
     uint32_t count, room;
 } list;
 
@@ -823,13 +837,15 @@ static bool list_has(const list *l, const node *n)
 
 static void list_read(page *p, list *l)
 {
-    if (l->known && l->changes == p->changes)
+    if (l->kind == LIST_FIXED || (l->known && l->changes == p->changes))
         return;
     l->known = true;
     l->changes = p->changes;
     l->count = 0;
     if (l->kind != LIST_NODES && l->kind != LIST_CHILDREN && !l->what[0] && l->what[1])
         return;                         /* a name that nothing has */
+    if (is(l->top, N_template))
+        return;                         /* see .content */
     const bool near_ = l->kind == LIST_NODES || l->kind == LIST_CHILDREN;
     node *const top = l->kind == LIST_FIELDS ? root_of(l->top) : l->top;
     for (node *n = near_ ? top->first : step(top, top); n; n = near_ ? n->next : step(top, n)) {
@@ -853,7 +869,8 @@ static JSValue list_new(JSContext *ctx, JSValueConst of, node *top, int kind)
     list *l = (list *)pool_clear(j->p->mem, sizeof(list));
     if (!l)
         return JS_ThrowOutOfMemory(ctx);
-    JSValue v = JS_NewObjectProtoClass(ctx, kind == LIST_NODES ? j->of_nodes : j->of_list, j->list_class);
+    JSValue v = JS_NewObjectProtoClass(ctx, kind == LIST_NODES || kind == LIST_FIXED ? j->of_nodes : j->of_list,
+                                       j->list_class);
     if (JS_IsException(v)) {
         pool_put(j->p->mem, l);
         return v;
@@ -865,6 +882,28 @@ static JSValue list_new(JSContext *ctx, JSValueConst of, node *top, int kind)
     return v;
 }
 
+/* One more for a LIST_FIXED. False: no memory, there is an exception. */
+static bool list_add(JSContext *ctx, JSValueConst v, node *n)
+{
+    scripts *j = scripts_of(ctx);
+    list *l = (list *)JS_GetOpaque(v, j->list_class);
+    if (l->count == l->room) {
+        const uint32_t room = l->room * 2 + 8;
+        JSValue *more = (JSValue *)pool_resize(j->p->mem, l->kept, room * sizeof(JSValue));
+        if (!more) {
+            JS_ThrowOutOfMemory(ctx);
+            return false;
+        }
+        l->kept = more;
+        l->room = room;
+    }
+    JSValue one = wrap(j, n);
+    if (JS_IsException(one))
+        return false;
+    l->kept[l->count++] = one;
+    return true;
+}
+
 static void list_gone(JSRuntime *rt, JSValueConst v)
 {
     scripts *j = (scripts *)JS_GetRuntimeOpaque(rt);
@@ -872,6 +911,9 @@ static void list_gone(JSRuntime *rt, JSValueConst v)
     if (!l)
         return;
     JS_FreeValueRT(rt, l->of);
+    for (uint32_t i = 0; l->kept && i < l->count; i++)
+        JS_FreeValueRT(rt, l->kept[i]);
+    pool_put(j->p->mem, l->kept);
     pool_put(j->p->mem, l->item);
     pool_put(j->p->mem, l);
 }
@@ -881,6 +923,8 @@ static void list_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark)
     const list *l = (const list *)JS_GetOpaque(v, ((scripts *)JS_GetRuntimeOpaque(rt))->list_class);
     if (l)
         JS_MarkValue(rt, l->of, mark);
+    for (uint32_t i = 0; l && l->kept && i < l->count; i++)
+        JS_MarkValue(rt, l->kept[i], mark);
 }
 
 /* Small numbers are atoms by themselves */
@@ -916,6 +960,24 @@ static int answer(JSContext *ctx, JSPropertyDescriptor *desc, JSValue v)
     return 1;
 }
 
+/* Several fields of a form with one name, as radio buttons have */
+static JSValue same_names(JSContext *ctx, node *form, const char *t)
+{
+    scripts *j = scripts_of(ctx);
+    node *const top = root_of(form);
+    JSValue all = list_new(ctx, JS_UNDEFINED, form, LIST_FIXED);
+    if (JS_IsException(all))
+        return all;
+    JS_SetPrototype(ctx, all, j->of_radios);
+    for (node *n = step(top, top); n; n = step(top, n))
+        if (n->type == ELEMENT && n->x && n->x->f && n->name != N_option && form_of(j->p, n) == form &&
+            has_name(n, t) && !list_add(ctx, all, n)) {
+            JS_FreeValue(ctx, all);
+            return JS_EXCEPTION;
+        }
+    return all;
+}
+
 static int list_own(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, JSAtom prop)
 {
     scripts *j = scripts_of(ctx);
@@ -926,22 +988,26 @@ static int list_own(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, 
         return 0;
     if (atom_number(prop, &i)) {
         list_read(j->p, l);
-        return i < l->count ? answer(ctx, desc, wrap(j, l->item[i])) : 0;
+        return i >= l->count ? 0 : answer(ctx, desc, l->kept ? JS_DupValue(ctx, l->kept[i]) : wrap(j, l->item[i]));
     }
-    if (l->kind == LIST_NODES)
+    if (l->kind == LIST_NODES || l->kind == LIST_FIXED)
         return 0;
     const char *t = atom_text(ctx, prop, &hold);
     node *found = NULL;
+    int more = 0;
     /* forms.search; not length, item ... */
     if (t && *t && strcmp(t, "length") && strcmp(t, "item") && strcmp(t, "namedItem")) {
         list_read(j->p, l);
-        for (i = 0; i < l->count && !found; i++)
-            if (has_name(l->item[i], t))
-                found = l->item[i];
+        for (i = 0; i < l->count && !(found && l->kind != LIST_FIELDS); i++)
+            if (has_name(l->item[i], t)) {
+                more += found != NULL;
+                found = found ? found : l->item[i];
+            }
     }
+    const int r = !found ? 0 : answer(ctx, desc, more ? same_names(ctx, l->top, t) : wrap(j, found));
     JS_FreeCString(ctx, t);
     JS_FreeValue(ctx, hold);
-    return found ? answer(ctx, desc, wrap(j, found)) : 0;
+    return r;
 }
 
 static int list_names(JSContext *ctx, JSPropertyEnum **to, uint32_t *count, JSValueConst v)
@@ -991,8 +1057,7 @@ static int form_own(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, 
     const char *t = atom_text(ctx, prop, &hold);
     node *found = NULL, *second = NULL;
     const bool number = atom_number(prop, &i);
-    if (number || (t && name_find(j->p, t, (uint32_t)strlen(t))) ||
-        (t && form->x && *t && !JS_IsUndefined(hold) && strlen(t) < 40)) {
+    if (number || (t && *t)) {
         node *const top = root_of(form);
         for (node *n = step(top, top); n && !second; n = step(top, n)) {
             if (n->type != ELEMENT || !n->x || !n->x->f || n->name == N_option || form_of(j->p, n) != form)
@@ -1009,19 +1074,7 @@ static int form_own(JSContext *ctx, JSPropertyDescriptor *desc, JSValueConst v, 
     }
     int r = 0;
     if (second && t) {                  /* radio buttons: all of them */
-        JSValue all = JS_NewArray(ctx);
-        uint32_t count = 0;
-        node *const top = root_of(form);
-        JS_SetPrototype(ctx, all, j->of_nodes);
-        for (node *n = step(top, top); n; n = step(top, n))
-            if (n->type == ELEMENT && n->x && n->x->f && n->name != N_option && form_of(j->p, n) == form &&
-                has_name(n, t)) {
-                if (count == 0 || n->x->f->on)
-                    JS_SetPropertyStr(ctx, all, "value", JS_NewString(ctx, !n->x->f->on ? "" :
-                                      attribute_get(n, N_value) ? attribute_get(n, N_value) : "on"));
-                JS_SetPropertyUint32(ctx, all, count++, wrap(j, n));
-            }
-        r = answer(ctx, desc, all);
+        r = answer(ctx, desc, same_names(ctx, form, t));
     } else if (found) {
         r = answer(ctx, desc, wrap(j, found));
     }
@@ -1158,22 +1211,17 @@ METHOD(query_one)
 
 METHOD(query_all)
 {
-    uint32_t count = 0;
     SELF(self);
     const selector *s = selector_of(ctx, argv[0]);
     if (!s)
         return JS_EXCEPTION;
-    JSValue all = JS_NewArray(ctx);
+    JSValue all = list_new(ctx, JS_UNDEFINED, n, LIST_FIXED);
     if (JS_IsException(all))
         return all;
-    JS_SetPrototype(ctx, all, j->of_nodes);
     for (node *m = step(n, n); m; m = step(n, m))
-        if (m->type == ELEMENT && selector_fits(p, s, m, n)) {
-            JSValue v = wrap(j, m);
-            if (JS_IsException(v) || JS_SetPropertyUint32(ctx, all, count++, v) < 0) {
-                JS_FreeValue(ctx, all);
-                return JS_EXCEPTION;
-            }
+        if (m->type == ELEMENT && selector_fits(p, s, m, n) && !list_add(ctx, all, m)) {
+            JS_FreeValue(ctx, all);
+            return JS_EXCEPTION;
         }
     return all;
 }
@@ -1408,13 +1456,18 @@ static JSValue html_put(JSContext *ctx, JSValueConst self, JSValueConst v, int o
 
 /* ------------------------------------------------- fields: value, checked, form ... */
 
+/* The text of a field; the window ends lines with "\r\n" */
 static JSValue ansi_string(JSContext *ctx, const char *t)
 {
-    const uint32_t size = (uint32_t)strlen(t) * 3 + 1;
+    const uint32_t size = (uint32_t)strlen(t) * 3 + 8;
     char *to = (char *)pool_get(scripts_of(ctx)->p->mem, size);
     if (!to)
         return JS_ThrowOutOfMemory(ctx);
-    const uint32_t len = to_utf8(to, size, t);
+    const uint32_t all = to_utf8(to, size, t);
+    uint32_t len = 0;
+    for (uint32_t i = 0; i < all; i++)
+        if (to[i] != '\r')
+            to[len++] = to[i];
     JSValue r = JS_NewStringLen(ctx, to, len);
     pool_put(scripts_of(ctx)->p->mem, to);
     return r;
@@ -1506,19 +1559,21 @@ static JSValue field_get(JSContext *ctx, JSValueConst self, int what)
     return JS_NewString(ctx, v ? v : f->type == FIELD_CHECK || f->type == FIELD_RADIO ? "on" : "");
 }
 
-/* UTF-8 as the fields have their text: Windows-1251 */
-static char *ansi_text(page *p, const char *t)
+/* UTF-8 as the fields have their text: Windows-1251, one line or several */
+static char *ansi_text(page *p, const char *t, bool lines)
 {
     char out[4], *to = (char *)pool_get(p->mem, strlen(t) * 2 + 4);
     uint32_t used = 0, c;
     if (!to)
         return NULL;
     while ((c = net->utf8_get(&t)) != 0) {
-        if (c == '\n' || c == '\t') {
+        if (c == '\n' && lines)
+            to[used++] = '\r';
+        if ((c == '\n' && lines) || c == '\t') {
             to[used++] = (char)c;
             continue;
         }
-        const int m = c == '\r' ? 0 : to_ansi(c, out);
+        const int m = c == '\r' || c == '\n' ? 0 : to_ansi(c, out);
         for (int i = 0; i < m; i++)
             to[used++] = out[i];
     }
@@ -1574,7 +1629,7 @@ static JSValue field_put(JSContext *ctx, JSValueConst self, JSValueConst v, int 
                 JS_FreeValue(ctx, own);
             }
         } else if (types_text(f)) {
-            char *to = ansi_text(p, t ? t : "");
+            char *to = ansi_text(p, t ? t : "", f->type == FIELD_AREA);
             if (to)
                 field_set(p, f, to);
             pool_put(p->mem, to);
@@ -1948,7 +2003,7 @@ METHOD(m_proto)
     JSValue *to = NULL;
     if (*t == '#')
         to = t[1] == 't' ? &j->of_text : t[1] == 'c' ? &j->of_comment : t[1] == 'f' ? &j->of_fragment :
-             &j->of_document;
+             t[1] == 's' ? &j->of_drawing : &j->of_document;
     else {
         const name n = *t ? name_find(j->p, t, (uint32_t)strlen(t)) : 0;
         if (n < N_KNOWN && (n || !*t))
@@ -1979,6 +2034,8 @@ METHOD(m_element)
     const char *t = name_text(scripts_of(ctx)->p, what);
     if (!what || !((*t >= 'a' && *t <= 'z') || (uint8_t)*t >= 0x80 || *t == '_') || t[until(t, " <>/\"'=")])
         return bad(ctx, "InvalidCharacterError", "not a name for an element");
+    if (what == N_svg)
+        scripts_of(ctx)->p->drawings = true;
     return made(ctx, node_new(scripts_of(ctx)->p, ELEMENT, what));
 }
 
@@ -2656,13 +2713,14 @@ METHOD(m_store)
     return JS_NewBool(ctx, ok);
 }
 
-METHOD(m_is_svg)
+/* $.content(template): what is in it, taken out of it */
+METHOD(m_content)
 {
     SELF(argv[0]);
-    for (const node *m = n; m; m = m->parent)
-        if (is(m, N_svg))
-            return JS_TRUE;
-    return JS_FALSE;
+    node *f = node_new(p, FRAGMENT, 0);
+    while (f && n->first)
+        node_insert(p, f, n->first, NULL);
+    return made(ctx, f);
 }
 
 static const JSCFunctionListEntry tools[] = {
@@ -2689,7 +2747,7 @@ static const JSCFunctionListEntry tools[] = {
     JS_CFUNC_DEF("sheet_text", 2, m_sheet_text), JS_CFUNC_DEF("sheet_there", 1, m_sheet_there),
     JS_CFUNC_DEF("encode", 1, m_encode), JS_CFUNC_DEF("decode", 2, m_decode), JS_CFUNC_DEF("data", 1, m_data),
     JS_CFUNC_DEF("request", 7, m_request), JS_CFUNC_DEF("cancel", 1, m_cancel), JS_CFUNC_DEF("stored", 1, m_stored),
-    JS_CFUNC_DEF("store", 3, m_store), JS_CFUNC_DEF("is_svg", 1, m_is_svg)
+    JS_CFUNC_DEF("store", 3, m_store), JS_CFUNC_DEF("content", 1, m_content)
 };
 
 /* What of the prototypes is here: $.install(kind, prototype) */
@@ -2755,7 +2813,7 @@ static const char *const reflected[] = {
     "HTMLEmbedElement src@ type width height",
     "HTMLFieldSetElement disabled? name",
     "HTMLFontElement color face size",
-    "HTMLFormElement action@ target name enctype encoding=enctype autocomplete rel noValidate=novalidate? "
+    "HTMLFormElement action@ target name encoding=enctype autocomplete rel noValidate=novalidate? "
         "acceptCharset=accept-charset",
     "HTMLHeadingElement align", "HTMLHRElement align color noShade=noshade? size width",
     "HTMLHtmlElement version",
@@ -2776,7 +2834,7 @@ static const char *const reflected[] = {
     "HTMLObjectElement data@ type width height name",
     "HTMLOptGroupElement label disabled?", "HTMLOptionElement disabled? defaultSelected=selected?",
     "HTMLOutputElement name", "HTMLParagraphElement align", "HTMLDivElement align",
-    "HTMLProgressElement value# max1", "HTMLMeterElement value# min# max1", "HTMLQuoteElement cite@",
+    "HTMLQuoteElement cite@",
     "HTMLScriptElement src@ type charset crossOrigin=crossorigin noModule=nomodule? defer? integrity "
         "referrerPolicy=referrerpolicy fetchPriority=fetchpriority",
     "HTMLSelectElement name disabled? required? multiple? size# autocomplete",
@@ -2837,10 +2895,9 @@ METHOD(m_install)
     case 2: INSTALL(of_parent); INSTALL(of_element); break;
     case 4:
         INSTALL(of_lists);
-        if (JS_IsUndefined(j->of_nodes))        /* NodeList comes first */
-            j->of_nodes = JS_DupValue(ctx, argv[1]);
-        else
-            j->of_list = JS_DupValue(ctx, argv[1]);
+        /* NodeList, HTMLCollection, RadioNodeList */
+        *(JS_IsUndefined(j->of_nodes) ? &j->of_nodes : JS_IsUndefined(j->of_list) ? &j->of_list : &j->of_radios) =
+            JS_DupValue(ctx, argv[1]);
         break;
     case 5: INSTALL(of_parent); break;
     case 6:
@@ -3178,7 +3235,7 @@ static bool start(page *p)
     j->names_class = class_new(j, "Names", NULL, NULL, &names_exotic);
     for (int i = 0; i < N_KNOWN; i++)
         j->protos[i] = JS_UNDEFINED;
-    j->of_text = j->of_comment = j->of_fragment = j->of_document = j->of_list = j->of_nodes = j->of_style =
+    j->of_text = j->of_comment = j->of_fragment = j->of_document = j->of_list = j->of_nodes = j->of_radios = j->of_style = j->of_drawing =
         j->tools = j->document = j->waiting = j->import_map = JS_UNDEFINED;
     p->js = j;
     j->phase = RUNNING;

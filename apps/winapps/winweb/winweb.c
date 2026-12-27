@@ -2113,6 +2113,40 @@ static void page_place(int how)
     }
 }
 
+static char *went_from;                 /* the scripts are to hear that the address was this one */
+
+/* Another place in the page that is there */
+static void place_go(const char *url, int how, bool instead)
+{
+    char *const old = copy_text(here_url());
+    if (how >= 0) {
+        here = how;
+    } else if (instead) {
+        visit *const v = visits[here];
+        char *to = copy_text(url);
+        if (to) {
+            free(v->url);
+            v->url = to;
+        }
+        free(v->state);
+        v->state = NULL;
+    } else {
+        const int from = here;
+        visit_new(url, NULL, now_id);
+        if (here != from || visit_count == MAX_VISITS)
+            put(visits[here]->title, sizeof(visits[here]->title), page_title(now));
+    }
+    show_address();
+    show_title();
+    tools_changed();
+    page_place(how);
+    if (went_from || !js_runs(now)) {
+        free(old);
+        return;
+    }
+    went_from = old;
+}
+
 static void copy_show(const copy *c, const char *url, uint8_t kind)
 {
     held = c;
@@ -2221,29 +2255,7 @@ static void load(void)                  /* what is wanted */
         again = false;
         if (now && (known || (w.how == NEW && !w.body && here >= 0 && w.url[until(w.url, "#")] &&
                               same_document(w.url, here_url())))) {
-            /* Another place in the page that is there */
-            char *old = copy_text(here_url());
-            if (known) {
-                here = w.how;
-            } else if (w.instead) {
-                char *to = copy_text(w.url);
-                if (to) {
-                    free(visits[here]->url);
-                    visits[here]->url = to;
-                }
-            } else {
-                const int from = here;
-                visit_new(w.url, NULL, now_id);
-                if (here != from || visit_count == MAX_VISITS)
-                    put(visits[here]->title, sizeof(visits[here]->title), page_title(now));
-            }
-            show_address();
-            show_title();
-            tools_changed();
-            page_place(w.how);
-            if (js_runs(now) && old)
-                js_went(now, visits[here]->state, old, here_url());
-            free(old);
+            place_go(w.url, w.how, w.instead);
         } else {
             const char *body = v ? v->body : w.how == AGAIN && here >= 0 ? visits[here]->body : w.body;
             const copy *c = v ? copy_find(v->id) : NULL;
@@ -2378,8 +2390,7 @@ int host_goes_on(void)
 
 static uint32_t stack_left(void)
 {
-    char here_[4];
-    const uintptr_t at = (uintptr_t)(void *)here_;
+    const uintptr_t at = (uintptr_t)__builtin_frame_address(0);
     return at > stack_end ? (uint32_t)(at - stack_end) : 0;
 }
 
@@ -2464,8 +2475,8 @@ bool host_dialog(int kind, const char *text, const char *old, char **typed_text)
         if (prompt_text) {
             put_utf8(prompt_text, URL_SIZE, old);
             yes = DialogBoxIndirectN(hinst, &tpl, items, hmain, PromptProc) == IDOK;
-            if (yes && (*typed_text = (char *)malloc(strlen(prompt_text) * 3 + 1)) != NULL)
-                to_utf8(*typed_text, (uint32_t)strlen(prompt_text) * 3 + 1, prompt_text);
+            if (yes && (*typed_text = (char *)malloc(strlen(prompt_text) * 3 + 8)) != NULL)
+                to_utf8(*typed_text, (uint32_t)strlen(prompt_text) * 3 + 8, prompt_text);
         }
         free(prompt_text);
         prompt_text = NULL;
@@ -2542,8 +2553,15 @@ static bool may_go(void)
 
 void host_go(const char *url, bool replace)
 {
-    /* An address for the page itself does not take back that for another one */
-    if ((wanted.url && url[until(url, "#")] && same_document(url, here_url())) || !may_go())
+    if (url[until(url, "#")] && same_document(url, here_url())) {
+        /* It does not take back the wish for another page */
+        if (!wanted.url && strcmp(url, here_url())) {
+            place_keep();
+            place_go(url, NEW, replace);
+        }
+        return;
+    }
+    if (!may_go())
         return;
     by_script = true;
     if (go(url, NULL, NEW))
@@ -3195,6 +3213,13 @@ static void serve(bool timers)
     }
     if (!leaves())
         typed_tell();
+    if (went_from) {
+        char *const from = went_from;
+        went_from = NULL;
+        if (js_runs(now) && !leaves())
+            js_went(now, visits[here]->state, from, here_url());
+        free(from);
+    }
     if (js_runs(now) && (scrolled || resized)) {
         const bool size = resized;
         if (scrolled && !leaves() && js_watches(now, WATCH_SCROLL))
@@ -3216,6 +3241,8 @@ static void scripts_forget(void)
     kept_count = 0;
     typed = scrolled = resized = false;
     dialogs = 0;
+    free(went_from);
+    went_from = NULL;
     free(script_wanted);
     script_wanted = NULL;
     while (asks) {
@@ -3829,6 +3856,7 @@ static bool view_key(int vk)
 static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     static const node *pressed;         /* only compared, the page may have gone meanwhile */
+    static int presses;                 /* 2: a double click */
     const int x = (int16_t)LOWORD(lp), y = (int16_t)HIWORD(lp);
     target t;
     switch (msg) {
@@ -3880,13 +3908,14 @@ static LRESULT CALLBACK ViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         editor_close(true);
         SetFocus(h);
         pressed = NULL;
+        presses = msg == WM_LBUTTONDBLCLK ? 2 : 1;
         if (now && page_at(now, x + at_x, y + at_y, &t))
             pressed = node_active(now, t.at) ? node_active(now, t.at) : t.at;
         return 0;
     case WM_LBUTTONUP:
         if (pressed && now && page_at(now, x + at_x, y + at_y, &t) &&
             (node_active(now, t.at) ? node_active(now, t.at) : t.at) == pressed)
-            click(t.at, x, y, 1);
+            click(t.at, x, y, presses);
         pressed = NULL;
         return 0;
     case WM_RBUTTONUP:
@@ -4284,7 +4313,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show_how)
     TEXTMETRIC tm;
     (void)prev;
     hinst = inst;
-    stack_end = (uintptr_t)(void *)&wc + 1024 - WINAPP_STACK + 2048;
+    stack_end = (uintptr_t)__builtin_frame_address(0) - WINAPP_STACK + 4096;
     net = dos_net();                    /* its reader of tags is needed for files, too */
     if (!net) {
         MessageBox(0, "The firmware of murm386 is too old for WinWeb, or has been built without "

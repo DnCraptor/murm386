@@ -28,6 +28,7 @@ struct html {
     char entity[12];
     uint8_t entity_len;
     bool closing;
+    bool slash;                         /* <br/> */
     char name[HTML_NAME_SIZE];          /* of the tag */
     uint8_t name_len;
     uint8_t raw;                        /* RAW_*, up to </raw_name */
