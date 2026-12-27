@@ -112,3 +112,5 @@ firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-stats.uf2: 39836f9-tune-stats plus
 firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-stats.uf2: 9e04792-watch-stats plus: a wake signal, a wrong toggle or a bouncing contact on the USB cable cannot stop the board (drivers/usbhid/usbhost_guard.c).
 firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+
+firmware/m2p2p-386-HSTX-504-P66-e92015d-umb-stats.uf2, firmware/m2p2p-386-HSTX-504-P66-e92015d-umb-emm-stats.uf2 (EMM=ON): the fast interpreter also runs code in upper memory (Volkov Commander, everything loaded with LH); with main up to 4375058, the USB guard and the boot watch of 934c9df.
