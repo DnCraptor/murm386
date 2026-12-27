@@ -27,7 +27,8 @@ GDICORE  = $(filter-out ../core/exports.c ../core/task.c ../core/file.c ../core/
 
 # the applications, built in; each WinMain gets its own name
 APPS     = demo.o progman.o pmgroup.o $(P98) pmgroup98.o notepad.o clock.o calc.o control.o winfile.o taskman.o winmine.o winhelp.o hlpfile.o \
-           winweb.o winweb-page.o winweb-layout.o winweb-picture.o winweb-text.o host_net.o net-html.o net-inflate.o \
+           winweb.o winweb-page.o winweb-style.o winweb-layout.o winweb-script.o winweb-picture.o winweb-text.o \
+           winweb-pool.o host_net.o net-html.o net-inflate.o \
            appinfo.o
 # the native DLLs, built in (host_dlls.c names them); each WinDllInit its own
 DLLS     = lzexpand.o ver.o ddeml.o mmsystem.o wave.o midi.o mci.o mci_wave.o mci_avi.o snd.o sounds.o audio.o video.o vfw.o volume.o mixer.o commdlg.o olecli.o olesvr.o sound.o system.o mouse.o epson9.o host_dlls.c host_midi.c host_wave.c
@@ -230,7 +231,7 @@ winhelp.o: ../../winapps/winhelp/winhelp.c ../../winapps/winhelp/hlpfile.h
 WINWEB_INC = $(INC) -I../../api -DDOS_NET_HOST_API=host_net_api -DWinMain=winweb_WinMain
 winweb.o: ../../winapps/winweb/winweb.c ../../winapps/winweb/winweb.h ../../api/dos_net.h
 	$(CC) $(CFLAGS) $(WINWEB_INC) -c -o $@ $<
-winweb-%.o: ../../winapps/winweb/%.c ../../winapps/winweb/winweb.h ../../winapps/winweb/page.h ../../api/dos_net.h
+winweb-%.o: ../../winapps/winweb/%.c $(wildcard ../../winapps/winweb/*.h) ../../api/dos_net.h
 	$(CC) $(CFLAGS) $(WINWEB_INC) -c -o $@ $<
 host_net.o: host_net.c ../../api/dos_net.h
 	$(CC) $(CFLAGS) -c -o $@ $<

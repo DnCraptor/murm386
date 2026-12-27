@@ -2309,9 +2309,8 @@ static int receive(const struct netdrv_shell *shell)
 }
 
 /* To the server, in pieces that the modem checks */
-static int send_request(const struct netdrv_shell *shell, const char *p)
+static int send_data(const struct netdrv_shell *shell, const char *p, uint32_t left)
 {
-    uint32_t left = (uint32_t)strlen(p);
     unsigned failures = 0;
     while (left) {
         const uint32_t n = left < PACKET_SIZE ? left : PACKET_SIZE;
@@ -2337,9 +2336,15 @@ static int send_request(const struct netdrv_shell *shell, const char *p)
     return DONE;
 }
 
-/* The head of the request, in pieces: what the program adds may be long */
+static int send_request(const struct netdrv_shell *shell, const char *p)
+{
+    return send_data(shell, p, (uint32_t)strlen(p));
+}
+
+/* The head of the request, in pieces: what the program adds may be long.
+ * redirected: it is a GET now, whatever it was. */
 static int send_head(const struct netdrv_shell *shell, const dos_net_request *request,
-                     const char *body)
+                     const char *body, uint32_t length, bool redirected)
 {
     struct download *d = &net->download;
     const struct netdrv_address *a = &d->to;
@@ -2347,9 +2352,10 @@ static int send_head(const struct netdrv_shell *shell, const dos_net_request *re
     const bool sink = d->sink != NULL;
     const char *fields = request && request->fields ? request->fields(shell->context, a->url) :
                          NULL;
-    uint32_t n = (uint32_t)snprintf(d->line, sizeof(d->line), "%s %s HTTP/1.1\r\nHost: %.*s\r\n",
-                                    body ? "POST" : "GET", a->url + a->path,
-                                    (int)(a->url + a->path - host), host);
+    const char *const method = body ? "POST" : "GET";
+    uint32_t n = (uint32_t)snprintf(d->line, sizeof(d->line), "%.16s %s HTTP/1.1\r\nHost: %.*s\r\n",
+                                    request && request->method && !redirected ? request->method :
+                                    method, a->url + a->path, (int)(a->url + a->path - host), host);
     int result = send_request(shell, d->line);
     n = (uint32_t)snprintf(d->line, sizeof(d->line), "User-Agent: %s\r\nAccept: %.200s\r\n%s",
                            sink ? "Mozilla/5.0 (compatible; murm386)" : "murm386",
@@ -2357,8 +2363,9 @@ static int send_head(const struct netdrv_shell *shell, const dos_net_request *re
                            sink ? "Accept-Encoding: gzip\r\n" : "");
     if (body)
         n += (uint32_t)snprintf(d->line + n, sizeof(d->line) - n,
-                                "Content-Type: application/x-www-form-urlencoded\r\n"
-                                "Content-Length: %u\r\n", (unsigned)strlen(body));
+                                "Content-Type: %.120s\r\nContent-Length: %lu\r\n",
+                                request && request->type ? request->type :
+                                "application/x-www-form-urlencoded", (unsigned long)length);
     n += (uint32_t)snprintf(d->line + n, sizeof(d->line) - n, "Connection: close\r\n%s",
                             fields ? "" : "\r\n");
     if (!result)
@@ -2373,9 +2380,11 @@ static int send_head(const struct netdrv_shell *shell, const dos_net_request *re
 
 /* One request and its answer. body: the fields of a form for POST, or NULL. */
 static int fetch(const struct netdrv_shell *shell, const dos_net_request *request,
-                 const char *body)
+                 const char *body, bool redirected)
 {
     struct download *d = &net->download;
+    const uint32_t length = !body ? 0 : request && request->length ? request->length :
+                            (uint32_t)strlen(body);
     d->expected = 1;
     d->closed = false;
     d->state = HEAD_STATUS;
@@ -2392,9 +2401,9 @@ static int fetch(const struct netdrv_shell *shell, const dos_net_request *reques
     p += *p == ' ';
     parse_number(&p, 0xFFFFFF, &d->connection);
 
-    result = send_head(shell, request, body);
-    if (!result && body)
-        result = send_request(shell, body);
+    result = send_head(shell, request, body, length, redirected);
+    if (!result && length)
+        result = send_data(shell, body, length);
     if (result)
         return result;
     return receive(shell);
@@ -2437,6 +2446,7 @@ int netdrv_http_get(const struct netdrv_shell *shell, const dos_net_request *req
 {
     struct download *d = &net->download;
     const char *body = request->body;
+    bool redirected = false;
     if (!netdrv_active || !net->session || !usbserial_net_link()) {
         print("The modem is gone.\n");
         return DOS_NET_FAILED;
@@ -2456,7 +2466,7 @@ int netdrv_http_get(const struct netdrv_shell *shell, const dos_net_request *req
     d->file = -1;
     d->received = 0;
     for (unsigned i = 0; result == DONE; ++i) {
-        result = fetch(shell, request, body);
+        result = fetch(shell, request, body, redirected);
         if (result || !d->moved)
             break;
         if (i == REDIRECTS) {
@@ -2464,8 +2474,10 @@ int netdrv_http_get(const struct netdrv_shell *shell, const dos_net_request *req
             result = FAILED;
             break;
         }
-        if (d->status < 307)
+        if (d->status < 307) {
             body = NULL;                /* the answer is at the other address */
+            redirected = true;
+        }
         print_format("Connecting to %.119s... ESC stops.\n", d->to.host);
         AT(5000, "ATH\r");
     }
@@ -2594,7 +2606,7 @@ int netdrv_download(const struct netdrv_shell *shell, char *args)
     int result = leave_ppp(shell);
     d->stale = true;
     for (unsigned i = 0; result == DONE; ++i) {
-        result = fetch(shell, NULL, NULL);
+        result = fetch(shell, NULL, NULL, false);
         if (result || !d->moved)
             break;
         if (i == REDIRECTS) {

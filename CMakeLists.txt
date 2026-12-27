@@ -556,6 +556,7 @@ set(EMU_CORE_SOURCES
     src/inflate.c    # gzip for it
     src/html.c       # Tags and character sets for it
     src/net_api.c    # The same for programs: slot 126 of the API table
+    src/js_api.c     # QuickJS for programs: slot 127
     src/timezone.c   # The variable TZ, for WIFI /T
 
     # Sound devices

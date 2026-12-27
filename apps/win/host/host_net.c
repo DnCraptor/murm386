@@ -145,13 +145,15 @@ static const char *type_of(const char *name)
     static const char *const types[][2] = {
         { ".htm", "text/html" }, { ".html", "text/html; charset=utf-8" }, { ".gif", "image/gif" },
         { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".txt", "text/plain" },
-        { ".koi", "text/html; charset=koi8-r" }, { ".zip", "application/zip" }
+        { ".koi", "text/html; charset=koi8-r" }, { ".zip", "application/zip" },
+        { ".css", "text/css" }, { ".js", "text/javascript" }, { ".mjs", "text/javascript" },
+        { ".json", "application/json" }, { ".jsn", "application/json" }
     };
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof(types) / sizeof(types[0]); i++)
         if (!strcasecmp(dot, types[i][0]))
             return types[i][1];
-    return "application/octet-stream";
+    return dot && !strchr(dot, '/') ? "application/octet-stream" : "text/html; charset=utf-8";
 }
 
 static int send_all(const dos_net_host *h, const dos_net_sink *sink, const uint8_t *data, size_t size)
@@ -183,7 +185,7 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
     for (int turn = 0; turn < 8; turn++) {
         const char *fields = r->fields ? r->fields(h->context, url) : NULL;
         const char *host = strstr(url, "//") + 2;
-        fprintf(stderr, "host_net: %s %s%s%s", r->body && !turn ? "POST" : "GET", url,
+        fprintf(stderr, "host_net: %s %s%s%s", turn ? "GET" : r->method ? r->method : r->body ? "POST" : "GET", url,
                 fields ? " " : "", fields ? fields : "\n");
         if (!strncmp(host, "dead/", 5)) {
             h->print(h->context, "The server does not ");
@@ -267,7 +269,8 @@ const dos_net_api *host_net_api(void)
         DOS_NET_API_VERSION, sizeof(dos_net_api), net_state, net_wifi, net_ping, net_open, net_close,
         net_request, net_progress, url_join, url_file_name, inflate_size, inflate_start,
         inflate_feed, html_size, html_start, html_feed, html_end, html_attribute, html_skip,
-        html_charset, html_charset_of, html_to_unicode, html_utf8_put, html_utf8_get
+        html_charset, html_charset_of, html_to_unicode, html_utf8_put, html_utf8_get,
+        html_open, html_attributes
     };
     return &api;
 }
