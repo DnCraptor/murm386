@@ -110,3 +110,5 @@ firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-stats.uf2: f3c4ffc-start-stats plus
 firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-stats.uf2: 39836f9-tune-stats plus: a start that stops before there is a picture restarts the board after 14 s and shows the step where it was.
 firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-stats.uf2: 9e04792-watch-stats plus: a wake signal, a wrong toggle or a bouncing contact on the USB cable cannot stop the board (drivers/usbhid/usbhost_guard.c).
+firmware/m2p2p-386-HSTX-504-P66-934c9df-usb-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
