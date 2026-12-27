@@ -433,9 +433,11 @@ node *node_copy(page *p, const node *from, bool deep)
                   node_new(p, n->type, n->name);
         if (!c)
             return top;
+        c->flags |= F_NEW;
         if (n->type == ELEMENT)
             for (int i = 0; i < n->attribute_count; i++)
                 attribute_set(p, c, n->attributes[i].name, n->attributes[i].value);
+        c->flags &= (uint8_t)~F_NEW;
         if (!top)
             top = c;
         else
@@ -817,8 +819,11 @@ static node *enter(parser *r, name tag, bool with_attributes)
     node *n = r->p->full ? NULL : node_new(r->p, ELEMENT, tag);
     if (!n)
         return NULL;
-    if (with_attributes)
+    if (with_attributes) {
+        n->flags |= F_NEW;
         attributes_take(r, n, false);
+        n->flags &= (uint8_t)~F_NEW;
+    }
     if (tag == N_form && extra_of(r->p, n))
         r->form = ++r->p->forms;
     if (n->x)

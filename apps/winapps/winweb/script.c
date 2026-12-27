@@ -502,6 +502,8 @@ void js_attribute(page *p, node *n, name what, const char *old)
     const char *const t = name_text(p, what);
     if (t[0] == 'o' && t[1] == 'n')
         watch(j, t + 2);
+    if (n->flags & F_NEW)               /* an object made for it now would take it away when it goes */
+        return;
     if (what == N_src && n->name == N_img && !in_document(n) && attribute_get(n, N_src)) {
         JSValue v = wrap(j, n);
         tell(j, "image", 1, &v);
@@ -3317,7 +3319,11 @@ static JSValue prelude_run(JSContext *ctx)
 
 static bool start(page *p)
 {
-    scripts *j = dos_js_start() ? (scripts *)pool_clear(p->mem, sizeof(scripts)) : NULL;
+    if (!dos_js_start()) {
+        host_log("This firmware is too old for scripts.");
+        return false;
+    }
+    scripts *j = (scripts *)pool_clear(p->mem, sizeof(scripts));
     if (!j)
         return false;
     j->p = p;

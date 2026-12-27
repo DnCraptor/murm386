@@ -1838,8 +1838,8 @@ static bool condition(page *p, const char **at, leaf ask, int depth)
         } else if (word_is(t, "not")) {
             turn = !turn;
             t = skip(t + 3);
-            if (*t != '(') {            /* not screen and (...): all of it */
-                const bool v = condition(p, &t, ask, depth);
+            if (*t != '(' && depth < 8) {   /* not screen and (...): all of it */
+                const bool v = condition(p, &t, ask, depth + 1);
                 *at = t;
                 return !v;
             }

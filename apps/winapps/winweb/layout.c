@@ -16,6 +16,8 @@
 
 #define MAX_COLUMNS 100
 #define MAX_NEST    90          /* boxes in boxes; those in others are lines */
+#define WIDEST      32000       /* pixels that a box may ask for */
+#define NEST_STACK  1100        /* bytes of stack that one takes at most */
 #define WIDE        1000000
 
 /* --------------------------------------------------------------- the fonts */
@@ -31,6 +33,7 @@ static face plain_face;         /* if there is no memory for another */
 static int text_size = FONT_MEDIUM;
 static uint32_t generation = 1; /* of the fonts */
 static HDC measuring;           /* while a page is laid out or drawn */
+static int nest = MAX_NEST;     /* less if a script has taken much of the stack */
 
 /* The sizes that there are, in pixels of CSS; the display has fewer of them */
 static const uint8_t font_ems[16] = { 8, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48 };
@@ -442,7 +445,7 @@ static void run_children(run *r, node *n)
 static void run_node(run *r, node *n)
 {
     page *p = r->p;
-    if (r->depth > 2 * MAX_NEST)
+    if (r->depth > 2 * nest)
         return;
     if (n->type == TEXT) {
         run_text(r, n);
@@ -461,7 +464,7 @@ static void run_node(run *r, node *n)
         return;
     }
     const int left = length_px(b->margin[LEFT], 0, 0), right = length_px(b->margin[RIGHT], 0, 0);
-    if (r->depth >= MAX_NEST || b->display == D_CONTENTS || (b->display == D_INLINE && !b->floats && !is_replaced(n))) {
+    if (r->depth >= nest || b->display == D_CONTENTS || (b->display == D_INLINE && !b->floats && !is_replaced(n))) {
         label_of(p, n);
         const int before = left + edge(b, LEFT, 0), after = right + edge(b, RIGHT, 0);
         r->line += before;
@@ -503,12 +506,33 @@ static void run_node(run *r, node *n)
 
 static void table_sizes(page *p, node *t, int depth, int *min, int *max);
 
+/* The number of columns of a grid; min: and its sizes, with count items, the
+ * widest of them so wide.
+ * By itself, as inner_sizes() calls itself and the tracks take 2 KB of stack. */
+static int __attribute__((noinline)) grid_sizes(page *p, node *n, int gap, int count, int widest_min, int widest,
+                                                int *min, int *max)
+{
+    track tracks[MAX_COLUMNS];
+    const int columns = LARGER(1, grid_tracks(p, n, -1, gap, tracks, MAX_COLUMNS));
+    int least = (columns - 1) * gap, most = least;
+    for (int i = 0; i < columns; i++) {
+        const bool fixed = columns > 1 && tracks[i].kind == TRACK_FIXED;
+        least += fixed ? tracks[i].size : count > i ? SMALLER(widest_min, 200) : 0;
+        most += fixed ? tracks[i].size : count > i ? widest : 0;
+    }
+    if (min) {
+        *min = least;
+        *max = most;
+    }
+    return columns;
+}
+
 /* What is in it, without its edges */
 static void inner_sizes(page *p, node *n, int depth, int *min, int *max)
 {
     const box *b = box_of(p, n);
     *min = *max = 0;
-    if (depth >= MAX_NEST)
+    if (depth >= nest)
         return;
     if (n->type == ELEMENT && (b->display == D_TABLE || b->display == D_INLINE_TABLE)) {
         table_sizes(p, n, depth, min, max);
@@ -531,9 +555,8 @@ static void inner_sizes(page *p, node *n, int depth, int *min, int *max)
         return;
     }
     const bool grid = b->display == D_GRID || b->display == D_INLINE_GRID;
-    track tracks[MAX_COLUMNS];
     const int gap = length_px(b->gap_x, 0, 0);
-    const int columns = grid ? LARGER(1, grid_tracks(p, n, -1, gap, tracks, MAX_COLUMNS)) : 0;
+    const int columns = grid ? grid_sizes(p, n, gap, 0, 0, 0, NULL, NULL) : 0;
     const bool row = grid ? columns > 1 : !(b->flex & FLEX_COLUMN);
     int count = 0, widest = 0, widest_min = 0;
     for (node *c = child_first(n); c; c = child_next(n, c)) {
@@ -559,12 +582,7 @@ static void inner_sizes(page *p, node *n, int depth, int *min, int *max)
         return;
     }
     if (grid) {
-        *min = *max = (columns - 1) * gap;
-        for (int i = 0; i < columns; i++) {
-            const bool fixed = columns > 1 && tracks[i].kind == TRACK_FIXED;
-            *min += fixed ? tracks[i].size : count > i ? SMALLER(widest_min, 200) : 0;
-            *max += fixed ? tracks[i].size : count > i ? widest : 0;
-        }
+        grid_sizes(p, n, gap, count, widest_min, widest, min, max);
         return;
     }
     *max += LARGER(0, count - 1) * gap;
@@ -605,6 +623,8 @@ static void sizes_of(page *p, node *n, int depth, int *min, int *max)
     const length none = { AUTO, 0 };
     *min = limit(b, b->min_w.pct ? none : b->min_w, b->max_w.pct ? none : b->max_w, *min, 0, edges);
     *max = LARGER(*min, limit(b, b->min_w.pct ? none : b->min_w, b->max_w.pct ? none : b->max_w, *max, 0, edges));
+    *min = SMALLER(*min, WIDEST);       /* grids in grids: twice as much with each */
+    *max = SMALLER(*max, WIDEST);
     if (n->x || (n->first && n->first->next && extra_of(p, n))) {
         n->x->min = *min;
         n->x->max = *max;
@@ -1695,7 +1715,7 @@ static void inline_element(flow *f, node *n)
     page *p = f->p;
     const box *b = box_of(p, n);
     const int around = f->right - f->left;
-    const bool plain = b->display == D_CONTENTS || f->k->depth >= MAX_NEST;
+    const bool plain = b->display == D_CONTENTS || f->k->depth >= nest;
     node *const outer = f->now;
     label_of(p, n);
     n->px = f->started ? f->x : f->left;        /* if nothing is in it */
@@ -1727,7 +1747,7 @@ static void inline_element(flow *f, node *n)
 static void child(flow *f, node *n)
 {
     page *p = f->p;
-    if (f->k->depth > 2 * MAX_NEST)
+    if (f->k->depth > 2 * nest)
         return;
     if (n->type == TEXT) {
         put_text(f, n);
@@ -1762,7 +1782,7 @@ static void child(flow *f, node *n)
         }
         return;
     }
-    if (f->k->depth >= MAX_NEST) {
+    if (f->k->depth >= nest) {
         inline_element(f, n);
         return;
     }
@@ -2840,7 +2860,7 @@ static int box_place(work *k, node *n, int x, int y, int w, int h, int high, int
     const bool table = b->display == D_TABLE || b->display == D_INLINE_TABLE, field = !is_image(n) && is_replaced(n);
     label_of(p, n);
     k->depth++;
-    if (k->depth > MAX_NEST) {
+    if (k->depth > nest) {
         c = 0;
     } else if (is_image(n)) {
         const picture *pic = n->x->img->pic && n->x->img->pic->state == PIC_GOOD ? n->x->img->pic : NULL;
@@ -2920,6 +2940,7 @@ void page_layout(page *p, HDC dc, int width, int height)
     work k;
     flow f;
     measuring = dc;
+    nest = SMALLER(MAX_NEST, LARGER(20, ((int)host_stack_left() - 16 * 1024) / NEST_STACK));
     if (p->view != width || p->view_h != height || p->fonts != generation) {
         p->view = width;
         p->view_h = height;

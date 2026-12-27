@@ -2017,8 +2017,8 @@ static const char home_text[] =
     "<li><a href=https://github.com/DnCraptor/murm386>murm386</a> - this project</ul>"
     "<p>An address goes into the line above: <b>F6</b>. Words with a space between them are "
     "searched for. <b>C:\\DIR\\X.HTM</b> is a file."
-    "<p><font size=2>There are no scripts and no style sheets here, so not every page looks as it "
-    "should, or works. The modem encrypts HTTPS, but it does not check who the server is: this is "
+    "<p><font size=2>Pages come faster without their scripts and style sheets: the <b>View</b> menu. "
+    "There are only a few megabytes for a page; the scripts of a large one may stop. The modem encrypts HTTPS, but it does not check who the server is: this is "
     "no place for passwords. DOS programs have the network again after WinWeb ends.</font>";
 
 static const char keys_text[] =
@@ -2030,7 +2030,7 @@ static const char keys_text[] =
     "<tr><td>Alt+Right<td>Forward again"
     "<tr><td>F6, Ctrl+L<td>Another address"
     "<tr><td>F5, Ctrl+R<td>Loads the page again"
-    "<tr><td>ESC<td>Stops loading"
+    "<tr><td>ESC<td>Stops loading, and the scripts"
     "<tr><td>Ctrl+F, F3<td>Finds text in the page, and the next place with it"
     "<tr><td>Ctrl+D<td>A bookmark for this page"
     "<tr><td>Ctrl+O, Ctrl+S<td>Opens a file, saves the page as one"
@@ -2403,13 +2403,13 @@ int host_goes_on(void)
     return goes_on();
 }
 
-static uint32_t stack_left(void)
+uint32_t host_stack_left(void)
 {
     const uintptr_t at = (uintptr_t)__builtin_frame_address(0);
     return at > stack_end ? (uint32_t)(at - stack_end) : 0;
 }
 
-uint32_t host_stack(void) { return stack_left() > 2 * STACK_LEFT ? stack_left() - STACK_LEFT : STACK_LEFT; }
+uint32_t host_stack(void) { return host_stack_left() > 2 * STACK_LEFT ? host_stack_left() - STACK_LEFT : STACK_LEFT; }
 
 /* ---- the console ---- */
 
@@ -2635,7 +2635,7 @@ void host_put_state(const char *url, const char *state, bool push)
 
 void host_layout(void)
 {
-    if (now && page_changed(now) && stack_left() > STACK_LEFT / 2)
+    if (now && page_changed(now) && host_stack_left() > STACK_LEFT / 2)
         show();
 }
 
@@ -3697,7 +3697,7 @@ static void command(int id)
         break;
     case IDM_ABOUT:
         MessageBox(hmain, "WinWeb\nNative Windows 3.x API for murm386.\n\n"
-                          "HTML with tables and forms; GIF, PNG and JPEG.\n"
+                          "HTML with tables and forms, CSS, JavaScript; GIF, PNG and JPEG.\n"
                           "HTTP and HTTPS through the modem.",
                    "About WinWeb", MB_OK | MB_ICONINFORMATION);
         break;

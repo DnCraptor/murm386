@@ -236,6 +236,7 @@ void js_answer(page *p, int id, const reply *a);
 /* winweb.c, for script.c. Texts are UTF-8; char *: malloc. */
 int host_goes_on(void);                 /* not 0: the user wants it to end */
 uint32_t host_stack(void);              /* bytes that scripts may use of it */
+uint32_t host_stack_left(void);         /* all that is left now */
 void host_log(const char *text);        /* the console */
 void host_say(const char *text);        /* the status line */
 bool host_dialog(int kind, const char *text, const char *old, char **typed);    /* alert, confirm, prompt */

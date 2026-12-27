@@ -158,7 +158,8 @@ typedef struct dos_net_html_reader {
                          void *context, int charset)) \
     X(void, html_feed, (dos_net_html *html, const void *data, uint32_t len)) \
     X(void, html_end, (dos_net_html *html)) \
-    X(const char *, html_attribute, (const dos_net_html *html, const char *name)) /* or NULL */ \
+    X(const char *, html_attribute, (const dos_net_html *html, const char *name)) /* or NULL; \
+                         * since 28 the name "/" is there if the tag ends in "/>" */ \
     X(void, html_skip, (dos_net_html *html)) \
     X(int, html_charset, (const dos_net_html *html)) \
     /* "text/html; charset=koi8-r", or -1 */ \

@@ -126,7 +126,8 @@ enum {
     F_PLACED = 8,               /* the window may still show it: free it later */
     F_DEAD = 16,
     F_SPLIT = 32,               /* its name has a '-': scripts may define it */
-    F_ASIDE = 64                /* the parser has put it before a table */
+    F_ASIDE = 64,               /* the parser has put it before a table */
+    F_NEW = 128                 /* being made: scripts hear nothing of it yet */
 };
 
 typedef struct attribute { name name; char *value; } attribute;
