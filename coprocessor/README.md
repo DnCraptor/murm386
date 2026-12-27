@@ -950,6 +950,17 @@ was reported in the captured benchmark round.
   Computer, no letters without a drive (needs the firmware's DOS of the same
   version).
 - [ ] Try the same setup program under the Program Manager on a board.
+- [ ] Try Delphi 1.0 on a board: its installation (SETUP.EXE: the script
+  found, all pages, the files unpacked, the program group), DELPHI.EXE, a
+  project compiled and run, BDECFG.EXE. In the host test all of it works.
+- [ ] Delphi's own debugger (Options, Environment, Integrated debugging: on
+  by default): TOOLHELP tells no task's start, modules or end
+  (NotifyRegister), no breakpoints (InterruptRegister), no stack
+  (TaskSetCSIP, StackTraceFirst ...). Run says "Error creating process", the
+  program runs all the same; with the debugging switched off it does not.
+- [ ] Try Myst's installer on a board: "You need rights to create this
+  directory" (INT 21h 39h told "access denied" also where only the directory
+  above was missing). If it still says so, its files are needed.
 - [ ] A busy program's menu bar, scroll bars and MDI child windows still
   wait until it looks at its messages.
 - [ ] A click on a minimized program's icon does not open its system menu
