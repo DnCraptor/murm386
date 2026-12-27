@@ -1243,7 +1243,8 @@ After adding an API function, run `sdk/gen_exports.py` (it updates
   what is selected. Win+F9 to Win+F12 are the firmware's.
 
 Its Programs are the Program Manager's groups, the same `PROGMAN.INI`: what one
-shell changes the other has; Startup is run at the start. Its desktop is a
+shell changes the other has; Startup is run at the start, but for Clock while
+the taskbar shows the time (Show Clock in its properties). Its desktop is a
 window of the class Progman and a DDE server as the Program Manager's, so setup
 programs make their groups; those that ask SYSTEM.INI for `[boot] shell` are
 told `progman.exe` for `prog98.exe`. Run from the Program Manager
