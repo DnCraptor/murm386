@@ -873,7 +873,7 @@ was reported in the captured benchmark round.
   that is silent is given up (30 s for the answer, 20 s for more data), a file
   that cannot fit is refused by its length. Run on the host build with a
   server that is silent, a file that is cut off, and files that are too large.
-- [ ] To verify on hardware: the status line and the time limits of WinWeb.
+- [x] Verified on hardware: the status line and the time limits of WinWeb.
 - [ ] WinWeb has no canvas, no WebP, no fonts of the network, no shadows;
   `localStorage` is forgotten when it ends. A page's files come one after
   another, each by a connection of its own.
