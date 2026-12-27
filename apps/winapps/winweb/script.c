@@ -70,21 +70,67 @@ struct scripts {
 
 /* ------------------------------------------------------ the engine's memory */
 
-static void *js_mem_clear(void *pool_, size_t count, size_t size)
+/* What the scripts no longer need is only found from time to time. When there
+ * is no more memory it has to be looked for at once, but not here: the engine
+ * is in the middle of something. The spare block goes on with it until then. */
+#define SPARE       (200u * 1024u)
+#define FAILURES    60                  /* the scripts are given up then */
+
+static struct {
+    JSRuntime *rt;                      /* of the page that has scripts */
+    pool *mem;
+    void *spare;
+    unsigned failures;
+} engine;
+
+/* True: it is worth another try */
+static bool js_mem_wanted(pool *mem)
 {
-    return size && count > 0x7FFFFFFFu / size ? NULL : pool_clear((pool *)pool_, count * size);
+    if (mem != engine.mem || !engine.rt)
+        return false;
+    JS_SetGCThreshold(engine.rt, 0);
+    if (!engine.spare) {
+        engine.failures++;
+        return false;
+    }
+    pool_put(mem, engine.spare);
+    engine.spare = NULL;
+    return true;
 }
 
-static void *js_mem_get(void *pool_, size_t size) { return pool_get((pool *)pool_, size); }
+static void *js_mem_clear(void *pool_, size_t count, size_t size)
+{
+    void *at;
+    if (size && count > 0x7FFFFFFFu / size)
+        return NULL;
+    do
+        at = pool_clear((pool *)pool_, count * size);
+    while (!at && js_mem_wanted((pool *)pool_));
+    return at;
+}
+
+static void *js_mem_get(void *pool_, size_t size)
+{
+    void *at;
+    do
+        at = pool_get((pool *)pool_, size);
+    while (!at && js_mem_wanted((pool *)pool_));
+    return at;
+}
+
 static void js_mem_put(void *pool_, void *at) { pool_put((pool *)pool_, at); }
 
 static void *js_mem_resize(void *pool_, void *at, size_t size)
 {
+    void *to;
     if (!size) {
         pool_put((pool *)pool_, at);
         return NULL;
     }
-    return pool_resize((pool *)pool_, at, size);
+    do
+        to = pool_resize((pool *)pool_, at, size);
+    while (!to && js_mem_wanted((pool *)pool_));
+    return to;
 }
 
 static size_t js_mem_size(const void *at) { return at ? pool_room(at) : 0; }
@@ -246,6 +292,10 @@ static int interrupt(JSContext *ctx, void *opaque)
 {
     scripts *j = (scripts *)opaque;
     (void)ctx;
+    if (engine.failures > FAILURES) {
+        j->interrupted = true;
+        return 1;
+    }
     const uint32_t t = GetTickCount();
     if (t - j->looked < 40)
         return 0;
@@ -330,6 +380,14 @@ static void leave(scripts *j)
         tell(j, "unhandled", 0, NULL);
     }
     clean(j);
+    if (!engine.spare) {
+        JS_RunGC(j->rt);
+        engine.spare = pool_get(j->p->mem, SPARE);
+    }
+    if (engine.failures > FAILURES) {
+        j->stopped = true;
+        host_log("There is no more memory: the scripts of this page have been stopped.");
+    }
     j->depth = 0;
 }
 
@@ -3230,6 +3288,10 @@ static bool start(page *p)
     j->rt = JS_NewRuntime2(&memory, p->mem);
     if (!j->rt)
         return false;
+    engine.rt = j->rt;
+    engine.mem = p->mem;
+    engine.spare = NULL;
+    engine.failures = 0;
     JS_SetRuntimeOpaque(j->rt, j);
     JS_SetMaxStackSize(j->rt, host_stack());
     JS_SetGCThreshold(j->rt, 768 * 1024);

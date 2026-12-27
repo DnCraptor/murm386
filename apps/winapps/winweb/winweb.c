@@ -1461,6 +1461,7 @@ static void place_keep(void)            /* of the page on display, for its visit
     visits[here]->y = at_y;
 }
 
+static uint32_t last_bytes;             /* the memory of the last page, for about:scripts */
 static bool leaving;                    /* the scripts can only put something by now */
 
 /* The page on display goes, another one is coming. url: where it is from. */
@@ -1471,6 +1472,10 @@ static bool page_begin(const char *url, uint8_t kind, int charset)
         js_tell(now, "leave", NULL, NULL);
         leaving = false;
     }
+    if (now && !begins(url, "about:"))
+        last_bytes = 0;
+    else if (now && !begins(here_url(), "about:"))
+        last_bytes = page_bytes(now);
     page *p = page_new(charset, kind != KIND_TEXT, styles_on, scripts_on && kind == KIND_HTML);
     while (!p && make_room())
         p = page_new(charset, kind != KIND_TEXT, styles_on, scripts_on && kind == KIND_HTML);
@@ -2047,6 +2052,9 @@ static void feed_own(const char *url)
     if (begins(url, "about:scripts")) {
         feed("<title>Script Messages</title><h2>What the scripts of the last page have said</h2><pre>");
         feed_text(messages && messages[0] ? messages : "Nothing.");
+        char t[60];
+        wsprintf(t, "</pre><p>The page took %lu KB of memory.", (unsigned long)(last_bytes / 1024));
+        feed(t);
     } else {
         feed(begins(url, "about:keys") ? keys_text : home_text);
     }

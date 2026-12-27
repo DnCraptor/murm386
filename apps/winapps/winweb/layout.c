@@ -2288,8 +2288,10 @@ static int grid_place(work *k, node *n, int x, int y, int w, int high, int least
         for (int i = 0; i < of.count; i++) {
             item *o = &of.all[i];
             if ((o->row >= 0 && o->col >= 0) == !turn && !o->fixed) {
-                if (!grid_find(p, &busy, &rows, columns, o, &row, &col))
-                    break;
+                if (!grid_find(p, &busy, &rows, columns, o, &row, &col)) {
+                    o->row = LARGER(o->row, 0);         /* no memory: one over the other */
+                    o->col = LARGER(o->col, 0);
+                }
                 o->fixed = true;
                 last = LARGER(last, o->row + o->rows);
             }
