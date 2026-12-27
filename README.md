@@ -126,3 +126,5 @@ firmware/m2p2p-386-HSTX-504-P66-e52cff90-anew-stats.uf2 (without EMM, main b0608
 firmware/m2p2p-386-HSTX-504-P66-35a14162-goon-stats.uf2 (without EMM, main cbb5560f and this step): shorter exits of the traces of fast32p; after a trap the trace goes on; flags that only the host has are saved at an exit (docs/FDOS-JIT-architecture.md, 79.20).
 
 firmware/m2p2p-386-HSTX-504-P66-56b71050-carry-stats.uf2 (without EMM, with main up to b6ecadd1): as 35a14162, and ADC or SBB from memory keeps the carry at an exit of a trace (docs/FDOS-JIT-architecture.md, 79.20).
+
+firmware/m2p2p-386-HSTX-504-P66-78a0bb2d-bus-stats.uf2 (without EMM, main 56b71050 and this step): core 1 waits in its own bank of SRAM, and after core 0 on the bus while the display memory is lent to the traces (docs/FDOS-JIT-architecture.md, 79.21).
