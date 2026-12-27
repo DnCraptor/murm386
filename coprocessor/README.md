@@ -883,6 +883,11 @@ was reported in the captured benchmark round.
   damaged bytes on the line, ESC at any moment.
 - [x] Verified on hardware: WinWeb and `WEB` with one connection for the files
   of a server.
+- [x] WinWeb keeps style sheets, scripts and pictures on the disk for the
+  next time (`cache.c`: `WEBCACHE` in the Windows directory, 8 MB), as long
+  as the servers allow it, and asks them then whether a file has changed.
+- [ ] To verify on hardware: the second visit to murmulator.ru, also after a
+  restart; View, Delete Kept Files.
 - [ ] WinWeb has no canvas, no WebP, no fonts of the network, no shadows;
   `localStorage` is forgotten when it ends. A page's files come one after
   another.
