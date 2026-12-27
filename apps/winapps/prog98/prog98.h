@@ -38,6 +38,7 @@ typedef struct {
     int  line_h, char_w;        /* the icons' names' font's */
     /* PROG98.INI [Settings] */
     int  look, on_top, auto_hide, clock, volume, small_icons;
+    int  edge, rows, width;     /* the taskbar's: ABE_BOTTOM..., rows of buttons, pixels at the sides */
 } p98_state;
 extern p98_state p98;
 
@@ -53,7 +54,9 @@ void p98_end(void);                                     /* closed, the other she
 int  p98_cell_h(void);
 void p98_draw_cell(HDC dc, const RECT *cell, HICON icon, const char *name, int selected,
                    int focus, COLORREF ink, COLORREF back);
-/* the place of a program's icon in the middle of the screen, for dialogs */
+/* the room the taskbar leaves is another one: the desktop's icons go with it */
+void p98_work_changed(void);
+/* a dialog in the middle of that room */
 void p98_center(HWND dlg);
 
 /* p98bar.c */
@@ -62,9 +65,10 @@ void p98_bar_settings(void);                            /* they changed */
 void p98_bar_properties(HWND owner);
 void p98_back_to(HWND was, HWND owner);
 void p98_minimize_all(void);
+void p98_bar_dragged(int x, int y);                     /* files over it, the mouse at x, y of the screen */
 
 /* p98menu.c */
-int  p98_start_menu(int x, int y);                      /* what is chosen, 0 nothing */
+int  p98_start_menu(int x, int y, UINT align);          /* TPM_...; what is chosen, 0 nothing */
 void p98_start_command(int id);
 void p98_init_popup(HMENU menu);                        /* the bar's WM_INITMENUPOPUP */
 void p98_shut_down(HWND owner);

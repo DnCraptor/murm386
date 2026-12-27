@@ -18,10 +18,12 @@
  *   [Settings]
  *   Look=95                (31: windows and controls as in Windows 3.1)
  *   OnTop=1 AutoHide=0 Clock=1 Volume=1 SmallIcons=0     (Taskbar Properties)
+ *   Edge=3 Rows=1 Width=84 (the taskbar at the left 0, the top 1, the right 2,
+ *                          the bottom 3; its rows of buttons, its width at the sides)
  *   View=0                 (folders: 0 large icons, 1 small, 2 details)
  *   [Desktop]
  *   Item1=My Computer,::computer
- *   Pos1=0 0               (its place, pixels)
+ *   Pos1=0 0               (its place in the room the taskbar leaves, pixels)
  *   [Documents]
  *   Doc1=C:\README.TXT     (the last one opened first)
  *   [Run]
@@ -61,6 +63,9 @@ void p98_save_settings(void)
     save_setting("Clock", p98.clock);
     save_setting("Volume", p98.volume);
     save_setting("SmallIcons", p98.small_icons);
+    save_setting("Edge", p98.edge);
+    save_setting("Rows", p98.rows);
+    save_setting("Width", p98.width);
 }
 
 static int is_directory(const char *name)
@@ -159,6 +164,7 @@ typedef struct {
 
 static desk_icon icons[MAXDESK];
 static int nicons, caret = -1;
+static RECT room;                   /* the work area their places are in */
 
 static HICON icon_of(desk_icon *d)
 {
@@ -230,7 +236,7 @@ static void desk_save(void)
         wsprintf(val, "%s,%s", icons[i].it.desc, icons[i].it.cmd);
         WritePrivateProfileString("Desktop", key, val, P98_INI);
         wsprintf(key, "Pos%d", i + 1);
-        wsprintf(val, "%d %d", icons[i].x, icons[i].y);
+        wsprintf(val, "%d %d", icons[i].x - room.left, icons[i].y - room.top);
         WritePrivateProfileString("Desktop", key, val, P98_INI);
     }
 }
@@ -280,7 +286,7 @@ static int in_windows_dir(const char *file)
 static void desk_load(void)
 {
     char key[16], val[128];
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    SystemParametersInfo(SPI_GETWORKAREA, 0, &room, 0);
     for (int i = 0; i < MAXDESK; i++) {
         wsprintf(key, "Item%d", i + 1);
         if (!GetPrivateProfileString("Desktop", key, "", val, sizeof(val), P98_INI))
@@ -295,9 +301,9 @@ static void desk_load(void)
         wsprintf(key, "Pos%d", i + 1);
         GetPrivateProfileString("Desktop", key, "", val, sizeof(val), P98_INI);
         if (pm_numbers(val, v, 2) == 2 && v[0] >= 0 && v[1] >= 0 &&
-            v[0] < sw - CELL_W / 2 && v[1] < sh - p98_cell_h() / 2) {
-            d->x = v[0];
-            d->y = v[1];
+            v[0] < room.right - room.left - CELL_W / 2 && v[1] < room.bottom - room.top - p98_cell_h() / 2) {
+            d->x = room.left + v[0];
+            d->y = room.top + v[1];
         }
     }
     if (!nicons) {                      /* the first start */
@@ -310,6 +316,24 @@ static void desk_load(void)
     for (int i = 0; i < nicons; i++)
         if (icons[i].x < 0)
             find_place(&icons[i]);
+}
+
+void p98_work_changed(void)
+{
+    RECT was = room;
+    if (!p98.desk || IsRectEmpty(&was))
+        return;                         /* not yet read */
+    SystemParametersInfo(SPI_GETWORKAREA, 0, &room, 0);
+    if (EqualRect(&was, &room))
+        return;
+    for (int i = 0; i < nicons; i++) {
+        icons[i].x += room.left - was.left;
+        icons[i].y += room.top - was.top;
+    }
+    for (int i = 0; i < nicons; i++)    /* one that is under the taskbar now */
+        if (icons[i].x > room.right - CELL_W / 2 || icons[i].y > room.bottom - p98_cell_h() / 2)
+            find_place(&icons[i]);
+    InvalidateRect(p98.desk, NULL, FALSE);
 }
 
 /* ---------------------------------------------------------------- the desktop: what the mouse and the menus do */
@@ -375,8 +399,8 @@ static void line_up(void)
     for (int i = 0; i < nicons; i++) {
         desk_icon *d = &icons[i];
         RECT a, b, x;
-        d->x = (d->x + CELL_W / 2) / CELL_W * CELL_W;
-        d->y = 2 + (d->y - 2 + ch / 2) / ch * ch;
+        d->x = room.left + (d->x - room.left + CELL_W / 2) / CELL_W * CELL_W;
+        d->y = room.top + 2 + (d->y - room.top - 2 + ch / 2) / ch * ch;
         cell_of(d, &a);
         for (int k = 0; k < i; k++) {
             cell_of(&icons[k], &b);
@@ -653,6 +677,10 @@ static LRESULT CALLBACK DeskProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SYSCOLORCHANGE:
         InvalidateRect(h, NULL, FALSE);
         return 0;
+    case WM_SETTINGCHANGE:              /* another program's bar at an edge */
+        if (wp == SPI_SETWORKAREA)
+            p98_work_changed();
+        return 0;
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
         for (int i = 0; i < nicons; i++)
@@ -805,6 +833,9 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     p98.clock = setting("Clock", 1) != 0;
     p98.volume = setting("Volume", 1) != 0;
     p98.small_icons = setting("SmallIcons", 0) != 0;
+    p98.edge = setting("Edge", ABE_BOTTOM) & 3;
+    p98.rows = setting("Rows", 1);
+    p98.width = setting("Width", 84);
     if (p98.look >= 95)
         SetLookN(95);
 
