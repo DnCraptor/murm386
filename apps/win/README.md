@@ -49,8 +49,10 @@ program's own turn. The frame is drawn at once; WM_SIZE and WM_MOVE come
 through its queue and WM_PAINT when it asks for messages, not into the middle
 of its work. The menu bar, the system menu, the scroll bars and the windows
 within its window wait for the program, as does a press while it has the mouse
-captured (a film that ends with a click). The pointer follows the mouse every
-5 ms, also between the 4 KB pieces a file is read by and during a large blit.
+captured (a film that ends with a click). PROG98's taskbar button of such a
+window minimizes and restores it the same way. The pointer follows the mouse
+every 5 ms, also between the 4 KB pieces a file is read by and during a large
+blit.
 A window only moved is copied on the screen, not painted again.
 
 A program can have windows of its own classes (by a name, or an atom's):
@@ -1321,6 +1323,7 @@ list the links.
     ./winhost scripts/progman.txt PROGMAN    # the shell: groups (MDI), items, Run, exit
     ./winhost scripts/look95.txt     # DEMO in the look of Windows 95
     ./winhost scripts/prog98.txt PROG98      # the shell in that style: Start, folders, the taskbar
+    ./winhost scripts/p98load.txt PROG98     # a busy program's taskbar button
     ./winhost scripts/tray32.txt PROG98      # a Win32 program's icons beside the clock (TRAY32)
     ./winhost scripts/notepad.txt 'NOTEPAD HOSTWIN\README.TXT'   # editing, Find, Save As, Open
     ./winhost scripts/clock.txt CLOCK        # analog, digital

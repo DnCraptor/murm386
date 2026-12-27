@@ -1748,8 +1748,11 @@ BOOL WINAPI ShowWindow(HWND h, int cmd)
               cmd == SW_SHOWMAXIMIZED || cmd == SW_RESTORE) &&
         user_hook(WH_CBT, HCBT_MINMAX, (WPARAM)h, (LPARAM)cmd))
         return (w = user_wnd(h)) != NULL && (w->style & WS_VISIBLE) != 0;
+    const DWORD icon = w ? w->style & WS_MINIMIZE : 0;
     BOOL was = show_window(h, cmd);
     w = user_wnd(h);
+    if (w && (w->style & WS_MINIMIZE) != icon)
+        user_shell_notify(HSHELL_REDRAW, w);    /* its button is pressed, or not */
     if (w && w->need_size && !w->destroying) {
         w->need_size = 0;
         RECT c = w->client;

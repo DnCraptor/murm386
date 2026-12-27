@@ -35,6 +35,7 @@ enum { P_NONE, P_START, P_LANG, P_CLOCK, P_TASK = 16, P_TRAY = P_TASK + MAXTASKS
 typedef struct {
     HWND h;
     int  flash;                     /* it wants attention: ticks of blinking left, 1 stays lit */
+    int  icon;                      /* minimized */
     char text[64];
 } task_button;
 
@@ -226,8 +227,10 @@ static void sync_tasks(void)
     }
     for (int i = 0; i < ntasks; i++) {
         char t[64];
+        const int icon = IsIconic(tasks[i].h) != 0;
         GetWindowText(tasks[i].h, t, sizeof(t));
-        if (strcmp(t, tasks[i].text)) {
+        if (icon != tasks[i].icon || strcmp(t, tasks[i].text)) {
+            tasks[i].icon = icon;
             lstrcpy(tasks[i].text, t);
             if (!changed)
                 redraw_part(P_TASK + i);

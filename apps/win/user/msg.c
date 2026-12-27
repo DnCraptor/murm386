@@ -32,7 +32,10 @@ int user_buttons_swapped(void) { return swap_buttons; }
 static MSG queue[QSIZE];
 static int16_t qchar[QSIZE];     /* key-down: character at post time, -1 none */
 static HTASK qtask[QSIZE];      /* task the message is for (0: any) */
-static uint8_t qinput[QSIZE];   /* the keyboard's, the mouse's: not posted */
+/* INPUT: the keyboard's, the mouse's, not posted. COMMAND: another task's
+ * (the taskbar's) to minimize, restore or maximize the window */
+enum { POSTED, INPUT, COMMAND };
+static uint8_t qinput[QSIZE];
 static int putting_input;
 static int last_char = -1;       /* of the last key message retrieved */
 static MSG last_key;
@@ -96,6 +99,10 @@ void user_post(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     MSG msg = { h, m, wp, lp, now_ms(), { U.mouse_x, U.mouse_y } };
     q_put(&msg);
+    const UINT sc = (UINT)wp & 0xFFF0;
+    if (m == WM_SYSCOMMAND && (sc == SC_MINIMIZE || sc == SC_RESTORE || sc == SC_MAXIMIZE) &&
+        wnd_task(h) != task_current()->h)
+        qinput[(q_head + q_count - 1) % QSIZE] = COMMAND;
 }
 
 int user_posted(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -822,19 +829,21 @@ static void pump_input(void)
  * program has not looked there for a while. Its window's procedure has the
  * messages of it, but WM_SIZE and WM_MOVE (user_tell): these come through
  * its queue, not into the middle of its work. The frame is drawn at once,
- * the client area empty: the rest is the program's WM_PAINT.
+ * the client area empty: the rest is the program's WM_PAINT. The same for the
+ * taskbar's button of the window: its WM_SYSCOMMAND waits there too.
  */
 static int press_find(HTASK task)
 {
     for (int i = 0; i < q_count; i++) {
         const MSG *m = q_at(i);
-        if (qtask[(q_head + i) % QSIZE] != task || !qinput[(q_head + i) % QSIZE] ||
-            (m->message != WM_NCLBUTTONDOWN && m->message != WM_NCLBUTTONDBLCLK))
+        const int from = qinput[(q_head + i) % QSIZE];
+        if (qtask[(q_head + i) % QSIZE] != task || from == POSTED ||
+            (from == INPUT && m->message != WM_NCLBUTTONDOWN && m->message != WM_NCLBUTTONDBLCLK))
             continue;
         const wwnd *w = user_wnd(m->hwnd);
         const int hit = (int)m->wParam;
         if (w && w->parent == U.desktop && !(w->style & WS_DISABLED) &&
-            (hit == HTCAPTION || hit == HTMINBUTTON || hit == HTMAXBUTTON ||
+            (from == COMMAND || hit == HTCAPTION || hit == HTMINBUTTON || hit == HTMAXBUTTON ||
              (hit >= HTLEFT && hit <= HTBOTTOMRIGHT)))
             return i;
     }
@@ -855,7 +864,7 @@ static void press_for_busy(void)
     press.up = press.esc = 0;
     press.at = (POINT){ (int16_t)LOWORD(m.lParam), (int16_t)HIWORD(m.lParam) };
     /* let go meanwhile: that message is not the program's either */
-    for (; i < q_count; i++) {
+    for (; m.message != WM_SYSCOMMAND && i < q_count; i++) {
         const MSG *u = q_at(i);
         if (qtask[(q_head + i) % QSIZE] == me->h && qinput[(q_head + i) % QSIZE] &&
             (u->message == WM_NCLBUTTONUP || u->message == WM_LBUTTONUP)) {
@@ -870,7 +879,8 @@ static void press_for_busy(void)
         press.up_at = press.at;
     }
     /* what was there when it was pressed: a press before may have moved it */
-    if ((int)SendMessage(m.hwnd, WM_NCHITTEST, 0, m.lParam) != (int)m.wParam)
+    if (m.message != WM_SYSCOMMAND &&
+        (int)SendMessage(m.hwnd, WM_NCHITTEST, 0, m.lParam) != (int)m.wParam)
         return;
     const uint32_t looked = me->queue_time;
     press.task = me->h;
@@ -1088,7 +1098,7 @@ static int get_one(MSG *out, HWND h, UINT first, UINT last, int remove)
         int ch = qchar[(q_head + i) % QSIZE], input = qinput[(q_head + i) % QSIZE];
         if (remove)
             q_remove(i);
-        if (input && input_hooked_away(&got, remove)) {   /* the queue may have changed */
+        if (input == INPUT && input_hooked_away(&got, remove)) {   /* the queue may have changed */
             if (!remove)
                 q_drop(&got);
             i = -1;
@@ -1425,7 +1435,7 @@ int user_pump_one(void)
 BOOL WINAPI IsUserIdle(void)
 {
     for (int i = 0; i < q_count; i++)
-        if (qinput[(q_head + i) % QSIZE])
+        if (qinput[(q_head + i) % QSIZE] == INPUT)
             return FALSE;
     return TRUE;
 }
