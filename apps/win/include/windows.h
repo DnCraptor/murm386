@@ -864,6 +864,7 @@ UINT    WINAPI GetDriveType(int drive);     /* 0 = A: */
 #define DRIVE_REMOVABLE 2
 #define DRIVE_FIXED     3
 #define DRIVE_REMOTE    4
+#define DRIVE_CDROM     5               /* Win32's; a Win16 program has 4 */
 UINT    WINAPI GetSystemDirectory(LPSTR buf, UINT size);
 
 /* ---------------------------------------------------------------- files */
@@ -927,6 +928,7 @@ BOOL    WINAPI CreateDirectoryN(LPCSTR path);
 BOOL    WINAPI RemoveDirectoryN(LPCSTR path);
 BOOL    WINAPI GetDiskFreeSpaceN(int drive, DWORD *free_bytes, DWORD *total_bytes);
 int     WINAPI GetCurrentDirectoryN(LPSTR buf, int size);
+BOOL    WINAPI SetFileDateN(HFILE f, WORD date, WORD time);     /* an open file's, as DOS has them */
 /* an application file's name for the Program Manager and its icon (what a
  * Win16 program keeps in its resources); 0 if it has none */
 int     WINAPI GetAppInfoN(LPCSTR path, LPSTR desc, int size);
@@ -1073,6 +1075,8 @@ HGLOBAL WINAPI GlobalLRUNewest(HGLOBAL h);
 
 BOOL    WINAPI WinRegQueryClassStringN(LPCSTR key, LPSTR value, UINT capacity);
 UINT    WINAPI WinExec(LPCSTR cmdline, UINT show);
+/* the program started in dir (NULL: as WinExec does) */
+UINT    WINAPI WinExecInN(LPCSTR cmdline, UINT show, LPCSTR dir);
 HTASK   WINAPI GetCurrentTask(void);
 BOOL    WINAPI IsTask(HTASK task);
 UINT    WINAPI GetNumTasks(void);

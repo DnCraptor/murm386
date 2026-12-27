@@ -1404,16 +1404,25 @@ static void busy_command(HWND h, UINT cmd)
     }
 }
 
+/* the active window is one of the menu's program */
+static int menu_active(void)
+{
+    return U.active && IsWindow(T.owner->h) && U.active->task == T.owner->task;
+}
+
 /* level 0 must be set up by the caller */
 static void track_loop(void)
 {
+    /* another program's window that comes up active takes the keys: the menu
+     * ends, as Windows' does with WM_ACTIVATEAPP */
+    const int mine = menu_active();
     T.done = 0;
     T.have_cmd = 0;
     SetCapture(T.owner->h);
     if (!T.busy)
         SendMessage(T.owner->h, WM_INITMENU, T.lv[0].menu, 0);
     int first_up = (U.buttons & 1) != 0;
-    while (!T.done) {
+    while (!T.done && (!mine || !U.active || menu_active())) {
         MSG m;
         if (T.busy) {
             POINT pt;
@@ -1619,6 +1628,9 @@ BOOL WINAPI TrackPopupMenu(HMENU menu, UINT flags, int x, int y, int reserved,
                            HWND h, const RECT *rc)
 {
     (void)reserved; (void)rc;           /* TPM_NONOTIFY: they come all the same */
+    /* a menu that is told to close (EndMenu) does it first: its task's turn */
+    for (int i = 0; T.depth && T.done && i < 50; i++)
+        Yield();
     wwnd *w = user_wnd(h);
     wmenu *m = menu_get(menu);
     if (!w || !m || T.depth)
@@ -1706,6 +1718,12 @@ int WINAPI TranslateAccelerator(HWND h, HACCEL ha, LPMSG msg)
 void WINAPI EndMenu(void)
 {
     if (T.depth)
+        T.done = 1;
+}
+
+void user_menu_end_but(HWND h)
+{
+    if (T.depth && T.owner->h != h)
         T.done = 1;
 }
 

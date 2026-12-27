@@ -804,8 +804,45 @@ int WINAPI GetCurrentDirectoryN(LPSTR buf, int size)
     return win_file_getcwd(0, buf, size);
 }
 
-/* KERNEL: 0 no such drive, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_REMOTE
- * (drive 0 is A:). */
+/* INT 2Fh 15xxh, MSCDEX's (SHSUCDX's), what there is without a buffer: 1500h
+ * the number of CD-ROM drives (BX) and the first (CX), 150Bh whether CX is
+ * one, 150Ch the version. The registers as without anyone to answer
+ * otherwise. */
+void win_file_mscdex(uint16_t *ax, uint16_t *bx, uint16_t *cx)
+{
+#ifndef FILE_HOST
+    union REGS r = { 0 };
+    r.w.ax = *ax;
+    r.w.bx = *bx;
+    r.w.cx = *cx;
+    int386(0x2F, &r, &r);
+    *ax = r.w.ax;
+    *bx = r.w.bx;
+    *cx = r.w.cx;
+#else
+    if (*ax == 0x1500)
+        *bx = 0;
+    (void)cx;
+#endif
+}
+
+#ifndef FILE_HOST
+static int is_cdrom(int drive)
+{
+    uint16_t ax = 0x1500, bx = 0, cx = 0;
+    win_file_mscdex(&ax, &bx, &cx);
+    if (!bx)
+        return 0;
+    ax = 0x150B;
+    bx = 0;
+    cx = (uint16_t)drive;
+    win_file_mscdex(&ax, &bx, &cx);
+    return bx == 0xADAD && ax != 0;
+}
+#endif
+
+/* KERNEL: 0 no such drive, DRIVE_REMOVABLE, DRIVE_FIXED, DRIVE_REMOTE,
+ * DRIVE_CDROM (drive 0 is A:). */
 UINT WINAPI GetDriveType(int drive)
 {
 #ifdef FILE_HOST
@@ -822,8 +859,8 @@ UINT WINAPI GetDriveType(int drive)
      * that the drive exists, much less that it has fixed media. */
     if (r.x.cflag && r.w.ax == 0x0f)    /* invalid drive */
         return 0;
-    if (!r.x.cflag && (r.w.dx & 0x1000))
-        return DRIVE_REMOTE;
+    if (!r.x.cflag && (r.w.dx & 0x1000))    /* a CD-ROM's is as the network's to DOS */
+        return is_cdrom(drive) ? DRIVE_CDROM : DRIVE_REMOTE;
     memset(&r, 0, sizeof(r));
     r.w.ax = 0x4408;                        /* removable media? */
     r.h.bl = (uint8_t)(drive + 1);
@@ -858,6 +895,29 @@ BOOL win_file_chdir(LPCSTR path)
     win_free(task->dos_cwd[d]);
     task->dos_cwd[d] = copy;
     return TRUE;
+}
+
+/* the program has the caller's directories, and its own drive's one is dir
+ * for as long as it starts */
+UINT WINAPI WinExecInN(LPCSTR cmd, UINT show, LPCSTR dir)
+{
+    char path[256];
+    wtask *task = task_current();
+    const int attr = dir && dir[0] && win_file_resolve(dir, path, sizeof(path)) ? win_file_attr(path, 0, 0) : -1;
+    const int d = attr >= 0 && (attr & 0x10) ? dos_letter(path[0]) : -1;
+    char *copy = d >= 0 ? win_strdup(path) : NULL;
+    if (!copy)
+        return WinExec(cmd, show);
+    char *was = task->dos_cwd[d];
+    const uint8_t drive = task->dos_drive;
+    task->dos_cwd[d] = copy;
+    task->dos_drive = (uint8_t)d;
+    win_exec_keep_dir = 1;
+    UINT rc = WinExec(cmd, show);
+    win_free(task->dos_cwd[d]);
+    task->dos_cwd[d] = was;
+    task->dos_drive = drive;
+    return rc;
 }
 
 /* INT 21h 19h (set < 0: the current drive, 0 A:) and 0Eh (select drive
@@ -942,6 +1002,8 @@ BOOL WINAPI SetFileAttributes(LPCSTR path, DWORD attr)
     return path && win_file_resolve(path, absolute, sizeof(absolute)) &&
            win_file_attr(absolute, 1, (UINT)(attr & 0x27)) >= 0;
 }
+
+BOOL WINAPI SetFileDateN(HFILE f, WORD date, WORD time) { return win_file_time(f, 1, &date, &time); }
 
 /* INT 21h 57h: an open file's date and time (set: changed to them) */
 BOOL win_file_time(HFILE f, int set, WORD *date, WORD *time_)
