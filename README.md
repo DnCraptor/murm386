@@ -119,4 +119,4 @@ firmware/m2p2p-386-HSTX-504-P66-ff48715-quake-stats.uf2, firmware/m2p2p-386-HSTX
 
 firmware/m2p2p-386-HSTX-504-P66-eb359499-lentcode-stats.uf2, firmware/m2p2p-386-HSTX-504-P66-eb359499-lentcode-emm-stats.uf2 (EMM=ON): while the display lends its memory to the traces, a copy of the code that fast32p calls from flash (x87, page table, strings) runs from there (docs/FDOS-JIT-architecture.md, 79.17); JITMODE tells of the copy; with main up to bec8b97.
 
-firmware/m2p2p-386-HSTX-504-P66-f5087fb8-traps-stats.uf2 (without EMM): traces of fast32p go to a page without a look at its word, an exception tells of one that is not there (docs/FDOS-JIT-architecture.md, 79.18); 1024 instructions between two starts of a loop; JITMODE says "page traps N".
+firmware/m2p2p-386-HSTX-504-P66-2b8bfc6f-traps-stats.uf2 (without EMM, with main up to fb5e7e49): traces of fast32p go to a page without a look at its word, an exception tells of one that is not there (docs/FDOS-JIT-architecture.md, 79.18); 1024 instructions between two starts of a loop; JITMODE says "page traps N".
