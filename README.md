@@ -108,3 +108,5 @@ firmware/m2p2p-386-HSTX-504-P66-f3c4ffc-start-stats.uf2: main 3a26e5a and e4844e
 firmware/m2p2p-386-HSTX-504-P66-f3c4ffc-start-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-stats.uf2: f3c4ffc-start-stats plus: at the start the delay of flash reads is tested on 4096 words instead of 64; JITMODE shows the delay and the wrong words by delay.
 firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-stats.uf2: 39836f9-tune-stats plus: a start that stops before there is a picture restarts the board after 14 s and shows the step where it was.
+firmware/m2p2p-386-HSTX-504-P66-9e04792-watch-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
