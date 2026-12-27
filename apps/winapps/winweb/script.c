@@ -1610,6 +1610,10 @@ static JSValue field_put(JSContext *ctx, JSValueConst self, JSValueConst v, int 
         const bool on = JS_ToBool(ctx, v) > 0;
         if (on != f->on && (on || f->type == FIELD_CHECK)) {
             field_click(p, f);
+            if (f->type == FIELD_RADIO)         /* the one that was on is off now */
+                for (node *m = p->root; m; m = step(p->root, m))
+                    if (m != n && is(m, N_input) && m->x && m->x->f && m->x->f->type == FIELD_RADIO)
+                        host_field(m);
         } else if (on != f->on) {
             f->on = on;
             restyle_around(p, n);
@@ -1798,6 +1802,9 @@ static void style_write(scripts *j, const looks *l, const char *what, const char
         return;
     while (blank(*value))
         value++;
+    int n = (int)strlen(value);
+    while (n && blank(value[n - 1]))
+        n--;
     const char *own = attribute_get(l->n, N_style), *t = own ? own : "", *name, *old;
     uint32_t len, old_len, used = 0;
     if (*value && !style_takes(p, what, value))
@@ -1817,7 +1824,7 @@ static void style_write(scripts *j, const looks *l, const char *what, const char
         to[used++] = ':';
         to[used++] = ' ';
         if (this_one) {
-            used += (uint32_t)sprintf(to + used, "%s%s", value, important ? " !important" : "");
+            used += (uint32_t)sprintf(to + used, "%.*s%s", n, value, important ? " !important" : "");
             done = true;
         } else {
             memcpy(to + used, old, old_len);
@@ -1826,7 +1833,8 @@ static void style_write(scripts *j, const looks *l, const char *what, const char
         to[used++] = ';';
     }
     if (!done)
-        used += (uint32_t)sprintf(to + used, "%s%s: %s%s;", used ? " " : "", what, value, important ? " !important" : "");
+        used += (uint32_t)sprintf(to + used, "%s%s: %.*s%s;", used ? " " : "", what, n, value,
+                                  important ? " !important" : "");
     to[used] = 0;
     if (used || own)
         attribute_set(p, l->n, N_style, to);
@@ -3482,7 +3490,7 @@ bool js_key(page *p, node *n, const char *type, int key, uint32_t c, int with, b
     return good;
 }
 
-/* what: "focus", "blur", "input", "change", "submit" of prelude.js */
+/* what: "focus", "blur", "input", "change", "submit", "leave" of prelude.js */
 void js_tell(page *p, const char *what, node *n, node *by)
 {
     scripts *j = p->js;

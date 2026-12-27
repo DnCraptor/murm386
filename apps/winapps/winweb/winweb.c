@@ -1461,9 +1461,16 @@ static void place_keep(void)            /* of the page on display, for its visit
     visits[here]->y = at_y;
 }
 
+static bool leaving;                    /* the scripts can only put something by now */
+
 /* The page on display goes, another one is coming. url: where it is from. */
 static bool page_begin(const char *url, uint8_t kind, int charset)
 {
+    if (now && js_runs(now) && !js_busy(now)) {
+        leaving = true;
+        js_tell(now, "leave", NULL, NULL);
+        leaving = false;
+    }
     page *p = page_new(charset, kind != KIND_TEXT, styles_on, scripts_on && kind == KIND_HTML);
     while (!p && make_room())
         p = page_new(charset, kind != KIND_TEXT, styles_on, scripts_on && kind == KIND_HTML);
@@ -2452,7 +2459,7 @@ bool host_dialog(int kind, const char *text, const char *old, char **typed_text)
 {
     char *t = (char *)malloc(URL_SIZE);
     bool yes = false;
-    if (!t || dialogs < 0) {
+    if (!t || dialogs < 0 || leaving) {
         free(t);
         return false;
     }
@@ -2543,6 +2550,8 @@ static int script_wishes;               /* one after another without the user */
 /* False: scripts have sent the user from page to page often enough */
 static bool may_go(void)
 {
+    if (leaving)
+        return false;
     if (script_wishes < 8) {
         script_wishes++;
         return true;
@@ -2553,6 +2562,8 @@ static bool may_go(void)
 
 void host_go(const char *url, bool replace)
 {
+    if (leaving)
+        return;
     if (url[until(url, "#")] && same_document(url, here_url())) {
         /* It does not take back the wish for another page */
         if (!wanted.url && strcmp(url, here_url())) {
@@ -2588,7 +2599,7 @@ void host_back(int steps)
 
 void host_put_state(const char *url, const char *state, bool push)
 {
-    if (here < 0)
+    if (here < 0 || leaving)
         return;
     if (push) {
         char title[80];

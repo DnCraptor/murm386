@@ -4007,6 +4007,10 @@ bool property_text(page *p, node *n, const char *what, char *to, uint32_t size)
     case P_bottom: length_text(b->inset[BOTTOM], "auto", around, to, size); return true;
     case P_left: length_text(b->inset[LEFT], "auto", around, to, size); return true;
     case P_z_index: snprintf(to, size, "%d", b->z); return true;
+    case P_text_decoration: case P_text_decoration_line:
+        snprintf(to, size, "%s", s->flags & S_UNDERLINE ? s->flags & S_STRIKE ? "underline line-through" : "underline" :
+                 s->flags & S_STRIKE ? "line-through" : "none");
+        return true;
     default: return false;
     }
 }

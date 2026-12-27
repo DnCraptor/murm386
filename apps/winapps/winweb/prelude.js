@@ -640,6 +640,7 @@ $.proto('#fragment', DocumentFragment.prototype);
 
 const by_name = (tag) => ({ get() { return this.getElementsByTagName(tag); }, configurable: true });
 let state = 'loading', current = null, written = null, reopened = false;
+let left = false;                       /* the page is on its way out */
 class Document extends Node {
     constructor() { return $.new_document(); }
     get documentElement() { return this.firstElementChild; }
@@ -668,8 +669,8 @@ class Document extends Node {
     get doctype() { return $.quirks() ? null : { name: 'html', nodeType: 10, publicId: '', systemId: '', nodeName: 'html' }; }
     get activeElement() { return $.focused() || this.body; }
     hasFocus() { return true; }
-    get hidden() { return false; }
-    get visibilityState() { return 'visible'; }
+    get hidden() { return left; }
+    get visibilityState() { return left ? 'hidden' : 'visible'; }
     get fullscreenElement() { return null; }
     get scrollingElement() { return this.documentElement; }
     get implementation() { return { hasFeature: () => true, createHTMLDocument: (t) => { const d = $.new_document(); if (t !== undefined) d.title = t; return d; }, createDocument: () => $.new_document(), createDocumentType: () => null }; }
@@ -1722,6 +1723,13 @@ return {
     input(e) { fire(e, new InputEvent('input', { bubbles: true, inputType: 'insertText' })); },
     change(e, both) { if (both) changed(e); else fire(e, new Event('change', { bubbles: true })); },
     submit(form, by) { submit(form, by, true); },
+    leave() {
+        fire(window, new Event('beforeunload', { cancelable: true }));
+        left = true;
+        fire(window, new Event('pagehide'));
+        fire(document, new Event('visibilitychange', { bubbles: true }));
+        fire(window, new Event('unload'));
+    },
     tick, next_timer, answer, mutated, react,
     moved(resized) {
         if (resized) { fire(window, new UIEvent('resize')); for (const m of media_lists) { const is = m.matches; if (is !== m.was) { m.was = is; const e = new Event('change'); e.matches = is; e.media = m.media; fire(m, e); } } }
