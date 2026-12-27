@@ -134,7 +134,11 @@ typedef struct attribute { name name; char *value; } attribute;
 typedef struct image {
     const char *src;            /* or NULL */
     picture *pic;
+    bool told;                  /* the scripts know that it has come */
 } image;
+
+/* A <script>. It is RAN_PAGE if it runs in its turn, by where it stands. */
+enum { RAN_NOT, RAN_PAGE, RAN_ADDED, RAN_DONE };
 
 /* What only few elements have */
 typedef struct extra {
@@ -155,7 +159,7 @@ typedef struct extra {
     int number;                 /* of an item in a list, in the layout `numbered` */
     uint32_t numbered;
     uint32_t form;              /* the number of the open one when it was read */
-    bool ran;                   /* a <script> */
+    uint8_t ran;                /* a <script>: RAN_* */
 } extra;
 
 struct node {
@@ -206,6 +210,7 @@ struct page {
     pool *mem;
     name_table names;
     bool full, plain;
+    bool quirks;                        /* it has no <!DOCTYPE> */
     bool scripts_on, styles_on;
     int charset;
     struct parser *in;                  /* of what comes from the network */
@@ -313,6 +318,10 @@ bool selector_fits(page *p, const selector *s, const node *n, const node *scope)
 /* The value of a property as getComputedStyle() gives it: false, not known */
 bool property_text(page *p, node *n, const char *what, char *to, uint32_t size);
 bool media_fits(page *p, const char *text);
+bool style_knows(const char *what, uint32_t len);               /* there is such a property here */
+bool style_takes(page *p, const char *what, const char *value); /* and it may have this value */
+bool style_supports(page *p, const char *text);                 /* as @supports asks */
+void sheet_rules(page *p, node *n, const char *text, uint32_t len);     /* others for <style> */
 /* The columns of a grid in something w wide; how many, 0: they are not named */
 enum { TRACK_FIXED, TRACK_AUTO, TRACK_SHARE };
 typedef struct track { uint8_t kind; int least, share, size, min, max; } track;
@@ -336,4 +345,5 @@ void js_unlink(page *p, node *n);       /* it has lost it */
 void js_attribute(page *p, node *n, name what, const char *old);
 void js_text(page *p, node *n);
 void js_children(page *p, node *parent, node *added, node *removed, node *next);
+void js_lost(page *p, node *n);         /* its memory goes */
 #endif

@@ -173,6 +173,7 @@ void image_size(page *p, const node *image, int *w, int *h);    /* asked for, 0 
 COLORREF image_under(page *p, const node *image);
 void image_ready(page *p, const node *image);   /* its picture has come */
 int image_y(const node *image);
+bool image_tell(node *image);            /* true once: it has come, or it never will */
 
 /* Those that are to come from the network: the first one, or NULL */
 sheet *page_sheet(page *p);
@@ -188,12 +189,86 @@ option *field_options(page *p, field *f);
 void field_choose(page *p, field *f, int i, bool on);   /* the option i */
 node *field_form(page *p, const node *n);       /* or NULL */
 void form_reset(page *p, node *form);
-/* The data of a form: malloc, or NULL. by: the button, or NULL. */
-char *form_data(page *p, node *form, const field *by);
+/* The data of a form: malloc, or NULL. by: the button, or NULL. charset: DOS_NET_*. */
+char *form_data(page *p, node *form, const field *by, int charset);
 const char *form_action(const node *form);      /* "": the page itself */
 bool form_posts(const node *form);
 /* The button that Enter in a field presses, or NULL */
 node *form_button(page *p, node *form);
+
+/* --------------------------------------------------------------- JavaScript */
+
+/* The next step of the page's scripts: false, nothing is to be done now. *url: a
+ * script has to be loaded first, relative to the page; js_loaded() has it then. */
+bool js_next(page *p, const char **url);
+/* text: UTF-8; NULL: it has not come. from: its whole address. */
+void js_loaded(page *p, const char *text, uint32_t len, const char *from);
+bool js_runs(const page *p);            /* the page has scripts */
+bool js_busy(const page *p);            /* one of them is running now */
+void js_stop(page *p);                  /* for good */
+int js_wait(const page *p);             /* until the next timer: ms, or -1 */
+void js_tick(page *p);                  /* the timers */
+
+/* What the user does. n: the element; x, y: in the window. False: a script has
+ * said that nothing else is to come of it. */
+enum { WITH_CTRL = 1, WITH_SHIFT = 2, WITH_ALT = 4 };
+enum { WATCH_MOVE = 1, WATCH_SCROLL = 2, WATCH_KEYS = 4 };
+bool js_watches(const page *p, int what);
+void js_click(page *p, node *n, int x, int y, int with, int times);     /* host_activate() */
+bool js_mouse(page *p, node *n, const char *type, int x, int y, int button);
+bool js_key(page *p, node *n, const char *type, int key, uint32_t c, int with, bool again);
+void js_tell(page *p, const char *what, node *n, node *by);     /* "focus", "input" ... */
+void js_event(page *p, node *n, const char *type);              /* "load", "error" */
+void js_moved(page *p, bool resized);
+void js_went(page *p, const char *state, const char *from, const char *to);     /* back */
+
+typedef struct request {                /* of a script */
+    int id;
+    const char *method, *url, *head, *type;     /* head: lines "Name: value" */
+    const uint8_t *body;
+    uint32_t length;
+    int credentials;                    /* 0 none, 1 for the page's own site, 2 any */
+} request;
+typedef struct reply { uint32_t status; char *url, *head; uint8_t *data; uint32_t len; } reply;
+void js_answer(page *p, int id, const reply *a);
+
+/* winweb.c, for script.c. Texts are UTF-8; char *: malloc. */
+int host_goes_on(void);                 /* not 0: the user wants it to end */
+uint32_t host_stack(void);              /* bytes that scripts may use of it */
+void host_log(const char *text);        /* the console */
+void host_say(const char *text);        /* the status line */
+bool host_dialog(int kind, const char *text, const char *old, char **typed);    /* alert, confirm, prompt */
+void host_titled(void);                 /* the page has another title */
+const char *host_url(void);
+const char *host_base(void);
+const char *host_referrer(void);
+const char *host_agent(void);
+char *host_join(const char *url);       /* the whole address */
+char *host_join_to(const char *base, const char *url);
+char *host_cookies(void);
+void host_cookie(const char *text);
+void host_go(const char *url, bool replace);
+void host_reload(void);
+void host_back(int steps);              /* < 0: back, > 0: forward */
+int host_visits(void);
+const char *host_state(void);           /* history.state, or NULL */
+void host_put_state(const char *url, const char *state, bool push);
+void host_layout(void);                 /* now, if something has changed */
+void host_view(int to[6]);              /* the window: w, h, scrolled by x, y; the screen: w, h */
+void host_scroll(int x, int y);
+void host_focus(node *n);               /* NULL: none */
+void host_activate(node *n);            /* as if it had been clicked, without scripts */
+void host_submit(node *form, node *by); /* the same */
+void host_field(node *n);               /* a script has changed what is in it */
+const char *host_text(const char *url, uint32_t *len, const char **from);       /* a script's file */
+uint8_t *host_data(const char *url, uint32_t *len);     /* of a data: address */
+void host_request(const request *r);    /* js_answer() will have the reply */
+void host_request_now(const request *r, reply *to);
+void host_reply_done(reply *a);
+void host_cancel(int id);
+/* localStorage (0), sessionStorage (1): one after the other, NULL: no more */
+const void *host_stored(int kind, const void *after, const char **key, const char **value);
+bool host_store(int kind, const char *key, const char *value);  /* false: it is full */
 
 /* ------------------------------------------------------------------ text */
 

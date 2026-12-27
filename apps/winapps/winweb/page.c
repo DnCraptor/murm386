@@ -276,6 +276,8 @@ static void node_free(page *p, node *n)
         n->len = 0;
     }
     n->first = n->last = n->parent = NULL;
+    if (n->js)
+        js_lost(p, n);
     if (n->flags & F_PLACED)
         bury(p, n);
     else
@@ -537,6 +539,7 @@ static void attribute_changed(page *p, node *n, name what)
 {
     if (what == N_id || what == N_class) {
         names_update(p, n);
+        p->changes++;                   /* getElementsByClassName() */
         if (what == N_id)
             memset(p->ids, 0, sizeof(p->ids));
     }
@@ -1516,6 +1519,9 @@ static const char *image_source(page *p, const node *n)
     uint32_t len = 0;
     while (set[len] && !blank(set[len]))
         len++;
+    const char *had = n->x->img->src;
+    if (had && had != src && len && !strncmp(had, set, len) && !had[len])
+        return had;
     return len ? keep(p, set, len) : NULL;
 }
 
@@ -1543,8 +1549,17 @@ void image_set(page *p, node *n, picture *pic)
     if (n->x->img->pic == pic)
         return;
     n->x->img->pic = pic;
+    n->x->img->told = false;
     if (pic->state != PIC_WAITS)
         image_ready(p, n);
+}
+
+bool image_tell(node *n)
+{
+    image *i = n->x->img;
+    if (!i->pic || i->pic->state == PIC_WAITS || i->told)
+        return false;
+    return i->told = true;
 }
 
 /* Only a picture whose size was not known moves something */
@@ -1928,10 +1943,9 @@ static void data_pair(data *d, const char *name, const char *suffix, const char 
             }
 }
 
-char *form_data(page *p, node *form, const field *by)
+char *form_data(page *p, node *form, const field *by, int charset)
 {
     data d = { NULL, 0, 0, false };
-    const int charset = page_charset(p);
     for (node *n = NULL; (n = next_field(p, form, n)) != NULL; ) {
         field *f = n->x->f;
         const char *name = attribute_get(n, N_name), *value = attribute_get(n, N_value);

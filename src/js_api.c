@@ -1,10 +1,14 @@
 /*
  * JavaScript for programs: slot 127 of the API table, see apps/api/dos_js.h.
  *
- * QuickJS (src/quickjs, as it comes) is compiled here in one piece, with what
- * it wants of an operating system taken away or put in its place. It is cold
- * code in the upper block of the flash and has no memory of its own: 16 bytes
- * besides what the programs give it.
+ * QuickJS (src/quickjs) is compiled here in one piece, with what it wants of
+ * an operating system taken away or put in its place. It is cold code in the
+ * upper block of the flash and has no memory of its own: 16 bytes besides what
+ * the programs give it.
+ *
+ * It is as it comes but for one thing, marked `murm386` in quickjs.c: a
+ * function does not keep a copy of its text, as one in another would keep it
+ * again. String(f) gives "[native code]".
  */
 #include <errno.h>
 #include <inttypes.h>

@@ -1979,6 +1979,34 @@ static bool supported(page *p, const char *t)
     return ok;
 }
 
+bool style_knows(const char *t, uint32_t len) { return property_find(t, len) != P_NONE; }
+
+/* A value for the property that a script gives. It may be one that is not used
+ * here: a script may want to read it again. */
+bool style_takes(page *p, const char *what, const char *value)
+{
+    const int property = property_find(what, (uint32_t)strlen(what));
+    if (!property || (what[0] == '-' && what[1] == '-') || find_text(value, "var("))
+        return true;
+    const uint32_t before = p->rules->used;
+    const bool ok = value_read(p, &p->rules->scratch, property, value);
+    p->rules->used = before;
+    return ok;
+}
+
+/* CSS.supports() */
+bool style_supports(page *p, const char *text)
+{
+    const char *t = skip(text);
+    if (*t != '(' && !word_is(t, "not") && !word_is(t, "selector"))
+        return supported(p, t);
+    char *own = keep(p, t, (uint32_t)strlen(t));
+    t = own;
+    const bool ok = own && condition(p, &t, supported, 0);
+    pool_put(p->mem, own);
+    return ok;
+}
+
 bool media_fits(page *p, const char *t)
 {
     t = skip(t);

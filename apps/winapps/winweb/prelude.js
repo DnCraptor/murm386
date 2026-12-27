@@ -14,6 +14,7 @@ const LISTENERS = Symbol('listeners'), STYLE = Symbol('style'), CLASSES = Symbol
       CONTENT = Symbol('content'), COMPILED = Symbol('compiled'), RULES = Symbol('rules'), CUSTOM = Symbol('custom'),
       STATE = Symbol('state');
 const document = $.document;
+const Compile = Function, evaluate = eval;     /* the page may have others later */
 const words = (t) => { t = String(t).trim(); return t ? t.split(/\s+/) : []; };
 const error = (name, text) => new DOMException(text || name, name);
 
@@ -94,7 +95,7 @@ function handler(at, type) {
     if (!made) made = hidden(at, COMPILED, {});
     if (!made[key] || made[key].text !== text) {
         let code = null;
-        try { code = $.compile('with(document)with(this.form||{})with(this){' + text + '\n}'); } catch (e) { report(e); }
+        try { code = Compile('event', 'with(document)with(this.form||{})with(this){' + text + '\n}'); } catch (e) { report(e); }
         made[key] = { text, code };
     }
     return made[key].code;
@@ -224,7 +225,13 @@ const handlers = ['abort', 'animationend', 'animationstart', 'beforeinput', 'blu
     'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover', 'mouseup', 'mousewheel', 'paste', 'pause', 'play', 'pointercancel',
     'pointerdown', 'pointerenter', 'pointerleave', 'pointermove', 'pointerout', 'pointerover', 'pointerup', 'progress', 'reset', 'resize',
     'scroll', 'select', 'submit', 'toggle', 'transitionend', 'wheel'];
-const no_handlers = (o, more) => { for (const k of more ? handlers.concat(more) : handlers) hidden(o, 'on' + k, null); };
+const no_handlers = (o, more) => {
+    for (const k of more ? handlers.concat(more) : handlers) {
+        if (!/^(mouse|pointer)(move|over|out|enter|leave)$|^scroll$/.test(k)) { hidden(o, 'on' + k, null); continue; }
+        /* The window has to know that somebody listens */
+        define(o, 'on' + k, { get() { return null; }, set(v) { hidden(this, 'on' + k, v); $.watch(k); }, configurable: true });
+    }
+};
 
 /* ---- the kinds of nodes ---- */
 
@@ -692,7 +699,8 @@ define(Document.prototype, 'all', { get() { return this.getElementsByTagName('*'
 $.install(5, Document.prototype);
 class HTMLDocument extends Document {}
 $.proto('#document', HTMLDocument.prototype);
-Object.setPrototypeOf(document, $.names(document, HTMLDocument.prototype));
+Object.setPrototypeOf(Document.prototype, $.names(document, Node.prototype));   /* document.myform */
+Object.setPrototypeOf(document, HTMLDocument.prototype);
 Object.assign(interfaces, { DocumentFragment, ShadowRoot, Document, HTMLDocument });
 
 class DOMParser {
@@ -922,7 +930,7 @@ function split_url(text, base) {
         if (port) { host = host.slice(0, port.index); u.port = port[1] === special[u.protocol] ? '' : port[1]; }
         try { host = decodeURIComponent(host); } catch (e) {}
         if ((!host && known && u.protocol !== 'file:') || /[\s<>^|%\/\\]/.test(host)) throw new TypeError('Invalid URL: ' + String(text).slice(0, 200));
-        u.hostname = $.host(host.toLowerCase());
+        u.hostname = host.toLowerCase();
         t = h[2];
     } else if (known && m && u.protocol !== 'file:') {
         return split_url(u.protocol + '//' + t.replace(/^\/*/, '') + u.search + u.hash);
@@ -1002,7 +1010,7 @@ function go(url, replace) {
     if (m) {
         let code = m[1];
         try { code = decodeURIComponent(code); } catch (e) {}
-        setTimeout(() => { const r = $.global_eval(code); if (typeof r === 'string') { document.open(); document.write(r); document.close(); } }, 0);
+        setTimeout(() => { const r = evaluate(code); if (typeof r === 'string') { document.open(); document.write(r); document.close(); } }, 0);
         return;
     }
     $.go(new URL(url, $.base()).href, !!replace);
@@ -1067,7 +1075,7 @@ function tick() {
     for (const o of due) {
         if (timers.get(o.id) !== o) continue;
         if (o.every >= 0) o.at = Math.max($.now(), o.at + o.every); else timers.delete(o.id);
-        if (typeof o.f === 'function') run(o.f, window, ...o.args); else run(() => $.global_eval(String(o.f)));
+        if (typeof o.f === 'function') run(o.f, window, ...o.args); else run(() => evaluate(String(o.f)));
         if ($.now() - t > 200) break;           /* the window has to live, too */
     }
     observe_sizes();
@@ -1245,7 +1253,7 @@ class FileReader extends EventTarget {
     abort() {}
 }
 class FormData {
-    constructor(form, by) { hidden(this, 'list', []); if (form) for (const [k, v] of $.form_data(form, by || null)) this.list.push([k, v]); }
+    constructor(form, by) { hidden(this, 'list', []); if (form) for (const [k, v] of parse_query($.form_data(form, by || null))) this.list.push([k, v]); }
     append(k, v) { this.list.push([String(k), v instanceof Blob ? v : String(v)]); }
     set(k, v) { this.delete(k); this.append(k, v); }
     get(k) { const p = this.list.find((p) => p[0] === k); return p ? p[1] : null; }
@@ -1629,10 +1637,10 @@ return {
     script(e) { current = e; written = null; },
     report,
     state(s) {
+        if (s === 'loaded') { performance.timing.domInteractive = Date.now(); fire(document, new Event('DOMContentLoaded', { bubbles: true })); performance.timing.domContentLoadedEventEnd = Date.now(); return; }
         state = s;
         fire(document, new Event('readystatechange'));
-        if (s === 'interactive') { performance.timing.domInteractive = Date.now(); fire(document, new Event('DOMContentLoaded', { bubbles: true })); performance.timing.domContentLoadedEventEnd = Date.now(); }
-        else if (s === 'complete') {
+        if (s === 'complete') {
             /* <link rel=preload onload="this.rel='stylesheet'">, and those for other media */
             for (const l of Array.from(document.querySelectorAll('link[onload]'))) if (!$.sheet_there(l)) fire(l, new Event('load'));
             fire(window, new Event('load'));
@@ -1687,7 +1695,7 @@ return {
     },
     popstate(s) { history_state = from_state(s); fire(window, new PopStateEvent('popstate', { state: history_state })); },
     hashchange(oldURL, newURL) { fire(window, new HashChangeEvent('hashchange', { oldURL, newURL })); },
-    leave() { fire(window, new kinds.PageTransitionEvent('pagehide')); fire(window, new Event('unload')); },
+    image(e) { setTimeout(() => { if (!e.isConnected) fire(e, new Event('load')); }, 0); },      /* new Image(): nobody sees it */
     rejected(promise, reason, handled) { if (handled) refused.delete(promise); else refused.set(promise, reason); },
     unhandled() {
         const all = Array.from(refused);
