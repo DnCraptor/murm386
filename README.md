@@ -103,4 +103,4 @@ firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-stats.uf2: 1e822a9-card-stats plus: 
 firmware/m2p2p-386-HSTX-504-P66-53b8564-fat-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
 firmware/m2p2p-386-HSTX-504-P66-e4844ee-soft-stats.uf2: main 60e56f1 plus: a trace that begins at a store to a constant the program patches (Doom's column drawer) is not dropped and made again hundreds of times.
 firmware/m2p2p-386-HSTX-504-P66-e4844ee-soft-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
-firmware/m2p2p-386-HSTX-504-P66-e4844ee-diag-stats.uf2: e4844ee-soft-stats with DIAG_ENABLED=ON, to find the crash of core 0: red lines with the address (PC, LR), the kind of the fault, the unused stack and the heap that was taken.
+firmware/m2p2p-386-HSTX-504-P66-e4844ee-diag2-stats.uf2: e4844ee-soft-stats with DIAG_ENABLED=ON, to find the crash of core 0: red lines with the address (PC, LR), the kind of the fault, the unused stack and the heap that was taken.
