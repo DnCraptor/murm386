@@ -217,6 +217,7 @@ bool js_watches(const page *p, int what);
 void js_click(page *p, node *n, int x, int y, int with, int times);     /* host_activate() */
 bool js_mouse(page *p, node *n, const char *type, int x, int y, int button);
 bool js_key(page *p, node *n, const char *type, int key, uint32_t c, int with, bool again);
+bool js_drop(void);                     /* what is kept for the next page: false, nothing */
 void js_tell(page *p, const char *what, node *n, node *by);     /* "focus", "input", "leave" ... */
 void js_event(page *p, node *n, const char *type);              /* "load", "error" */
 void js_moved(page *p, bool resized);

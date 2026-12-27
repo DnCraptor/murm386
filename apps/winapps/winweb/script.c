@@ -3278,6 +3278,43 @@ static JSClassID class_new(scripts *j, const char *what, JSClassFinalizer *gone,
     return id;
 }
 
+/* To compile prelude.js takes much longer than all else that a page needs to
+ * start: what has come out of it is kept for the next one */
+static uint8_t *compiled;
+static size_t compiled_len;
+
+bool js_drop(void)
+{
+    const bool was = compiled != NULL;
+    free(compiled);
+    compiled = NULL;
+    return was;
+}
+
+static JSValue prelude_run(JSContext *ctx)
+{
+    if (compiled) {
+        uint8_t *const t = compiled;
+        compiled = NULL;                /* js_drop() may come while it is read */
+        JSValue f = JS_ReadObject(ctx, t, compiled_len, JS_READ_OBJ_BYTECODE);
+        compiled = t;
+        return JS_IsException(f) ? f : JS_EvalFunction(ctx, f);
+    }
+    JSValue f = JS_Eval(ctx, prelude, strlen(prelude), "WinWeb", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(f))
+        return f;
+    size_t len;
+    uint8_t *t = JS_WriteObject(ctx, &len, f, JS_WRITE_OBJ_BYTECODE);
+    if (!t) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    } else if ((compiled = (uint8_t *)malloc(len)) != NULL) {
+        memcpy(compiled, t, len);
+        compiled_len = len;
+    }
+    js_free(ctx, t);
+    return JS_EvalFunction(ctx, f);
+}
+
 static bool start(page *p)
 {
     scripts *j = dos_js_start() ? (scripts *)pool_clear(p->mem, sizeof(scripts)) : NULL;
@@ -3319,7 +3356,7 @@ static bool start(page *p)
     JS_SetPropertyFunctionList(ctx, own, tools, (int)(sizeof(tools) / sizeof(tools[0])));
     j->document = wrap(j, p->root);
     JS_SetPropertyStr(ctx, own, "document", JS_DupValue(ctx, j->document));
-    JSValue f = JS_Eval(ctx, prelude, strlen(prelude), "WinWeb", JS_EVAL_TYPE_GLOBAL);
+    JSValue f = prelude_run(ctx);
     if (!JS_IsException(f)) {
         JSValueConst args[2] = { own, window_ };
         JSValue r = JS_Call(ctx, f, JS_UNDEFINED, 2, args);

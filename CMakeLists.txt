@@ -464,6 +464,8 @@ set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-f
 # They run seldom, from flash: what does not fit into its cache costs more than the
 # instructions. (fast16_jit.c is small enough with -O2.)
 set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
+# The same, and the JavaScript engine is large
+set_source_files_properties(src/js_api.c PROPERTIES COMPILE_OPTIONS "-Os")
 set(EMU_CORE_SOURCES
     # CPU and core
     ${CPU_SOURCES}

@@ -839,7 +839,7 @@ static text *text_find(const char *url)
  * nothing more. */
 static bool make_room(void)
 {
-    return text_drop(true) || copy_drop() || picture_drop();
+    return text_drop(true) || copy_drop() || picture_drop() || js_drop();
 }
 
 static bool leaves(void) { return (wanted.url || wanted.how == CONNECT) && !(now && js_busy(now)); }
