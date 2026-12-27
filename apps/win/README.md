@@ -1182,12 +1182,100 @@ and tables at the side, forms (GET and POST), of style attributes only the
 simple ones. `picture.c` reads GIF (the first picture), PNG and JPEG
 (progressive ones, too) and dithers them to the 6 x 6 x 6 cube or to 16
 colours; a picture is made as small as the page shows it while it is read.
-Not there: scripts, style sheets, frames (their pages are links), WebP and
-SVG, other letters than those of Windows-1251. Pages (1 MB) and pictures (2
-MB) stay in memory for Back; cookies are forgotten when it ends.
+`svg.c` draws SVG, from a file or in the page: shapes, paths, gradients,
+`<use>`, smooth edges; not text, clip paths, filters and animations. The few
+plain colours a page uses most (backgrounds, letters) get palette entries of
+their own, so they are exact in 256 colours.
+Not there: WebP, other letters than those of Windows-1251. Pages (1 MB), pictures (2 MB), style sheets and scripts
+(1.5 MB) stay in memory for Back; cookies are forgotten when it ends.
+
+The keys: F6, Alt+D or Ctrl+L go to the address (it has the focus when WinWeb
+starts with its home page), Tab and Shift+Tab to the next link or field and
+the one before; the address is before the first and after the last one. F4 is
+the next text field, a page's `autofocus` counts, too. A text field that is
+gone to takes letters at once, Enter sends its form, ESC leaves it. Backspace
+and Alt+Left are Back, Alt+Right Forward, Alt+Home the home page. The Menu key
+and Shift+F10 open the menu of the right button for the link that has the
+focus. F1 shows them all.
+
+Only what looks different now is drawn again: for each part of the window of
+64 x 32 points there is a number made of all that is drawn there
+(`page_sums()` in `layout.c`: the same way through the page as for drawing),
+and only the parts with another number are invalidated. What is drawn goes
+into a bitmap in memory first, 64 rows at a time, and from there into the
+window; the buttons and the status line, too.
+
+`style.c` reads the style sheets, those of the page and those it links to:
+selectors up to `:is()` and `:not()`, variables, `calc()`, media queries;
+blocks, floats, positions, flexible boxes and grids are laid out. Background
+pictures and gradients, rounded corners, opacity, `object-fit`,
+`aspect-ratio`, `letter-spacing`, `text-overflow` and `line-clamp` are shown;
+`rotate()` turns only lines and small boxes without a picture (crosses and
+arrows are made of these). Shadows, transitions, several columns of text,
+vertical writing and fonts of the network are left out.
+
+The scripts run in the firmware's JavaScript engine (`apps/api/dos_js.h`, slot
+127, API 28; an older firmware shows the pages without). `script.c` joins the
+engine to the tree of the page, `prelude.js` is the rest of what a browser has
+for a script: events, timers, `fetch`, `XMLHttpRequest`, modules, history,
+`localStorage`, observers, streams, custom elements. Not there: canvas, video
+and sound, workers, web sockets, IndexedDB; a shadow tree is kept but not
+shown. Scripts and pictures of some 25 servers that only count visitors or
+bring advertisements are not fetched (`only_watches()` in `winweb.c`). What a
+page needs must fit into the memory: a simple page with scripts takes
+1.4 MB, a large one made with React may want 15. If there is no more memory, the scripts
+stop and the page stays. ESC stops a script that takes too long. Page
+Messages in the View menu shows errors, what `console.log()` has said, which
+files have not been loaded and why, and how much memory the last page took.
+
+A frame (`<iframe>`, `<frame>` in a `<frameset>`) shows the page it names: up to
+16 of them, three in one another. It is a `page` of its own, laid out for the
+size of its box and drawn in it, with scroll bars if it is larger; the arrow
+keys move the one that was clicked last. Links and forms go to the frame of
+their `target`, Back leads to what was in a frame. For the scripts it is a
+window of its own: `contentWindow`, `contentDocument`, `parent`, `top`,
+`frameElement`, windows by name and number, `postMessage()`, `MessagePort`. A
+page from another server only gets messages and another address, anything else
+is a `SecurityError`; `sandbox` counts, and such a page neither sees nor sets
+cookies. All of them run in one engine, each in a context of its own. The code
+of `prelude.js` and of every script that several of them load is compiled and
+kept once; that takes a firmware whose engine has `JS_IsCodeShareable()`, with
+an older one each has its own. What a frame with scripts needs for itself is
+about 350 KB (70 KB the page, 280 KB its objects), without scripts 70 KB. If the
+memory ends, the scripts of the frames are stopped first. Frames with
+`loading=lazy` and those of other servers are fetched when they are nearly in
+sight, video players stay links. Show Frames in the View menu switches them
+off: then their pages are links; Open Frame in the Window is in the menu of the
+right button.
+
+The status line tells what goes on: `Asking for <file>: <server> [waiting 5s]`
+until the answer comes, then `Loading <file>: 45% of 120 KB, 17.8 KB/s - style
+sheet 2 of 5` (without the percent if the server does not tell the length),
+and `DOM rendering 15%...` or `Drawing the picture 40%...` if that takes longer
+than 0.4 s. A file of the page is given up if its server does not answer in 30
+seconds, or sends nothing more for 20; the page goes on without it. After two
+such files in a row the server is not asked for 5 minutes, or until F5. A page,
+a file to save and the data of a script have 60 seconds. A file that is larger
+than its limit (a picture: 4 MB, a style sheet or script: 2 MB) or than the
+free memory is refused as soon as the server has told its length.
+
+Style sheets, scripts and pictures of the network are kept on the disk for the
+next time (`cache.c`), in the directory `WEBCACHE` of the Windows directory: up
+to 512 files with 8 MB, those not used for the longest time go first. The style
+sheets and scripts leave the memory when the page is there. What a server allows counts
+(`Cache-Control`, `Expires`, `Vary`): a file is used without asking as long as
+it is said to be good, F5 included, then the server is asked whether it has
+changed, and if it does not answer, the old one is used. The time for this is
+that of the servers, so the clock of the PC does not matter. Pages and the data
+of scripts are not kept. Keep Files on Disk in the View menu switches it off
+and on, Delete Kept Files empties the directory; Page Messages tells how many
+files of the page came from the disk, and what is there.
+
 `WINWEB.INI` in the Windows directory has `[Settings]` (`Home`, `Search`: the
-address that the words are appended to, `TextSize` 0..2, `Pictures` 0 or 1)
-and `[Bookmarks]` (`1=title|address`). Its command line: an address, a file
+address that the words are appended to, `TextSize` 0..2, `Pictures`, `Styles`,
+`Scripts`, `Frames` and `Cache` 0 or 1, `CacheKB`: the most that the kept files may take,
+256..65536, `CacheDir`: another directory for them, such as `D:\WEBCACHE`) and
+`[Bookmarks]` (`1=title|address`). Its command line: an address, a file
 or words to search for. The view is best with the TrueType fonts Arial and
 Courier New ([fonts] in `WIN.INI`); without them there is one size of text.
 While it runs, DOS programs have no network.
@@ -1491,7 +1579,9 @@ modal dialog: to the dialog); Ctrl+Esc, or the Windows key, opens PROG98's
 Start menu; without its taskbar Ctrl+Esc (as a double click on the desktop)
 opens the Task List, `TASKMAN.EXE` or SYSTEM.INI [boot] `taskman.exe`, whose Cascade, Tile and Arrange Icons work on the desktop
 through `CascadeChildWindows`, `TileChildWindows` and
-`ArrangeIconicWindows`. With SYSTEM.INI [debug] `trace=1`,
+`ArrangeIconicWindows`. The Menu key sends WM_CONTEXTMENU to the window with the
+focus (with the look of Windows 95 Shift+F10 does, too); an edit control shows
+Undo, Cut, Copy, Paste, Delete and Select All then. With SYSTEM.INI [debug] `trace=1`,
 Ctrl+Alt+Shift+Esc writes `WINNTRAC.LOG` in the Windows directory: the last 256
 calls Win16 programs made of WINN's (the task, the caller's CS:IP, the
 call, DX:AX; one repeated from the same place counted), where their

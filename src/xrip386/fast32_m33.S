@@ -47,6 +47,7 @@
 #include "fast16_jit.h"
 #include "../fpu_state.h"
 #ifdef F32_PAGED
+#define F32_RUN JIT32P_RUN
 #define fast32_run fast32p_run
 #define fast32_cold fast32p_cold
 #define fast32_tables fast32p_tables
@@ -73,6 +74,8 @@
 #define f32j_fld80 f32pj_fld80
 #define f32j_fst64 f32pj_fst64
 #define f32j_fst80 f32pj_fst80
+#else
+#define F32_RUN JIT32_RUN
 #endif
 #define F32_TRACES FAST16_JIT
     .syntax unified
@@ -122,6 +125,7 @@
 #define X_FRAME   -112          /* sp, for K_RET */
 #define X_MEMORY  -120          /* where address 0 is */
 #define X_EDGES   -184          /* f32p_edges */
+#define X_LENT    -188          /* lent_code */
 /* both */
 #define X_FPT     -116          /* struct FPU for traces, or something with another word at FPU_WIDE */
 /* the frame: what a trace has there */
@@ -139,7 +143,9 @@
 #define T_0F      1024          /* from 80h to BFh */
 #define T_EA      1280
 
-/* Rare instructions are in flash (COLD): the room is worth more to traces. */
+/* Rare instructions are in flash (COLD): the room is worth more to traces.
+ * Those that programs with paging often have between the traces are in SRAM
+ * there, too (WARM): from flash they mostly come through a miss of the cache. */
 .set cold, 0
 #if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
 #ifdef F32_PAGED
@@ -163,6 +169,28 @@
 .macro COLD
     .set cold, 1
     .section .text.fast32_cold, "ax", %progbits
+.endm
+.macro WARM
+#ifdef F32_PAGED
+    HOT
+#endif
+.endm
+.macro WARM_ENDS
+#ifdef F32_PAGED
+    .ltorg
+    COLD
+#endif
+.endm
+.macro LENT to                  /* a call of C (lent_code.h); r12 is lost */
+#ifdef F32_PAGED
+    movw    r12, #:lower16:\to
+    movt    r12, #:upper16:\to
+    ldr     lr, [r7, #X_LENT]
+    add     lr, lr, r12
+    blx     lr
+#else
+    bl      \to
+#endif
 .endm
 .macro GO to, op=b              /* a branch or call to .L\to, from both */
     .if cold
@@ -201,8 +229,12 @@ fast32_cold:
 .macro PLACE d, slow            /* \d + r0 is where the operand is */
     usat    \d, #11, r0, asr #12
     ldr     \d, [r11, \d, lsl #2]
-    cmp     \d, #1
-    bls.w   \slow
+#ifdef __ARM_ARCH_8M_MAIN__      /* (shorter: the table is in SRAM, above all of the memory it leads to) */
+    cmp     \d, r11
+#else
+    cmp     \d, #F32P_BAD
+#endif
+    bhs.w   \slow
 .endm
 .macro RD ld, name, d
     PLACE   \d, 91f
@@ -313,9 +345,13 @@ fast32_cold:
 .endm
 /* Reads the ModR/M byte; goes on here with a register operand, at m with
  * the address of a memory operand. */
-.macro MODRM m
+.macro MODRM m, far             /* far: m is in the other section */
     ldrb    r1, [r4], #1
+    .ifb \far
     adr.w   r2, \m + 1
+    .else
+    ldr     r2, =\m + 1
+    .endif
     cmp     r1, #0xC0
     it      lo
     ldrlo.w pc, [lr, r1, lsl #2]
@@ -621,7 +657,7 @@ fast32_run:
     EIP     r0
 .Lgo_far:                       /* EIP r0 is not in this piece of code */
     push    {r0, lr}
-    bl      f32p_code
+    LENT    f32p_code
     mov     r4, r0
     pop     {r0, lr}
     cbz     r4, .Lleave
@@ -1533,7 +1569,7 @@ fast32p_sync:
     .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
-    bl      f32p_read\name
+    LENT    f32p_read\name
     str     r0, [sp, #16]
     b       .L\where\()pop_call
 .endm
@@ -1552,7 +1588,7 @@ fast32p_sync:
     push    {r0-r3, r12, lr}
     CAN_FAULT
     \ext    r1, r2
-    bl      f32p_write\name
+    LENT    f32p_write\name
     b       .L\where\()pop_call
 .endm
 #else
@@ -1685,6 +1721,14 @@ fast32p_sync:
     mov     r12, #0             /* (traces have the rounding of the x87) */
     vmsr    fpscr, r12
     ldr     r7, =fast32_tables
+#ifdef F32_PAGED                /* (it does not look where the code is for so long) */
+    subs    r1, r8, #JIT32_RUN
+    itttt   gt                  /* (r8 may be below 0) */
+    ldrgt   r2, [r7, #X_LEFT]
+    addgt   r1, r1, r2
+    strgt   r1, [r7, #X_LEFT]
+    movgt   r8, #JIT32_RUN
+#endif
     ldrd    r9, r10, [sp, #K_NZ]
     tst     r9, #8
     ittt    ne
@@ -1759,7 +1803,9 @@ fast32p_sync:
     ldr     r1, =jit32_place
     ldr     r1, [r1]
     ldrh    r3, [r1, r2, lsl #1]
-    adds    r3, r3, #(JIT32_RUN / 64)
+    cmp     r3, #0xF000         /* (it never becomes FREE) */
+    it      lo
+    addlo   r3, r3, #(F32_RUN / 64)
     strh    r3, [r1, r2, lsl #1]
     ldrb    r3, [lr, #-9]
     add     r8, r8, r3
@@ -1769,9 +1815,9 @@ fast32p_sync:
     ldr     r2, [sp, #16 + K_CPU]
     ldrb    r0, [r2, #C_INTR]
     cbnz    r0, 2f
-1:  cmp     r1, #JIT32_RUN
+1:  cmp     r1, #F32_RUN
     ite     hi
-    movhi   r8, #JIT32_RUN
+    movhi   r8, #F32_RUN
     movls   r8, r1
     sub     r1, r1, r8
     str     r1, [r12, #X_LEFT]
@@ -2005,7 +2051,7 @@ fast32p_sync:
 #ifdef F32_PAGED
 /* These are rare, in flash. The registers of the trace are where jit32_access()
  * has them. */
-    FN      f32pj_look          /* the word r0 of the table is 0 or 1: the page of the register that USAT had */
+    FN      f32pj_look          /* the word r0 of the table is F32P_BAD or more: the page of the register that USAT had */
     ldr     pc, =.Ltrace_look + 1
     FN      f32j_slow           /* the access before the call: C does it, or: */
     push    {lr}
@@ -2032,13 +2078,15 @@ fast32p_sync:
     str     r12, [sp, #36]
     subs    r4, r4, #9          /* the IT before the access once more, */
     str     r4, [sp, #44]
-    cmp     r4, #1              /* with HI, and r12 as the table would have it */
+    cmn     r4, #0              /* with LO, and r12 as the table would have it */
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
 1:  ldr     pc, =.Ltrace_slow + 1
     .balign 4
 .Lsaved_at:                     /* as the C side has it */
     .byte   0, 1, 2, 3, 4, 5, 0, 6, 0, 7, 8, 0, 9, 0, 10, 0
+    FN      f32pj_trapped       /* an access of a trace that has no such check (f32p_trap()) */
+    ldr     pc, =.Ltrace_trapped + 1
     FN      f32pj_leave         /* the interpreter runs on with this instruction (site_t) */
     ldr     pc, =.Ltrace_leave + 1
     .ltorg
@@ -2060,6 +2108,25 @@ fast32p_sync:
     str     r0, [sp]
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
+.Ltrace_trapped:
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    mrs     r4, apsr            /* (maybe only the host has the flags) */
+    vmrs    r5, fpscr
+    ldr     r2, =jit32_trap
+    ldrd    r0, r1, [r2]
+    str     r0, [sp, #44]       /* (its site is right there) */
+    vpush   {s8-s15}
+    add     r2, sp, #32
+    bl      jit32_trapped
+    vpop    {s8-s15}
+    cmp     r0, #0
+    beq     .Ltrace_leaves
+    str     r0, [sp, #44]       /* C has done it: behind it */
+    vmsr    fpscr, r5
+    msr     apsr_nzcvq, r4
+    pop     {r0-r5, r7, r9, r10, r12, lr}
+    pop     {pc}
 .Ltrace_slow:                   /* (lr is on the stack already) */
     vpush   {s8-s15}
     vmrs    r4, fpscr
@@ -2079,6 +2146,7 @@ fast32p_sync:
     ldr     r2, [sp, #48 + K_FPU]
     vpush   {s8-s23}
     mov     r0, sp
+    mov     r3, r4
     bl      jit32_leave
     add     sp, sp, #64
     add     r8, r8, r0
@@ -2216,7 +2284,7 @@ fast32p_sync:
     mov     r0, r3
     mov     r3, #512
     CAN_FAULT
-    bl      f32_string_near
+    LENT    f32_string_near
     cbnz    r0, .Lstring_flags
 #ifdef F32_PAGED                /* the rest after a look at the IRQs */
     mov     r4, r6
@@ -2242,7 +2310,7 @@ fast32p_sync:
     mov     r2, r3
     movs    r3, #1
     CAN_FAULT
-    bl      f32_string_near
+    LENT    f32_string_near
 .Lstring_flags:                 /* CMPS and SCAS left lazy flags */
     ldr     r3, [r7, #X_STATE]
     ldrb    r0, [r3, #S_FLAGSOP]
@@ -2325,6 +2393,7 @@ fast32p_sync:
     WR32
 1:  NEXT
 
+    WARM
 .Lo_sahf:
     GO      flags_out, bl
     ldrb    r0, [r5, #C_AX + 1]
@@ -2336,6 +2405,7 @@ fast32p_sync:
     GO      flags_in, bl
     add     lr, r7, #T_EA
     NEXT
+    WARM_ENDS
 .Lo_lahf:
     GO      flags_out, bl
     ldr     r1, [r5, #C_FLAGS]
@@ -2387,14 +2457,20 @@ fast32p_sync:
     ALU     4, DO_AND, 1, 16, ldrh, w, v
     ALU     5, DO_SUB, 1, 16, ldrh, w, v
     ALU     6, DO_XOR, 1, 16, ldrh, w, v
+    WARM
     ALU     7, DO_SUB, 0, 16, ldrh, w, v
 
 .Lo_80:
+#ifdef F32_PAGED
+    MODRM   .Lm_80, far
+#else
     MODRM   .Lm_80
+#endif
     E8      r0, r2
     ldrb    r12, [r4], #1
     ldrb    r3, [r5, r0]
     GROUP1  8, REG8
+    WARM_ENDS
 .Lm_80:
     RD8     r3
     ldrb    r12, [r4], #1
@@ -2652,6 +2728,7 @@ fast32p_sync:
     NEXT_
 
 /* FF: INC DEC CALL CALLF JMP JMPF PUSH */
+    WARM
 .Lo_ff:
     START
     MODRM   .Lm_ff
@@ -2699,6 +2776,7 @@ fast32p_sync:
 16: RD32    r2
     GO      push2
 17: GO      fallback_start
+    WARM_ENDS
 .Lw_ff:                         /* INC and DEC only */
     MODRM   .Lv_ff
     tst     r1, #0x30
@@ -2724,6 +2802,7 @@ fast32p_sync:
 2:  MEM16
     NEXT_
 
+    WARM
 .Lparity:                       /* r3 = PF */
     and     r12, r9, #4
     lsls    r3, r9, #31
@@ -2749,6 +2828,7 @@ fast32p_sync:
     lsls    r3, r3, #31
     GO      taken, bne
     NEXT_
+    WARM_ENDS
 .Lo_loopz:                      /* E1, and E0 LOOPNZ */
     ldr     r1, [r5, #C_CX]
     ldrsb   r0, [r4], #1
@@ -2799,7 +2879,11 @@ fast32p_sync:
     movne   r0, #1
     b       7f
 5:  push    {lr}
+#ifdef F32_PAGED
+    GO      parity, bl
+#else
     bl      .Lparity
+#endif
     mov     r0, r3
     pop     {lr}
 7:  and     r3, r2, #1
@@ -2955,6 +3039,7 @@ fast32p_sync:
     DOUBLES ac, ad, 0
 
 /* ---- F6, F7 ---- */
+    WARM
 .Lo_f7:
     START
     MODRM   .Lm_f7
@@ -3102,6 +3187,8 @@ fast32p_sync:
     cmp     r2, r3
     MUL_CV
     NEXT_
+
+    WARM_ENDS
 
 /* ---- PUSHAD, POPAD: at the head and the end of every hand-written loop of
  * Doom, Quake and Duke Nukem 3D ---- */
@@ -3509,7 +3596,7 @@ fast32p_sync:
     mov     r0, r3
     vmov    r3, s0
     vstr    s1, [sp]
-    bl      fpu_arith_odd
+    LENT    fpu_arith_odd
     add     sp, sp, #8
     pop     {r0-r3, r12, pc}
 /* (opcode - D8, ModR/M, address) */
@@ -4044,7 +4131,7 @@ fast32p_sync:
     TO      batch, fallback, fallback_start, leave, goto, flags_in, flags_out, push2, taken, undo_modrm
     TO      ea4_0, ea4_1, ea4_2
 #ifdef F32_PAGED
-    TO      read32, write32
+    TO      read32, write32, parity
 #endif
 .Lcold_next:
     NEXT
@@ -4056,6 +4143,7 @@ fast32p_sync:
     .section HOT_DATA, "aw", %progbits
     .balign 8
 #ifdef F32_PAGED
+    .space  8                   /* X_LENT */
     .global fast32p_edges
     .type fast32p_edges, %object
     .size fast32p_edges, 64

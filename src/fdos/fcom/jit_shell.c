@@ -27,6 +27,9 @@ int jitmem_command(const struct jit_shell *shell, const char *args) { return jit
 #include "hardware/structs/qmi.h"
 #include "mem_cost.h"
 #include "psram_init.h"
+#if FAST16_STATS && defined(USB_HID_ENABLED)
+#include "usbhost_guard.h"
+#endif
 
 static void __attribute__((format(printf, 2, 3))) say(const struct jit_shell *shell, const char *format, ...)
 {
@@ -79,6 +82,17 @@ static void say_clocks(const struct jit_shell *shell, const char *before)
     const uint32_t psram = qmi_hw->m[1].timing & QMI_M1_TIMING_CLKDIV_BITS;
     say(shell, "%sCPU %u MHz, PSRAM %u, flash %u\n", before, mhz,
         psram_detected_size() ? mhz / (unsigned)(psram ? psram : 256u) : 0u, mhz / (unsigned)(flash ? flash : 256u));
+#if FAST16_STATS
+    say(shell, "flash delay %u of 0-7; of 8704 words wrong at the start:",
+        (unsigned)((qmi_hw->m[0].timing & QMI_M0_TIMING_RXDELAY_BITS) >> QMI_M0_TIMING_RXDELAY_LSB));
+    for (unsigned k = 0; k < 8u; ++k) say(shell, " %u", (unsigned)qspi_flash_wrong[k]);
+    say(shell, "\n");
+#ifdef USB_HID_ENABLED
+    if (usbhost_guard_seen[0] || usbhost_guard_seen[1] || usbhost_guard_seen[2])
+        say(shell, "USB, would have stopped us: wake signals %lu, wrong toggles %lu, quick connects %lu\n",
+            (unsigned long)usbhost_guard_seen[0], (unsigned long)usbhost_guard_seen[1], (unsigned long)usbhost_guard_seen[2]);
+#endif
+#endif
 }
 
 #if FAST16_STATS
@@ -204,12 +218,15 @@ static void say_stats(const struct jit_shell *shell)
         say(shell, "fast32: PSRAM+flash %lu.%lu s, SRAM %lu.%lu+%lu.%lu s; %lu M, %lu+%lu M\n", S1(counted(96)), S1(counted(97)),
             S1(counted(98)), (unsigned long)counted(99), (unsigned long)counted(100), (unsigned long)counted(101));
     if (counted(55))
-        say(shell, "PSRAM and flash: %lu M accesses, %lu M not in the cache\n", (unsigned long)(counted(55) / 1000u),
-            (unsigned long)(counted(56) / 1000u));
+        say(shell, counted(113) ? "PSRAM and flash: %lu M accesses, %lu M not in the cache; page traps %lu\n" :
+                                  "PSRAM and flash: %lu M accesses, %lu M not in the cache; no page traps\n",
+            (unsigned long)(counted(55) / 1000u), (unsigned long)(counted(56) / 1000u), (unsigned long)counted(114));
 #if FAST16_JIT
     say(shell, "traces: %lu made, %lu now, %lu made room, %lu overwritten; VRAM %lu s, %lu times\n", (unsigned long)counted(14),
         (unsigned long)counted(15), (unsigned long)counted(48), (unsigned long)counted(49), (unsigned long)(counted(53) / 1000u),
         (unsigned long)counted(54));
+    if (counted(73))
+        say(shell, "helpers of fast32 copied to VRAM: %lu times\n", (unsigned long)counted(73));
 #endif
     if (counted(59)) {                     /* memory that is mostly written: Quake's screen */
         say(shell, "past the cache: %lu KB, %lu s; chosen %lu times, spoilt %lu, touched %lu;", (unsigned long)counted(57) * 4ul,

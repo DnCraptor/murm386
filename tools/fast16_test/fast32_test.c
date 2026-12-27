@@ -173,8 +173,9 @@ static void jump_field(unsigned size)
 }
 static void target(void) { jump_field(5); }     /* the address of a later instruction */
 /* Constants at the end of instructions, and stores into them */
-static unsigned soft_at[64], n_soft, soft_writes[16], n_soft_writes;
+static unsigned soft_at[64], n_soft, soft_writes[16], soft_less[16], n_soft_writes;     /* less: the displacement of the store */
 static unsigned same[8], same_next[8], n_same;      /* its own bytes read and written */
+static uint32_t code_ip;        /* the offset of code[0] */
 static bool soft_place[64], soft_write_place[16];       /* it is an address; the value written is one */
 static bool soft[sizeof(code)];
 static void soft32(uint32_t v, bool address)
@@ -212,6 +213,7 @@ static void map(uint32_t linear, uint32_t entry)
     if (!(directory[linear >> 22] & 1u)) directory[linear >> 22] = (DIRECTORY + 0x1000u * ++tables) | 7u;
     *entry_of(linear) = entry;
 }
+static bool tables;             /* this program mostly has table_reads(), and long runs of pages for that */
 /* Runs of pages, some for reading or for the system only, some not there */
 static void address_space(uint32_t ip)
 {
@@ -238,8 +240,8 @@ static void address_space(uint32_t ip)
         }
         const uint32_t end = to < 0x40 ? 0x40 : 0x140;
         if (!left || to == end) {
-            left = below(3) ? 1 + below(60) : 1 + below(4);
-            to = below(3) ? 0x100 + below(0x40) : 1 + below(0x3F);
+            left = tables ? 20 + below(60) : below(3) ? 1 + below(60) : 1 + below(4);
+            to = below(3) ? 0x100 + below(tables ? 8 : 0x40) : 1 + below(tables ? 8 : 0x3F);
             rights = (below(24) ? 1u : 0) | (below(12) ? 2u : 0) | (below(24) ? 4u : 0) | (rnd() & 0x60u);
         }
         const bool here = offset + 0xFFFu >= ip - 0x1000u && offset <= ip + 0x1000u;    /* the code itself */
@@ -396,7 +398,24 @@ static void instruction(void)
             default: put(0x68); target(); put(0xC3); return;
         }
     }
+    if (RUNS > 1 && !below(16) && n_soft_writes + 2u <= 16) {   /* by a register, and a trace begins between that and the store */
+        const unsigned to = ANY(0, 1, 2, 3, 6, 7), via = to < 4u ? (to + 1u + below(3)) & 3u : below(4), d = below(2) ? 0 : 1u + below(100);
+        for (unsigned k = 1u + below(2); k; --k) {          /* another one, by the flags */
+            put((uint8_t)(0xB8 | to));
+            soft_write_place[n_soft_writes] = false;
+            soft_less[n_soft_writes] = d;
+            soft_writes[n_soft_writes++] = code_len;
+            put32(0);
+            if (k > 1u) { put((uint8_t)(0x70 | below(16))); put(5); }
+        }
+        put((uint8_t)(0xB8 | via)); put32(code_ip + code_len + 6u);
+        put(0xFF); put((uint8_t)(0xE0 | via));
+        put(0x89); put((uint8_t)((d ? 0x40 : 0) | below(8) << 3 | to));
+        if (d) put((uint8_t)d);
+        return;
+    }
     if (RUNS > 1 && !below(12) && n_soft_writes < 16) {
+        soft_less[n_soft_writes] = 0;
         const bool address = soft_write_place[n_soft_writes] = rnd() & 1;
         if (address) { put(0xC7); put(0x05); soft_writes[n_soft_writes++] = code_len; put32(0); put32(place()); }
         else { put(0x89); put((uint8_t)(0x05 | below(8) << 3)); soft_writes[n_soft_writes++] = code_len; put32(0); }
@@ -573,6 +592,66 @@ static void loop_helper(uint32_t counter)
     begin(); put(0x89); put(0x15); put32(to + 4u);
     for (uint8_t r = 3; r--;) { begin(); put(0x58 + r); }
 }
+/* Tables by a register whose bytes change: small_number(). It may be no small one, or become that. */
+static void table_reads(unsigned g)
+{
+    const uint32_t table = below(4) ? 0x100000u + below(0x2C000u) : 0x1000u + below(LOW - 0x2000u);
+    if (!below(6)) { begin(); put(0x81); put((uint8_t)(0xE0 | g)); put32(0xFFFFu); }
+    for (unsigned n = 2 + below(4); n--;) {
+        if (below(4)) { begin(); put(0x8A); put((uint8_t)(0xC0 | (g | below(2) << 2) << 3 | below(8))); }
+        begin();
+        switch (below(8)) {
+            case 0: put(0x0F); put(ANY(0xB6, 0xB7, 0xBE, 0xBF)); put((uint8_t)(0x80 | ((g + 1u) & 3u) << 3 | g)); break;
+            case 1: put(0x8B); put((uint8_t)(0x80 | ((g + 2u) & 3u) << 3 | g)); break;
+            case 2: put(0x88); put((uint8_t)(0x80 | below(8) << 3 | g)); break;
+            default: put(0x8A); put((uint8_t)(0x80 | below(8) << 3 | g)); break;
+        }
+        put32(table);
+    }
+    if (!below(5)) { begin(); put(0x81); put((uint8_t)(0xC0 | g)); put32(0x1000u << below(5)); }
+}
+/* A step of two halves by a carry, as inner loops go through textures: ADD,
+ * loads, SBB r, r or ADC, a table by that borrow */
+static void carry_steps(unsigned p, unsigned v, unsigned w, unsigned c)
+{
+    const uint32_t table = below(4) ? 0x100000u + below(0x2C000u) : 0x1000u + below(LOW - 0x2000u);
+    begin(); put(ANY(0x01, 0x01, 0x29, 0x39, 0x03, 0x85)); put((uint8_t)(0xC0 | w << 3 | v));
+    for (unsigned n = below(3); n--;) { begin(); put(0x8A); near_address((int)(c < 4u ? c | below(2) << 2 : 0), p); }
+    if (below(4)) { begin(); put(ANY(0x19, 0x1B)); put((uint8_t)(0xC0 | c << 3 | c)); }
+    if (!below(4)) { begin(); put(0x8B); put((uint8_t)(0x05 | w << 3)); put32(table); }
+    if (!below(4)) { begin(); put(ANY(0x01, 0x29)); put((uint8_t)(0xC0 | v << 3 | w)); }
+    if (below(3)) {                                     /* ADC, SBB or ADD v, [table + c * 4], or MOV */
+        begin(); put(ANY(0x13, 0x13, 0x1B, 0x03, 0x8B)); put((uint8_t)(0x04 | v << 3)); put((uint8_t)(below(4) << 6 | c << 3 | 5)); put32(table + below(12));
+    }
+    if (!below(3)) { begin(); put(ANY(0x13, 0x1B)); put((uint8_t)(0x05 | w << 3)); put32(table + 4u * below(4)); }
+    if (!below(3)) { begin(); put(ANY(0x11, 0x19)); put((uint8_t)(0xC0 | v << 3 | w)); }
+    if (!below(4)) { begin(); put(ANY(0x40, 0x48) | c); }
+}
+static void a_frame(void)               /* PUSH EBP; MOV EBP, ESP; ... LEAVE */
+{
+    begin(); put(0x55);
+    begin(); put(0x89); put(0xE5);
+    while (!below(3)) { begin(); put((uint8_t)(0x50 | below(8))); }
+    begin(); put(0xC9);
+}
+/* Loads between an instruction that sets flags and one that reads them, by a
+ * pointer that goes from page to page */
+static void flags_across(const uint8_t *pointer, const uint8_t *value)
+{
+    const unsigned p = pointer[below(4)], v = value[below(3)], w = value[below(3)];
+    if (below(4)) { begin(); put(0x81); put((uint8_t)(0xC0 | p)); put32(0x40u << below(8)); }
+    begin(); put((uint8_t)(below(8) << 3 | (below(2) ? 1 : 3))); put((uint8_t)(0xC0 | v << 3 | w));
+    for (unsigned n = 1 + below(2); n--;) {
+        begin();
+        if (below(2)) put(0x8B); else { put(0x0F); put(ANY(0xB6, 0xB7, 0xBE, 0xBF)); }
+        near_address(value[below(3)], n ? pointer[below(4)] : p);
+    }
+    switch (below(3)) {
+        case 0: begin(); put(0x0F); put((uint8_t)(0x90 | below(16))); put((uint8_t)(0xC0 | below(4))); break;
+        case 1: begin(); put(ANY(0x11, 0x19)); put((uint8_t)(0xC0 | v << 3 | w)); break;
+        default: begin(); put((uint8_t)(0x70 | below(16))); put(1); begin(); put((uint8_t)(0x40 | v)); break;
+    }
+}
 static void a_loop(void)
 {
     uint8_t seven[7] = { 0, 1, 2, 3, 5, 6, 7 };           /* four pointers, three values */
@@ -591,6 +670,10 @@ static void a_loop(void)
         const bool half = !below(4);
         if (!below(3)) { loop_load(pointer, value); continue; }
         if (!below(8)) { loop_helper(counter); continue; }
+        if (!below(8)) { const unsigned c = value[below(3)]; carry_steps(p, v, w, c); continue; }
+        if (!below(16)) { a_frame(); continue; }
+        if (!below(8)) { flags_across(pointer, value); continue; }
+        if (tables ? below(4) : !below(12)) { table_reads(value[n % 3u] < 4 ? value[n % 3u] : below(4)); continue; }
         begin();
         switch (below(14)) {
             case 0: put(0x88); near_address((int)below(8), p); break;
@@ -606,6 +689,13 @@ static void a_loop(void)
             case 12: put((uint8_t)(below(8) << 3 | (below(2) ? 1 : 3))); near_address((int)v, p); break;
             default: put((uint8_t)(0x50 | p)); begin(); put((uint8_t)(0x58 | v)); break;
         }
+    }
+    if (!below(4)) {                                    /* DEC leaves the carry of the last one for the way out */
+        const unsigned p = pointer[below(4)], c = value[0], v = value[1], w = value[2];
+        begin(); put(0x39); put((uint8_t)(0xC0 | v << 3 | w));
+        if (below(2)) { begin(); put(0x19); put((uint8_t)(0xC0 | c << 3 | c)); }
+        begin(); put(ANY(0x13, 0x1B)); if (below(3)) near_address((int)v, p); else { put((uint8_t)(0x05 | v << 3)); put32(0x100000u + below(0x2C000u)); }
+        if (below(2)) { begin(); put((uint8_t)(0x48 | c)); }
     }
     begin(); put(0xFF); put(0x0D); put32(counter);
     for (unsigned n = below(4); n--;) loop_load(pointer, value);
@@ -736,6 +826,9 @@ static int program(uint32_t seed)
     if (!paged && !below(4)) t.seg[reges] = (uint16_t)ANY(0x18, 0x20, 0x28, 0x30);      /* what an interrupt handler gets */
     t.ip = below(8) ? 0x102000u + below(0x30000u) : 0x2000u + below(0x30000u);
 
+#if FAST16_JIT
+    tables = !below(6);
+#endif
     if (paged) {
         address_space(t.ip);
         for (int k = 0; k < 6; ++k) t.seg[k] = (k == regcs ? 0x38 : 0x40) | level;
@@ -765,13 +858,14 @@ static int program(uint32_t seed)
     for (int k = 0; k < 8; ++k)                     /* next to the code */
         if (!below(24)) t.gpr[k] = below(2) ? t.ip - 4u - below(0x80u) : t.ip + 0x80u + below(0x200u);
 
+    code_ip = t.ip;
     code_len = n_jumps = n_insns = n_soft = n_soft_writes = n_same = 0;
     memset(soft, 0, sizeof(soft));
     const unsigned count = 1 + below(24);
 #if FAST16_JIT
     starts[n_insns++] = 0;                          /* a jump: the head of a trace */
     put(0xEB); put(0);
-    if (!below(2)) a_loop();
+    if (tables || !below(2)) a_loop();
 #endif
     while (n_insns < count) {
         starts[n_insns] = code_len;
@@ -794,7 +888,7 @@ static int program(uint32_t seed)
     for (unsigned k = 0; k < n_soft_writes; ++k) {
         const unsigned s = n_soft ? below(n_soft) : 0;
         const bool fits = n_soft && (soft_write_place[k] || !soft_place[s]);
-        const uint32_t at = fits ? soft_at[s] : code_len + 4u + 4u * k, to = t.ip + at;
+        const uint32_t at = fits ? soft_at[s] : code_len + 4u + 4u * k, to = t.ip + at - soft_less[k];
         memcpy(code + soft_writes[k], &to, 4);
         if (fits) memset(soft + at, 1, 4);
     }
@@ -964,6 +1058,7 @@ static int program(uint32_t seed)
 static void crash(int signal, siginfo_t *info, void *context)
 {
 #if F32_PAST_PAGES
+    if (signal == SIGSEGV && past_stand_trap(&((ucontext_t *)context)->uc_mcontext, (uint32_t)(uintptr_t)info->si_addr)) return;
     if (signal == SIGSEGV && past_stand_fault((uint32_t)(uintptr_t)info->si_addr)) {
         if (past_touched && f32p_running) {                         /* C has a way there that does not know of these pages */
             const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
@@ -1000,7 +1095,7 @@ static bool block_test(void)
             f32_fill(is + d, v, bytes);
         } else {
             memmove(want + d, is + s, bytes);
-            f32_copy(is + d, is + s, bytes);
+            f32_copy(is + d, is + s, bytes, turn & 32u);
         }
         if (!memcmp(want, is, SIZE)) continue;
         printf("%s of %u bytes from %x to %x differs\n", turn & 16u ? "fill" : "copy", bytes, s, d);
@@ -1071,6 +1166,7 @@ int main(int argc, char **argv)
     printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
 #if F32_PAST_PAGES
+    printf("exceptions of traces: %lu\n", past_stand_traps);
     printf("past the cache: %u sets of pages by the test, %u by fast32p; %u touched, %u of them within fast32p; %u pieces moved; %u accesses timed; %u blocks\n",
            past_begun, past_stats.begun - past_begun, past_stats.touched, past_inside, past_stats.moved, past_stats.timed, past_stand_blocks / 2u);
 #endif
@@ -1079,7 +1175,8 @@ int main(int argc, char **argv)
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,
            jit32_stats.compactions, jit32_stats.flushes);
 #if VGA_LENDS
-    printf("display memory: lent %u times\n", vga_lends);
+    extern unsigned lent_codes;
+    printf("display memory: lent %u times, %u of them with a copy of the code\n", vga_lends, lent_codes);
 #endif
 #endif
     return failed != 0;

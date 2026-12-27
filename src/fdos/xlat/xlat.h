@@ -456,6 +456,7 @@ typedef struct {
     volatile uint32_t synth_us;         /* the OPL, in a timer IRQ on core 0: within all others */
     uint32_t service_us, services, poll_us;     /* pc_service_impl(); of it the platform's poll */
     uint32_t room_us, rooms;            /* display memory was lent to the traces (vga_lend()) */
+    uint32_t codes;                     /* so many times with a copy of the code of lent_code.h */
     uint64_t cached, hits;              /* accesses to PSRAM and flash, of both cores; found in the XIP cache */
     uint32_t card_sectors, card_commands, card_us;      /* read from the SD card (sdcard.c), past its caches */
 } fast16_stats_t;
@@ -470,7 +471,7 @@ uint32_t fast16_bus_number(unsigned idx, uint64_t all_us);
 /* A number for JITMODE (fast16_stats_live()), and for the tops which opcode or INT: of the
  * last DOS program that ran for FAST16_STATS_LONG us or more, if any. */
 #define FAST16_STATS_LONG 3000000u
-#define FAST16_STATS_COUNT 113u
+#define FAST16_STATS_COUNT 115u
 #define FAST16_STATS_MEMORY 2624u       /* in PSRAM, with the traces' (NULL before that is there) */
 void *fast16_stats_memory(void);
 bool fast16_stats_number(unsigned idx, uint32_t *value, unsigned *code);

@@ -6,10 +6,16 @@
  *   http://name/        INDEX.HTM there
  *   X.TO                the file X is elsewhere: this one has the address
  *   X.GZ                the file X, sent compressed
+ *   X.HDR               lines of the head of the answer, besides. With an ETag
+ *                       there the answer to If-None-Match is 304
  *   http://echo/...     answers what it was asked
+ *   http://log/...      prints the body it was sent
+ *   X.STALL             after so many bytes nothing more comes
  *   http://dead/...     does not answer
+ *   http://mute/...     neither says so
  * HOSTNET_OFFLINE=1: no Wi-Fi until wifi() is called. HOSTNET_DELAY=ms: so long
- * for each 255 bytes.
+ * for each 255 bytes. HOSTNET_DATE=s: the servers' time is so much later.
+ * HOSTNET_DEAD=text: the servers with this in their names do not answer.
  *
  * Copyright (c) 2026 murm386 contributors. MIT License.
  */
@@ -17,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include "net_mock/ff.h"
 #include "../../../src/html.h"
@@ -145,20 +152,26 @@ static const char *type_of(const char *name)
     static const char *const types[][2] = {
         { ".htm", "text/html" }, { ".html", "text/html; charset=utf-8" }, { ".gif", "image/gif" },
         { ".png", "image/png" }, { ".jpg", "image/jpeg" }, { ".txt", "text/plain" },
-        { ".koi", "text/html; charset=koi8-r" }, { ".zip", "application/zip" }
+        { ".koi", "text/html; charset=koi8-r" }, { ".zip", "application/zip" },
+        { ".css", "text/css" }, { ".js", "text/javascript" }, { ".mjs", "text/javascript" },
+        { ".json", "application/json" }, { ".jsn", "application/json" }
     };
     const char *dot = strrchr(name, '.');
     for (size_t i = 0; dot && i < sizeof(types) / sizeof(types[0]); i++)
         if (!strcasecmp(dot, types[i][0]))
             return types[i][1];
-    return "application/octet-stream";
+    return dot && !strchr(dot, '/') ? "application/octet-stream" : "text/html; charset=utf-8";
 }
 
-static int send_all(const dos_net_host *h, const dos_net_sink *sink, const uint8_t *data, size_t size)
+/* stall: after so many bytes nothing more comes */
+static int send_all(const dos_net_host *h, const dos_net_sink *sink, const uint8_t *data, size_t size, size_t stall)
 {
     const useconds_t pause = getenv("HOSTNET_DELAY") ? (useconds_t)atoi(getenv("HOSTNET_DELAY")) : 0;
     for (size_t at = 0; at < size; at += 255) {
         const size_t n = size - at < 255 ? size - at : 255;
+        while (at >= stall)
+            if (usleep(1000), h->wait(h->context))
+                return DOS_NET_CANCELLED;
         if (pause)
             usleep(pause * 1000);
         if ((pause || !(at / 255 % 16)) && h->wait(h->context))
@@ -183,21 +196,37 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
     for (int turn = 0; turn < 8; turn++) {
         const char *fields = r->fields ? r->fields(h->context, url) : NULL;
         const char *host = strstr(url, "//") + 2;
-        fprintf(stderr, "host_net: %s %s%s%s", r->body && !turn ? "POST" : "GET", url,
+        fprintf(stderr, "host_net: %s %s%s%s", turn ? "GET" : r->method ? r->method : r->body ? "POST" : "GET", url,
                 fields ? " " : "", fields ? fields : "\n");
-        if (!strncmp(host, "dead/", 5)) {
+        const char *dead = getenv("HOSTNET_DEAD");
+        const char *is_dead = dead ? strstr(host, dead) : NULL;
+        if (!strncmp(host, "dead/", 5) || (is_dead && is_dead < strchr(host, '/'))) {
             h->print(h->context, "The server does not ");
             h->print(h->context, "answer.\r\n");
             return h->wait(h->context) ? DOS_NET_CANCELLED : DOS_NET_FAILED;
+        }
+        if (!strncmp(host, "mute/", 5)) {           /* it takes the connection, and is silent */
+            while (!h->wait(h->context))
+                usleep(1000);
+            return DOS_NET_CANCELLED;
+        }
+        if (!strncmp(host, "log/", 4)) {
+            fprintf(stderr, "%s\n", r->body ? r->body : "");
+            sink->field(h->context, url, "Access-Control-Allow-Origin: *");
+            dos_net_answer a = { 200, "text/plain", url, 0, 0, 0, { 0, 0 } };
+            return sink->begin(h->context, &a) ? DOS_NET_DONE : DOS_NET_CANCELLED;
         }
         if (!strncmp(host, "echo/", 5)) {
             sink->field(h->context, url, "Set-Cookie: seen=1; path=/");
             dos_net_answer a = { 200, "text/html; charset=utf-8", url, 0, 0, 0, { 0, 0 } };
             if (!sink->begin(h->context, &a))
                 return DOS_NET_CANCELLED;
-            snprintf(text, sizeof(text), "<title>Echo</title><h1>Echo</h1><p>URL: %s<p>Body: %s<p>%s",
-                     url, r->body ? r->body : "-", fields ? fields : "no cookies");
-            return send_all(h, sink, (const uint8_t *)text, strlen(text));
+            sink->field(h->context, url, "Access-Control-Allow-Origin: *");
+            const int length = !r->body ? 1 : r->length ? (int)r->length : (int)strlen(r->body);
+            snprintf(text, sizeof(text), "<title>Echo</title><h1>Echo</h1><p>URL: %s<p>Body: %.*s<p>%s%s%s%s",
+                     url, length, r->body ? r->body : "-", fields ? fields : "no cookies",
+                     r->method ? r->method : "", r->type ? " " : "", r->type ? r->type : "");
+            return send_all(h, sink, (const uint8_t *)text, strlen(text), SIZE_MAX);
         }
         snprintf(name, sizeof(name), "HOSTWIN/WEB/%s", host);
         name[strcspn(name, "?")] = 0;
@@ -219,6 +248,24 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
             continue;
         }
         dos_net_answer a = { 200, type_of(name), url, 0, 0, 0, { 0, 0 } };
+        const time_t then = time(NULL) + (getenv("HOSTNET_DATE") ? atoi(getenv("HOSTNET_DATE")) : 0);
+        strftime(text, sizeof(text), "Date: %a, %d %b %Y %H:%M:%S GMT", gmtime(&then));
+        sink->field(h->context, url, text);
+        snprintf(other, sizeof(other), "%s.HDR", name);
+        f = fopen(other, "rb");
+        while (f && fgets(text, 1000, f)) {
+            text[strcspn(text, "\r\n")] = 0;
+            sink->field(h->context, url, text);
+            const char *tag = fields ? strstr(fields, "If-None-Match: ") : NULL;
+            if (tag && !strncasecmp(text, "ETag: ", 6) && !strncmp(tag + 15, text + 6, strlen(text + 6)))
+                a.status = 304;
+        }
+        if (f)
+            fclose(f);
+        if (a.status == 304) {
+            a.limited = 1;
+            return sink->begin(h->context, &a) ? DOS_NET_DONE : DOS_NET_CANCELLED;
+        }
         f = fopen(name, "rb");
         if (!f) {
             snprintf(other, sizeof(other), "%s.GZ", name);
@@ -230,7 +277,7 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
             a.type = "text/html";
             if (!sink->begin(h->context, &a))
                 return DOS_NET_CANCELLED;
-            return send_all(h, sink, (const uint8_t *)"<h1>404</h1>No such page.", 25);
+            return send_all(h, sink, (const uint8_t *)"<h1>404</h1>No such page.", 25, SIZE_MAX);
         }
         fseek(f, 0, SEEK_END);
         a.length = (uint32_t)ftell(f);
@@ -239,7 +286,16 @@ static int net_request(const dos_net_host *h, const dos_net_request *r, const do
         uint8_t *data = malloc(a.length + 1);
         const size_t size = fread(data, 1, a.length, f);
         fclose(f);
-        const int result = !sink->begin(h->context, &a) ? DOS_NET_CANCELLED : send_all(h, sink, data, size);
+        snprintf(text, sizeof(text), "Content-Type: %s", a.type);
+        sink->field(h->context, url, text);
+        size_t stall = SIZE_MAX;
+        snprintf(other, sizeof(other), "%s.STALL", name);
+        if ((f = fopen(other, "rb")) != NULL) {
+            text[fread(text, 1, 20, f)] = 0;
+            fclose(f);
+            stall = (size_t)atoi(text);
+        }
+        const int result = !sink->begin(h->context, &a) ? DOS_NET_CANCELLED : send_all(h, sink, data, size, stall);
         free(data);
         return result;
     }
@@ -267,7 +323,8 @@ const dos_net_api *host_net_api(void)
         DOS_NET_API_VERSION, sizeof(dos_net_api), net_state, net_wifi, net_ping, net_open, net_close,
         net_request, net_progress, url_join, url_file_name, inflate_size, inflate_start,
         inflate_feed, html_size, html_start, html_feed, html_end, html_attribute, html_skip,
-        html_charset, html_charset_of, html_to_unicode, html_utf8_put, html_utf8_get
+        html_charset, html_charset_of, html_to_unicode, html_utf8_put, html_utf8_get,
+        html_open, html_attributes
     };
     return &api;
 }

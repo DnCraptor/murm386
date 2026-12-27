@@ -464,6 +464,11 @@ set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-f
 # They run seldom, from flash: what does not fit into its cache costs more than the
 # instructions. (fast16_jit.c is small enough with -O2.)
 set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
+# The same, and the JavaScript engine is large
+set_source_files_properties(src/js_api.c PROPERTIES COMPILE_OPTIONS "-Os")
+# It is copied to where the display lends memory (src/xrip386/lent_code.h): no
+# relative calls out of there, and no tables with addresses in it
+set_source_files_properties(src/fpu.c PROPERTIES COMPILE_OPTIONS "-mlong-calls;-fno-jump-tables")
 set(EMU_CORE_SOURCES
     # CPU and core
     ${CPU_SOURCES}
@@ -556,6 +561,7 @@ set(EMU_CORE_SOURCES
     src/inflate.c    # gzip for it
     src/html.c       # Tags and character sets for it
     src/net_api.c    # The same for programs: slot 126 of the API table
+    src/js_api.c     # QuickJS for programs: slot 127
     src/timezone.c   # The variable TZ, for WIFI /T
 
     # Sound devices
@@ -572,6 +578,7 @@ set(EMU_CORE_SOURCES
 
     # Optional devices (can be disabled for size)
     src/fpu.c      # FPU emulation - disabled for initial port
+    src/xrip386/dcp_double.S
     # src/ne2000.c   # Network - disabled for initial port
 
     # Configuration
@@ -858,7 +865,12 @@ if(FAST16 AND NO_PAGING)
     if(FAST16_STATS)
         target_compile_definitions(${BUILD_NAME} PRIVATE FAST16_STATS=1)
         target_compile_definitions(sdcard PRIVATE FAST16_STATS=1)
+        target_compile_definitions(psram PRIVATE FAST16_STATS=1)
         target_sources(${BUILD_NAME} PRIVATE src/hang_dump.c src/mem_cost.c)
+        # A start that stops before there is a picture: the next one shows where
+        target_compile_definitions(${BUILD_NAME} PRIVATE BOOT_WATCH=1)
+        target_sources(${BUILD_NAME} PRIVATE src/boot_watch.c)
+        target_link_options(${BUILD_NAME} PRIVATE -Wl,--wrap=panic)
     endif()
 else()
     if(XLAT AND NOT XRIP_SRAM)

@@ -7,11 +7,13 @@
 #   tools/fast16_test/run.sh --jit32 [programs per CPU] [seed]   and its traces (fast32_jit.c)
 #   tools/fast16_test/run.sh --protected [programs per CPU] [seed]      fast16 in 16-bit protected mode
 #   tools/fast16_test/run.sh --bench     ARM instructions per x86 instruction
+# With EMS=1 in the environment as in a build with EMM=ON: D0000-DFFFF is no RAM.
 set -euo pipefail
 cd "$(dirname "$0")"
 out="${TMPDIR:-/tmp}/fast16_test"
 flags=(-g -O2 -mthumb -march=armv7ve+fp -mtune=cortex-m33 -static -no-pie -fno-pie -fno-stack-protector -w
     -DNO_PAGING -DFAST16=1 -DFAST32=1 -DFAST16_COUNT -Istub -I../../src)
+[[ -z "${EMS:-}" ]] || flags+=(-DEMULATE_LTEMS=1 -DEMS_START=0xD0000ul -DEMS_END=0xE0000ul)
 sources=(fast16_test.c ../../src/xrip386/fast16_m33.S ../../src/xrip386/fast32_m33.S ../../src/xrip386/fast32p_m33.S ../../src/fpu.c)
 if [[ "${1:-}" == --32 || "${1:-}" == --protected ]]; then
     test=fast32_test.c
@@ -27,13 +29,20 @@ fi
 if [[ "${1:-}" == --jit || "${1:-}" == --jit32 ]]; then
     [[ "$1" == --jit ]] || {
         sources[0]=fast32_test.c; out="$out-jit32"
-        flags+=(-DF32_PAST_PAGES=1 -DF32_PAST_CACHE=1 -DPAST_LEAST=1u -DPAST_WORTH=1 -DPAST_PAGE=0 -DPAST_ROUND=20000u -DPAST_FILL=0u
-            -DPAST_WAIT=0u -DPAST_WAIT_MAX=0u -DPAST_LOOK=0u -DPAST_LOOKS=4u -DPAST_TIME=0u)     # (in no time)
+        flags+=(-DF32_PAST_PAGES=1 -DF32_PAST_CACHE=1 -DPAST_LEAST=1u -DPAST_WORTH=1 -DPAST_PAGE=0 -DPAST_GAP=0 -DPAST_SAMPLES=1u -DPAST_ROUND=20000u -DPAST_FILL=0u
+            -DPAST_WAIT=0u -DPAST_WAIT_MAX=0u -DPAST_LOOK=0u -DPAST_LOOKS=4u -DPAST_TIME=0u -DPAST_TIME_ANEW=0u      # (in no time)
+            -DJIT32_TEST_LEAVES=3u)
     }
     shift
     flags+=(-DFAST16_JIT=1 -DJIT16_EXACT=1 -DJIT16_HOT=1u -DJIT32_HOT=1u -DXLAT=1 -DXLAT_HOST_TEST -DXLAT_ARENA_SIZE=524288u
         -DXLAT_SLICE_US=400u -DXLAT_TRACES=1 -DXLAT_HLE=1 -I../../src/fdos/xlat)
     sources+=(../../src/fdos/xlat/*.c ../../src/xrip386/fast16_jit.c ../../src/xrip386/fast32_jit.c)
+    [[ "$out" != *-jit32 ]] || {        # with the copy of src/xrip386/lent_code.h, as memmap.ld.in has it
+        flags+=(-DLENT_CODE_TEST)
+        arm-linux-gnueabihf-gcc "${flags[@]}" -mlong-calls -fno-jump-tables -c ../../src/fpu.c -o "$out-fpu.o"
+        arm-linux-gnueabihf-objcopy --rename-section .text=lent_text "$out-fpu.o"
+        sources=("${sources[@]/..\/..\/src\/fpu.c/$out-fpu.o}")
+    }
     # a small arena: every trace makes room for itself; a large one: they stay
     arm-linux-gnueabihf-gcc "${flags[@]}" -DJIT32_PATIENCE=1u -DXLAT_SRAM_ARENA_SIZE=1536u -DJIT32_TEST_ARENA=2560u -DJIT16_PAYS=0u -DJIT16_MARGIN=0u \
         -DJIT16_BATCH=64u -DJIT32_BIG=0x3C00u -DJIT32_TRACES=40u -DJIT32_ENOUGH=0u -DROOM_WAIT=4096u -DROOM_WAIT_MAX=8192u "${sources[@]}" -lm -Wl,-z,noexecstack -o "$out-small"

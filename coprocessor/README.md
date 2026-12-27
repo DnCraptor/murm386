@@ -855,13 +855,62 @@ was reported in the captured benchmark round.
 - [x] What `WGET` and `WEB` consist of is open to programs: slot 126 of the
   table, `apps/api/dos_net.h`, API version 27.
 - [x] WinWeb (`apps/winapps/winweb`), a graphical browser for WINN, uses it.
-  Run on the host build with files for the network; WINWEB.EXE is 80 KB.
-- [ ] To verify on hardware: WinWeb with pages of the Internet (pictures, a
-  form, Stop, saving a file, the question about Wi-Fi), how long large
-  pictures take, `WEB` and `WGET` after it, `WGET` when a program has ended
-  without `close()`.
-- [ ] WinWeb has no style sheets, no scripts, no WebP and no SVG. A page's
-  pictures come one after another, each by a connection of its own.
+- [x] Verified on hardware: WinWeb with pages of the Internet.
+- [x] WinWeb takes style sheets (`style.c`, `layout.c`) and runs scripts
+  (`script.c`, `prelude.js`). The JavaScript engine is QuickJS-ng in the upper
+  flash block (383 KB), open to programs: slot 127 of the table,
+  `apps/api/dos_js.h`, API version 28. Run on the host build: test pages
+  compared with Chromium, copies of pypi.org and nodejs.org (Next.js), random
+  changes of the tree under AddressSanitizer, little memory.
+- [x] Verified on hardware: pages with style sheets and scripts.
+- [x] WinWeb draws SVG (`svg.c`), background pictures, gradients, rounded
+  corners and opacity. Run on the host build: the pages of murmulator.ru,
+  pypi.org and nodejs.org compared with Chromium element by element (place
+  and size), random pages and drawings under AddressSanitizer, little memory.
+- [x] Verified on hardware: murmulator.ru in WinWeb.
+- [x] WinWeb's status line shows the file, the server and the seconds of
+  waiting, the percent of a download, of the layout and of a picture. A server
+  that is silent is given up (30 s for the answer, 20 s for more data), a file
+  that cannot fit is refused by its length. Run on the host build with a
+  server that is silent, a file that is cut off, and files that are too large.
+- [x] Verified on hardware: the status line and the time limits of WinWeb.
+- [x] The files of one server come through one connection (`netdrv.c`, for
+  `WEB` and programs with the network API): the modem stays connected after an
+  answer, the next request to the same server goes there. If the server has
+  closed it, the request is sent again through a new one. The 44 requests of
+  the first page of murmulator.ru need 15 connections. Run on the host with
+  the code of ZiModem's command mode: servers that close, say 408 or nothing,
+  damaged bytes on the line, ESC at any moment.
+- [x] Verified on hardware: WinWeb and `WEB` with one connection for the files
+  of a server.
+- [x] WinWeb keeps style sheets, scripts and pictures on the disk for the
+  next time (`cache.c`: `WEBCACHE` in the Windows directory, 8 MB), as long
+  as the servers allow it, and asks them then whether a file has changed.
+- [x] Verified on hardware: the files that WinWeb keeps on the disk.
+- [x] WinWeb lets the page on display go before it makes the next one: with
+  little memory a link said "There is not enough memory for this page",
+  though the same page opened as the first one.
+- [x] Verified on hardware: from murmulator.ru by its links to other pages.
+- [x] `WEB`: a text field takes letters as soon as it is gone to; the arrows
+  and Shift+Tab go back to the link or field before, Backspace and F8 to the
+  page before and forward again; the mouse (INT 33h) for links, fields,
+  scrolling and the keys in the first and the last line.
+- [x] WinWeb by the keyboard: the address (F6, Alt+D), Tab from there to the
+  page and around, F4 for text fields, the Menu key.
+- [x] WinWeb draws only the parts of the page that look different, through a
+  bitmap in memory: while murmulator.ru is loaded, 9 times instead of 23.
+- [x] Verified on hardware: the mouse and the fields of `WEB`; WinWeb's keys
+  and that nothing flickers while a page is loaded.
+- [x] WinWeb shows frames (`<iframe>`, `<frameset>`): pages with styles, scripts
+  and a window of their own, `postMessage()` between them; the compiled code of
+  a script is there once for all of them.
+- [ ] Verify on hardware: frames, how much memory is left with several of them.
+- [ ] reCAPTCHA (two frames) in WinWeb has not been tried: whether it fits into
+  the memory, and whether Google accepts it. Google Search asks for it after its
+  own check of the browser.
+- [ ] WinWeb has no canvas, no WebP, no fonts of the network, no shadows;
+  `localStorage` is forgotten when it ends. A page's files come one after
+  another.
 
 ## TODO: OSD
 
@@ -870,6 +919,11 @@ was reported in the captured benchmark round.
 
 ## TODO: WINN programs, codecs and Win32s
 
+- [x] The Menu key: it did not leave the keyboard drivers (USB, PS/2) at all.
+  A window gets WM_CONTEXTMENU for it, an edit control shows Undo, Cut, Copy,
+  Paste, Delete and Select All.
+- [x] A scroll bar is drawn only if its range or position has changed.
+- [x] Verified on hardware: the Menu key of a USB and of a PS/2 keyboard.
 - [x] Win16 and Win32 programs under WINN run in the fast interpreters
   (ring 3, IOPL 0) with the traces; JITMODE shows their statistics.
 - [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),

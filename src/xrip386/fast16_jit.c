@@ -34,7 +34,7 @@
 #define S_RES 96
 #define S_NZ 100
 #define S_DST 104
-#define S_SEG 184
+#define S_SEG 188
 enum { AX, CX, DX, BX, SP, BP, SI, DI };
 
 /* fast16_m33.S */
@@ -231,6 +231,7 @@ bool jit16_busy, jit16_on, jit16_stale;
 #define SITE(t, i) ((t)->site[i])
 #define MOVE_FACTS(k, to) ((void)0)
 #define HOT JIT16_HOT
+#define PERIOD JIT16_PERIOD
 #define BATCH JIT16_BATCH
 
 #define HEAD 4u

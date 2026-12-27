@@ -12,6 +12,14 @@ uint32_t from_ansi(char c)
     return (uint8_t)c < 0x80 ? (uint8_t)c : net->to_unicode(DOS_NET_CP1251, (uint8_t)c);
 }
 
+uint32_t text_hash(const char *t)
+{
+    uint32_t h = 2166136261u;
+    while (*t)
+        h = (h ^ (uint8_t)*t++) * 16777619u;
+    return h;
+}
+
 /* What stands for a character that the set does not have */
 static const char *instead(uint32_t c)
 {
@@ -73,6 +81,15 @@ int to_ansi(uint32_t c, char out[4])
     const int n = (int)strlen(t);
     memcpy(out, t, (size_t)n);
     return n;
+}
+
+uint32_t to_utf8(char *to, uint32_t size, const char *t)
+{
+    char *at = to;
+    for (; *t && at + 5 < to + size; t++)
+        at = net->utf8_put(at, from_ansi(*t));
+    *at = 0;
+    return (uint32_t)(at - to);
 }
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 0x20) : c; }
