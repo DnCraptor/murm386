@@ -240,9 +240,13 @@ void pseudo_drop(page *p, node **at)
     node_drop(p, n);
 }
 
+static void parser_leaves(page *p, const node *n);
+
 /* One node, without those in it */
 static void node_free(page *p, node *n)
 {
+    if (p->in)
+        parser_leaves(p, n);
     if (p->focus == n)
         p->focus = NULL;
     if (p->edited == n)
@@ -299,7 +303,10 @@ void node_drop(page *p, node *n)
             if (at->next)
                 at->next->prev = NULL;
         }
-        node_free(p, at);
+        if (at == p->html || at == p->head || at == p->body)
+            at->parent = at->next = at->prev = at->last = NULL;     /* the page has them always */
+        else
+            node_free(p, at);
         at = up;
     }
 }
@@ -647,6 +654,17 @@ typedef struct parser {
     uint8_t doctype;            /* so much of "<!DOCTYPE" has been seen */
     uint32_t form;              /* the number of the open one */
 } parser;
+
+/* A script has thrown away what the rest of the page belongs into */
+static void parser_leaves(page *p, const node *n)
+{
+    if (p->in->now != n)
+        return;
+    p->in->now = p->body;
+    p->in->depth = 0;
+    for (const node *up = p->body; up->parent; up = up->parent)
+        p->in->depth++;
+}
 
 static bool in_table(const node *n)
 {
@@ -1491,7 +1509,7 @@ const char *page_title(page *p)
     int used = 0;
     uint32_t c;
     p->title[0] = 0;
-    for (const node *n = p->head; n; n = next_node(p->root, n)) {
+    for (const node *n = p->root; n; n = next_node(p->root, n)) {
         if (!is(n, N_title) || is(n->parent, N_svg))
             continue;
         const char *t = n->first && n->first->type == TEXT ? n->first->text : "";

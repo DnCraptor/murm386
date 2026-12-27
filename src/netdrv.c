@@ -103,6 +103,7 @@ struct download {
     uint8_t state;
     uint16_t status;
     bool moved, chunked, limited;
+    bool head_only;                     /* HEAD: there is no body, whatever its length */
     uint32_t line_len;
     uint32_t left, total, received;     /* bytes of the file; left and total: if limited */
     uint32_t started;
@@ -2066,7 +2067,8 @@ static bool begin_file(const struct netdrv_shell *shell)
             d->stopped = true;
             return false;
         }
-        if (d->status == 204 || d->status == 304) {
+        if (d->status == 204 || d->status == 304 || d->head_only) {
+            d->chunked = false;
             d->limited = true;
             d->left = 0;
         }
@@ -2462,6 +2464,7 @@ int netdrv_http_get(const struct netdrv_shell *shell, const dos_net_request *req
         result = leave_ppp(shell);
     d->stale = true;
     d->stopped = false;
+    d->head_only = request->method && !strcmp(request->method, "HEAD");
     d->sink = sink;
     d->file = -1;
     d->received = 0;
@@ -2474,7 +2477,7 @@ int netdrv_http_get(const struct netdrv_shell *shell, const dos_net_request *req
             result = FAILED;
             break;
         }
-        if (d->status < 307) {
+        if (d->status < 307 && !d->head_only) {
             body = NULL;                /* the answer is at the other address */
             redirected = true;
         }
