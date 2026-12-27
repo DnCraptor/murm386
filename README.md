@@ -106,3 +106,5 @@ firmware/m2p2p-386-HSTX-504-P66-e4844ee-soft-emm-stats.uf2: the same with EMM=ON
 firmware/m2p2p-386-HSTX-504-P66-e4844ee-diag2-stats.uf2: e4844ee-soft-stats with DIAG_ENABLED=ON, to find the crash of core 0: red lines with the address (PC, LR), the kind of the fault, the unused stack and the heap that was taken.
 firmware/m2p2p-386-HSTX-504-P66-f3c4ffc-start-stats.uf2: main 3a26e5a and e4844ee-soft-stats plus: at the start the other core stays in RAM while the timing of flash and PSRAM changes (a possible reason for a hang before the BIOS shows anything).
 firmware/m2p2p-386-HSTX-504-P66-f3c4ffc-start-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
+firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-stats.uf2: f3c4ffc-start-stats plus: at the start the delay of flash reads is tested on 4096 words instead of 64; JITMODE shows the delay and the wrong words by delay.
+firmware/m2p2p-386-HSTX-504-P66-39836f9-tune-emm-stats.uf2: the same with EMM=ON (LTEMM.EXE /P:D000 in the configuration file).
