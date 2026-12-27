@@ -902,7 +902,6 @@ typedef struct JSFunctionBytecode {
     uint16_t var_ref_count; /* number of local variable references */
     uint16_t closure_var_count;
     int cpool_count;
-    JSContext *realm; /* function realm */
     JSValue *cpool; /* constant pool (self pointer) */
     JSAtom filename;
     int line_num;
@@ -7185,6 +7184,38 @@ static void js_c_function_mark(JSRuntime *rt, JSValueConst val,
         mark_func(rt, &p->u.cfunc.realm->header);
 }
 
+/* murm386: the realm is the function's and not the code's, so that a compiled
+   script can run in several contexts of the runtime (JS_IsCodeShareable()).
+   It is in var_refs after what the function has captured, or in the place of
+   var_refs if it has captured nothing. */
+static inline JSContext *js_function_realm(const JSObject *p)
+{
+    const JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSVarRef **var_refs = p->u.func.var_refs;
+
+    if (b->closure_var_count)
+        return var_refs ? (JSContext *)(void *)var_refs[b->closure_var_count] : NULL;
+    return (JSContext *)(void *)var_refs;
+}
+
+/* var_refs of a new function, all of them NULL yet */
+static JSVarRef **js_function_set_realm(JSContext *ctx, JSObject *p)
+{
+    const JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSVarRef **var_refs;
+
+    if (b->closure_var_count) {
+        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * (b->closure_var_count + 1));
+        if (!var_refs)
+            return NULL;
+        var_refs[b->closure_var_count] = (JSVarRef *)(void *)JS_DupContext(ctx);
+    } else {
+        var_refs = (JSVarRef **)(void *)JS_DupContext(ctx);
+    }
+    p->u.func.var_refs = var_refs;
+    return var_refs;
+}
+
 static void js_bytecode_function_finalizer(JSRuntime *rt, JSValueConst val)
 {
     JSObject *p1, *p = JS_VALUE_GET_OBJ(val);
@@ -7198,13 +7229,16 @@ static void js_bytecode_function_finalizer(JSRuntime *rt, JSValueConst val)
     }
     b = p->u.func.function_bytecode;
     if (b) {
+        JSContext *realm = js_function_realm(p);
         var_refs = p->u.func.var_refs;
-        if (var_refs) {
+        if (var_refs && b->closure_var_count) {
             for(i = 0; i < b->closure_var_count; i++)
                 free_var_ref(rt, var_refs[i]);
             js_free_rt(rt, var_refs);
         }
         JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+        if (realm)
+            JS_FreeContext(realm);
     }
 }
 
@@ -7221,6 +7255,9 @@ static void js_bytecode_function_mark(JSRuntime *rt, JSValueConst val,
                      mark_func);
     }
     if (b) {
+        JSContext *realm = js_function_realm(p);
+        if (realm)
+            mark_func(rt, &realm->header);
         if (var_refs) {
             for(i = 0; i < b->closure_var_count; i++) {
                 JSVarRef *var_ref = var_refs[i];
@@ -7554,8 +7591,6 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             for(i = 0; i < b->cpool_count; i++) {
                 JS_MarkValue(rt, b->cpool[i], mark_func);
             }
-            if (b->realm)
-                mark_func(rt, &b->realm->header);
         }
         break;
     case JS_GC_OBJ_TYPE_VAR_REF:
@@ -7950,9 +7985,9 @@ void JS_ComputeMemoryUsage(JSRuntime *rt, JSMemoryUsage *s)
                 JSFunctionBytecode *b = p->u.func.function_bytecode;
                 JSVarRef **var_refs = p->u.func.var_refs;
                 /* home_object: object will be accounted for in list scan */
-                if (var_refs) {
+                if (var_refs && b->closure_var_count) {
                     s->memory_used_count++;
-                    s->js_func_size += b->closure_var_count * sizeof(*var_refs);
+                    s->js_func_size += (b->closure_var_count + 1) * sizeof(*var_refs);
                     for (i = 0; i < b->closure_var_count; i++) {
                         if (var_refs[i]) {
                             double ref_count = JS_REF_COUNT(var_refs[i]);
@@ -17842,11 +17877,10 @@ static JSValue js_closure2(JSContext *ctx, JSValue func_obj,
     p->u.func.function_bytecode = b;
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
+    var_refs = js_function_set_realm(ctx, p);
+    if (!var_refs)
+        goto fail;
     if (b->closure_var_count) {
-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
-        if (!var_refs)
-            goto fail;
-        p->u.func.var_refs = var_refs;
         for(i = 0; i < b->closure_var_count; i++) {
             JSClosureVar *cv = &b->closure_var[i];
             JSVarRef *var_ref;
@@ -18351,7 +18385,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sf = &s->frame;
             p = JS_VALUE_GET_OBJ(sf->cur_func);
             b = p->u.func.function_bytecode;
-            ctx = b->realm;
+            ctx = js_function_realm(p);
             var_refs = p->u.func.var_refs;
             local_buf = arg_buf = sf->arg_buf;
             var_buf = sf->var_buf;
@@ -18431,7 +18465,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     sf->cur_pc = NULL;
     sf->prev_frame = rt->current_stack_frame;
     rt->current_stack_frame = sf;
-    ctx = b->realm; /* set the current realm */
+    ctx = js_function_realm(p); /* set the current realm */
 
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_STEP
     if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STEP))
@@ -21270,11 +21304,7 @@ static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
     case JS_CLASS_GENERATOR_FUNCTION:
     case JS_CLASS_ASYNC_FUNCTION:
     case JS_CLASS_ASYNC_GENERATOR_FUNCTION:
-        {
-            JSFunctionBytecode *b;
-            b = p->u.func.function_bytecode;
-            realm = b->realm;
-        }
+        realm = js_function_realm(p);
         break;
     case JS_CLASS_PROXY:
         {
@@ -31760,11 +31790,10 @@ static int js_create_module_bytecode_function(JSContext *ctx, JSModuleDef *m)
     JS_REF_COUNT(b)++;
     p->u.func.home_object = NULL;
     p->u.func.var_refs = NULL;
+    var_refs = js_function_set_realm(ctx, p);
+    if (!var_refs)
+        goto fail;
     if (b->closure_var_count) {
-        var_refs = js_mallocz(ctx, sizeof(var_refs[0]) * b->closure_var_count);
-        if (!var_refs)
-            goto fail;
-        p->u.func.var_refs = var_refs;
 
         /* create the global variables. The other variables are
            imported from other modules */
@@ -37603,7 +37632,6 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     b->super_allowed = fd->super_allowed;
     b->arguments_allowed = fd->arguments_allowed;
     b->backtrace_barrier = fd->backtrace_barrier;
-    b->realm = JS_DupContext(ctx);
 
     add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
 
@@ -37645,8 +37673,6 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
         JSClosureVar *cv = &b->closure_var[i];
         JS_FreeAtomRT(rt, cv->var_name);
     }
-    if (b->realm)
-        JS_FreeContext(b->realm);
 
     JS_FreeAtomRT(rt, b->func_name);
     JS_FreeAtomRT(rt, b->filename);
@@ -38607,6 +38633,25 @@ static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
 JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj)
 {
     return JS_EvalFunctionInternal(ctx, fun_obj, ctx->global_obj, NULL, NULL);
+}
+
+/* murm386 */
+bool JS_IsCodeShareable(JSValueConst code)
+{
+    const JSFunctionBytecode *b;
+    int i;
+
+    if (JS_VALUE_GET_TAG(code) != JS_TAG_FUNCTION_BYTECODE)
+        return false;
+    b = JS_VALUE_GET_PTR(code);
+    for(i = 0; i < b->cpool_count; i++) {
+        const int tag = JS_VALUE_GET_TAG(b->cpool[i]);
+        /* the object of a template literal is of the context that has compiled it */
+        if (tag == JS_TAG_OBJECT ||
+            (tag == JS_TAG_FUNCTION_BYTECODE && !JS_IsCodeShareable(b->cpool[i])))
+            return false;
+    }
+    return true;
 }
 
 #ifndef QJS_DISABLE_PARSER
@@ -40402,7 +40447,6 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     bc_read_trace(s, "}\n");
 
  nodebug:
-    b->realm = JS_DupContext(ctx);
     return obj;
 
  fail:
@@ -65421,7 +65465,8 @@ static int js_uint8array_funcs_init(JSContext *ctx)
 
 int JS_AddIntrinsicAToB(JSContext *ctx)
 {
-    if (!JS_IsRegisteredClass(ctx->rt, JS_CLASS_DOM_EXCEPTION)) {
+    /* murm386: every context needs its own, the class is there from the first one on */
+    if (JS_IsNull(ctx->class_proto[JS_CLASS_DOM_EXCEPTION])) {
         if (JS_AddIntrinsicDOMException(ctx))
             return -1;
     }
