@@ -12,7 +12,7 @@ const hidden = (o, k, v) => { define(o, k, { value: v, writable: true, configura
 const own = (o, all) => { for (const k of Reflect.ownKeys(all)) define(o, k, { ...Object.getOwnPropertyDescriptor(all, k), enumerable: false }); };
 const LISTENERS = Symbol('listeners'), STYLE = Symbol('style'), CLASSES = Symbol('classes'), DATA = Symbol('data'),
       CONTENT = Symbol('content'), COMPILED = Symbol('compiled'), RULES = Symbol('rules'), CUSTOM = Symbol('custom'),
-      STATE = Symbol('state'), SHADOW = Symbol('shadow');
+      STATE = Symbol('state'), SHADOW = Symbol('shadow'), ATTRIBUTES = Symbol('attributes');
 const document = $.document;
 const Compile = Function, evaluate = eval;     /* the page may have others later */
 const words = (t) => { t = String(t).trim(); return t ? t.split(/\s+/) : []; };
@@ -392,22 +392,31 @@ const data_of = (e) => e[DATA] || hidden(e, DATA, new Proxy({}, {
 const settle = () => { if (dirty.size) sheets_write(); };
 const size_of = (e, what) => { settle(); return $.size(e, what); };
 const rect_of = (e) => { settle(); const r = $.rect(e); return new DOMRect(r[0], r[1], r[2], r[3]); };
+/* It changes with the element: React takes away [0] until there is none */
+class NamedNodeMap {
+    constructor(e) { hidden(this, ATTRIBUTES, e); }
+    get length() { return this[ATTRIBUTES].getAttributeNames().length; }
+    item(i) { const n = this[ATTRIBUTES].getAttributeNames()[i]; return n === undefined ? null : new Attr(n, '', this[ATTRIBUTES]); }
+    getNamedItem(n) { return this[ATTRIBUTES].getAttributeNode(n); }
+    getNamedItemNS(ns, n) { return this[ATTRIBUTES].getAttributeNode(n); }
+    setNamedItem(a) { return this[ATTRIBUTES].setAttributeNode(a); }
+    removeNamedItem(n) { const a = this.getNamedItem(n); if (!a) throw error('NotFoundError'); return this[ATTRIBUTES].removeAttributeNode(a); }
+    *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this.item(i); }
+}
+const attributes_of = {
+    get(t, k) { return typeof k === 'symbol' || k in t ? Reflect.get(t, k, t) : (/^\d+$/.test(k) ? t.item(k) : t.getNamedItem(k)) || undefined; },
+    has: (t, k) => k in t || (typeof k === 'string' && (/^\d+$/.test(k) ? k < t.length : t[ATTRIBUTES].hasAttribute(k))),
+    ownKeys: (t) => { const all = t[ATTRIBUTES].getAttributeNames(); return [ATTRIBUTES, ...all.map((n, i) => String(i)), ...all.filter((n) => !/^\d+$/.test(n))]; },
+    getOwnPropertyDescriptor(t, k) { const v = k === ATTRIBUTES ? null : this.get(t, k); return v ? { value: v, enumerable: /^\d+$/.test(k), configurable: true, writable: false } : Reflect.getOwnPropertyDescriptor(t, k); }
+};
 class Element extends Node {
     get classList() { return tokens(this, 'class'); }
     set classList(v) { this.className = v; }
     get part() { return tokens(this, 'part'); }
-    get attributes() {
-        const all = this.getAttributeNames().map((n) => new Attr(n, '', this));
-        hidden(all, 'getNamedItem', (n) => this.getAttributeNode(n));
-        hidden(all, 'item', (i) => all[i] || null);
-        hidden(all, 'setNamedItem', (a) => this.setAttributeNode(a));
-        hidden(all, 'removeNamedItem', (n) => this.removeAttribute(n));
-        for (const a of all) if (!(a.name in all)) hidden(all, a.name, a);
-        return all;
-    }
+    get attributes() { return this[ATTRIBUTES] || hidden(this, ATTRIBUTES, new Proxy(new NamedNodeMap(this), attributes_of)); }
     getAttributeNode(n) { return this.hasAttribute(n) ? new Attr(String(n).toLowerCase(), '', this) : null; }
     setAttributeNode(a) { this.setAttribute(a.name, a.v === undefined ? a.value : a.v); a.ownerElement = this; return null; }
-    removeAttributeNode(a) { this.removeAttribute(a.name); return a; }
+    removeAttributeNode(a) { a.v = a.value; this.removeAttribute(a.name); a.ownerElement = null; return a; }
     getAttributeNS(ns, n) { return this.getAttribute(n); }
     setAttributeNS(ns, n, v) { this.setAttribute(n, v); }
     removeAttributeNS(ns, n) { this.removeAttribute(n); }
@@ -602,7 +611,7 @@ class HTMLUnknownElement extends HTMLElement {}
 class SVGElement extends Element { get tagName() { return this.localName; } get className() { return { baseVal: this.getAttribute('class') || '', animVal: '' }; } get ownerSVGElement() { return this.parentElement && this.parentElement.closest('svg'); } getBBox() { return rect_of(this); } }
 for (const k of ['style', 'dataset', 'tabIndex', 'focus', 'blur']) define(SVGElement.prototype, k, Object.getOwnPropertyDescriptor(HTMLElement.prototype, k));
 no_handlers(SVGElement.prototype);
-const interfaces = { Node, CharacterData, Text, Comment, Element, HTMLElement, HTMLMediaElement, HTMLUnknownElement, SVGElement, NodeList, RadioNodeList, HTMLCollection, HTMLOptionsCollection, DOMTokenList, Attr, DOMRect, DOMRectReadOnly: DOMRect };
+const interfaces = { Node, CharacterData, Text, Comment, Element, HTMLElement, HTMLMediaElement, HTMLUnknownElement, SVGElement, NamedNodeMap, NodeList, RadioNodeList, HTMLCollection, HTMLOptionsCollection, DOMTokenList, Attr, DOMRect, DOMRectReadOnly: DOMRect };
 for (const [tags, name, more, others] of elements) {
     const C = interfaces[name] = { [name]: class extends HTMLElement {} }[name];
     if (more) own(C.prototype, more);
@@ -1380,32 +1389,260 @@ class AbortController {
     constructor() { this.signal = new AbortSignal(); }
     abort(reason) { const s = this.signal; if (s.aborted) return; s.aborted = true; s.reason = reason === undefined ? error('AbortError', 'The operation was aborted') : reason; fire(s, new Event('abort')); }
 }
+/* ---- streams: whole pieces, no BYOB readers ---- */
+const STREAM = Symbol('stream');
+const quiet = (p) => { p.catch(nothing); return p; };
+function ends(s, state, why) {
+    if (s.state !== 'open') return;
+    s.state = state;
+    s.why = why;
+    for (const [good, bad] of s.waits.splice(0)) if (state === 'closed') good({ done: true, value: undefined }); else bad(why);
+    if (s.reader) s.reader.over();
+}
+function pull(s) {
+    if (s.state !== 'open' || s.ending || !s.began || !s.source.pull || (!s.waits.length && s.queue.length >= s.mark)) return;
+    if (s.pulling) { s.again = true; return; }
+    s.pulling = true;
+    let r;
+    try { r = s.source.pull(s.control); } catch (e) { s.control.error(e); return; }
+    Promise.resolve(r).then(() => { s.pulling = false; if (s.again) { s.again = false; pull(s); } }, (e) => s.control.error(e));
+}
+class ReadableStreamDefaultController {
+    constructor(s) { hidden(this, STREAM, s); }
+    get desiredSize() { const s = this[STREAM]; return s.state === 'open' ? s.mark - s.queue.length : s.state === 'closed' ? 0 : null; }
+    enqueue(value) {
+        const s = this[STREAM];
+        if (s.state !== 'open' || s.ending) throw new TypeError('the stream has ended');
+        if (s.waits.length) s.waits.shift()[0]({ done: false, value }); else s.queue.push(value);
+        pull(s);
+    }
+    close() {
+        const s = this[STREAM];
+        if (s.state !== 'open' || s.ending) throw new TypeError('the stream has ended');
+        s.ending = true;
+        if (!s.queue.length) ends(s, 'closed');
+    }
+    error(e) { const s = this[STREAM]; s.queue = []; ends(s, 'errored', e); }
+}
+class ReadableStreamDefaultReader {
+    constructor(stream) {
+        const s = hidden(this, STREAM, stream[STREAM]);
+        if (s.reader) throw new TypeError('the stream has a reader already');
+        s.reader = this;
+        hidden(this, 'end', null);
+        hidden(this, 'closed', quiet(new Promise((good, bad) => { this.end = [good, bad]; })));
+        if (s.state !== 'open') this.over();
+    }
+    over() { const s = this[STREAM]; if (s.state === 'closed') this.end[0](); else this.end[1](s.why); }
+    read() {
+        const s = this[STREAM];
+        if (!s || s.reader !== this) return Promise.reject(new TypeError('the reader has been released'));
+        if (s.owner) s.owner.bodyUsed = true;
+        if (s.queue.length) {
+            const value = s.queue.shift();
+            if (s.ending && !s.queue.length) ends(s, 'closed'); else pull(s);
+            return Promise.resolve({ done: false, value });
+        }
+        if (s.state === 'closed') return Promise.resolve({ done: true, value: undefined });
+        if (s.state === 'errored') return Promise.reject(s.why);
+        return new Promise((good, bad) => { s.waits.push([good, bad]); pull(s); });
+    }
+    cancel(why) { return stop_stream(this[STREAM], why); }
+    releaseLock() {
+        const s = this[STREAM];
+        if (s.reader !== this) return;
+        const e = new TypeError('the reader has been released');
+        for (const [, bad] of s.waits.splice(0)) bad(e);
+        this.end[1](e);
+        s.reader = null;
+    }
+}
+function stop_stream(s, why) {
+    if (s.state === 'errored') return Promise.reject(s.why);
+    if (s.state === 'closed') return Promise.resolve();
+    s.queue = [];
+    ends(s, 'closed');
+    try { return Promise.resolve(s.source.cancel ? s.source.cancel(why) : undefined).then(() => {}); } catch (e) { return Promise.reject(e); }
+}
+class ReadableStream {
+    constructor(source, o) {
+        source = source || {};
+        const s = hidden(this, STREAM, { source, queue: [], waits: [], state: 'open', why: undefined, mark: o && o.highWaterMark !== undefined ? +o.highWaterMark : 1, began: false, ending: false, pulling: false, again: false, reader: null, owner: null, control: null });
+        s.control = new ReadableStreamDefaultController(s);
+        const r = source.start ? source.start(s.control) : undefined;
+        Promise.resolve(r).then(() => { s.began = true; pull(s); }, (e) => s.control.error(e));
+    }
+    get locked() { return !!this[STREAM].reader; }
+    cancel(why) { return this.locked ? Promise.reject(new TypeError('the stream has a reader')) : stop_stream(this[STREAM], why); }
+    getReader() { return new ReadableStreamDefaultReader(this); }
+    tee() {
+        const from = this.getReader(), to = [], open = [true, true];
+        let busy = false;
+        const next = () => {
+            if (busy) return;
+            busy = true;
+            from.read().then(({ done, value }) => { busy = false; to.forEach((c, i) => { if (!open[i]) return; if (done) c.close(); else c.enqueue(value); }); }, (e) => to.forEach((c) => c.error(e)));
+        };
+        return [0, 1].map((i) => new ReadableStream({ start(c) { to[i] = c; }, pull: next, cancel(why) { open[i] = false; return open[0] || open[1] ? undefined : from.cancel(why); } }));
+    }
+    async pipeTo(to, o = {}) {
+        const from = this.getReader(), w = to.getWriter(), signal = o.signal;
+        try {
+            for (;;) {
+                if (signal) signal.throwIfAborted();
+                const { done, value } = await from.read();
+                if (done) break;
+                await w.ready;
+                await w.write(value);
+            }
+            if (!o.preventClose) await w.close();
+        } catch (e) {
+            if (!o.preventAbort) quiet(w.abort(e));
+            if (!o.preventCancel) quiet(from.cancel(e));
+            throw e;
+        } finally {
+            from.releaseLock();
+            w.releaseLock();
+        }
+    }
+    pipeThrough(by, o) { quiet(this.pipeTo(by.writable, o)); return by.readable; }
+    async *values(o) {
+        const from = this.getReader();
+        let over = false;
+        try {
+            for (;;) {
+                const { done, value } = await from.read();
+                if (done) { over = true; return; }
+                yield value;
+            }
+        } finally {
+            if (!over && !(o && o.preventCancel)) quiet(from.cancel());
+            from.releaseLock();
+        }
+    }
+    static from(all) {
+        const at = (all[Symbol.asyncIterator] || all[Symbol.iterator]).call(all);
+        return new ReadableStream({ async pull(c) { const { done, value } = await at.next(); if (done) c.close(); else c.enqueue(value); }, cancel(why) { return at.return && at.return(why); } });
+    }
+}
+hidden(ReadableStream.prototype, Symbol.asyncIterator, ReadableStream.prototype.values);
+class WritableStreamDefaultController { constructor(s) { hidden(this, STREAM, s); this.signal = new AbortController().signal; } error(e) { fails(this[STREAM], e); } }
+function fails(s, e) { if (s.state !== 'open') return; s.state = 'errored'; s.why = e; s.end[1](e); }
+class WritableStream {
+    constructor(sink, o) {
+        const s = hidden(this, STREAM, { sink: sink || {}, state: 'open', why: undefined, mark: o && o.highWaterMark !== undefined ? +o.highWaterMark : 1, left: 0, last: null, writer: null, control: null, closed: null, end: null });
+        s.closed = quiet(new Promise((good, bad) => { s.end = [good, bad]; }));
+        s.control = new WritableStreamDefaultController(s);
+        s.last = quiet(Promise.resolve(s.sink.start ? s.sink.start(s.control) : undefined));
+        s.last.catch((e) => fails(s, e));
+    }
+    get locked() { return !!this[STREAM].writer; }
+    getWriter() { return new WritableStreamDefaultWriter(this); }
+    abort(why) { return this.locked ? Promise.reject(new TypeError('the stream has a writer')) : give_up(this[STREAM], why); }
+    close() { return this.locked ? Promise.reject(new TypeError('the stream has a writer')) : write_end(this[STREAM]); }
+}
+function give_up(s, why) {
+    if (s.state !== 'open') return Promise.resolve();
+    fails(s, why);
+    return Promise.resolve(s.sink.abort ? s.sink.abort(why) : undefined).then(() => {});
+}
+/* One after the other, as they have been asked for */
+function in_turn(s, f) {
+    s.left++;
+    const r = s.last.then(() => { if (s.state === 'errored') throw s.why; return f(); }).then(() => { s.left--; }, (e) => { s.left--; fails(s, e); throw e; });
+    s.last = quiet(r);
+    return r;
+}
+function write_end(s) {
+    if (s.state !== 'open') return Promise.reject(s.why || new TypeError('the stream has ended'));
+    const r = in_turn(s, () => s.sink.close && s.sink.close()).then(() => { s.state = 'closed'; s.end[0](); });
+    s.state = 'closing';
+    return r;
+}
+class WritableStreamDefaultWriter {
+    constructor(stream) {
+        const s = hidden(this, STREAM, stream[STREAM]);
+        if (s.writer) throw new TypeError('the stream has a writer already');
+        s.writer = this;
+    }
+    get closed() { return this[STREAM].closed; }
+    get ready() { const s = this[STREAM]; return s.left < s.mark ? Promise.resolve() : s.last; }
+    get desiredSize() { const s = this[STREAM]; return s.state === 'errored' ? null : s.state === 'open' ? s.mark - s.left : 0; }
+    write(v) { const s = this[STREAM]; return s.state === 'open' ? in_turn(s, () => s.sink.write && s.sink.write(v, s.control)) : Promise.reject(s.why || new TypeError('the stream has ended')); }
+    close() { return write_end(this[STREAM]); }
+    abort(why) { return give_up(this[STREAM], why); }
+    releaseLock() { const s = this[STREAM]; if (s.writer === this) s.writer = null; }
+}
+class TransformStreamDefaultController {
+    constructor(c, stop) { hidden(this, 'c', c); hidden(this, 'stop', stop); }
+    get desiredSize() { return this.c.desiredSize; }
+    enqueue(v) { this.c.enqueue(v); }
+    error(e) { this.c.error(e); this.stop(e); }
+    terminate() { this.c.close(); this.stop(new TypeError('the stream has been ended')); }
+}
+class TransformStream {
+    constructor(by, o, other) {
+        by = by || {};
+        let c, began, more = null;
+        const wants = () => { if (more) { more(); more = null; } };
+        const readable = new ReadableStream({ start(to) { c = new TransformStreamDefaultController(to, (e) => { wants(); fails(writable[STREAM], e); }); }, pull: wants, cancel(why) { wants(); fails(writable[STREAM], why); return by.cancel && by.cancel(why); } }, other || { highWaterMark: 0 });
+        const writable = new WritableStream({
+            start() { began = by.start ? by.start(c) : undefined; return began; },
+            async write(v) {
+                if (c.desiredSize <= 0 && !readable[STREAM].waits.length) await new Promise((go) => { more = go; });
+                try { if (by.transform) await by.transform(v, c); else c.enqueue(v); } catch (e) { c.c.error(e); throw e; }
+            },
+            async close() { if (by.flush) await by.flush(c); if (readable[STREAM].state === 'open' && !readable[STREAM].ending) c.c.close(); },
+            abort(why) { c.c.error(why); }
+        }, o);
+        this.readable = readable;
+        this.writable = writable;
+    }
+}
+class TextDecoderStream extends TransformStream { constructor(label, o) { const d = new TextDecoder(label, o); super({ transform(v, c) { const t = d.decode(v, { stream: true }); if (t) c.enqueue(t); }, flush(c) { const t = d.decode(); if (t) c.enqueue(t); } }); this.encoding = d.encoding; } }
+class TextEncoderStream extends TransformStream { constructor() { super({ transform(v, c) { c.enqueue($.encode(String(v))); } }); this.encoding = 'utf-8'; } }
+class CountQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size() { return 1; } }
+class ByteLengthQueuingStrategy { constructor(o) { this.highWaterMark = o.highWaterMark; } size(v) { return v.byteLength; } }
+async function all_of(stream) {
+    const parts = [];
+    for await (const v of stream) parts.push(bytes_of(v));
+    return joined(parts);
+}
+
 class Body {
-    take() { if (this.bodyUsed) return Promise.reject(new TypeError('the body has been read already')); this.bodyUsed = true; return Promise.resolve(this.bytes || new Uint8Array(0)); }
+    take() {
+        if (this.bodyUsed || (this.flow && this.flow.locked)) return Promise.reject(new TypeError('the body has been read already'));
+        this.bodyUsed = true;
+        return this.flow ? all_of(this.flow) : Promise.resolve(this.bytes || new Uint8Array(0));
+    }
     text() { return this.take().then((b) => $.decode(b, charset_in(this.headers.get('content-type')))); }
     json() { return this.text().then(JSON.parse); }
     arrayBuffer() { return this.take().then((b) => b.slice().buffer); }
     blob() { return this.take().then((b) => { const r = new Blob([], { type: this.headers.get('content-type') || '' }); r.b = b; return r; }); }
     formData() { return this.text().then((t) => { const f = new FormData(); for (const [k, v] of parse_query(t)) f.append(k, v); return f; }); }
     get body() {
-        const self = this;
-        if (!this.bytes) return null;
-        return { get locked() { return self.bodyUsed; }, cancel: () => Promise.resolve(), getReader: () => ({ read: () => self.bodyUsed ? Promise.resolve({ done: true, value: undefined }) : self.take().then((value) => ({ done: false, value })), releaseLock: nothing, cancel: () => Promise.resolve() }) };
+        const bytes = this.bytes;
+        if (!this.flow && bytes) {
+            hidden(this, 'flow', new ReadableStream({ start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } }));
+            this.flow[STREAM].owner = this;
+        }
+        return this.flow || null;
     }
 }
 class Response extends Body {
     constructor(body, o = {}) {
         super();
-        const [data, type] = body_of(body);
+        const flow = body instanceof ReadableStream, [data, type] = body_of(flow ? null : body);
         this.status = o.status === undefined ? 200 : o.status;
         this.statusText = o.statusText || '';
         this.headers = new Headers(o.headers);
         if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
         this.type = 'default'; this.url = ''; this.redirected = false; this.bodyUsed = false;
         hidden(this, 'bytes', data === null ? null : bytes_of(data));
+        if (flow) { hidden(this, 'flow', body); body[STREAM].owner = this; }
     }
     get ok() { return this.status >= 200 && this.status < 300; }
-    clone() { const r = new Response(null, this); r.url = this.url; r.type = this.type; r.redirected = this.redirected; r.bytes = this.bytes; return r; }
+    clone() { const r = new Response(null, this); r.url = this.url; r.type = this.type; r.redirected = this.redirected; r.bytes = this.bytes; if (this.flow && !this.bytes) { const [x, y] = this.flow.tee(); hidden(this, 'flow', x); hidden(r, 'flow', y); } return r; }
     static error() { const r = new Response(); r.status = 0; r.type = 'error'; return r; }
     static json(d, o = {}) { return new Response(JSON.stringify(d), { ...o, headers: { 'content-type': 'application/json', ...o.headers } }); }
     static redirect(u, s = 302) { return new Response(null, { status: s, headers: { location: String(u) } }); }
@@ -1650,7 +1887,7 @@ function Audio(src) { const a = $.element('audio'); if (src !== undefined) a.src
 Audio.prototype = interfaces.HTMLAudioElement.prototype;
 
 own(window, { ...kinds, ...interfaces, Window, Image, Option, Audio, DOMParser, XMLSerializer, NodeFilter, TreeWalker, NodeIterator: TreeWalker, Range, Location, History, Navigator, Storage, CSSStyleDeclaration, CSSStyleSheet, StyleSheet: CSSStyleSheet, CSSRule, CSS,
-    MediaQueryList, URL, webkitURL: URL, URLSearchParams, MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry, customElements, TextEncoder, TextDecoder, Blob, File, FileReader, FormData,
+    MediaQueryList, URL, webkitURL: URL, URLSearchParams, MutationObserver, WebKitMutationObserver: MutationObserver, MutationRecord, IntersectionObserver, ResizeObserver, CustomElementRegistry, customElements, TextEncoder, TextDecoder, ReadableStream, ReadableStreamDefaultReader, ReadableStreamDefaultController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream, TransformStreamDefaultController, TextDecoderStream, TextEncoderStream, CountQueuingStrategy, ByteLengthQueuingStrategy, Blob, File, FileReader, FormData,
     Headers, Request, Response, AbortController, AbortSignal, XMLHttpRequest, XMLHttpRequestEventTarget, MessageChannel, MessagePort, history: new History(), navigator, clientInformation: navigator, performance, console, crypto,
     screen: { get width() { return $.view()[4]; }, get height() { return $.view()[5]; }, get availWidth() { return $.view()[4]; }, get availHeight() { return $.view()[5]; }, colorDepth: 8, pixelDepth: 8, orientation: { type: 'landscape-primary', angle: 0, addEventListener: nothing } },
     fetch, setTimeout, setInterval, clearTimeout, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame, webkitRequestAnimationFrame: requestAnimationFrame, requestIdleCallback, cancelIdleCallback: clearTimeout, setImmediate: undefined,
