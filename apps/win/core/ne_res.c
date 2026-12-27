@@ -116,12 +116,10 @@ winapp_info *win_ne_app_info(const char *path)
 {
     char desc[64];
     int has_desc = win_ne_description(path, desc, sizeof(desc));
-    /* not on the stack: 640 bytes each */
-    winapp_icon *icons = (winapp_icon *)win_alloc(sizeof(*icons) * WINAPP_MAX_ICONS);
-    if (!icons)
-        return NULL;
+    /* 15 KB with all: not on the task's stack */
+    winapp_icon *icons = (winapp_icon *)win_alloc(sizeof(winapp_icon) * WINAPP_MAX_ICONS);
     int count = 0;
-    for (int i = 0; i < WINAPP_MAX_ICONS; i++) {
+    for (int i = 0; icons && i < WINAPP_MAX_ICONS; i++) {
         uint8_t *d;
         uint32_t n;
         if (!group_dib(path, 0, 0, NULL, i, &d, &n))

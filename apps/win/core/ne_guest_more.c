@@ -582,6 +582,8 @@ static __attribute__((noinline)) int shell_more(args *a, ne_user *u, unsigned op
         return 1;
     case 262:                           /* DriveType(drive): 0 = A: */
         *v = GetDriveType((int)dw(a, 4));
+        if (*v == DRIVE_CDROM)          /* as KERNEL's */
+            *v = DRIVE_REMOTE;
         return 1;
     }
     return 0;
