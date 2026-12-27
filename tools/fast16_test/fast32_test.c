@@ -983,6 +983,7 @@ static int program(uint32_t seed)
 static void crash(int signal, siginfo_t *info, void *context)
 {
 #if F32_PAST_PAGES
+    if (signal == SIGSEGV && past_stand_trap(&((ucontext_t *)context)->uc_mcontext, (uint32_t)(uintptr_t)info->si_addr)) return;
     if (signal == SIGSEGV && past_stand_fault((uint32_t)(uintptr_t)info->si_addr)) {
         if (past_touched && f32p_running) {                         /* C has a way there that does not know of these pages */
             const mcontext_t *const m = &((ucontext_t *)context)->uc_mcontext;
@@ -1090,6 +1091,7 @@ int main(int argc, char **argv)
     printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
 #if F32_PAST_PAGES
+    printf("exceptions of traces: %lu\n", past_stand_traps);
     printf("past the cache: %u sets of pages by the test, %u by fast32p; %u touched, %u of them within fast32p; %u pieces moved; %u accesses timed; %u blocks\n",
            past_begun, past_stats.begun - past_begun, past_stats.touched, past_inside, past_stats.moved, past_stats.timed, past_stand_blocks / 2u);
 #endif
@@ -1098,7 +1100,8 @@ int main(int argc, char **argv)
            jit32_stats.attempts, jit32_stats.insns, jit32_stats.links, jit32_stats.killed, jit32_stats.evicted,
            jit32_stats.compactions, jit32_stats.flushes);
 #if VGA_LENDS
-    printf("display memory: lent %u times\n", vga_lends);
+    extern unsigned lent_codes;
+    printf("display memory: lent %u times, %u of them with a copy of the code\n", vga_lends, lent_codes);
 #endif
 #endif
     return failed != 0;

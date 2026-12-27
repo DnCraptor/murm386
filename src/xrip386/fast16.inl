@@ -442,6 +442,7 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
             return f16_ms(native);
         case 71: return s->stacks;
         case 72: return s->synth_us / 1000u;
+        case 73: return s->codes;
         case 77: return s->service_us / 1000u;
         case 78: return s->services;
         case 79: return s->poll_us / 1000u;
@@ -449,6 +450,10 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
         case 102: return s->card_sectors;
         case 103: return s->card_commands;
         case 104: return s->card_us / 1000u;
+#if FAST16_JIT && FAST32
+        case 113: return f32p_traps;
+        case 114: return jit32_stats.trapped;
+#endif
         default: return 0;                  /* (74 to 76: the name of the program) */
     }
 }

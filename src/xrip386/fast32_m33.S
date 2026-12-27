@@ -47,6 +47,7 @@
 #include "fast16_jit.h"
 #include "../fpu_state.h"
 #ifdef F32_PAGED
+#define F32_RUN JIT32P_RUN
 #define fast32_run fast32p_run
 #define fast32_cold fast32p_cold
 #define fast32_tables fast32p_tables
@@ -73,6 +74,8 @@
 #define f32j_fld80 f32pj_fld80
 #define f32j_fst64 f32pj_fst64
 #define f32j_fst80 f32pj_fst80
+#else
+#define F32_RUN JIT32_RUN
 #endif
 #define F32_TRACES FAST16_JIT
     .syntax unified
@@ -122,6 +125,7 @@
 #define X_FRAME   -112          /* sp, for K_RET */
 #define X_MEMORY  -120          /* where address 0 is */
 #define X_EDGES   -184          /* f32p_edges */
+#define X_LENT    -188          /* lent_code */
 /* both */
 #define X_FPT     -116          /* struct FPU for traces, or something with another word at FPU_WIDE */
 /* the frame: what a trace has there */
@@ -177,6 +181,17 @@
     COLD
 #endif
 .endm
+.macro LENT to                  /* a call of C (lent_code.h); r12 is lost */
+#ifdef F32_PAGED
+    movw    r12, #:lower16:\to
+    movt    r12, #:upper16:\to
+    ldr     lr, [r7, #X_LENT]
+    add     lr, lr, r12
+    blx     lr
+#else
+    bl      \to
+#endif
+.endm
 .macro GO to, op=b              /* a branch or call to .L\to, from both */
     .if cold
     \op\().w .Lcold_\to
@@ -214,8 +229,12 @@ fast32_cold:
 .macro PLACE d, slow            /* \d + r0 is where the operand is */
     usat    \d, #11, r0, asr #12
     ldr     \d, [r11, \d, lsl #2]
-    cmp     \d, #1
-    bls.w   \slow
+#ifdef __ARM_ARCH_8M_MAIN__      /* (shorter: the table is in SRAM, above all of the memory it leads to) */
+    cmp     \d, r11
+#else
+    cmp     \d, #F32P_BAD
+#endif
+    bhs.w   \slow
 .endm
 .macro RD ld, name, d
     PLACE   \d, 91f
@@ -638,7 +657,7 @@ fast32_run:
     EIP     r0
 .Lgo_far:                       /* EIP r0 is not in this piece of code */
     push    {r0, lr}
-    bl      f32p_code
+    LENT    f32p_code
     mov     r4, r0
     pop     {r0, lr}
     cbz     r4, .Lleave
@@ -1550,7 +1569,7 @@ fast32p_sync:
     .endif
     push    {r0-r3, r12, lr}
     CAN_FAULT
-    bl      f32p_read\name
+    LENT    f32p_read\name
     str     r0, [sp, #16]
     b       .L\where\()pop_call
 .endm
@@ -1569,7 +1588,7 @@ fast32p_sync:
     push    {r0-r3, r12, lr}
     CAN_FAULT
     \ext    r1, r2
-    bl      f32p_write\name
+    LENT    f32p_write\name
     b       .L\where\()pop_call
 .endm
 #else
@@ -1702,6 +1721,14 @@ fast32p_sync:
     mov     r12, #0             /* (traces have the rounding of the x87) */
     vmsr    fpscr, r12
     ldr     r7, =fast32_tables
+#ifdef F32_PAGED                /* (it does not look where the code is for so long) */
+    subs    r1, r8, #JIT32_RUN
+    itttt   gt                  /* (r8 may be below 0) */
+    ldrgt   r2, [r7, #X_LEFT]
+    addgt   r1, r1, r2
+    strgt   r1, [r7, #X_LEFT]
+    movgt   r8, #JIT32_RUN
+#endif
     ldrd    r9, r10, [sp, #K_NZ]
     tst     r9, #8
     ittt    ne
@@ -1778,7 +1805,7 @@ fast32p_sync:
     ldrh    r3, [r1, r2, lsl #1]
     cmp     r3, #0xF000         /* (it never becomes FREE) */
     it      lo
-    addlo   r3, r3, #(JIT32_RUN / 64)
+    addlo   r3, r3, #(F32_RUN / 64)
     strh    r3, [r1, r2, lsl #1]
     ldrb    r3, [lr, #-9]
     add     r8, r8, r3
@@ -1788,9 +1815,9 @@ fast32p_sync:
     ldr     r2, [sp, #16 + K_CPU]
     ldrb    r0, [r2, #C_INTR]
     cbnz    r0, 2f
-1:  cmp     r1, #JIT32_RUN
+1:  cmp     r1, #F32_RUN
     ite     hi
-    movhi   r8, #JIT32_RUN
+    movhi   r8, #F32_RUN
     movls   r8, r1
     sub     r1, r1, r8
     str     r1, [r12, #X_LEFT]
@@ -2024,7 +2051,7 @@ fast32p_sync:
 #ifdef F32_PAGED
 /* These are rare, in flash. The registers of the trace are where jit32_access()
  * has them. */
-    FN      f32pj_look          /* the word r0 of the table is 0 or 1: the page of the register that USAT had */
+    FN      f32pj_look          /* the word r0 of the table is F32P_BAD or more: the page of the register that USAT had */
     ldr     pc, =.Ltrace_look + 1
     FN      f32j_slow           /* the access before the call: C does it, or: */
     push    {lr}
@@ -2051,13 +2078,15 @@ fast32p_sync:
     str     r12, [sp, #36]
     subs    r4, r4, #9          /* the IT before the access once more, */
     str     r4, [sp, #44]
-    cmp     r4, #1              /* with HI, and r12 as the table would have it */
+    cmn     r4, #0              /* with LO, and r12 as the table would have it */
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
 1:  ldr     pc, =.Ltrace_slow + 1
     .balign 4
 .Lsaved_at:                     /* as the C side has it */
     .byte   0, 1, 2, 3, 4, 5, 0, 6, 0, 7, 8, 0, 9, 0, 10, 0
+    FN      f32pj_trapped       /* an access of a trace that has no such check (f32p_trap()) */
+    ldr     pc, =.Ltrace_trapped + 1
     FN      f32pj_leave         /* the interpreter runs on with this instruction (site_t) */
     ldr     pc, =.Ltrace_leave + 1
     .ltorg
@@ -2079,6 +2108,16 @@ fast32p_sync:
     str     r0, [sp]
     pop     {r0-r5, r7, r9, r10, r12, lr}
     pop     {pc}
+.Ltrace_trapped:
+    push    {lr}
+    push    {r0-r5, r7, r9, r10, r12, lr}
+    ldr     r2, =jit32_trap
+    ldrd    r0, r1, [r2]
+    str     r0, [sp, #44]       /* (its site is right there) */
+    vpush   {s8-s15}
+    bl      jit32_trapped
+    vpop    {s8-s15}
+    b       .Ltrace_leaves
 .Ltrace_slow:                   /* (lr is on the stack already) */
     vpush   {s8-s15}
     vmrs    r4, fpscr
@@ -2235,7 +2274,7 @@ fast32p_sync:
     mov     r0, r3
     mov     r3, #512
     CAN_FAULT
-    bl      f32_string_near
+    LENT    f32_string_near
     cbnz    r0, .Lstring_flags
 #ifdef F32_PAGED                /* the rest after a look at the IRQs */
     mov     r4, r6
@@ -2261,7 +2300,7 @@ fast32p_sync:
     mov     r2, r3
     movs    r3, #1
     CAN_FAULT
-    bl      f32_string_near
+    LENT    f32_string_near
 .Lstring_flags:                 /* CMPS and SCAS left lazy flags */
     ldr     r3, [r7, #X_STATE]
     ldrb    r0, [r3, #S_FLAGSOP]
@@ -3547,7 +3586,7 @@ fast32p_sync:
     mov     r0, r3
     vmov    r3, s0
     vstr    s1, [sp]
-    bl      fpu_arith_odd
+    LENT    fpu_arith_odd
     add     sp, sp, #8
     pop     {r0-r3, r12, pc}
 /* (opcode - D8, ModR/M, address) */
@@ -4094,6 +4133,7 @@ fast32p_sync:
     .section HOT_DATA, "aw", %progbits
     .balign 8
 #ifdef F32_PAGED
+    .space  8                   /* X_LENT */
     .global fast32p_edges
     .type fast32p_edges, %object
     .size fast32p_edges, 64
