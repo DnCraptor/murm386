@@ -6130,11 +6130,14 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     } else {
         /* only resize the properties */
         list_del(&sh->header.link);
-        sh_alloc = js_realloc(ctx, get_alloc_from_shape(sh),
-                              get_shape_size(new_hash_size, new_size));
+        /* murm386: js_realloc() would make the error, and that can start the
+           garbage collector, while the shape is not in its list */
+        sh_alloc = js_realloc_rt(ctx->rt, get_alloc_from_shape(sh),
+                                 get_shape_size(new_hash_size, new_size));
         if (unlikely(!sh_alloc)) {
             /* insert again in the GC list */
             list_add_tail(&sh->header.link, &ctx->rt->gc_obj_list);
+            JS_ThrowOutOfMemory(ctx);
             return -1;
         }
         sh = get_shape_from_alloc(sh_alloc, new_hash_size);
@@ -22659,6 +22662,7 @@ typedef struct JSFunctionDef {
     int scope_first;    /* index into vd->vars of first lexically scoped variable */
     int scope_size;     /* allocated size of fd->scopes array */
     int scope_count;    /* number of entries used in the fd->scopes array */
+    int scope_failed;   /* murm386: push_scope() calls that had no memory */
     JSVarScope *scopes;
     JSVarScope def_scope_array[4];
     int body_scope; /* scope of the body of the function or eval */
@@ -24698,12 +24702,18 @@ static int push_scope(JSParseState *s) {
             if (fd->scopes == fd->def_scope_array) {
                 new_buf = js_realloc(s->ctx, NULL, new_size * sizeof(*fd->scopes));
                 if (!new_buf)
-                    return -1;
+                    goto fail;
                 memcpy(new_buf, fd->scopes, fd->scope_count * sizeof(*fd->scopes));
             } else {
                 new_buf = js_realloc(s->ctx, fd->scopes, new_size * sizeof(*fd->scopes));
-                if (!new_buf)
+                if (!new_buf) {
+                fail:
+                    /* murm386: nobody looks at the result, so pop_scope() has
+                       to know, and the function does not get compiled */
+                    fd->scope_failed++;
+                    fd->has_compile_error = true;
                     return -1;
+                }
             }
             fd->scopes = new_buf;
             fd->scope_size = new_size;
@@ -24738,6 +24748,10 @@ static void pop_scope(JSParseState *s) {
         /* disable scoped variables */
         JSFunctionDef *fd = s->cur_func;
         int scope = fd->scope_level;
+        if (fd->scope_failed) {
+            fd->scope_failed--;
+            return;
+        }
         emit_op(s, OP_leave_scope);
         emit_u16(s, scope);
         fd->scope_level = fd->scopes[scope].parent;
@@ -37061,6 +37075,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         assert(label_slots[i].first_reloc == NULL);
     }
 
+    if (dbuf_error(&bc_out))            /* murm386: it is shorter than the positions say */
+        goto fail;
     /* more jump optimizations */
     patch_offsets = 0;
     for (i = 0, jp = s->jump_slots; i < s->jump_count; i++, jp++) {

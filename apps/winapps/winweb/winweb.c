@@ -1386,15 +1386,13 @@ static bool frames_show(HDC dc)
     bool any = false;
     for (page *p = now; p; p = page_next(now, p)) {
         frame *const f = page_frame(p);
-        int w, h, w_was, h_was;
         if (!f || !frame_due(f) || (page_sheet(p) && !rest_stopped))
             continue;
         any = true;
         if (dc) {
-            frame_view(f, &w_was, &h_was);
+            if (f->laid_w && (f->laid_w != f->box_w || f->laid_h != f->box_h))
+                f->own->resized = true;
             frame_layout(f, dc);
-            frame_view(f, &w, &h);
-            f->own->resized = f->own->resized || w != w_was || h != h_was;
         }
     }
     return any;
@@ -3552,13 +3550,16 @@ page *host_frame_blank(frame *f)
 
 bool host_scripts(const page *p) { return scripts_on && (!page_frame(p) || page_frame(p)->own->scripts); }
 
-/* Whether it is to be loaded: nobody sees some of them, but scripts may need these */
+/* Whether it is to be loaded: nobody sees some of them, but scripts may need these.
+ * What another server shows further down (advertisements, most often) waits until it
+ * is nearly in sight: a page with scripts takes about 350 KB. */
 static bool frame_is_next(const frame *f)
 {
-    const char *const t = frame_says(f, "loading");
-    if (!f->own->wanted || !f->n)
+    const char *const t = frame_says(f, "loading"), *const url = f->own->wanted;
+    if (!url || !f->n)
         return false;
-    if (t && same_text(t, "lazy")) {
+    if ((t && same_text(t, "lazy")) ||
+        (f->box_w && f->box_h && begins(url, "http") && !same_site(url, here_url()))) {
         RECT r;
         if (!f->box_h || !node_place(f->up, f->n, &r))
             return false;
@@ -3698,6 +3699,13 @@ static bool frame_load(frame *f)
 /* The next one that waits. False: none does. */
 static bool frame_next(void)
 {
+    bool any = false;
+    for (page *p = now; p && !any; p = page_next(now, p))
+        for (const frame *f = page_frames(p); f && !any; f = f->next)
+            any = f->own->wanted != NULL;
+    if (!any || rest_stopped)
+        return false;
+    show_due();                         /* where they are */
     for (page *p = now; p && !rest_stopped; p = page_next(now, p))
         for (frame *f = page_frames(p); f; f = f->next)
             if (frame_is_next(f))

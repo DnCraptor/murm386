@@ -901,9 +901,13 @@ was reported in the captured benchmark round.
   bitmap in memory: while murmulator.ru is loaded, 9 times instead of 23.
 - [x] Verified on hardware: the mouse and the fields of `WEB`; WinWeb's keys
   and that nothing flickers while a page is loaded.
-- [ ] WinWeb shows a frame (`<iframe>`) as a link to its page, a script gets
-  no `contentWindow` of it. So reCAPTCHA, which is made of two frames, cannot
-  be shown; Google Search asks for it after its own check of the browser.
+- [x] WinWeb shows frames (`<iframe>`, `<frameset>`): pages with styles, scripts
+  and a window of their own, `postMessage()` between them; the compiled code of
+  a script is there once for all of them.
+- [ ] Verify on hardware: frames, how much memory is left with several of them.
+- [ ] reCAPTCHA (two frames) in WinWeb has not been tried: whether it fits into
+  the memory, and whether Google accepts it. Google Search asks for it after its
+  own check of the browser.
 - [ ] WinWeb has no canvas, no WebP, no fonts of the network, no shadows;
   `localStorage` is forgotten when it ends. A page's files come one after
   another.

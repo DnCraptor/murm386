@@ -22,9 +22,12 @@ const error = (name, text) => new DOMException(text || name, name);
 
 /* ---- errors ---- */
 
+/* "Date", "Map", "Error" ... also for what comes from another page */
+const sort_of = (v) => Object.prototype.toString.call(v).slice(8, -1);
+
 function text_of(e) {
     try {
-        if (e instanceof Error) return e.name + ': ' + e.message + (e.stack ? '\n' + e.stack : '');
+        if (sort_of(e) === 'Error' || e instanceof DOMException) return e.name + ': ' + e.message + (e.stack ? '\n' + e.stack : '');
         if (typeof e === 'object' && e) return JSON.stringify(e) || String(e);
         return String(e);
     } catch (x) { return '?'; }
@@ -1870,18 +1873,20 @@ function window_of(id) {
     return far_windows.get(id);
 }
 
+const errors = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
 function copy(v, seen = new Map()) {
     if (typeof v !== 'object' || v === null) { if (typeof v === 'function' || typeof v === 'symbol') throw error('DataCloneError'); return v; }
     if (seen.has(v)) return seen.get(v);
     let to;
     if (Array.isArray(v)) { seen.set(v, to = []); for (const k of Object.keys(v)) to[k] = copy(v[k], seen); to.length = v.length; return to; }
-    if (v instanceof Date) return new Date(+v);
-    if (v instanceof RegExp) return new RegExp(v.source, v.flags);
-    if (v instanceof ArrayBuffer) return v.slice(0);
+    const sort = sort_of(v);
+    if (sort === 'Date') return new Date(+v);
+    if (sort === 'RegExp') return new RegExp(v.source, v.flags);
+    if (sort === 'ArrayBuffer') return v.slice(0);
     if (ArrayBuffer.isView(v)) return v.slice ? v.slice() : new DataView(v.buffer.slice(0), v.byteOffset, v.byteLength);
-    if (v instanceof Map) { seen.set(v, to = new Map()); for (const [k, x] of v) to.set(copy(k, seen), copy(x, seen)); return to; }
-    if (v instanceof Set) { seen.set(v, to = new Set()); for (const x of v) to.add(copy(x, seen)); return to; }
-    if (v instanceof Error) { to = new v.constructor(v.message); to.stack = v.stack; return to; }
+    if (sort === 'Map') { seen.set(v, to = new Map()); for (const [k, x] of v) to.set(copy(k, seen), copy(x, seen)); return to; }
+    if (sort === 'Set') { seen.set(v, to = new Set()); for (const x of v) to.add(copy(x, seen)); return to; }
+    if (sort === 'Error') { to = new (errors[v.name] || Error)(v.message); to.stack = v.stack; return to; }
     if (v instanceof Blob) return v;
     if (v.nodeType) throw error('DataCloneError');
     seen.set(v, to = {});
