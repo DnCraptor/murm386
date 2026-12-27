@@ -92,6 +92,25 @@ static int parse_rgb(const char *s, COLORREF *c)
     return 1;
 }
 
+/* the colours that are others in Windows 95, by the look */
+void user_look_colors(void)
+{
+    static const struct { uint8_t i; COLORREF c31, c95; } diff[] = {
+        { COLOR_INACTIVECAPTION, RGB(255, 255, 255), RGB(128, 128, 128) },
+        { COLOR_INACTIVECAPTIONTEXT, RGB(0, 0, 0), RGB(192, 192, 192) },
+        { COLOR_MENU, RGB(255, 255, 255), RGB(192, 192, 192) },
+        { COLOR_APPWORKSPACE, RGB(255, 255, 255), RGB(128, 128, 128) },
+    };
+    for (unsigned k = 0; k < sizeof(diff) / sizeof(diff[0]); k++) {
+        COLORREF c = U.look95 ? diff[k].c95 : diff[k].c31;
+        wbrush *b = (wbrush *)win_handle_get(sys_brushes[diff[k].i], WOBJ_BRUSH);
+        sys_colors[diff[k].i] = c;
+        if (b)
+            b->color = c;
+    }
+    user_load_colors();
+}
+
 /* the colours of WIN.INI [colors], at start-up */
 void user_load_colors(void)
 {
@@ -417,6 +436,17 @@ BOOL WINAPI SystemParametersInfo(UINT action, UINT param, LPVOID pv, UINT ini)
         }
         user_repaint_all();
         break;
+    case SPI_GETWORKAREA:
+        if (!pv)
+            return FALSE;
+        user_work_area((RECT *)pv);
+        return TRUE;
+    case SPI_SETWORKAREA: {             /* NULL: the whole screen */
+        RECT all = { 0, 0, win_sys.screen.width, win_sys.screen.height };
+        if (!pv || !IntersectRect(&U.work, (const RECT *)pv, &all))
+            SetRectEmpty(&U.work);
+        break;
+    }
     case SPI_SETDOUBLECLICKTIME:
         SetDoubleClickTime(param);
         if (ini & SPIF_UPDATEINIFILE) {
@@ -441,10 +471,11 @@ BOOL WINAPI SystemParametersInfo(UINT action, UINT param, LPVOID pv, UINT ini)
 int WINAPI GetSystemMetrics(int i)
 {
     int sw = win_sys.screen.width, sh = win_sys.screen.height;
+    RECT work;
     switch (i) {
     case SM_CXSCREEN: return sw;
     case SM_CYSCREEN: return sh;
-    case SM_CXVSCROLL: case SM_CYHSCROLL: return UM_SCROLL;
+    case SM_CXVSCROLL: case SM_CYHSCROLL: return U.look95 ? UM_SCROLL - 1 : UM_SCROLL;
     case SM_CYCAPTION: return UM_CAPTION + 1;
     case SM_CXBORDER: case SM_CYBORDER: return UM_BORDER;
     case SM_CXDLGFRAME: case SM_CYDLGFRAME: return UM_FRAME;
@@ -452,8 +483,11 @@ int WINAPI GetSystemMetrics(int i)
     case SM_CXICON: case SM_CYICON: return UM_ICON;
     case SM_CXCURSOR: case SM_CYCURSOR: return 32;
     case SM_CYMENU: return 18;
-    case SM_CXFULLSCREEN: return sw;
-    case SM_CYFULLSCREEN: return sh - UM_CAPTION - 1;
+    case SM_CXFULLSCREEN:
+    case SM_CYFULLSCREEN:
+        user_work_area(&work);
+        return i == SM_CXFULLSCREEN ? work.right - work.left :
+                                      work.bottom - work.top - UM_CAPTION - 1;
     case SM_CXMIN: return 100;
     case SM_CYMIN: return UM_CAPTION + 2 * UM_FRAME + 1;
     case SM_CXSIZE: case SM_CYSIZE: return UM_CAPTION;
@@ -634,6 +668,18 @@ int user_draw_text(HDC dc, LPCSTR s, int n, RECT *rc, UINT fmt)
             rc->right = rc->left + w;
             rc->bottom = rc->top + lh;
             return lh;
+        }
+        char cut[128];
+        if ((fmt & DT_END_ELLIPSIS) && w > width) {     /* as much as fits before "..." */
+            int k = 0, dots = seg_width(dc, "...", 3, fmt, tabw);
+            while (k < n && k < (int)sizeof(cut) - 4 &&
+                   seg_width(dc, s, k + 1, fmt, tabw) + dots <= width)
+                k++;
+            memcpy(cut, s, (size_t)k);
+            lstrcpy(cut + k, "...");
+            s = cut;
+            n = k + 3;
+            w = seg_width(dc, s, n, fmt, tabw);
         }
         if (fmt & DT_VCENTER)
             y = rc->top + (rc->bottom - rc->top - lh) / 2;

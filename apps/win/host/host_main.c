@@ -233,6 +233,8 @@ void host_script_idle(uint32_t now)
                 host_push_mouse(mx, my, btn | 1);
                 host_push_mouse(mx, my, btn);
             }
+        } else if (!strcmp(cmd, "look")) {
+            SetLookN(x);                /* 95 or 31, as a shell asks for it */
         } else if (!strcmp(cmd, "key")) {
             sscanf(rest, "%255s", a);
             key(parse_vk(a), 1);

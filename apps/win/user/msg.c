@@ -98,6 +98,16 @@ void user_post(HWND h, UINT m, WPARAM wp, LPARAM lp)
     q_put(&msg);
 }
 
+int user_posted(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    for (int i = 0; i < q_count; i++) {
+        const MSG *q = q_at(i);
+        if (q->hwnd == h && q->message == m && q->wParam == wp && q->lParam == lp)
+            return 1;
+    }
+    return 0;
+}
+
 void user_purge_window(HWND h)
 {
     for (int i = q_count - 1; i >= 0; i--)
@@ -321,10 +331,17 @@ void win_ddi_key_event(int vk, int sc, int down)
     /* a system-modal window has the keys: it active */
     if (down && GetSysModalWindow() && user_sysmodal_blocks(U.active))
         SetActiveWindow(GetSysModalWindow());
-    /* Ctrl+Esc (also Ctrl+Shift+Esc) opens the Task List. */
+    /* Ctrl+Esc (also Ctrl+Shift+Esc) opens the Task List; the taskbar's
+     * Start menu, if there is one, as the Windows keys do. */
     if (vk == VK_ESCAPE && ctrl && !alt) {
-        if (down && !was && U.desktop && !GetSysModalWindow())
+        if (down && !was && U.desktop && !GetSysModalWindow() &&
+            (key_down(VK_SHIFT) || !user_shell_taskman()))
             user_post(U.desktop->h, WM_SYSCOMMAND, SC_TASKLIST, 0);
+        return;
+    }
+    if ((vk == VK_LWIN || vk == VK_RWIN) && GetTaskmanWindow()) {
+        if (down && !was && !GetSysModalWindow())
+            user_shell_taskman();
         return;
     }
     wwnd *target = U.focus;
@@ -1185,6 +1202,7 @@ void user_task_ended(HTASK task)
     for (int i = 0; i < NTIMERS; i++)
         if (timers[i].used && timers[i].task == task)
             timers[i].used = 0;
+    user_shell_task_ended(task);
     user_unregister_task_classes(task);
     for (int i = q_count - 1; i >= 0; i--)
         if (qtask[(q_head + i) % QSIZE] == task)
