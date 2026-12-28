@@ -140,3 +140,5 @@ firmware/m2p2p-386-HSTX-504-P66-3e7973a0-past-end-stats.uf2: the ends of pages p
 firmware/m2p2p-386-HSTX-504-P66-ec1d50b3-display16-stats.uf2: 16-bit code writes to and reads from the display directly (mode 13h, mode Y, EGA planes); merged with main 4fd608d2. With statistics (JITMODE).
 
 firmware/m2p2p-386-HSTX-504-P66-3e731155-mcga-stats.uf2: with MCGA, EGA, Hercules, TGA and VGA 128K the rest of the display buffer goes to the traces, and mode 13h is written directly (docs/FDOS-JIT-architecture.md, 79.27); merged with main e0ba8028. With statistics (JITMODE).
+
+firmware/m2p2p-386-HSTX-504-P66-0000941c-room-stats.uf2: 0000941c with FAST16_STATS: rare code of fast16 and XRIP in flash, its SRAM is for the traces.
