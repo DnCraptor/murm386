@@ -141,4 +141,5 @@ firmware/m2p2p-386-HSTX-504-P66-ec1d50b3-display16-stats.uf2: 16-bit code writes
 
 firmware/m2p2p-386-HSTX-504-P66-3e731155-mcga-stats.uf2: with MCGA, EGA, Hercules, TGA and VGA 128K the rest of the display buffer goes to the traces, and mode 13h is written directly (docs/FDOS-JIT-architecture.md, 79.27); merged with main e0ba8028. With statistics (JITMODE).
 
-firmware/m2p2p-386-HSTX-504-P66-0000941c-room-stats.uf2: 0000941c with FAST16_STATS: rare code of fast16 and XRIP in flash, its SRAM is for the traces.
+firmware/m2p2p-386-HSTX-504-P66-0000941c-room-stats.uf2: 0000941c with FAST16_STATS: rare code of fast16 and XRIP in flash, its SRAM is for the traces. Does not start (the heap).
+firmware/m2p2p-386-HSTX-504-P66-b5a16dbc-room2-stats.uf2: b5a16dbc with FAST16_STATS: the same with the heap repaired.
