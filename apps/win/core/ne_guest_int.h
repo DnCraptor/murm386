@@ -93,6 +93,7 @@ typedef struct ne_user {
      * search, the last error, the environment's block */
     uint32_t dta;
     uint8_t searched;
+    uint32_t notify;                    /* TOOLHELP's NotifyRegister: the procedure (ne_guest_sys.c) */
     uint16_t dos_error;
     uint16_t env;
     /* its icons (kind 2) and cursors (1), by number or name: nimages

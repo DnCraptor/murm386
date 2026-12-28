@@ -308,8 +308,11 @@ TOOLHELP's TimerCount, MemManInfo and SystemHeapInfo
 (the memory as GetFreeSpace has it), TaskFirst, TaskNext,
 TaskFindHandle, ModuleFirst, ModuleNext, ModuleFindName and
 ModuleFindHandle (WINN's modules), MemoryRead and MemoryWrite,
-NotifyRegister and InterruptRegister (taken, never called); the heaps'
-walks find nothing. VER's GetFileVersionInfo(Size), VerQueryValue, GetFileResource(Size),
+NotifyRegister (a task's start and end, NFY_STARTTASK and NFY_EXITTASK, told
+in that task to every other program that asked, until one returns nonzero: how
+WinBench 96 learns that a test's program has ended; the rest of the
+notifications are never made) and NotifyUnRegister, InterruptRegister (taken,
+never called); the heaps' walks find nothing. VER's GetFileVersionInfo(Size), VerQueryValue, GetFileResource(Size),
 VerLanguageName, VerFindFile and VerInstallFile (a copy, expanded by
 LZEXPAND's LZCopy); LZEXPAND's files compressed by COMPRESS.EXE ("SZDD"), read expanded
 (LZOpenFile finds FILE.TX_ for FILE.TXT, LZInit, LZRead, LZSeek, LZCopy,

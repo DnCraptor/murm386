@@ -497,6 +497,7 @@ typedef struct wtask {
     HANDLE    queue;            /* SetTaskQueue's (0: the task) */
     int       events;           /* PostEvent's, not yet taken by WaitEvent */
     int       edges;            /* its caption windows have Windows 95's frame in that look */
+    HTASK     parent;           /* the task that started it (WinExec); 0: WINN itself */
 } wtask;
 
 void   task_init(void);
