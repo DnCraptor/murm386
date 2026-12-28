@@ -403,7 +403,7 @@ static uint32_t branch_bits(uint32_t at, uint32_t to, bool link);
 static void mark(uint32_t lo, uint32_t hi)              /* EIPs */
 {
     if (paged) { lo = physical_of(lo); hi = physical_of(hi); }
-    for (uint32_t b = lo >> XLAT_CODE_BLOCK_SHIFT; b <= (hi - 1u) >> XLAT_CODE_BLOCK_SHIFT; ++b)
+    for (uint32_t b = (lo > 3u ? lo - 3u : 0u) >> XLAT_CODE_BLOCK_SHIFT; b <= (hi - 1u) >> XLAT_CODE_BLOCK_SHIFT; ++b)
         xlat_code_map[(b & 0x3FFFu) >> 3] |= (uint8_t)(1u << (b & 7u));
     lo &= 0xFFFFFu;             /* (across 1 MB: fast16's traces begin with none) */
     hi &= 0xFFFFFu;
@@ -498,6 +498,7 @@ static bool is_soft(uint32_t address) { return soft_number(address) < SOFT; }
 
 bool jit32_written(uint32_t address, uint32_t size)
 {
+    if (fast32_16) { if (size) jit16_wrote(address, size); return false; }
     if (!J || !size || address >= jit32_code + jit32_code_size || address + size <= jit32_code) return false;
     const uint32_t from = address > jit32_code ? address : jit32_code;
     const uint32_t end = address + size < jit32_code + jit32_code_size ? address + size : jit32_code + jit32_code_size;
@@ -3534,7 +3535,6 @@ static __attribute__((noinline)) void cool_down(void)
     ticks = PERIOD;
     tick(0);
     for (unsigned k = 0; k < n_traces; ++k) TRACE_AT(k)->misses >>= 1;
-    if (fast32_paged && fast32_asked >= FAST32_LONG_ASKED) fast32_other(false);         /* (all is anew then) */
 }
 void JIT32_SRAM(jit32_tick)(uint32_t count)
 {

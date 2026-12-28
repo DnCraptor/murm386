@@ -14,11 +14,13 @@
 #define F32_HOT(name) __attribute__((noinline, used, section(".fast32.both"))) name
 #define F32_FLAT(name) __attribute__((noinline, used, section(".fast32.text"))) name     /* only in this variant */
 #define F32_PAGED(name) __attribute__((noinline, used, section(".fast32p.text"))) name
+#define F32_SIXTEEN(name) __attribute__((noinline, used, section(".fast32s.text"))) name
 #define F32_PAGED_DATA __attribute__((section(".fast32p.data")))
 #else
 #define F32_HOT(name) F32_CODE(name)
 #define F32_FLAT(name) F32_CODE(name)
 #define F32_PAGED(name) F32_CODE(name)
+#define F32_SIXTEEN(name) F32_CODE(name)
 #define F32_PAGED_DATA
 #endif
 #if !(defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__))
@@ -150,18 +152,15 @@ static __attribute__((noinline)) void f16_tables(uint8_t what)
     extern const uint32_t fast16_protected[][3], fast16_io[][3], fast16_protected_end[][3];
     const uint32_t (*e)[3] = fast16_protected;
     if ((what == F16_REAL) != (f16_tables_are == F16_REAL)) {
-        extern const uint32_t fast16_flat[][3], fast16_flat_end[][3];
+        extern const uint32_t fast16_own[][3], fast16_own_end[][3];
         const unsigned to = what == F16_REAL ? 1 : 2;
         for (; e != fast16_io; ++e) fast16_tables[(*e)[0]] = (*e)[to];
-        if (to == 1 || !fast32_paged)           /* (what is only there with that variant) */
-            for (e = fast16_flat; e != fast16_flat_end; ++e) fast16_tables[(*e)[0]] = (*e)[to];
+        if (to == 1 || fast32_16)               /* (what is only there with that variant) */
+            for (e = fast16_own; e != fast16_own_end; ++e) fast16_tables[(*e)[0]] = (*e)[to];
     }
     if ((what == F16_NO_IO) != (f16_tables_are == F16_NO_IO))
         for (e = fast16_io; e != fast16_protected_end; ++e) fast16_tables[(*e)[0]] = (*e)[what == F16_NO_IO ? 2 : 1];
     f16_tables_are = what;
-#if XLAT        /* 16-bit code only for some time: the other variant is better (jit32_tick()) */
-    if (what != F16_REAL && fast32_paged && !(cr0 & CR0_PG) && fast32_asked < FAST32_LONG_ASKED) ++fast32_asked;
-#endif
 }
 /* The other variant of fast32 comes: nothing may lead into this one. */
 void fast32_tables_away(void) { if (f16_tables_are != F16_REAL) f16_tables(F16_REAL); }

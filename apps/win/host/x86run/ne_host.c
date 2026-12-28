@@ -125,16 +125,30 @@ static void ext_start(void)
     ext.size = size;
 }
 
+/* As ne_guest_dos.c's wrote() */
+static void wrote(uint32_t linear, uint32_t bytes)
+{
+#ifdef XRIP_TRACES
+    void xrip_host_wrote(uint32_t linear, uint32_t bytes);
+    xrip_host_wrote(linear, bytes);
+#else
+    (void)linear;
+    (void)bytes;
+#endif
+}
+
 static int host_alloc_any(void *o, uint32_t bytes, uint32_t *linear)
 {
     ext_start();
     if (ne_pool_alloc(&ext, bytes, linear)) {
         memset(X86RUN_RAM + *linear, 0xa5, ne_pool_round(bytes));
+        wrote(*linear, bytes);
         return 1;
     }
     if (!host_alloc(o, bytes, linear))
         return 0;
     dos_used += ne_pool_round(bytes);
+    wrote(*linear, bytes);
     return 1;
 }
 
@@ -145,6 +159,7 @@ static int host_alloc_ext(void *o, uint32_t bytes, uint32_t *linear)
     if (!ne_pool_alloc(&ext, bytes, linear))
         return 0;
     memset(X86RUN_RAM + *linear, 0xa5, ne_pool_round(bytes));
+    wrote(*linear, bytes);
     return 1;
 }
 
@@ -153,6 +168,7 @@ static int host_alloc_low(void *o, uint32_t bytes, uint32_t *linear)
     if (!host_alloc(o, bytes, linear))
         return 0;
     dos_used += ne_pool_round(bytes);
+    wrote(*linear, bytes);
     return 1;
 }
 
@@ -194,6 +210,7 @@ static int host_write(void *o, uint32_t linear, const void *data, uint32_t bytes
     if (!win_ne_guest_mapped(linear, bytes))
         return 0;
     memcpy(X86RUN_RAM + linear, data, bytes);
+    wrote(linear, bytes);
     return 1;
 }
 

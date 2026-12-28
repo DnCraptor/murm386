@@ -947,9 +947,15 @@ was reported in the captured benchmark round.
   registers, far transfers and the x87 of Win16 code inside fast16
   (docs/FDOS-JIT-architecture.md, 81). WINN and the firmware must both be
   new; JITMODE after Delphi's start shows what is left of XRIP.
-- [ ] Traces for 16-bit protected mode (81.1): Win16 code has none, those of
-  fast32 are for Win32 only. First see in JITMODE how much of the time the
-  guest's code takes now.
+- [x] Traces for 16-bit protected mode (81.1): Win16 code has them, too. WINN
+  tells the firmware of what it writes into the guest's memory (INT 2Fh
+  AX=E30Dh BX=4).
+- [ ] Try them on a board, WINN and the firmware both new: CHESS.EXE and
+  GOMOKU.EXE of the Mind Games pack (a move of the computer), Delphi's start
+  and a project compiled in it. JITMODE after that: the share of the traces,
+  how many were made, evicted and killed.
+- [ ] Delphi's start gains little by traces (3 %): most of its code runs once.
+  What is left there is the interpreter itself, segment loads, far transfers.
 - [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),
   Cinepak.
 - [x] Win32s' functions (Unicode, file mappings, named objects, serial
