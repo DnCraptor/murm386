@@ -338,6 +338,7 @@ static struct jit32_memory {
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[MOST(JIT16_TRACES, JIT32_TRACES)];
+    uint32_t bare_lo, bare_hi;  /* code_written() */
     uint32_t mixed[MIXED];      /* heads of loops whose checks failed often; instructions with such a look() */
     unsigned n_mixed;
     uint32_t often[OFTEN];      /* instructions that traces end at (TO_AGAIN), often */
@@ -3443,6 +3444,7 @@ bool jit32_record_end(bool stuck)
     number[n_traces] = (uint16_t)id;
     start[n_traces + 1u] = (uint16_t)(start[n_traces] + words);
     n_traces++;
+    J->bare_hi = 0;
     const uint32_t heat = rec.jumps * T.n * JIT16_WORTH / 128u;
     HEATS[id] = (uint16_t)(heat < 0x9000u ? heat : 0x9000u);
     enter(rec.head_cs, rec.head, at | 1u);

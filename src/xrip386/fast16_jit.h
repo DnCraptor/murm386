@@ -89,7 +89,6 @@ void jit16_protected_start(uint8_t *arena, uint32_t size);      /* they are of 1
 void jit16_protected_stop(void);                        /* and are not any more: jit16_ready() */
 bool jit16_protected_ready(uint32_t extended);          /* before fast16_run() */
 void jit16_wrote(uint32_t linear, uint32_t size);       /* near their code; */
-void jit16_host_wrote(uint32_t linear, uint32_t size);  /* anywhere, by a native program */
 bool jit16_full(void);                  /* they could use more */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */

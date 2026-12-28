@@ -48,7 +48,7 @@ enum { AX, CX, DX, BX, SP, BP, SI, DI };
 
 /* fast16_m33.S. _b: in traces that look for marks before they store */
 extern void f16j_refill(void), f16j_link(void), f16j_link_b(void), f16j_goto(void), f16j_goto_b(void), f16j_far(void), f16j_far_b(void),
-    f16j_interp(void), f16j_step(void), f16j_setsp(void), f16j_spcheck(void), f16j_string(void),
+    f16j_interp(void), f16j_step(void), f16j_setsp(void), f16j_spcheck(void), f16j_string(void), f16j_out8(void), f16j_out16(void),
     f16j_setds(void), f16j_setds_b(void), f16j_setds_ba(void),
     f16j_eread8(void), f16j_eread16(void), f16j_eread32(void), f16j_ewrite8(void), f16j_ewrite16(void), f16j_dwrite8(void), f16j_dwrite16(void),
     f16j_adc8(void), f16j_adc16(void), f16j_sbb8(void), f16j_sbb16(void),
@@ -298,6 +298,7 @@ static struct jit16_memory {
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[MOST(JIT16_TRACES, JIT16_BIG_TRACES)];      /* compact() */
+    uint32_t bare_lo, bare_hi;          /* code_written() */
 #if FAST32
     struct code code[256];              /* by number */
     unsigned n_code;
@@ -2309,6 +2310,14 @@ static void translate_insn(void)
         default: step(); break;
         }
         break;
+    case XO_IO:
+        if (in->sub != IO_OUT || !in->local) { step(); break; }
+        sync_cs(state_of(T.i));                 /* perhaps the interpreter does it: f16j_out8 */
+        arm_movw(E, A_R0, in->ip);
+        call_out(in->size == 8 ? f16j_out8 : f16j_out16, true);
+        site_behind(T.i);
+        T.host = HOST_NONE;
+        break;
     case XO_FLAG: {
         if (in->sub > FL_CMC) { step(); break; }
         if (!(T.need[T.i] & F_C)) break;
@@ -2594,11 +2603,6 @@ bool jit16_protected_ready(uint32_t size)
     cpu_state.f16.killed = 0;
     return true;
 }
-/* A native program has written there, past the interpreters. */
-void jit16_host_wrote(uint32_t linear, uint32_t size)
-{
-    if (prot && code_written(linear, linear + size)) cpu_state.f16.killed = 1;
-}
 /* jit32_written() for these traces */
 void jit16_wrote(uint32_t linear, uint32_t size)
 {
@@ -2725,6 +2729,7 @@ bool jit16_record_end(bool stuck)
     number[n_traces] = (uint16_t)id;
     start[n_traces + 1u] = (uint16_t)(start[n_traces] + words);
     n_traces++;
+    J->bare_hi = 0;
     const uint32_t heat = rec.jumps * T.n * JIT16_WORTH / 128u;
     /* (a period adds up to JIT16_PERIOD * 8: it never becomes FREE) */
     HEATS[id] = (uint16_t)(heat < 0x9000u ? heat : 0x9000u);

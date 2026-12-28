@@ -690,7 +690,7 @@ void traces_room(void)
     }
     if ((int32_t)(now - room_next) >= 0 && (FAST32_TRACES ? jit32_full() : jit16_full())) lend_room(now);
 }
-void vga_whole(bool for_good)
+void vga_make_whole(bool for_good)
 {
     room_never |= for_good;
     vga_lent_look = true;

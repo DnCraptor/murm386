@@ -129,17 +129,24 @@ static void put_code(uint32_t at, uint32_t bits)
 }
 
 static void kill(unsigned k);
-/* lo to hi was written. Is a trace gone? */
+/* lo to hi was written. Is a trace gone? A program writes to the same data
+ * between its code again and again: no trace has J->bare_lo to J->bare_hi. */
 static bool code_written(uint32_t lo, uint32_t hi)
 {
     bool gone = false;
-    for (unsigned k = 0; k < n_traces; ++k) {
-        const trace_t *const t = TRACE_AT(k);
-        for (unsigned r = 0; t->live && r < t->n_ranges; ++r)
-            if (RANGE(t, r).lo < hi && RANGE(t, r).hi > lo) {
-                kill(k);
-                gone = true;
+    if (lo < J->bare_lo || hi > J->bare_hi) {
+        uint32_t from = 0, to = UINT32_MAX;
+        for (unsigned k = 0; k < n_traces; ++k) {
+            const trace_t *const t = TRACE_AT(k);
+            for (unsigned r = 0; t->live && r < t->n_ranges; ++r) {
+                const uint32_t first = RANGE(t, r).lo, end = RANGE(t, r).hi;
+                if (first >= hi) { if (first < to) to = first; }
+                else if (end <= lo) { if (end > from) from = end; }
+                else { kill(k); gone = true; }
             }
+        }
+        J->bare_lo = from;
+        J->bare_hi = to;
     }
     for (unsigned i = 0; rec.on && i <= rec.n && i < JIT16_MAX; ++i)
         if (CS_OF(i) + rec.in[i].ip < hi && CS_OF(i) + rec.in[i].ip + rec.in[i].len > lo) rec.spoiled = true;
@@ -293,6 +300,7 @@ static void forget_all(void)
     jit16_unmarked();
     n_traces = 0;
     start[0] = 0;
+    J->bare_hi = 0;
     STATS.live = 0;
 }
 
