@@ -138,3 +138,5 @@ firmware/m2p2p-386-HSTX-504-P66-10bc651c-regs16-stats.uf2: a new generator for t
 firmware/m2p2p-386-HSTX-504-P66-3e7973a0-past-end-stats.uf2: the ends of pages past the cache are a page long (Quake; docs/FDOS-JIT-architecture.md, 79.25), motion counters for mouse event handlers (System Information); without EMM, includes main 19132f82. JITMODE counters.
 
 firmware/m2p2p-386-HSTX-504-P66-ec1d50b3-display16-stats.uf2: 16-bit code writes to and reads from the display directly (mode 13h, mode Y, EGA planes); merged with main 4fd608d2. With statistics (JITMODE).
+
+firmware/m2p2p-386-HSTX-504-P66-3e731155-mcga-stats.uf2: with MCGA, EGA, Hercules, TGA and VGA 128K the rest of the display buffer goes to the traces, and mode 13h is written directly (docs/FDOS-JIT-architecture.md, 79.27); merged with main e0ba8028. With statistics (JITMODE).
