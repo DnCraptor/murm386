@@ -943,6 +943,13 @@ was reported in the captured benchmark round.
 - [x] Verified on hardware: the Menu key of a USB and of a PS/2 keyboard.
 - [x] Win16 and Win32 programs under WINN run in the fast interpreters
   (ring 3, IOPL 0) with the traces; JITMODE shows their statistics.
+- [ ] Try on a board: API calls without a gateway in guest code, segment
+  registers, far transfers and the x87 of Win16 code inside fast16
+  (docs/FDOS-JIT-architecture.md, 81). WINN and the firmware must both be
+  new; JITMODE after Delphi's start shows what is left of XRIP.
+- [ ] Traces for 16-bit protected mode (81.1): Win16 code has none, those of
+  fast32 are for Win32 only. First see in JITMODE how much of the time the
+  guest's code takes now.
 - [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),
   Cinepak.
 - [x] Win32s' functions (Unicode, file mappings, named objects, serial

@@ -2511,6 +2511,301 @@ f16_movzx_m:
     strh    r12, [r5, r3, lsl #2]
     NEXT
     .ltorg
+
+#if defined(NO_PAGING) && defined(__ARM_ARCH_8M_MAIN__)
+    .section .fast32.text.fast16, "ax", %progbits
+#else
+    .section fast32_text, "ax", %progbits
+#endif
+/* What nearly all of them are, without a call: a selector whose descriptor is
+ * there, was used before and allows it at once. The rest goes on at
+ * f16_protected_op, with r0-r2 and r4 as they came; r9 and r10 are free (.Lrebase
+ * and .Lbatch read them again). Not with paging (S_EXT is 0): the variant of
+ * fast32 for that has no room for this and goes to f16_protected_op at once. */
+#define P_LDT 8                 /* xrip_protection (cpu.c); the GDT: at 0 */
+#define P_CPL 16
+.macro PDIRECT                  /* a doubleword at r0 is in plain memory; r3, lr lost */
+    cmp     r0, #LIMIT16
+    blo     81f
+    ldr     lr, [r6, #S_EXT]
+    sub     r3, r0, #0x100000
+    cmp     r3, lr
+    bhs     f16_protected_op
+81:
+.endm
+.macro PDESCRIPTOR              /* of the selector r12, not null: in r3 and lr; r9 lost */
+    ldr     r3, =xrip_protection
+    and     lr, r12, #4
+    add     r3, r3, lr, lsl #1
+    ldrd    r3, lr, [r3]
+    orr     r9, r12, #7
+    cmp     r9, lr
+    bhi     f16_protected_op
+    eor     r9, r9, #7
+    add     r3, r3, r9
+    ldr     lr, [r6, #S_EXT]
+    sub     r9, r3, #0x100000
+    cmp     r9, lr
+    blo     82f
+    cmp     r3, #LIMIT16
+    bhs     f16_protected_op
+    cmp     lr, #0
+    beq     f16_protected_op
+82: add     r9, r3, r11
+    ldr     r3, [r9]
+    ldr     lr, [r9, #4]
+.endm
+.macro PBASE                    /* its base in r9; lr lost */
+    lsrs    r3, r3, #16
+    bfi     r3, lr, #16, #8
+    and     lr, lr, #0xFF000000
+    orr     r9, r3, lr
+.endm
+.macro PDATA                    /* may ES, DS, FS and GS have it? The base in r9 */
+    and     r9, lr, #0x9100     /* present, a segment, used before */
+    cmp     r9, #0x9100
+    bne     f16_protected_op
+    and     r9, lr, #0x0A00     /* code that cannot be read */
+    cmp     r9, #0x0800
+    beq     f16_protected_op
+    ubfx    r9, lr, #13, #2     /* the DPL not below RPL and CPL */
+    cmp     r9, #3
+    beq     83f
+    push    {r0}
+    and     r0, r12, #3
+    cmp     r9, r0
+    ldr     r0, =xrip_protection
+    ldrb    r0, [r0, #P_CPL]
+    it      hs
+    cmphs   r9, r0
+    pop     {r0}
+    blo     f16_protected_op
+83: PBASE
+.endm
+.macro PCODE                    /* the same level, 16 bits; the base in r9 */
+    and     r9, lr, #0x9D00     /* present, code, not conforming, used before */
+    cmp     r9, #0x9900
+    bne     f16_protected_op
+    tst     lr, #0x400000
+    bne     f16_protected_op
+    push    {r0}
+    ldr     r0, =xrip_protection
+    ldrb    r0, [r0, #P_CPL]
+    ubfx    r9, lr, #13, #2
+    cmp     r9, r0
+    and     r9, r12, #3
+    it      eq
+    cmpeq   r9, r0
+    pop     {r0}
+    bne     f16_protected_op
+    PBASE
+.endm
+    .balign 4
+    .thumb_func
+    .global f16_fast_lfp
+f16_fast_lfp:              /* LES, LDS */
+    PDIRECT
+    ldr     r10, [r11, r0]
+    lsr     r12, r10, #16
+    bics    r9, r12, #3
+    beq     1f                  /* (none: the base is 0) */
+    PDESCRIPTOR
+    PDATA
+1:  ubfx    r3, r1, #3, #3
+    strh    r10, [r5, r3, lsl #2]
+    lsls    r2, r2, #31
+    beq     2f
+    strh    r12, [r6, #S_SEG + 6]
+    str     r9, [r6, #S_DS]
+    b       3f
+2:  strh    r12, [r6, #S_SEG]
+    str     r9, [r6, #S_ES]
+    ldr     r9, [r6, #S_DS]
+3:  ldr     r10, [r6, #S_SS]
+    add     lr, r7, #T_EA
+    b.w     .Lnext
+    .thumb_func
+    .global f16_fast_pop
+f16_fast_pop:              /* POP ES, POP DS */
+    ldrh    r1, [r5, #C_SP]
+    ldr     r3, [r6, #S_STACK]
+    adds    r0, r1, r3
+    PDIRECT
+    ldrh    r12, [r11, r0]
+    bics    r9, r12, #3
+    beq     1f
+    PDESCRIPTOR
+    PDATA
+1:  adds    r1, r1, #2
+    strh    r1, [r5, #C_SP]
+    lsrs    r1, r2, #3          /* the register */
+    b       .Lp_loaded
+    .thumb_func
+    .global f16_fast_mov_m, f16_fast_mov_r
+f16_fast_mov_m:            /* MOV Sreg,Ew */
+    PDIRECT
+    ldrh    r12, [r11, r0]
+    b       1f
+    .thumb_func
+f16_fast_mov_r:
+    and     r3, r1, #7
+    ldrh    r12, [r5, r3, lsl #2]
+1:  ubfx    r3, r1, #3, #3      /* not CS, SS and none */
+    cmp     r3, #5
+    bhi     f16_protected_op
+    subs    r3, r3, #1
+    cmp     r3, #2
+    blo     f16_protected_op
+    bics    r9, r12, #3
+    beq     2f
+    PDESCRIPTOR
+    PDATA
+2:  ubfx    r1, r1, #3, #3
+.Lp_loaded:                     /* selector r12, base r9 into register r1 */
+    add     r3, r6, r1, lsl #1
+    strh    r12, [r3, #S_SEG]
+    add     r3, r6, r1, lsl #2
+    str     r9, [r3, #S_ES]
+    ldr     r9, [r6, #S_DS]
+    add     lr, r7, #T_EA
+    b.w     .Lnext
+    .thumb_func
+    .global f16_fast_ret
+f16_fast_ret:              /* RETF, RETF Iw */
+    movs    r0, #0              /* (f16_protected() reads the stack itself) */
+    ldrb    r3, [r6, #S_STACK32]
+    cmp     r3, #0
+    bne     f16_protected_op
+    ldrh    r1, [r5, #C_SP]
+    movw    r3, #0xFFFC
+    cmp     r1, r3
+    bhi     f16_protected_op
+    ldr     r3, [r6, #S_STACK]
+    adds    r0, r1, r3
+    PDIRECT
+    ldr     r10, [r11, r0]
+    lsr     r12, r10, #16
+    bics    r9, r12, #3
+    beq     f16_protected_op
+    PDESCRIPTOR
+    PCODE
+    adds    r1, r1, #4
+    lsls    r2, r2, #31
+    itt     eq
+    ldrheq  r3, [r4]
+    addeq   r1, r1, r3
+    strh    r1, [r5, #C_SP]
+.Lp_code:                       /* CS: r12 with the base r9; to IP r10 */
+    strh    r12, [r6, #S_SEG + 2]
+    str     r9, [r6, #S_CS]
+    uxth    r0, r10
+    add     lr, r7, #T_EA
+    b.w     .Lrebase
+    .thumb_func
+    .global f16_fast_ff
+f16_fast_ff:                    /* CALL and JMP far, or anything else of FF */
+    ubfx    r3, r1, #3, #3
+    cmp     r3, #3
+    it      ne
+    cmpne   r3, #5
+    bne.w   .Lm_ff
+    PDIRECT
+    ldr     r10, [r11, r0]
+    b       1f
+    .thumb_func
+    .global f16_fast_far
+f16_fast_far:              /* the same with the address in the code: 9A EA */
+    ldr     r10, [r4]
+    movs    r1, #0
+1:  lsr     r12, r10, #16
+    bics    r9, r12, #3
+    beq     f16_protected_op
+    PDESCRIPTOR
+    PCODE
+    cmp     r2, #0xEA
+    beq     .Lp_code
+    ldr     r3, [r6, #S_CBASE]
+    subs    r3, r4, r3          /* the IP to return to */
+    cmp     r2, #0x9A
+    ite     eq
+    addeq   r3, r3, #4
+    ubfxne  r1, r1, #3, #3
+    cmp     r1, #5
+    beq     .Lp_code
+    ldrh    r2, [r6, #S_SEG + 2]
+    pkhbt   r2, r3, r2, lsl #16
+    ldrh    r1, [r5, #C_SP]
+    ldr     r3, [r6, #S_STACK]
+    subs    r1, r1, #4
+    blo     2f
+    adds    r0, r1, r3          /* a stack in extended memory: both words at once */
+    ldr     lr, [r6, #S_EXT]
+    sub     r3, r0, #0x100000
+    cmp     r3, lr
+    bhs     2f
+#if FAST16_JIT                  /* (as HIGH) */
+    ldr     lr, =jit32_range
+    ldrd    r3, lr, [lr]
+    subs    r3, r0, r3
+    adds    r3, r3, #3
+    add     lr, lr, #3
+    cmp     r3, lr
+    blo     2f
+#endif
+    strh    r1, [r5, #C_SP]
+    str     r2, [r11, r0]
+    b       .Lp_code
+2:  push    {r2}
+    lsrs    r2, r2, #16
+    PUSH2
+    pop     {r2}
+    uxth    r2, r2
+    PUSH2
+    b       .Lp_code
+/* x87 instructions, WAIT, LAHF and SAHF: XRIP would have them one by one */
+    .thumb_func
+    .global f16_fast_x87_r, f16_fast_x87_m
+f16_fast_x87_r:
+    movs    r0, #0
+    .thumb_func
+f16_fast_x87_m:                      /* the operand at r0 */
+    push    {r1, r2}
+    bl      f16_x87
+    pop     {r1, r2}
+    add     lr, r7, #T_EA
+    cmp     r0, #0
+    beq.w   .Lfallback_m
+    b.w     .Lnext
+    .thumb_func
+    .global f16_fast_wait
+f16_fast_wait:
+    bl      f16_x87
+    add     lr, r7, #T_EA
+    cmp     r0, #0
+    beq.w   .Lfallback
+    b.w     .Lnext
+    .thumb_func
+    .global f16_fast_ahf
+f16_fast_ahf:                        /* SAHF 9E, LAHF 9F */
+    push    {r2, r3}
+    bl      .Lflags_out         /* (EFLAGS stay in r0) */
+    pop     {r2, r3}
+    lsls    r2, r2, #31
+    ldrb    r2, [r5, #C_AX + 1]
+    and     r1, r0, #0xD5
+    ite     mi
+    orrmi   r1, r1, #2
+    eorpl   r1, r1, r2
+    itt     mi
+    strbmi  r1, [r5, #C_AX + 1]
+    bmi     1f
+    and     r1, r1, #0xD5
+    eors    r0, r0, r1
+    str     r0, [r5, #C_FLAGS]
+    bl      .Lflags_in
+1:  add     lr, r7, #T_EA
+    b.w     .Lnext
+    .ltorg
     .section .time_critical.fast16, "ax", %progbits
 #endif
 
@@ -3434,6 +3729,31 @@ fast16_io:
     P       0xFB, o_sti, .Lfallback + 1
 fast16_protected_end:
     .size fast16_protected, . - fast16_protected
+/* and with the variant of fast32 without paging on top of the first part */
+    .global fast16_flat, fast16_flat_end
+    .type fast16_flat, %object
+fast16_flat:
+    P       0x07, o_pop_es, f16_fast_pop
+    P       0x1F, o_pop_ds, f16_fast_pop
+    P       0x9A, o_callf, f16_fast_far
+    P       0xCA, o_retf_iw, f16_fast_ret
+    P       0xCB, o_retf, f16_fast_ret
+    P       0xEA, o_jmpf, f16_fast_far
+    P       T_REG / 4 + 0x8E, r_8e, f16_fast_mov_r
+    P       T_MEM / 4 + 0x8E, m_8e, f16_fast_mov_m
+    P       T_MEM / 4 + 0xC4, m_c4, f16_fast_lfp
+    P       T_MEM / 4 + 0xC5, m_c5, f16_fast_lfp
+    P       T_MEM / 4 + 0xFF, m_ff, f16_fast_ff
+    P       0x9B, F, f16_fast_wait
+    P       0x9E, F, f16_fast_ahf
+    P       0x9F, F, f16_fast_ahf
+.irp n, 0xD8, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF
+    P       \n, F, .Lo_modrm + 1
+    P       T_REG / 4 + \n, F, f16_fast_x87_r
+    P       T_MEM / 4 + \n, F, f16_fast_x87_m
+.endr
+fast16_flat_end:
+    .size fast16_flat, . - fast16_flat
 #endif
 /* without a register form */
     .section .time_critical.fast16, "ax", %progbits

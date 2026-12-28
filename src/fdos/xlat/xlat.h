@@ -491,7 +491,9 @@ bool fast32_load(uint32_t now);         /* now: instructions run so far */
  * segments with a base (fast32p_m33.S): is that one there? */
 extern bool fast32_paged;               /* the one that is loaded */
 extern uint8_t fast32_asked;
+#define FAST32_LONG_ASKED 200u           /* by 16-bit code while that for paging is there (f16_tables()) */
 bool fast32_other(bool paged);
+void fast32_tables_away(void);
 static inline bool fast32_variant(bool paged)
 {
     if (paged != fast32_paged) return fast32_other(paged);

@@ -3534,6 +3534,7 @@ static __attribute__((noinline)) void cool_down(void)
     ticks = PERIOD;
     tick(0);
     for (unsigned k = 0; k < n_traces; ++k) TRACE_AT(k)->misses >>= 1;
+    if (fast32_paged && fast32_asked >= FAST32_LONG_ASKED) fast32_other(false);         /* (all is anew then) */
 }
 void JIT32_SRAM(jit32_tick)(uint32_t count)
 {

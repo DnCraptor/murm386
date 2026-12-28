@@ -727,6 +727,7 @@ bool fast32_other(bool paged)
     /* Each time costs a copy of the code: not for a few instructions */
     if (jit16_busy || ++fast32_asked < 16u) return false;
     fast32_asked = 0;
+    fast32_tables_away();
     traces_room_back();
     fast32_paged = paged;
     if (!paged) {

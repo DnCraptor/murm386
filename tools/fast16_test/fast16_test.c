@@ -13,6 +13,7 @@
  *   fast16_test --bench=x|f      ARM instructions are counted by run.sh
  */
 #include <sys/mman.h>
+#include <malloc.h>
 #include <string.h>
 #if EMULATE_LTEMS
 #include <stdint.h>
@@ -20,6 +21,7 @@ uint32_t pload32(uint32_t a);
 void pstore8(uint32_t a, uint8_t v);
 void pstore32(uint32_t a, uint32_t v);
 #endif
+#include "../../src/fpu_state.h"
 #include "../../src/xrip386/cpu.c"
 #ifndef NO_PAGING
 #include "paging_test.h"
@@ -190,6 +192,8 @@ static void store(uint16_t at)  /* MOV WORD [at], imm16: the caller adds the wor
 #define TSS_LIMIT (0x68u + 0x2000u)
 #define SELECTORS 64u
 #define FIRST_DATA 34u
+#define GATE286 56u
+#define GATE386 57u
 #define VIDEO 59u
 static uint32_t segment_at[SELECTORS];
 static bool segment_big[TSS + 1u];      /* a stack there uses ESP */
@@ -198,14 +202,17 @@ static uint16_t good_selector(void)
 {
     if (!below(24)) return (uint16_t)(8u * (VIDEO + 1u + below(8)) + below(4));
     if (!below(24)) return (uint16_t)below(4);
-    return (uint16_t)(8u * (2u + below(VIDEO - 2u)) | level);
+    return (uint16_t)(8u * (2u + below(VIDEO - 2u)) | (below(6) ? 0u : 4u) | level);
 }
 #define SAME_CODE(cs) ((cs) ^ 8u * below(2))
 static void system_tables(void)
 {
     gdtr.base = TABLES; gdtr.limit = (uint16_t)((TSS + 1u) * 8u - 1u);
     idtr.base = TABLES + 0x800; idtr.limit = 0x7FF;
+    ldtr_selector = 0;
+    ldtr = (table_register_t){ TABLES + 8u, 48u * 8u - 1u };       /* the same ones, less a few */
     tr_selector = 8 * TSS;
+    tss32 = true;                           /* (a triple fault puts it back) */
     tr = (table_register_t){ TSS_AT, TSS_LIMIT };
 }
 static void descriptors(void)
@@ -216,6 +223,7 @@ static void descriptors(void)
         if (k < FIRST_DATA && k & 1) base = segment_at[k - 1];
         if (k == 1) base = 0x1F0000;
         if (k == VIDEO) base = 0xA0000;
+        if (k == GATE286 || k == GATE386) type = k == GATE286 ? 0x84 : 0x8C;
         if (k == 60) type = 0x12;               /* not present */
         if (k == 61) type = 0xF2;               /* DPL 3 */
         if (k == 62) type = 0x98;               /* code that cannot be read */
@@ -229,6 +237,16 @@ static void descriptors(void)
     for (unsigned v = 0; v < 256; ++v)
         memcpy(ram + TABLES + 0x800 + 8 * v, (uint32_t[2]){ 0x00080000u, v & 1 ? 0xE600u : 0x8600u }, 8);
     ram[0x1F0000] = 0xF4;
+    for (unsigned k = 0; k < 2u; ++k) {     /* the gates: to code of ring 0 that ends there or returns */
+        const uint32_t to = 0x10u + 0x10u * below(2), count = below(3) ? below(6) : below(32);
+        const uint32_t gate[2] = { 8u << 16 | (to + 0x20u * k), (0x84u | k << 3) << 8 | count };
+        const uint8_t end[] = { 0x50, 0xE7, 0x80, 0xFA, 0x8C, 0xD0, 0xF4 };     /* PUSH AX; OUT 80h,AX; CLI; MOV AX,SS; HLT */
+        const uint8_t back[] = { 0x50, 0xE7, 0x80, 0x58, 0x66, 0xCA, (uint8_t)(count << (1u + k)), 0 };  /* PUSH AX; OUT; POP AX; RETF n */
+        memcpy(ram + 0x1F0010 + 0x20u * k, end, sizeof(end));
+        memcpy(ram + 0x1F0020 + 0x20u * k, back, 4);
+        memcpy(ram + 0x1F0024 + 0x20u * k, back + (k ? 4 : 5), k ? 4 : 3);
+        memcpy(ram + TABLES + 8 * (GATE286 + k), gate, 8);
+    }
     memcpy(ram + TABLES + 8 * RING0_STACK, (uint32_t[2]){ 0x1000FFFFu, 0x0000921Fu }, 8);
     memcpy(ram + TABLES + 8 * TSS, (uint32_t[2]){ TSS_AT << 16 | TSS_LIMIT, TSS_AT >> 16 | 0x8B00u }, 8);
     memset(ram + TSS_AT, 0, 0x68);
@@ -439,6 +457,19 @@ static void instruction(uint16_t cs)
     if (!below(60)) put((uint8_t[]){ 0x64, 0x65, 0xF0 }[below(3)]);
 #ifdef PROTECTED
     if (!below(4)) { wide_instruction(); return; }
+    if (!below(20)) {                               /* through a gate */
+        const uint16_t to = (uint16_t)(8u * (GATE286 + below(2)) | (below(6) ? level : below(4)));
+        if (!pointers || rnd() & 1) { put(0x9A); put16(rnd()); put16(to); return; }
+        const uint16_t at = (uint16_t)rnd();
+        store(at); put16(rnd()); store((uint16_t)(at + 2)); put16(to); put(0xFF); put(3u << 3 | 6u); put16(at);
+        return;
+    }
+    if (!below(8)) {
+        if (!below(5)) { put(shifts || rnd() & 1 ? 0x9B : 0x9F); return; }
+        put((uint8_t)(0xD8 + below(8)));            /* x87, all there is */
+        modrm(-1, false);
+        return;
+    }
 #endif
     if (!below(60)) {           /* 66h, 67h: XRIP's, without an operand they would lengthen */
         put(rnd() & 1 ? 0x66 : 0x67); put(0x89); put((uint8_t)(0xC0 | rnd())); return;
@@ -531,7 +562,7 @@ static void instruction(uint16_t cs)
 
 /* ---- one program on both ---- */
 static unsigned long fast_ran, slow_ran;    /* instructions of run_guest(): in the loop, left to XRIP */
-struct state { uint32_t gpr[8]; uint32_t flags, ip; uint16_t seg[6]; uint32_t base[6]; uint32_t hash; unsigned long steps; };
+struct state { uint32_t gpr[8]; uint32_t flags, ip; uint16_t seg[6]; uint32_t base[6]; uint32_t hash, x87, cr0; unsigned long steps; };
 static CPU *cpu;
 static uint8_t *before, *after;
 static uint32_t used;
@@ -564,6 +595,10 @@ static void off_memory(void)
 }
 #endif
 
+#ifdef PROTECTED
+static uint8_t x87_start[1024];         /* the FPU before a program */
+static size_t x87_bytes;
+#endif
 static void set(const struct state *t)
 {
     memcpy(cpu->gprx, t->gpr, sizeof(t->gpr));
@@ -584,8 +619,9 @@ static void set(const struct state *t)
     a20_enabled = 1;                        /* (there may have been a triple fault) */
     system_tables();
     cr3 = DIRECTORY;
-    set_cr0(paging ? cr0 | CR0_PE | CR0_PG : (cr0 | CR0_PE) & ~CR0_PG);
+    set_cr0((cr0 & ~(CR0_PG | 0x0Eu)) | CR0_PE | (paging ? CR0_PG : 0u) | t->cr0);
     flush_tlb();
+    memcpy(cpu->fpu, x87_start, x87_bytes);
 #endif
 }
 static void get(struct state *t)
@@ -596,6 +632,19 @@ static void get(struct state *t)
     memcpy(t->seg, segregs, sizeof(segregs));
     memcpy(t->base, segment_base, sizeof(t->base));
     t->hash = bus_hash;
+#ifdef PROTECTED
+    uint8_t x87[sizeof(x87_start)];
+    memcpy(x87, cpu->fpu, x87_bytes);
+    uint8_t *const st = x87 + (FPU_F + 32 + 7) / 8 * 8, *const raw = st + 64, *const tags = raw + 96;       /* struct FPU */
+    for (unsigned k = 0; k < 8; ++k) {
+        memset(raw + 12 * k + 10, 0, 2);        /* padding */
+        if (!(tags[1] >> k & 1)) memset(st + 8 * k, 0, 8);      /* only a copy of raw */
+    }
+    tags[0] = 0;
+    t->x87 = 0;
+    for (size_t k = 0; k < x87_bytes; ++k) t->x87 = t->x87 * 31u + x87[k];
+    t->cr0 = cr0;
+#endif
 }
 static void show(const char *name, const struct state *t)
 {
@@ -603,7 +652,7 @@ static void show(const char *name, const struct state *t)
     for (int k = 0; k < 8; ++k) printf(" %08x", t->gpr[k]);
     printf(" fl %05x ip %04x seg", t->flags, t->ip);
     for (int k = 0; k < 6; ++k) printf(" %04x", t->seg[k]);
-    printf(" bus %08x\n", t->hash);
+    printf(" bus %08x x87 %08x\n", t->hash, t->x87);
 }
 
 #ifdef PROTECTED
@@ -688,6 +737,7 @@ static int program(uint32_t seed)
 #ifdef PROTECTED
     set_level(rnd() & 1 ? 3 : 0);
     if (!below(4)) t0.flags |= 0x3000u;             /* IOPL */
+    t0.cr0 = below(12) ? 0u : (rnd() & 0x0Eu);      /* MP, EM, TS */
     bool video = false;
     paging = rnd() & 1;
     const bool low = paging && below(4);            /* (fast16 has these) */
@@ -980,6 +1030,11 @@ int main(int argc, char **argv)
     ram[0xF0500] = 0x90; ram[0xF0501] = 0xF4;
 #ifdef PROTECTED
     a20_enabled = 1;
+    cpu->fpu = fpu_new();
+    x87_bytes = malloc_usable_size(cpu->fpu);
+    if (x87_bytes > sizeof(x87_start)) return 2;
+    fpu_exec1(cpu->fpu, cpu, 3, 4, 3);              /* FNINIT */
+    memcpy(x87_start, cpu->fpu, x87_bytes);
     descriptors();
     system_tables();
     set_cr0(cr0 | CR0_PE);

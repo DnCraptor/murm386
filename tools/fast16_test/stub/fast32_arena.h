@@ -59,10 +59,13 @@ static bool fast32_test_here(void)
     if (!fast32_test_loaded) fast32_test_arena(fast32_test_loaded = 1);
     return true;
 }
+#define fast32_paged (fast32_test_loaded == 2)
 void fast32p_start(void);
+void fast32_tables_away(void);
 static bool fast32_variant(bool paged)
 {
     if (fast32_test_loaded != 1 + paged) {
+        fast32_tables_away();
         fast32_test_arena(fast32_test_loaded = 1 + paged);
         if (paged) fast32p_start();
     }
