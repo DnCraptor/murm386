@@ -61,9 +61,11 @@ The production build has two memory-model classes:
 - `NO_PAGING=OFF` — normal paging firmware;
 - `NO_PAGING=ON` — separate direct-QSPI guest-RAM firmware, named with the `-np` suffix. The video profile does not change its SRAM layout.
 
-In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 96 pages, while EGA128 and VGA128 get 128 KiB / 64 pages. HERCULES and TGA get 120 KiB / 60 pages: the other 8 KiB hold the code of the profile, which stays in flash with every other one. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (20 pages). The selected `video=` profile is loaded before this memory layout is configured.
+In the paging firmware, with a profile of 64/128 KiB VRAM, the unused tail of the 256 KiB `gfx_buffer` is used as the guest paging cache: MCGA gets 192 KiB / 192 pages, while EGA128 and VGA128 get 128 KiB / 128 pages. HERCULES and TGA get 120 KiB / 120 pages: the other 8 KiB hold the code of the profile, which stays in flash with every other one. EGA256 and VGA256 use the dedicated 40 KiB `RAM_4_EXT` cache (40 pages). The selected `video=` profile is loaded before this memory layout is configured.
 
-The paging implementation lives in `src/ega128_paging.c`. SD-backed paging uses `tmp/pagefile.sys`; supported hardware can use its PSRAM paging backend when available.
+The paging implementation lives in `src/ega128_paging.c`. SD-backed paging uses `tmp/pagefile.sys`; supported hardware can use its PSRAM paging backend when available. A page is 1 KiB: idle, Volkov Commander takes 46 KB in pages of 2 KiB, more than the smallest cache has, and 28 KB in pages of 1 KiB.
+
+Without PSRAM the CPU finds a cached page of the first megabyte and the HMA in a table (`src/ega128_paging.h`), and the interpreter does `REP MOVS` and `REP STOS` by blocks (`src/xrip386/rep_string.inl`). The blocks also work when this firmware has found QSPI PSRAM. `tools/fast16_test/run.sh --paging` compares both with the interpreter that takes one element at a time.
 
 ## EMM (for -emm.uf2 only)
 
@@ -192,6 +194,15 @@ Ctrl+Alt+Del - soft reset
 
 In USB DEVICE mode the board shows one drive to the PC, and the Disk Manager highlights its row. It is the first there is of: the SD card if the **SD-CARD** row says `First`, FDD-0, FDD-1, the hard disk images ATA0-0 to ATA1-1, the SD card if the row says `Last`. CD-ROM drives and their images are never shown. If nothing is left to show, the SD card is switched on as `Last`.
 
+
+## TODO: guest-RAM paging speed
+
+- [x] Table of cached pages for the CPU, `REP MOVS` and `REP STOS` by blocks.
+- [x] Time both on a board (M2P2, 504 MHz, `VGA512` in `config.ini`), with and without PSRAM: SI 10.6 and 9.4, CheckIt 1.1 3034 and 2529 Dhrystones, 1500K and 1146K Whetstones.
+- [x] Pages of 1 KiB: file managers and menus read the SD card all the time with 20 pages of 2 KiB.
+- [ ] Time the pages of 1 KiB on a board: so far they are counted on a trace of memory accesses.
+- [ ] `fast16` for the paging firmware, with the same table (now it needs `NO_PAGING=ON`).
+- [ ] A better page to replace than the next in turn, which may be one in use. (Only to prefer clean pages is no good: it writes less, but on a trace of Volkov Commander it reads up to 300 times more.)
 
 ## Source layout
 

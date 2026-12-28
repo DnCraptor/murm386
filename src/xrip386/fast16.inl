@@ -396,9 +396,9 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
     if (idx >= 105u && idx < 113u)                  /* of INT 21h, by AH */
         return f16_top_calls(m->dos, 128, (idx - 105u) & 3u, idx >= 109u, code);
 #if F32_PAST_PAGES
-    if (idx >= 115u) {                              /* the last touches of past_pages.inl: when, what, from where; the last one first */
+    if (idx - 115u < 4u * PAST_NOTES) {             /* the last touches of past_pages.inl: when, what, from where; the last one first */
         const uint32_t k = (idx - 115u) / 4u, many = past_stats.touched;
-        if (k >= many || k >= PAST_NOTES) return 0;
+        if (k >= many) return 0;
         const uint32_t n = (many - 1u - k) % PAST_NOTES;
         return idx % 4u == 3u ? (past_stats.note[n].us - s->start_us) / 1000u : idx % 4u == 0u ? PHYSICAL(past_stats.note[n].host) :
                idx % 4u == 1u ? past_stats.note[n].pc : past_stats.note[n].lr;
@@ -462,6 +462,9 @@ static uint32_t fast16_stats_live(unsigned idx, unsigned *code)
 #if FAST16_JIT && FAST32
         case 113: return f32p_traps;
         case 114: return jit32_stats.trapped;
+#if F32_PAST_PAGES
+        case 131: return past_stats.moved;
+#endif
 #endif
         default: return 0;                  /* (74 to 76: the name of the program) */
     }
@@ -777,13 +780,11 @@ static __time_critical_func() void run_guest(uint32_t count)
 #if FAST16_JIT
     const bool may = !jit16_busy && !xlat_busy;
     if (may && xlat_policy == XLAT_POLICY_FASTER && !jit16_lent && jit16_ready()) jit16_tick(count);
-#if FAST32
-    if (may && fast32_loaded) {
 #if VGA_LENDS
-        if (vga_lent_look) fast32_room();
+    if (may && vga_lent_look) traces_room();
 #endif
-        jit32_tick(count);
-    }
+#if FAST32
+    if (may && fast32_loaded) jit32_tick(count);
 #endif
 #endif
     /* Latched by a native caller that waits (request_terminate()): not one
@@ -827,7 +828,9 @@ static __time_critical_func() void run_guest(uint32_t count)
             if (xlat_write_hi) jit16_code_written();
             cpu_state.f16.killed = 0;
             cpu_state.f16.armed = 1;
-            cpu_state.f16.table = jit16_table();
+            cpu_state.f16.table = jit16_place.slot;
+            cpu_state.f16.mask = jit16_place.slots;
+            cpu_state.f16.heat = jit16_place.heat;
             cpu_state.f16.code_map_host = (uint32_t)(uintptr_t)xlat_code_map - (0x11000000u >> 9);
             jit16_busy = true;
         }

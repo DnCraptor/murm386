@@ -132,15 +132,28 @@ typedef struct {
         const uint8_t *entry_map;
         uint32_t limit, cut;
         uint32_t ret; // fast16_jit.c: an instruction run for a trace: where the trace goes on
-        void *table; // fast16_jit.h: traces by CS:IP; NULL: only cut at entry_map's targets
+        uint16_t *heat; // fast16_jit.h: of the traces
         uint32_t killed; // the code of a trace was written
         uint32_t code_map_host; // code_map for host addresses
         uint32_t extended; // protected mode: so much from 1 MB on is direct; else 0
         uint32_t stack; // SP counts from here: the base of SS, with ESP and the upper half of it
         uint32_t upper; // so much from C0000 on is direct, too (but the EMS window); 0 with paging
+        void *table; // fast16_jit.h: traces by CS:IP; NULL: only cut at entry_map's targets
+        uint32_t mask; // of its index
     } f16;
 #endif
     uint16_t selector[6];
+#if FAST16 && FAST16_JIT
+    struct { // fast16_jit.c: for the traces of fast16
+        uint32_t es_host, ss_host; // as host addresses; es_host 0: C does the accesses
+        void *cpu;
+        uint32_t mode, known[2]; // the kind of traces for SS and DS as they are in known
+        uint32_t ss_clean;
+        /* The 64 KB from selector s on have no translated code and are all
+         * conventional memory if s > edge[s >> 8] */
+        uint16_t edge[256];
+    } t16;
+#endif
 } cpu_state_t;
 /* Declare these before the field-alias macros below. */
 #if defined(__arm__) || defined(__thumb__)
@@ -168,14 +181,24 @@ _Static_assert(__builtin_offsetof(cpu_state_t, f16.result) == 96 &&
                __builtin_offsetof(cpu_state_t, f16.limit) == 152 &&
                __builtin_offsetof(cpu_state_t, f16.cut) == 156 &&
                __builtin_offsetof(cpu_state_t, f16.ret) == 160 &&
-               __builtin_offsetof(cpu_state_t, f16.table) == 164 &&
+               __builtin_offsetof(cpu_state_t, f16.heat) == 164 &&
                __builtin_offsetof(cpu_state_t, f16.killed) == 168 &&
                __builtin_offsetof(cpu_state_t, f16.code_map_host) == 172 &&
                __builtin_offsetof(cpu_state_t, f16.extended) == 176 &&
                __builtin_offsetof(cpu_state_t, f16.stack) == 180 &&
                __builtin_offsetof(cpu_state_t, f16.upper) == 184 &&
-               __builtin_offsetof(cpu_state_t, selector) == 188,
+               __builtin_offsetof(cpu_state_t, f16.table) == 188 &&
+               __builtin_offsetof(cpu_state_t, f16.mask) == 192 &&
+               __builtin_offsetof(cpu_state_t, selector) == 196,
                "fast16_m33.S uses these offsets");
+#if FAST16_JIT
+_Static_assert(__builtin_offsetof(cpu_state_t, t16.es_host) == 208 &&
+               __builtin_offsetof(cpu_state_t, t16.cpu) == 216 &&
+               __builtin_offsetof(cpu_state_t, t16.known) == 224 &&
+               __builtin_offsetof(cpu_state_t, t16.ss_clean) == 232 &&
+               __builtin_offsetof(cpu_state_t, t16.edge) == 236,
+               "fast16_m33.S uses these offsets");
+#endif
 #endif
 #endif
 extern cpu_state_t cpu_state;
