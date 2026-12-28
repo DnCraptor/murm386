@@ -217,9 +217,17 @@ static void host_code(void *o) { (void)o; xlat_flush(); }
 #define host_code NULL
 #endif
 
+/* WINN_OLD_GATE=1: as with an emulator that has no such function */
+#ifdef XRIP_CORE
+void xrip_cpu_switch(CPU *cpu, cpu_switch_t *save, const cpu_switch_t *load);
+static void *host_mode_switch(void) { return getenv("WINN_OLD_GATE") ? NULL : (void *)(uintptr_t)xrip_cpu_switch; }
+#else
+#define host_mode_switch NULL
+#endif
+
 const win_ne_guest_io *win_ne_guest_dos_io(void)
 {
     static const win_ne_guest_io io = { host_alloc_any, host_free_any, host_write,
-                                        host_resize_any, host_alloc_low, host_alloc_ext, host_code };
+                                        host_resize_any, host_alloc_low, host_alloc_ext, host_code, host_mode_switch };
     return &io;
 }

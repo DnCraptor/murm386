@@ -1135,6 +1135,7 @@ static bool xms_handler(CPU* cpu, bios_callback_params_t* params) {
  *             BX=1 it does from here on, and the traces and the counters of
  *             JITMODE may have memory while it runs; BX=2 it wrote code into
  *             the guest's memory: nothing translated is good any more.
+ *             BX=3: ECX = the address of its cpu_switch_fn (apps/api/cpu.h).
  *             AX=0, CF=0; CF=1 for another BX.
  *   AX=E309h  AUDIO_STATS counters (tools/austat): BX=index, CX=record
  *             (0 live, 1 the last program to end, ...) -> DX:AX,
@@ -1263,6 +1264,8 @@ static void jit_2fh(CPU *cpu)
             xlat_native_guests();
         } else if (CPU_BX == 2) {
             xlat_flush();
+        } else if (CPU_BX == 3) {
+            cpu->gprx[regcx].r32 = (uint32_t)(uintptr_t)xrip_cpu_switch;
         } else {
             cf = 1;
             return;

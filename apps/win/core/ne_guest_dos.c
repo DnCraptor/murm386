@@ -308,10 +308,27 @@ static void ne_code(void *opaque)
     told = 1;
 }
 
+/* the same, BX=3: its function that switches the CPU's mode (cpu.h) */
+static void *ne_mode_switch(void)
+{
+    static void *fn;
+    static int asked;
+    if (!asked) {
+        union REGS in = { 0 }, out = { 0 };
+        in.w.ax = 0xe30d;
+        in.w.bx = 3;
+        int386(0x2f, &in, &out);
+        if (!out.x.cflag && !out.w.ax)
+            fn = (void *)(uintptr_t)out.x.ecx;
+        asked = 1;
+    }
+    return fn;
+}
+
 const win_ne_guest_io *win_ne_guest_dos_io(void)
 {
     static const win_ne_guest_io io = {ne_alloc, ne_free, ne_write, ne_resize, ne_alloc_low,
-                                       ne_alloc_ext, ne_code};
+                                       ne_alloc_ext, ne_code, ne_mode_switch};
     return &io;
 }
 #endif
