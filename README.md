@@ -202,9 +202,10 @@ In USB DEVICE mode the board shows one drive to the PC, and the Disk Manager hig
 - [x] Table of cached pages for the CPU, `REP MOVS` and `REP STOS` by blocks.
 - [x] Time both on a board (M2P2, 504 MHz, `VGA512` in `config.ini`), with and without PSRAM: SI 10.6 and 9.4, CheckIt 1.1 3034 and 2529 Dhrystones, 1500K and 1146K Whetstones.
 - [x] Pages of 1 KiB: file managers and menus read the SD card all the time with 20 pages of 2 KiB.
-- [ ] Time the pages of 1 KiB on a board: so far they are counted on a trace of memory accesses.
+- [x] Time the pages of 1 KiB on a board (M2P2, 504 MHz, `MCGA` without PSRAM): CheckIt 1.1 2677 Dhrystones and 1188K Whetstones, 2529 and 1116K with pages of 2 KiB.
 - [x] `fast16` for the paging firmware, with a table of its own, where `RAM_4_EXT` is free.
-- [ ] Time `fast16` in the paging firmware on a board, with PSRAM and without it (`MCGA`).
+- [x] Time `fast16` in the paging firmware on a board (M2P2, 504 MHz), `VGA512` with PSRAM and `MCGA` without it: SI 65.3 and 58.2, CheckIt 3 14412 and 14732 Dhrystones, 2161K and 1951K Whetstones. (CheckIt 1.1 takes only four timer ticks now: 22758 Dhrystones for both.)
+- [ ] Doom286 without PSRAM (`MCGA`): 2.2 fps, with PSRAM (`VGA512`) 15.1. Count the pages that it reads and writes per frame.
 - [ ] `fast16` for EGA256 and VGA256 without PSRAM: it takes 28 KB, and their page cache has the only 40 KB.
 - [ ] A better page to replace than the next in turn, which may be one in use. (Only to prefer clean pages is no good: it writes less, but on a trace of Volkov Commander it reads up to 300 times more.)
 
