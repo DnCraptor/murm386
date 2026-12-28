@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "ff.h"
+#include "diskio.h"
 #include "board_config.h"
 #include "video_profile.h"
 #include "mem.h"
@@ -45,9 +46,12 @@ static bool active;
 #ifdef BOARD_M1
 static bool use_spi_psram;
 #endif
-static FIL pagefile;
-static DWORD pagefile_map[4];   /* it is in one piece: no FAT sector is read to find a page */
-static bool pagefile_open;
+/* The page file is in one piece (pagefile_make()) and is used by sectors, not
+ * through FatFs: DOS writes the same card by sectors, so the directory and the
+ * FAT that FatFs still holds may be old ones. */
+#define PAGE_SECTORS     (EGA128_PAGE_SIZE / 512u)
+#define PAGEFILE_SECTORS (EGA128_VIRTUAL_RAM_SIZE / 512u)
+static uint32_t pagefile_lba;   /* 0: there is none */
 
 static inline bool backing_page_valid(uint32_t page)
 {
@@ -59,9 +63,30 @@ static inline void backing_page_set_valid(uint32_t page)
     backing_valid[page >> 3] |= (uint8_t)(1u << (page & 7));
 }
 
-static bool pagefile_seek(uint32_t offset)
+bool ega128_pagefile_overlaps(uint32_t lba, uint32_t count)
 {
-    return pagefile_open && f_lseek(&pagefile, offset) == FR_OK;
+    return pagefile_lba && lba < pagefile_lba + PAGEFILE_SECTORS && lba + count > pagefile_lba;
+}
+
+static bool pagefile_make(void)
+{
+    FIL file;
+    if (f_open(&file, "tmp/pagefile.sys", FA_READ | FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
+        return false;
+    /* f_expand() takes free clusters in a row or fails. The chain is read
+     * back all the same: a map of 4 has room for one fragment only. */
+    DWORD map[4] = { 4 };
+    bool ok = f_expand(&file, EGA128_VIRTUAL_RAM_SIZE, 1) == FR_OK;
+    if (ok) {
+        file.cltbl = map;
+        ok = f_lseek(&file, CREATE_LINKMAP) == FR_OK;
+    }
+    const FATFS *const fs = file.obj.fs;
+    ok &= f_close(&file) == FR_OK;      /* from here on its directory entry stays as it is */
+    ok = ok && map[1] * fs->csize >= PAGEFILE_SECTORS;
+    if (ok)
+        pagefile_lba = (uint32_t)(fs->database + (LBA_t)(map[2] - 2u) * fs->csize);
+    return ok;
 }
 
 static bool backing_read(uint32_t page, uint8_t *dst)
@@ -89,10 +114,8 @@ static bool backing_read(uint32_t page, uint8_t *dst)
         return true;
     }
 #endif
-    UINT got = 0;
-    return pagefile_seek(page * EGA128_PAGE_SIZE) &&
-           f_read(&pagefile, dst, EGA128_PAGE_SIZE, &got) == FR_OK &&
-           got == EGA128_PAGE_SIZE;
+    return pagefile_lba &&
+           disk_read(0, dst, pagefile_lba + page * PAGE_SECTORS, PAGE_SECTORS) == RES_OK;
 }
 
 static bool backing_write(uint32_t page, const uint8_t *src)
@@ -116,10 +139,8 @@ static bool backing_write(uint32_t page, const uint8_t *src)
         return true;
     }
 #endif
-    UINT put = 0;
-    if (!pagefile_seek(page * EGA128_PAGE_SIZE) ||
-        f_write(&pagefile, src, EGA128_PAGE_SIZE, &put) != FR_OK ||
-        put != EGA128_PAGE_SIZE)
+    if (!pagefile_lba ||
+        disk_write(0, src, pagefile_lba + page * PAGE_SECTORS, PAGE_SECTORS) != RES_OK)
         return false;
     backing_page_set_valid(page);
     return true;
@@ -545,9 +566,7 @@ bool ega128_paging_flush(void)
             fast->dirty[cache_page[slot]] = 0;
     }
 
-    if (pagefile_open && f_sync(&pagefile) != FR_OK)
-        return false;
-    return true;
+    return !pagefile_lba || disk_ioctl(0, CTRL_SYNC, NULL) == RES_OK;
 }
 
 void ega128_fast_start(ega128_fast_t *map)
@@ -606,20 +625,8 @@ bool ega128_paging_init(void)
     }
 #endif
 
-    FRESULT fr = f_open(&pagefile, "tmp/pagefile.sys",
-                FA_READ | FA_WRITE | FA_CREATE_ALWAYS);
-    if (fr != FR_OK)
+    if (!pagefile_make())
         return false;
-    fr = f_expand(&pagefile, EGA128_VIRTUAL_RAM_SIZE, 1);
-    if (fr != FR_OK) {
-        f_close(&pagefile);
-        return false;
-    }
-    pagefile_map[0] = sizeof(pagefile_map) / sizeof(pagefile_map[0]);
-    pagefile.cltbl = pagefile_map;
-    if (f_lseek(&pagefile, CREATE_LINKMAP) != FR_OK)
-        pagefile.cltbl = NULL;
-    pagefile_open = true;
     ega128_select_paged_backend();
     active = true;
     printf("guest-RAM paging: %u KiB cache -> tmp/pagefile.sys\n", (unsigned)(ram_pages_size >> 10));

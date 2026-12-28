@@ -16,18 +16,29 @@ static uint8_t *paging_file;        /* EGA128_VIRTUAL_RAM_SIZE */
 static uint32_t cache_pages;
 static unsigned long page_reads, page_writes;
 uint32_t video_profile_page_cache_count(void) { return cache_pages; }
-FRESULT f_open(FIL *f, const char *name, int how) { (void)name; (void)how; f->at = 0; return FR_OK; }
+static FATFS card = { 1, 100 };     /* a sector to a cluster; the page file has PAGEFILE_AT on */
+#define PAGEFILE_AT 1000u
+FRESULT f_open(FIL *f, const char *name, int how) { (void)name; (void)how; f->obj.fs = &card; return FR_OK; }
 FRESULT f_expand(FIL *f, unsigned long size, int now) { (void)f; (void)now; return size == EGA128_VIRTUAL_RAM_SIZE ? FR_OK : FR_INVALID_PARAMETER; }
-FRESULT f_close(FIL *f) { (void)f; return FR_OK; }
+FRESULT f_close(FIL *f) { f->obj.fs = NULL; return FR_OK; }
 FRESULT f_lseek(FIL *f, unsigned long to)
 {
-    if (to == CREATE_LINKMAP) return f->cltbl && f->cltbl[0] >= 4u ? FR_OK : FR_INVALID_PARAMETER;
-    f->at = to;
+    if (to != CREATE_LINKMAP || f->cltbl[0] < 4u) return FR_INVALID_PARAMETER;
+    f->cltbl[1] = EGA128_VIRTUAL_RAM_SIZE / 512u;
+    f->cltbl[2] = PAGEFILE_AT - card.database + 2u;
     return FR_OK;
 }
-FRESULT f_read(FIL *f, void *to, UINT n, UINT *got) { memcpy(to, paging_file + f->at, n); *got = n; ++page_reads; return FR_OK; }
-FRESULT f_write(FIL *f, const void *from, UINT n, UINT *put) { memcpy(paging_file + f->at, from, n); *put = n; ++page_writes; return FR_OK; }
-FRESULT f_sync(FIL *f) { (void)f; return FR_OK; }
+static uint8_t *paging_sectors(LBA_t at, UINT count)
+{
+    if (at < PAGEFILE_AT || at + count > PAGEFILE_AT + EGA128_VIRTUAL_RAM_SIZE / 512u) {
+        fprintf(stderr, "sectors %u + %u are not the page file's\n", at, count);
+        exit(1);
+    }
+    return paging_file + (at - PAGEFILE_AT) * 512u;
+}
+DRESULT disk_read(BYTE drive, BYTE *to, LBA_t at, UINT count) { (void)drive; memcpy(to, paging_sectors(at, count), count * 512u); ++page_reads; return RES_OK; }
+DRESULT disk_write(BYTE drive, const BYTE *from, LBA_t at, UINT count) { (void)drive; memcpy(paging_sectors(at, count), from, count * 512u); ++page_writes; return RES_OK; }
+DRESULT disk_ioctl(BYTE drive, BYTE command, void *data) { (void)drive; (void)command; (void)data; return RES_OK; }
 
 /* The table against the cache: exact for the low pages that are not cold, no window in it */
 static bool paging_table_right(void)

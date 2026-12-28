@@ -83,6 +83,9 @@ static inline __attribute__((always_inline)) bool ega128_cached(uint32_t addr, u
 
 bool ega128_paging_init(void);
 bool ega128_paging_active(void);
+/* Card sectors that the page file has while paging runs. Nobody else may write
+ * them, also not when DOS deleted the file and takes them for free ones. */
+bool ega128_pagefile_overlaps(uint32_t lba, uint32_t count);
 void *ega128_pin_pages(uint32_t addr, uint32_t bytes);
 void ega128_unpin_pages(const void *ptr, uint32_t bytes);
 const char *ega128_paging_post_label(void);
