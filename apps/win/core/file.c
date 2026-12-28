@@ -35,7 +35,7 @@
 #define F_RDWR O_RDWR
 #endif
 
-#define NFILES 16
+#define NFILES 32       /* files open at once, of all programs (WinBench 96's disk test: 20) */
 
 /* DOS's error of the last directory, search, attribute, rename or delete
  * call that failed (2 no such file, 3 no such path, 5 access denied, 12h no
@@ -720,7 +720,11 @@ void win_file_task_workdir(wtask *task, LPCSTR exe)
 /* DOS critical errors (a drive without a disk) fail the call instead of
  * asking "Abort, Retry, Fail?" on a screen in graphics mode: INT 24h points
  * at "mov al,3 / iret" in the block. DOS puts the old vector back from the
- * PSP when WINN.EXE ends. */
+ * PSP when WINN.EXE ends.
+ *
+ * DOS has 20 handles for a program, five of them its standard ones: 67h
+ * makes them as many as WINN's files need and a few (the table a block of
+ * DOS's, freed with WINN.EXE's others). Refused, there are the 20. */
 void win_files_init(void)
 {
 #ifndef FILE_HOST
@@ -733,6 +737,10 @@ void win_files_init(void)
     r.w.ax = 0x2524;
     r.w.dx = DB_INT24;
     dos_call(&r);
+    r = (union REGS){ 0 };
+    r.w.ax = 0x6700;
+    r.w.bx = 5 + NFILES + 4;
+    int386(0x21, &r, &r);
 #endif
 }
 

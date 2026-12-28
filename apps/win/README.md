@@ -578,7 +578,8 @@ locks (5Ch: a file's bytes, among WINN's programs), exit (4Ch, INT 20h),
 and a few that need nothing (25h/35h: no handlers of its own, 33h, 50h, 54h,
 58h, 59h, 67h); memory (48h to 4Ah), a network's (5Dh to 5Fh) and long names
 (71h) fail as where there are none: done with WINN's own file functions, its files
-closed when its task ends, 16 open in all (then error 4); the standard handles 0-4 are no console (a
+closed when its task ends, 32 open in all (then error 4; DOS has to have as
+many: `FILES=40` in CONFIG.SYS); the standard handles 0-4 are no console (a
 write goes nowhere, a read gets nothing). A call that fails gives DOS's own
 error (39h: 3 without the directory above, 5 for one that is there), a
 search has "." and "..", one with attribute 08h the volume's label only:
