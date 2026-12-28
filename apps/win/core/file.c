@@ -36,7 +36,7 @@
 #define F_RDWR O_RDWR
 #endif
 
-#define NFILES 32       /* files open at once, of all programs */
+#define NFILES 48       /* files open at once, of all programs (WinBench 96's disk test: 36) */
 
 /* DOS's error of the last directory, search, attribute, rename or delete
  * call that failed (2 no such file, 3 no such path, 5 access denied, 12h no
