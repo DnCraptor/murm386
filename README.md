@@ -205,12 +205,12 @@ In USB DEVICE mode the board shows one drive to the PC, and the Disk Manager hig
 - [x] Time the pages of 1 KiB on a board (M2P2, 504 MHz, `MCGA` without PSRAM): CheckIt 1.1 2677 Dhrystones and 1188K Whetstones, 2529 and 1116K with pages of 2 KiB.
 - [x] `fast16` for the paging firmware, with a table of its own, where `RAM_4_EXT` is free.
 - [x] Time `fast16` in the paging firmware on a board (M2P2, 504 MHz), `VGA512` with PSRAM and `MCGA` without it: SI 65.3 and 58.2, CheckIt 3 14412 and 14732 Dhrystones, 2161K and 1951K Whetstones. (CheckIt 1.1 takes only four timer ticks now: 22758 Dhrystones for both.)
-- [ ] Doom286 without PSRAM (`MCGA`): 2.2 fps, with PSRAM (`VGA512`) 15.1. Count the pages that it reads and writes per frame.
+- [ ] Doom286 without PSRAM (`MCGA`): 3.87 fps, 2.22 before the items below that are done; with PSRAM (`VGA512`) 15.1. Count the pages that it reads and writes per frame.
 - [ ] `fast16` for EGA256 and VGA256 without PSRAM: it takes 28 KB, and their page cache has the only 40 KB.
 - [x] A better page to replace than the next in turn, which may be one in use (a second chance, and at most two dirty pages passed for a clean one: to prefer clean ones at any price reads far more on a trace of Volkov Commander).
 - [x] Commands to the SD card on traces, before and after: Volkov Commander in 40 KB (`VGA256`) 4760 and 2864, the Open Watcom C compiler under DOS/32A in 192 KB (`MCGA`) 277.8K and 99.4K with FAT32 clusters of 4 KB, 250.2K and 99.4K with 16 KB.
 - [x] XMS moves by blocks; pages that a file or an XMS move overwrites as a whole are not read in first.
-- [ ] Time Doom286, Volkov Commander and CheckIt with this on a board without PSRAM (`MCGA`, `VGA256`).
+- [ ] Time Volkov Commander and CheckIt with this on a board without PSRAM (`VGA256`).
 
 ## Source layout
 

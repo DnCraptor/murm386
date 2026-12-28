@@ -10,6 +10,10 @@
 #include "mem.h"
 #include "pico/platform.h"
 
+#ifdef PICO_DEFAULT_LED_PIN
+#include <hardware/gpio.h>
+#endif
+
 #ifdef BOARD_M1
 #include "psram_spi.h"
 #endif
@@ -89,6 +93,23 @@ static bool pagefile_make(void)
     return ok;
 }
 
+/* A page on its way from or to the card, with the LED on as in f_read() and f_write() */
+static bool pagefile_transfer(uint32_t page, uint8_t *data, bool write)
+{
+    if (!pagefile_lba)
+        return false;
+    const LBA_t lba = pagefile_lba + page * PAGE_SECTORS;
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_put(PICO_DEFAULT_LED_PIN, 1);
+#endif
+    const DRESULT result = write ? disk_write(0, data, lba, PAGE_SECTORS)
+                                 : disk_read(0, data, lba, PAGE_SECTORS);
+#ifdef PICO_DEFAULT_LED_PIN
+    gpio_put(PICO_DEFAULT_LED_PIN, 0);
+#endif
+    return result == RES_OK;
+}
+
 static bool backing_read(uint32_t page, uint8_t *dst)
 {
     if (!backing_page_valid(page)) {
@@ -114,11 +135,10 @@ static bool backing_read(uint32_t page, uint8_t *dst)
         return true;
     }
 #endif
-    return pagefile_lba &&
-           disk_read(0, dst, pagefile_lba + page * PAGE_SECTORS, PAGE_SECTORS) == RES_OK;
+    return pagefile_transfer(page, dst, false);
 }
 
-static bool backing_write(uint32_t page, const uint8_t *src)
+static bool backing_write(uint32_t page, uint8_t *src)
 {
 #ifdef BOARD_M1
     if (use_spi_psram) {
@@ -139,8 +159,7 @@ static bool backing_write(uint32_t page, const uint8_t *src)
         return true;
     }
 #endif
-    if (!pagefile_lba ||
-        disk_write(0, src, pagefile_lba + page * PAGE_SECTORS, PAGE_SECTORS) != RES_OK)
+    if (!pagefile_transfer(page, src, true))
         return false;
     backing_page_set_valid(page);
     return true;
