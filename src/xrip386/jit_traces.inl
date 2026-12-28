@@ -3,9 +3,9 @@
  * in common: finding them, their heat, room for a new one, and written code.
  * Only one of the two has traces at a time: they share the tables in SRAM.
  *
- * Before: site_t, trace_t, slot_t, start, number, n_traces, arena,
- * arena_size, rec, J, CS_OF, tag_of(), and
- *   HEATS, COUNTS, SLOTS, N_SLOTS, MAX_TRACES    the tables (jit16_tables_t) and their size
+ * Before: site_t, trace_t, rec, J, CS_OF, tag_of(), and
+ *   PLACE            jit16_place or jit32_place: where the tables are
+ *   ROOM             bytes of the arena, at most
  *   TRACE_AT(k), RANGE(t, r), SITE(t, i)         trace k by address, what is known of it
  *   MOVE_FACTS(k, to)  that goes with its code, to word to of the arena
  *   HOT              so many jumps to an address, and its path is recorded
@@ -15,7 +15,16 @@
  *   STATS            jit16_stats_t
  *   UNLINKED(at, x)  the code of an exit at address at whose trace x goes
  *   SKIP(hw2, to)    halfwords of data after a branch
+ *   LINEAR(base), KIND_HASH(base)  if a trace's base has more in it than an address
  */
+#ifndef BIG_TRACES              /* with much room: so many traces and slots */
+#define BIG_TRACES JIT32_TRACES
+#define BIG_SLOTS JIT32_SLOTS
+#endif
+#ifndef LINEAR
+#define LINEAR(base) (base)
+#define KIND_HASH(base) 0u
+#endif
 /* So many jumps to an address within PERIOD * 1024 instructions make a
  * trace; the heat halves then. */
 #ifndef JIT16_HOT
@@ -38,14 +47,25 @@
 #endif
 #define JIT16_LONG 24u
 
+static uint16_t *start = jit16_start, *number = jit16_number;
+static unsigned n_traces, max_traces = JIT16_TRACES;
+static uint8_t *arena, *home;                   /* home: what they have when no more is lent */
+static uint32_t arena_size, home_size;
+struct jit_place PLACE = { jit16_tables.heat, jit16_tables.slot, (1u << JIT16_BITS) - 1u };
+#define HEATS (PLACE.heat)
+#define COUNTS ((uint8_t *)PLACE.slot - N_COUNTS)
+#define SLOTS (PLACE.slot)
+#define N_SLOTS (PLACE.slots + 1u)
+#define MAX_TRACES max_traces
+
 #define EMPTY 0xFFFFFFFFu       /* tags no CS:IP has: the search ends here, */
 #define GONE  0xFFFFFFFEu       /* or goes on */
 #define FREE 0xFFFFu            /* heat of a number without a trace */
 #define N_COUNTS (1u << JIT16_COUNT_BITS)
 #define GOES 0x8000u            /* compact() */
-static slot_t *slot_of(uint32_t base, uint32_t ip)
+static jit16_slot_t *slot_of(uint32_t base, uint32_t ip)
 {
-    slot_t *s = &SLOTS[(base + ip) & (N_SLOTS - 1u)];
+    jit16_slot_t *s = &SLOTS[(LINEAR(base) + ip + KIND_HASH(base)) & (N_SLOTS - 1u)];
     const uint32_t tag = tag_of(base, ip);
     for (unsigned k = 0; k < JIT16_PROBES && s->tag != EMPTY; ++k, ++s)
         if (s->tag == tag) return s;
@@ -53,7 +73,7 @@ static slot_t *slot_of(uint32_t base, uint32_t ip)
 }
 static void enter(uint32_t base, uint32_t ip, uint32_t code)
 {
-    slot_t *s = &SLOTS[(base + ip) & (N_SLOTS - 1u)];
+    jit16_slot_t *s = &SLOTS[(LINEAR(base) + ip + KIND_HASH(base)) & (N_SLOTS - 1u)];
     for (unsigned k = 1; k < JIT16_PROBES && s->tag < GONE; ++k) ++s;
     /* (one that loses its slot is still reached by its links) */
     s->code = code;
@@ -179,7 +199,7 @@ static void compact(void)
             i += SKIP(hw2, target);
         }
     }
-    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(slot_t));
+    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(jit16_slot_t));
     for (unsigned k = 0; k < n_traces; ++k) {
         const uint32_t from = start[k], words = start[k + 1u] - from;
         const trace_t *const t = TRACE_AT(k);
@@ -228,7 +248,7 @@ static bool wins_room(uint32_t words)
         uint32_t need = of_density(d - 1u + JIT16_MARGIN, words);
         if (need < JIT16_PAYS) need = JIT16_PAYS;
         need = need * 128u / (rec.n * JIT16_WORTH) + 1u;
-        J->need[(rec.head_cs + rec.head) & (N_COUNTS - 1u)] = (uint16_t)(need < 0xFFFFu ? need : 0xFFFFu);
+        J->need[(LINEAR(rec.head_cs) + rec.head) & (N_COUNTS - 1u)] = (uint16_t)(need < 0xFFFFu ? need : 0xFFFFu);
         STATS.cold++;
         return false;
     }
@@ -246,7 +266,7 @@ static bool wins_room(uint32_t words)
 /* ---- recording ---- */
 static bool record_begin(uint32_t base, uint32_t ip)
 {
-    const uint32_t hash = (base + ip) & (N_COUNTS - 1u);
+    const uint32_t hash = (LINEAR(base) + ip) & (N_COUNTS - 1u);
     const uint8_t tries = J->tries[hash];
     rec.jumps = HOT + tries * 256u;
     COUNTS[hash] = 0;
@@ -264,13 +284,47 @@ static void forget_all(void)
 {
     if (n_traces)
         STATS.flushes++;
-    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(slot_t));
+    memset(SLOTS, 0xFF, (N_SLOTS + JIT16_PROBES - 1u) * sizeof(jit16_slot_t));
     memset(COUNTS, 256u - HOT, N_COUNTS);
     memset(HEATS, 0xFF, MAX_TRACES * sizeof(*HEATS));
     memset(xlat_code_map, 0, sizeof(xlat_code_map));
+    jit16_unmarked();
     n_traces = 0;
     start[0] = 0;
     STATS.live = 0;
+}
+
+/* A part of what is free for a table */
+static void *part(uint8_t **at, uint32_t *left, uint32_t bytes)
+{
+    bytes = (bytes + 3u) & ~3u;
+    if (*left >= bytes) { *left -= bytes; *at += bytes; return *at - bytes; }
+    arena += bytes;
+    arena_size -= bytes;
+    return arena - bytes;
+}
+/* The arena is there; much room (lent display memory): with larger tables, in
+ * what they have otherwise (home). */
+static void use_room(uint8_t *where, uint32_t size)
+{
+    arena = where;
+    arena_size = (size < ROOM ? size : ROOM) & ~3u;
+    if (where != home && size >= JIT32_BIG) {
+        uint8_t *at = home;
+        uint32_t left = home_size;
+        max_traces = BIG_TRACES;
+        jit16_slot_t *const slot = (jit16_slot_t *)(void *)((uint8_t *)part(&at, &left, N_COUNTS +
+                                    (BIG_SLOTS + JIT16_PROBES - 1u) * sizeof(jit16_slot_t)) + N_COUNTS);
+        PLACE = (struct jit_place){ part(&at, &left, BIG_TRACES * 2u), slot, BIG_SLOTS - 1u };
+        start = part(&at, &left, (BIG_TRACES + 1u) * 2u);
+        number = part(&at, &left, BIG_TRACES * 2u);
+    } else {
+        max_traces = JIT16_TRACES;
+        PLACE = (struct jit_place){ jit16_tables.heat, jit16_tables.slot, (1u << JIT16_BITS) - 1u };
+        start = jit16_start;
+        number = jit16_number;
+    }
+    n_traces = 0;
 }
 
 static void tick(uint32_t count)

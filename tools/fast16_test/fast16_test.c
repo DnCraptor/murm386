@@ -625,12 +625,21 @@ static void run_program(bool fast, unsigned steps)
     }
 }
 #else
+#if FAST16_JIT && !defined(JIT16_EXACT)
+/* The traces take it that no stack or frame wraps around 64K: a program where
+ * SP or BP comes near its ends is not compared. */
+static bool strayed;
+static bool astray(uint32_t v) { return (uint16_t)(v - 0x1000u) >= 0xE000u; }
+#endif
 static void run_program(bool fast, unsigned steps)
 {
     while (!halted && steps--) {
         if (fast) run_guest(1 + below(200));
         else run_instructions(1);
         answer();
+#if FAST16_JIT && !defined(JIT16_EXACT)
+        if (!fast && (astray(XRIP_SP) || astray(XRIP_BP))) { strayed = true; break; }
+#endif
     }
 }
 #endif
@@ -782,6 +791,14 @@ static int program(uint32_t seed)
     int bad = 0;
 #if FAST16_JIT
     if (!below(64)) jit16_reset();      /* (else the traces of other programs stay in the arena) */
+#if VGA_LENDS
+    if (!below(16)) {                   /* the display memory: lent, more of it, or back */
+        static const uint32_t rooms[4] = { 0, 0xF000u, 0x30000u, JIT32_BIG };
+        vga_lend_room = rooms[below(4)];
+    }
+    stub_timer.timerawl += 5000u;
+    vga_lent_look = true;
+#endif
     bool written = true;
     const unsigned runs = 4;
 #elif !defined(NO_PAGING)
@@ -795,6 +812,12 @@ static int program(uint32_t seed)
             for (int k = 0; k < 8; ++k) t.gpr[k] = rnd() << 16 | value16();
             t.flags = (rnd() & 0x0CD5u) | 0x0202u;
         }
+#if FAST16_JIT && !defined(JIT16_EXACT)
+        t.gpr[regsp] = 0x3000u + below(0xA000u);
+        t.gpr[regbp] = 0x3000u + below(0xA000u);
+        if (rnd() & 1) { t.gpr[regsp] &= ~1u; t.gpr[regbp] = t.gpr[regsp] + 2u * below(64); }
+        strayed = false;
+#endif
 #ifndef NO_PAGING
         on_memory(0);
         memset(a000, 0, sizeof(a000));
@@ -807,6 +830,8 @@ static int program(uint32_t seed)
         ended = halted && same_code(ram + at);
 #ifdef PROTECTED
         ended &= !sp_moved;
+#elif FAST16_JIT && !defined(JIT16_EXACT)
+        ended &= !strayed;
 #endif
         get(&x);
 #ifndef NO_PAGING
@@ -971,6 +996,9 @@ int main(int argc, char **argv)
 #endif
 #if FAST16_JIT
     printf("%u flushes by a port\n", n_flushes);
+#if VGA_LENDS
+    printf("display memory: lent %u times\n", vga_lends);
+#endif
     printf("traces: %u of %u, %u instructions; %u links, %u killed, %u evicted, %u compactions\n", jit16_stats.traces,
            jit16_stats.attempts, jit16_stats.insns, jit16_stats.links, jit16_stats.killed, jit16_stats.evicted,
            jit16_stats.compactions);
