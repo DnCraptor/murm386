@@ -586,6 +586,8 @@ int    win_file_drive(int set);
 void   win_file_mscdex(uint16_t *ax, uint16_t *bx, uint16_t *cx);
 int    win_file_attr(LPCSTR path, int set, UINT attr);
 int    win_file_find(LPCSTR spec, UINT attr, WINFIND_N *out, int max, int dots);
+/* a program's INT 21h 4Eh (spec), 4Fh (NULL: on from where the DTA is) */
+int    win_file_search(LPCSTR spec, UINT attr, uint8_t dta[43]);
 uint16_t win_file_error(void);      /* DOS's, of the last of these that failed */
 int      win_file_full(void);       /* no more files can be open (DOS's error 4) */
 BOOL   win_file_time(HFILE f, int set, WORD *date, WORD *time_);
