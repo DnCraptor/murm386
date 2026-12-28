@@ -967,11 +967,10 @@ was reported in the captured benchmark round.
   Computer, no letters without a drive (needs the firmware's DOS of the same
   version).
 - [ ] Try the same setup program under the Program Manager on a board.
-- [ ] Delphi 1.0 on a board: it installs and starts, but one library did not
-  load ("Could not find Expert, C:\DELPHI\BIN\EXPTDEMO.DLL"). The host test
-  says the same with a heap of 4.4 to 4.6 MB: no memory as it loads; loading
-  takes 0.4 MB less at its peak now (4.2 MB is enough). To try: this start
-  again, a project compiled and run (it needs some 0.7 MB more), BDECFG.EXE.
+- [x] Delphi 1.0 on a board: it installs and starts without errors
+  (EXPTDEMO.DLL, for which there was no memory, too).
+- [ ] Try on a board: a project of Delphi's compiled and run (it needs some
+  0.7 MB more than its start), BDECFG.EXE.
 - [ ] Delphi's own debugger (Options, Environment, Integrated debugging: on
   by default): TOOLHELP tells no task's start, modules or end
   (NotifyRegister), no breakpoints (InterruptRegister), no stack
