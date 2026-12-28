@@ -9,6 +9,10 @@
 #include "video_profile.h"
 #include "mem.h"
 #include "pico/platform.h"
+#if SDCARD_STATS
+#include "sdcard.h"
+#include "sdcard_log.h"
+#endif
 
 #ifdef PICO_DEFAULT_LED_PIN
 #include <hardware/gpio.h>
@@ -115,8 +119,14 @@ static bool pagefile_transfer(uint32_t page, uint8_t *data, bool write)
 #ifdef PICO_DEFAULT_LED_PIN
     gpio_put(PICO_DEFAULT_LED_PIN, 1);
 #endif
+#if SDCARD_STATS
+    sdcard_paging = true;
+#endif
     const DRESULT result = write ? disk_write(0, data, lba, PAGE_SECTORS)
                                  : disk_read(0, data, lba, PAGE_SECTORS);
+#if SDCARD_STATS
+    sdcard_paging = false;
+#endif
 #ifdef PICO_DEFAULT_LED_PIN
     gpio_put(PICO_DEFAULT_LED_PIN, 0);
 #endif
@@ -680,6 +690,10 @@ bool ega128_paging_init(void)
 
     if (!pagefile_make())
         return false;
+#if SDCARD_STATS
+    sdcard_log_start(pagefile_lba, PAGEFILE_SECTORS, ram_pages, (unsigned)(ram_pages_size >> 10));
+    nf_memset(ram_pages, 0, ram_pages_size);
+#endif
     ega128_select_paged_backend();
     active = true;
     printf("guest-RAM paging: %u KiB cache -> tmp/pagefile.sys\n", (unsigned)(ram_pages_size >> 10));

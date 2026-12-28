@@ -96,6 +96,16 @@ static bool plain_only;		/* it did not get over the try */
 #endif
 sdcard_speed_t sdcard_speed;
 
+#if SDCARD_STATS
+sdcard_stats_t sdcard_stats;
+bool sdcard_paging;
+static uint32_t stat_ready, stat_busy, stat_token;
+static bool stat_wrote;
+#define STAT(x) x
+#else
+#define STAT(x)
+#endif
+
 /*
  * Small direct-mapped FatFs disk-I/O cache backed by direct-addressable arenas.
  *
@@ -797,11 +807,15 @@ int wait_ready (	/* 1:Ready, 0:Timeout */
 {
 	BYTE d;
 
+	STAT(uint32_t t0 = time_us_32();)
 	uint32_t t = _millis();
 	do {
 		d = xchg_spi(0xFF);
 		/* This loop takes a time. Insert rot_rdq() here for multitask envilonment. */
 	} while (d != 0xFF && _millis() < t + wt);	/* Wait for card goes ready or timeout */
+	STAT(t0 = time_us_32() - t0;
+		if (stat_wrote) stat_busy += t0; else stat_ready += t0;
+		stat_wrote = false;)
 
 	return (d == 0xFF) ? 1 : 0;
 }
@@ -851,11 +865,13 @@ int rcvr_datablock (	/* 1:OK, 0:Error */
 	BYTE token;
 
 	const uint32_t timeout = 200;
+	STAT(const uint32_t t0 = time_us_32();)
 	uint32_t t = _millis();
 	do {							/* Wait for DataStart token in timeout of 200ms */
 		token = xchg_spi(0xFF);
 		/* This loop will take a time. Insert rot_rdq() here for multitask envilonment. */
 	} while (token == 0xFF && _millis() < t + timeout);
+	STAT(stat_token += time_us_32() - t0;)
 	if (token != 0xFE) {			/* Function fails if invalid DataStart token or timeout */
 		bus_error |= (token & 0xF0) != 0;	/* (else the card says why it does not) */
 		return 0;
@@ -980,6 +996,9 @@ void end_transfer (void)
 static
 bool slower (void)		/* true: it did */
 {
+#if SDCARD_STATS && defined(SDCARD_PIO)
+	if (bus_error) sdcard_stats.errors[speed]++;
+#endif
 	if (!bus_error || !crc_on) return false;
 	end_transfer();
 #ifdef SDCARD_PIO
@@ -1031,11 +1050,20 @@ bool reads_well (
 	return time_sectors(sectors) != 0;
 }
 
+static
+bool take_high_speed (void)
+{
+	BYTE status[64];
+	if (!crc_on || !(CardType & CT_SDC) || send_cmd(CMD6, 0x80FFFFF1) != 0) return false;
+	high_speed = true;		/* or it may be */
+	return rcvr_datablock(status, sizeof(status))
+		&& (status[13] & 2) && (status[16] & 15) == 1;	/* function 1 of group 1: supported, and taken */
+}
+
 /* The card is ready, at the plain speed. */
 static
 bool find_speed (void)		/* false: it has to start again, and stay as it is then */
 {
-	BYTE status[64];
 	DWORD sectors;
 
 	if (disk_ioctl(0, GET_SECTOR_COUNT, &sectors) != RES_OK || !sectors) return true;
@@ -1044,13 +1072,7 @@ bool find_speed (void)		/* false: it has to start again, and stay as it is then 
 		return true;
 	}
 	crc_on = send_cmd(CMD59, 1) == 0;
-	speed = SPEED_PLAIN;
-	if (crc_on && (CardType & CT_SDC) && send_cmd(CMD6, 0x80FFFFF1) == 0) {
-		high_speed = true;		/* or it may be */
-		if (rcvr_datablock(status, sizeof(status))
-			&& (status[13] & 2) && (status[16] & 15) == 1)	/* function 1 of group 1: supported, and taken */
-			speed = 0;
-	}
+	speed = take_high_speed() ? 0 : SPEED_PLAIN;
 	deselect();
 
 	for (; crc_on; speed++) {
@@ -1268,6 +1290,53 @@ void sdcard_measure (void)
 #endif
 }
 
+#if SDCARD_STATS
+unsigned sdcard_test_mode (unsigned mode)
+{
+#ifdef SDCARD_PIO
+	static uint8_t found = 0xFF;
+	if (found == 0xFF) found = !crc_on ? 0 : speed == SPEED_PLAIN ? 1 : 4 - speed;
+	if (mode > 4) mode = found;
+	if (Stat & STA_NOINIT || mode > found) return 0;
+	stop_read();
+	speed = SPEED_PLAIN;
+	set_speed();
+	crc_on = send_cmd(CMD59, mode != 0) == 0 && mode;
+	if (mode > 1 && take_high_speed()) speed = (uint8_t)(4 - mode);
+	set_speed();
+	deselect();
+	bus_error = false;
+	return mode > 1 && speed == SPEED_PLAIN ? 0 : bus_mhz();
+#else
+	return mode && mode < 5 ? 0 : 24;
+#endif
+}
+
+static
+void stat_count (
+	sdcard_count_t *c,
+	UINT count,
+	uint32_t t0,		/* time_us_32(), stat_ready, stat_busy and stat_token before it */
+	uint32_t ready,
+	uint32_t busy,
+	uint32_t token
+)
+{
+	const uint32_t us = time_us_32() - t0;
+	c->n++;
+	c->sectors += count;
+	c->us += us;
+	c->ready_us += stat_ready - ready;
+	c->busy_us += stat_busy - busy;
+	c->token_us += stat_token - token;
+	if (us > c->max_us) c->max_us = us;
+	if (us >= 3000u) {
+		c->slow++;
+		c->slow_us += us;
+	}
+}
+#endif
+
 #if !FF_FS_READONLY && !FF_FS_NORTC
 /* get the current time */
 DWORD get_fattime (void)
@@ -1449,6 +1518,12 @@ again:
 		}
 		break;
 
+#if SDCARD_STATS
+	case MMC_GET_CID :
+		if (send_cmd(CMD10, 0) == 0 && rcvr_datablock(buff, 16)) res = RES_OK;
+		break;
+#endif
+
 	default:
 		res = RES_PARERR;
 	}
@@ -1487,7 +1562,9 @@ DRESULT disk_read (BYTE drv, BYTE *buff, LBA_t sector, UINT count)
 #if FAST16_STATS
 	const uint32_t t0 = time_us_32();
 #endif
+	STAT(const uint32_t s0 = time_us_32(); const uint32_t s1 = stat_ready; const uint32_t s2 = stat_busy; const uint32_t s3 = stat_token;)
 	DRESULT r = disk_read_impl(drv, buff, sector, count);
+	STAT(stat_count(&sdcard_stats.read[sdcard_paging], count, s0, s1, s2, s3);)
 #if FAST16_STATS
 	fast16_stats.card_us += time_us_32() - t0;
 	fast16_stats.card_sectors += count;
@@ -1506,7 +1583,9 @@ DRESULT disk_read (BYTE drv, BYTE *buff, LBA_t sector, UINT count)
 DRESULT disk_write (BYTE drv, const BYTE *buff, LBA_t sector, UINT count)
 {
 	PROF_T(t_disk);
+	STAT(const uint32_t s0 = time_us_32(); const uint32_t s1 = stat_ready; const uint32_t s2 = stat_busy; const uint32_t s3 = stat_token;)
 	DRESULT r = disk_write_impl(drv, buff, sector, count);
+	STAT(stat_count(&sdcard_stats.write[sdcard_paging], count, s0, s1, s2, s3); stat_wrote = true;)
 #if SUBSYS_PROFILE
 	PROF_ADD(t_disk, disk);
 	g_prof.disk_ops++;

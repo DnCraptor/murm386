@@ -58,6 +58,7 @@ extern volatile uint32_t dos_diag_kernel_code;
  * guarded, so it can coexist with the FreeDOS-side definition from portab.h. */
 #include "../board_config.h"
 #include "sdcard.h"
+#include "../sdcard_log.h"
 #include "psram_layout.h"
 #include "psram_alloc.h"
 #if XLAT
@@ -6254,7 +6255,7 @@ static int arm_ez_run_body(void *opaque)
   return arm_ez_entry_body(opaque);
 }
 
-#if (XLAT && XLAT_LOG) || AUDIO_STATS || FAST16_STATS
+#if (XLAT && XLAT_LOG) || AUDIO_STATS || FAST16_STATS || SDCARD_STATS
 /* ChildEnvGuest appends the canonical executable path after the environment
  * strings and a word containing 1. Do not trust a guest-modified PSP/MCB or
  * scan past the owned environment block. The one-NUL empty environment is
@@ -6336,6 +6337,14 @@ static void __attribute__((noinline)) fast16_stats_child(UWORD child)
   char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
   xlat_child_name(child, name, sizeof(name));
   fast16_stats_exec_end(name);
+}
+#endif
+#if SDCARD_STATS
+static void __attribute__((noinline)) sdcard_log_child(UWORD child)
+{
+  char name[sizeof(((struct dos_data *)0)->PriPathBuffer)];
+  xlat_child_name(child, name, sizeof(name));
+  sdcard_log_exit(name, child);
 }
 #endif
 #endif
@@ -6575,6 +6584,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #if FAST16_STATS
     fast16_stats_exec_start();
 #endif
+#if SDCARD_STATS
+    sdcard_log_exec();
+#endif
     for (;;)
     {
       bool continuation = false;
@@ -6600,6 +6612,9 @@ static COUNT exec_run_process(const struct exec_process_start *start)
 #endif
 #if FAST16_STATS
   fast16_stats_child(start->child_psp);
+#endif
+#if SDCARD_STATS
+  sdcard_log_child(start->child_psp);
 #endif
 #if XLAT && XLAT_LOG
   xlat_log_child(start->child_psp);

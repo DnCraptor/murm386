@@ -132,6 +132,7 @@ static void command(void)
             answer(0); data(csd, 16);
             return;
         }
+        case 10: { static const uint8_t cid[16] = "\x03SDSU32G\x80\0\0\0\0\x01\x7A"; answer(0); data(cid, 16); return; }
         case 8: answer(1); answer(0); answer(0); answer(1); answer(0xAA); return;
         case 55: app = true; answer(idle); return;
         case 41: assert(was_app); if (!below(3)) idle = false; answer(idle); return;

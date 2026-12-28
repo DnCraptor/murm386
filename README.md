@@ -210,7 +210,8 @@ In USB DEVICE mode the board shows one drive to the PC, and the Disk Manager hig
 - [x] Time Doom286 with this on a board without PSRAM (`MCGA`, M2P2, 504 MHz): 4.41 fps.
 - [x] The SD card in High Speed: 50.4 MHz at a CPU clock of 504, or 42; it was `clk_sys` / 16, 31.5 MHz. Card and driver check the CRC of commands and data, repeat what was wrong, and go to a slower clock after a few errors; a card that takes none of this runs as before. The start screen shows the speed. Boards C2 and Z2 have the hardware SPI, and nothing changes there.
 - [x] Time the card on a board (M2P2, 504 MHz): 50.4 MHz, 84 us for a sector in a row of them, 133 before.
-- [ ] Time Doom286 with this on a board without PSRAM (`MCGA`): 5.1 to 5.2 fps are expected.
+- [x] Time Doom286 with this on a board without PSRAM (`MCGA`): 4.23 fps, and 5.1 to 5.2 were expected. (It was the first time without a CD-ROM driver. On a trace the place of the game in memory changes the commands to the card by up to 5 %.)
+- [ ] Find where the time goes: firmware built with `cmake -DSDCARD_STATS=ON` appends to `386/sdcard.log` at the start how long 1 KiB takes at each speed of the card, at random places of the page file, and at the end of a program that ran for 3 seconds what it had of the card.
 - [ ] `fast16` for EGA256 and VGA256 without PSRAM: it takes 28 KB, and their page cache has the only 40 KB.
 - [x] A better page to replace than the next in turn, which may be one in use (a second chance, and a few dirty pages passed for a clean one: to prefer clean ones at any price reads far more on a trace of Volkov Commander).
 - [x] Commands to the SD card on traces, before and after: Volkov Commander in 40 KB (`VGA256`) 4760 and 2864, the Open Watcom C compiler under DOS/32A in 192 KB (`MCGA`) 277.8K and 99.4K with FAT32 clusters of 4 KB, 250.2K and 99.4K with 16 KB.

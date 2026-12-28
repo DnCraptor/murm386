@@ -140,6 +140,7 @@ option(CONTROL_STACK "Guard core0 stack: refuse deep EXEC / OSD when stack low" 
 # Coarse per-subsystem cycle accounting on core 0 (docs/C2_SPLIT_PLAN.md).
 # Distinct from PROFILE_ENABLED, which profiles instructions.
 option(SUBSYS_PROFILE "Enable core-0 subsystem cycle profiling" OFF)
+option(SDCARD_STATS "Log where the time of the SD card goes to SD_DATA_DIR/sdcard.log" OFF)
 # Ignore cpu_freq/psram_freq from the SD card's config.ini. Needed for any
 # clock-scaling measurement, since config.ini otherwise pins this board to
 # 504 MHz regardless of what the build asked for.
@@ -1106,6 +1107,12 @@ endif()
 if(SUBSYS_PROFILE)
     target_compile_definitions(${BUILD_NAME} PRIVATE SUBSYS_PROFILE=1)
     target_compile_definitions(sdcard PRIVATE SUBSYS_PROFILE=1)
+endif()
+
+if(SDCARD_STATS)
+    target_compile_definitions(${BUILD_NAME} PRIVATE SDCARD_STATS=1)
+    target_compile_definitions(sdcard PRIVATE SDCARD_STATS=1)
+    target_sources(${BUILD_NAME} PRIVATE src/sdcard_log.c)
 endif()
 
 # Compiler optimizations for performance

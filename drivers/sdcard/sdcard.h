@@ -57,6 +57,26 @@ typedef struct {
 extern sdcard_speed_t sdcard_speed;
 void sdcard_measure(void);
 
+#if SDCARD_STATS
+/* Where the time of the card goes (src/sdcard_log.c), [us] */
+typedef struct {
+    uint32_t n, sectors, us;    /* all of it */
+    uint32_t ready_us;          /* till the card took the command, or the next block */
+    uint32_t busy_us;           /* the same, while it still wrote what came before */
+    uint32_t token_us;          /* from the command to the data */
+    uint32_t max_us, slow, slow_us;     /* the longest; those of 3 ms and more */
+} sdcard_count_t;
+typedef struct {
+    sdcard_count_t read[2], write[2];   /* [1]: of the page file */
+    uint32_t errors[4];                 /* of the bus: at 50.4, 42, 31.5 MHz in High Speed, and at the plain speed */
+} sdcard_stats_t;
+extern sdcard_stats_t sdcard_stats;
+extern bool sdcard_paging;              /* what comes is for the page file */
+/* 0: as it was without High Speed and CRC; 1: with CRC; 2 to 4: High Speed, 31.5,
+ * 42 and 50.4 MHz at 504; 5: what was found at the start. Returns MHz, 0: no. */
+unsigned sdcard_test_mode(unsigned mode);
+#endif
+
 /* Enable or resize the FatFs write-through cache in SRAM that is no longer
  * used by core0 stack/config scratch. The caller owns the region and must
  * guarantee that it is no longer live for its previous purpose. */
