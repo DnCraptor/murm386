@@ -954,7 +954,7 @@ was reported in the captured benchmark round.
   GOMOKU.EXE of the Mind Games pack (a move of the computer), Delphi's start
   and a project compiled in it. JITMODE after that: the share of the traces,
   how many were made, evicted and killed.
-- [ ] Delphi's start gains little by traces (3 %): most of its code runs once.
+- [ ] Delphi's start gains little by traces (4 %): most of its code runs once.
   What is left there is the interpreter itself, segment loads, far transfers.
 - [x] System sounds, the ACM's sound formats (ADPCM, GSM, A-law, u-law),
   Cinepak.
@@ -1009,8 +1009,8 @@ was reported in the captured benchmark round.
   CALLBACK_EVENT and wave input, threads.
 - [ ] WM_NCCALCSIZE is not sent: a program with a client area of its own
   making gets the plain one.
-- [ ] A call of WINN's functions from a guest program takes about 60 guest
-  instructions through the gateway; the common ones could be shorter.
+- [x] A call of WINN's functions from a guest program took about 60 guest
+  instructions through the gateway: now a call gate and one OUT.
 - [ ] GetScrollRange after SetScrollInfo with a page gives the range less
   the page; TPM_RETURNCMD works in TrackPopupMenuEx only;
   EM_SETWORDBREAKPROC is not called.
