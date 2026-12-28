@@ -1,11 +1,13 @@
 /* What src/ega128_paging.c uses of FatFs: paging_test.h has the file. */
 #pragma once
-typedef struct { unsigned long at; } FIL;
+typedef struct { unsigned long at; unsigned int *cltbl; } FIL;
+typedef unsigned int DWORD;
 typedef unsigned int UINT;
 typedef enum { FR_OK = 0, FR_INVALID_PARAMETER } FRESULT;
 #define FA_READ 1
 #define FA_WRITE 2
 #define FA_CREATE_ALWAYS 8
+#define CREATE_LINKMAP (~0UL)
 FRESULT f_open(FIL *f, const char *name, int how);
 FRESULT f_expand(FIL *f, unsigned long size, int now);
 FRESULT f_close(FIL *f);
