@@ -34,7 +34,9 @@ _Static_assert(CACHE_PAGE_COUNT_MAX == EGA128_CACHE_PAGES_MAX &&
 static uint16_t victim;
 static uint32_t cache_page_count;
 static bool active;
+#ifdef BOARD_M1
 static bool use_spi_psram;
+#endif
 static FIL pagefile;
 static bool pagefile_open;
 
