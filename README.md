@@ -134,3 +134,5 @@ firmware/m2p2p-386-HSTX-504-P66-4154a971-touch-stats.uf2 (without EMM, main 56b7
 firmware/m2p2p-386-HSTX-504-P66-a0b076c0-dos16-stats.uf2: the traces of 16-bit programs get the display memory, too; includes main 3a815b28. JITMODE counters.
 
 firmware/m2p2p-386-HSTX-504-P66-10bc651c-regs16-stats.uf2: a new generator for the traces of 16-bit code, the guest registers in ARM registers (docs/FDOS-JIT-architecture.md, 79.24); without EMM, includes main a5933462. JITMODE counters.
+
+firmware/m2p2p-386-HSTX-504-P66-3e7973a0-past-end-stats.uf2: the ends of pages past the cache are a page long (Quake; docs/FDOS-JIT-architecture.md, 79.25), motion counters for mouse event handlers (System Information); without EMM, includes main 19132f82. JITMODE counters.
