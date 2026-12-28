@@ -90,7 +90,7 @@ uint32_t video_profile_page_cache_size(void)
 
 uint32_t video_profile_page_cache_count(void)
 {
-    return video_profile_page_cache_size() >> 11;
+    return video_profile_page_cache_size() / EGA128_PAGE_SIZE;
 }
 
 const char *video_profile_name(void)
