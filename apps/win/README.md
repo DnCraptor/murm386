@@ -619,7 +619,7 @@ WINN has not), `OWMETA` (a metafile recorded, played, scaled, enumerated
 record by record, its bits and a file), `OWSYS` (MMSYSTEM, TOOLHELP, VER,
 LZEXPAND, INT 2Fh, DPMI, DDEML, the Program Manager's DDE, DDE's messages), `OWSPEED` (how fast
 it all is: the processor, the memory, API calls and drawing, in 20 s; `OWSPEED.TXT`
-has the figures), `OWFONT` (a raster font file's faces, `WINNTEST.FON` beside
+has the figures, a console at the end shows them with `JITMODE`), `OWFONT` (a raster font file's faces, `WINNTEST.FON` beside
 it, made by `host/mkfon.py`: its sizes, larger, bold, italic; the VGA
 glyphs larger; a dialog in the font), `OWTT` (TrueType: `WINNTEST.FOT` and
 `WINNTEST.TTF` beside it, made by `host/mkttf.py` from the VGA glyphs, the
