@@ -145,3 +145,4 @@ firmware/m2p2p-386-HSTX-504-P66-0000941c-room-stats.uf2: 0000941c with FAST16_ST
 firmware/m2p2p-386-HSTX-504-P66-b5a16dbc-room2-stats.uf2: b5a16dbc with FAST16_STATS: the same with the heap repaired.
 firmware/m2p2p-386-HSTX-504-P66-9e1abe07-merged-stats.uf2: 9e1abe07 with FAST16_STATS: b5a16dbc merged with main 8a78718c (WINN: traces of 16-bit protected mode). Quake stops at the joystick prompt (as with b5a16dbc).
 firmware/m2p2p-386-HSTX-504-P66-8020d05d-quake-stats.uf2: 8020d05d with FAST16_STATS: Quake repaired (the tables of the traces stay in their room), main e19678fc.
+firmware/m2p2p-386-HSTX-504-P66-a367795c-mouse-stats.uf2: a367795c with FAST16_STATS: INT 31h AX=0300h and INT 33h of protected mode go to the native handler at once; flash is read without a command each time; traces of 16-bit code run shifts in memory, CMPS and SCAS; main adaf4f38.
