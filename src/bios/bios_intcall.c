@@ -4,6 +4,7 @@
 #include "bios/bios.h"
 #include "sram9.h"
 #include "fdos/fdos.h"
+#include "pc.h"
 #include <stdio.h>
 
 const char* last_int_call = "NONE";
@@ -21,12 +22,55 @@ static bool intcall_waiter(CPU* cpu, bios_callback_params_t* params) {
     return false; // in a loop on the same CS:IP, no IRET required there
 }
 
+/* An INT of our own code that comes to our own handler, one which returns at
+ * once, can be a call of a function. The way through the guest - a callback
+ * for the return address, the INT, a burst of the interpreter for each of the
+ * two stubs - took half of the time of a DOS call which asks for a key.
+ * False: something is to run on the way, or to be waited for; also an IRQ that
+ * waits, for code that calls DOS with the IRQs disabled. */
+extern handler_t handlers[256];
 extern struct PC* pc;
+void pc_service_waiting(struct PC* pc);
+static bool no_handler(CPU* cpu);
+bool bios_direct(CPU* cpu, uint8_t intnum, uint8_t ah) {
+#if BIOS_DEBUG || PDB_DEBUG || defined(NO_HANDLER_DETECTOR)
+    return false;
+#endif
+    handler_t own;
+    switch (intnum) {
+    case 0x10: own = bios_10h; break;
+    case 0x16: own = (ah & 0xEFu) ? bios_16h : NULL; break;     /* (00h, 10h: wait for a key) */
+    case 0x1C: own = no_handler; break;
+    case 0x28: own = fdos_28h; break;
+    case 0x2F: own = ah == 0x10 || ah == 0x11 ? fdos_2fh : NULL; break;     /* SHARE, redirector */
+    default: return false;
+    }
+    if (!own || handlers[intnum] != own || !cpu_native_vector(cpu, intnum)) return false;
+    pc_service_waiting(pc);
+    return !(cpu->intr && ifl);
+}
+static bool bios_call(CPU* cpu, uint8_t intnum) {
+    if (!bios_direct(cpu, intnum, CPU_AH)) return false;
+    if (intnum == 0x1C || intnum == 0x28) return true;          /* they do nothing */
+    const uint16_t sp = CPU_SP;
+    const uint32_t at = ((uint32_t)CPU_SS << 4) + (uint16_t)(sp - 6u) + 4u;     /* FLAGS for IRET */
+    writew86(at, cpu_getflags(cpu));
+    CPU_SP = (uint16_t)(sp - 6u);
+    ifl = 0;
+    tf = 0;
+    handlers[intnum](cpu);
+    const uint16_t flags = readw86(at);
+    CPU_SP = sp;
+    cpu_setflags(cpu, flags, (uint16_t)~flags);
+    return true;
+}
+
 void pc_step_guest(struct PC* pc, size_t max_ops, bool continuation);
 /* proto.h (fdos) not included here - forward-declare the terminate probe. */
 extern bool terminate_requested(void);
 
 void bios_intcall(CPU* cpu, uint8_t intnum, const char* owner) {
+    if (bios_call(cpu, intnum)) return;
     uint16_t entry_ax = CPU_AX;
 #if WAIT_LOOPS_DETECTION
     uint32_t wait_loops = 0;
@@ -330,11 +374,24 @@ while(1); // remove it
     return true;
 }
 
+/* An IRQ that no program waits for: a sound card still plays when its game is
+ * gone. The BIOS ends it. If nobody does, it and all below it are never heard
+ * of again: The Incredible Machine finds no Sound Blaster then, and clears the
+ * vectors of the timer and of the keyboard. */
+static __attribute__((noinline)) bool unused_irq(int irq) { i8259_end_irq(pc->pic, irq); return true; }
+#define UNUSED_IRQ(irq) static bool unused_irq_##irq(CPU* cpu) { (void)cpu; return unused_irq(irq); }
+UNUSED_IRQ(2) UNUSED_IRQ(3) UNUSED_IRQ(4) UNUSED_IRQ(5) UNUSED_IRQ(6) UNUSED_IRQ(7)
+UNUSED_IRQ(8) UNUSED_IRQ(9) UNUSED_IRQ(10) UNUSED_IRQ(11) UNUSED_IRQ(13) UNUSED_IRQ(14) UNUSED_IRQ(15)
+
 void cpu_install_bios_handlers(CPU* cpu) {
     for(int i = 0; i < 256; ++i) {
         if (i == 0x21 || i == 0x29 || i == 0x2f) continue;
         handlers[i] = no_handler;
     }
+    static const handler_t master[] = { unused_irq_2, unused_irq_3, unused_irq_4, unused_irq_5, unused_irq_6, unused_irq_7 };
+    static const handler_t slave[] = { unused_irq_8, unused_irq_9, unused_irq_10, unused_irq_11, no_handler, unused_irq_13, unused_irq_14, unused_irq_15 };
+    for (int i = 0; i < 6; ++i) handlers[0x0A + i] = master[i];
+    for (int i = 0; i < 8; ++i) handlers[0x70 + i] = slave[i];
     handlers[0x00] = bios_00h; // DIVIDE BY ZERO
     handlers[0x05] = bios_05h; // PRINT SCREEN / BOUND EXCEPTION
     handlers[0x08] = bios_08h; // IRQ0: Timer

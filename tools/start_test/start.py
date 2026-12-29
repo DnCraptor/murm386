@@ -56,8 +56,8 @@ options = options.parse_args()
 elf, prefix = options.elf, options.prefix
 config = open(options.config, 'rb').read() if options.config else CONFIG
 commands = options.run.split(';') if options.run else []
-keys = [(float(at) + late, int(code), down) for at, code in (k.split(':') for k in options.keys.split(','))
-        for late, down in ((0, 1), (0.1, 0))] if options.keys else []
+keys = sorted([(float(at) + late, int(code), down) for at, code in (k.split(':') for k in options.keys.split(','))
+        for late, down in ((0, 1), (0.1, 0))]) if options.keys else []
 image = open(elf, 'rb').read()
 def run(*command): return subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines()
 
@@ -65,7 +65,7 @@ symbol, functions = {}, []
 for line in run(prefix + 'nm', '-n', elf):
     if len(line.split()) != 3: continue
     at, kind, name = line.split()
-    symbol.setdefault(name, int(at, 16) & ~1)
+    symbol.setdefault(name, int(at, 16) & (-2 if kind in 'tTwW' else -1))     # (the bit of Thumb; a variable may be at an odd address)
     if kind in 'tTwW': functions.append((int(at, 16), name))
 def name_of(address):
     k = bisect.bisect(functions, (address, '~')) - 1
@@ -164,6 +164,7 @@ def disk_read():
     uc.mem_write(reg(R1), bytes(disk[reg(R2) * 512:(reg(R2) + reg(R3)) * 512])); give(0)
 def disk_write():
     disk[reg(R2) * 512:(reg(R2) + reg(R3)) * 512] = uc.mem_read(reg(R1), reg(R3) * 512); give(0)
+    if 'disk_host_wrote' in symbol: uc.mem_write(symbol['disk_host_wrote'], b'\1')
 def disk_ioctl():
     answer = {1: struct.pack('<I', FIRST + SECTORS), 2: struct.pack('<H', 512), 3: struct.pack('<I', 1)}
     if reg(R1) in answer: uc.mem_write(reg(R2), answer[reg(R1)])
@@ -315,7 +316,9 @@ def key():                                              # ps2kbd_get_key(&down, 
     uc.mem_write(reg(R0), struct.pack('<i', down)); uc.mem_write(reg(R1), struct.pack('<i', code))
     give(1)
 at_function('ps2kbd_get_key', key)
-for name in 'hard_reboot', 'watchdog_reboot': at_function(name, lambda name=name: fails('%s: %s' % (name, callers())))
+def restart():                                          # watchdog_reboot(pc, sp, ms); Ctrl+Alt+Del: first in some seconds, then at once
+    if not reg(R2): fails('restart: ' + callers())
+at_function('watchdog_reboot', restart)
 
 asked, watched = [0], True
 def watch(name, bytes_asked):                           # malloc() and what it returns
