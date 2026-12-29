@@ -1024,10 +1024,9 @@ was reported in the captured benchmark round.
 - [ ] Traces of 16-bit protected mode: no more than 256, and OWSPEED's Code
   32 KB takes 28 of 33 KB of their SRAM then. A recording costs some 300
   thousand clocks for 48 instructions, by the model mostly cache misses.
-- [x] x87 instructions of 16-bit code in fast16 and its traces (81.5): some
-  170 clocks for a pass of OWSPEED's FPU test by the model, 2100 before.
-- [ ] The same on a board (it had 0.47 MFLOPS), and a program that computes in
-  real mode.
+- [x] x87 instructions of 16-bit code in fast16 and its traces (81.5).
+  OWSPEED's FPU test on a board, before and after: 0.47 and 5.26 MFLOPS.
+- [ ] The same in real mode on a board: a DOS program that computes.
 - [ ] x87 divisions, comparisons, FXCH and FLD ST(i) of 16-bit code still call
   a C function each.
 - [ ] A busy program's menu bar, scroll bars and MDI child windows still
