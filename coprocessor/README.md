@@ -1022,7 +1022,7 @@ was reported in the captured benchmark round.
 - [ ] Try on a board: no recording of traces that cannot have room (81.4).
   OWSPEED's Code 32 KB went between 5.6 and 12.4 MIPS from run to run.
 - [ ] Traces of 16-bit protected mode: no more than 256, and OWSPEED's Code
-  32 KB leaves 10 of 36 KB of their SRAM free then. A recording costs some
+  32 KB leaves 8 of 36 KB of their SRAM free then. A recording costs some
   300 thousand clocks for 48 instructions, by the model mostly cache misses.
 - [ ] Win16 code's x87 instructions go through fpu.c one by one, some 535
   clocks each: OWSPEED's FPU test 0.46 MFLOPS.
