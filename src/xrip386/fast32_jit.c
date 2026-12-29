@@ -83,7 +83,7 @@ static const uint8_t host_reg[8] = { 1, 2, 3, 4, 5, 7, 9, 10 };
 extern void f32j_refill(void), f32j_link(void), f32j_goto(void), f32j_again(void), f32j_step(void), f32j_slow(void), f32j_clean(void);
 extern void f32j_div(void), f32j_idiv(void), f32pj_div(void), f32pj_idiv(void);
 extern void f32j_in8(void), f32j_out8(void), f32j_out16(void), f32pj_in8(void), f32pj_out8(void), f32pj_out16(void);
-extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void), f32j_miss(void), f32j_compared(void);
+extern void f32j_vga8(void), f32j_vga16(void), f32j_vga32(void), f32j_vread8(void), f32j_vread16(void), f32j_vread32(void), f32j_miss(void), f32j_compared(void);
 extern void f32pj_refill(void), f32pj_link(void), f32pj_goto(void), f32pj_again(void), f32pj_step(void), f32pj_slow(void), f32pj_miss(void);
 extern void f32pj_look(void), f32pj_trapped(void), f32pj_leave(void), f32pj_compared(void);
 extern void f32j_fld64(void), f32j_fld80(void), f32j_fst64(void), f32j_fst80(void), f32pj_fld64(void), f32pj_fld80(void), f32pj_fst64(void), f32pj_fst80(void);
@@ -390,9 +390,10 @@ static bool eip_behind(uint32_t to)
 /* Of each stack segment only its own traces can be found: the others have
  * their key and that of now in the upper bits of the tag. */
 static uint32_t stack_key, stack_base;
+static uint32_t slots_key;      /* the tags are for the traces of this one (jit32_stack_stays()) */
 static bool stack_narrow;       /* SP, not ESP */
 #define NO_KEY (STACKS << 28)   /* one too many: no traces */
-static uint32_t tag_of(uint32_t base, uint32_t ip) { return ip ^ base ^ stack_key; }
+static uint32_t tag_of(uint32_t base, uint32_t ip) { return ip ^ base ^ slots_key; }
 static uint32_t branch_bits(uint32_t at, uint32_t to, bool link);
 
 #include "jit_traces.inl"
@@ -1760,11 +1761,6 @@ static place_t locate_any(const pm32_insn_t *in, int kind, bool store, bool cert
 {
     return paged ? locate_page(in, size_of(kind), store, certain) : locate(in, store, certain);
 }
-static void load(const pm32_insn_t *in, int kind, int t)
-{
-    const place_t p = locate_any(in, kind, false, false);
-    access(kind, t, &p);
-}
 static void load_video_base(void)
 {
     arm_mov32(E, A_R0, (uint32_t)(uintptr_t)(planar() ? &vga_direct.planar : &vga_direct.linear));
@@ -1793,7 +1789,8 @@ static void put_video(int size, int t, int reg, int32_t d)
 }
 static bool in_video(uint32_t a) { return a - 0xA0000u < 0x10000u; }
 /* False: the address must be looked at. */
-static bool store_open_video(const pm32_insn_t *in, int size, int t)
+/* r0 is the base then */
+static bool open_video(const pm32_insn_t *in, int size)
 {
     const unsigned g = in->ea.base;
     const int32_t d = (int32_t)in->ea.disp;
@@ -1804,8 +1801,30 @@ static bool store_open_video(const pm32_insn_t *in, int size, int t)
     if (!T.open || T.room[g].where != VIDEO || d < T.room[g].lo || d + size / 8 > T.room[g].hi) return false;
     if (T.p != VIDEO_BASE) load_video_base();
     T.p = VIDEO_BASE;
-    put_video(size, t, R(g), d);
     return true;
+}
+/* A read of planes sets the latch, and which of them it is can change: that is
+ * for f32j_vread8() to find out. So is all the rest that may be there instead. */
+static bool load_video(const pm32_insn_t *in, int kind, int t)
+{
+    const int32_t d = (int32_t)in->ea.disp;
+    if (planar() || !open_video(in, (int)size_of(kind) * 8)) return false;
+    if (d) { add_imm(A_R12, R(in->ea.base), d); encode(kind, t, &(place_t){ AT_TABLE, A_R0, A_R12, 0, 0, 0 }); }
+    else encode(kind, t, &(place_t){ AT_TABLE, A_R0, (uint8_t)R(in->ea.base), 0, 0, 0 });
+    if (t == A_R0) T.p = NOWHERE;
+    return true;
+}
+static void load(const pm32_insn_t *in, int kind, int t)
+{
+    const bool video = !paged && in_video(rec.ea[T.i]);
+    if (video && load_video(in, kind, t)) return;
+    const place_t p = locate_any(in, kind, false, false);
+    if (!video || p.how != AT_LINEAR) { access(kind, t, &p); return; }
+    if (p.reg != A_R0) arm_mov(E, A_R0, p.reg);
+    T.p = NOWHERE;
+    call_out(size_of(kind) == 1u ? f32j_vread8 : size_of(kind) == 2u ? f32j_vread16 : f32j_vread32, true);
+    if (kind == L8S || kind == L16S) sext(t, A_R12, kind == L8S ? 8 : 16);
+    else if (t != A_R12) arm_mov(E, t, A_R12);
 }
 static void store_video(int size, int t, int reg)       /* to register reg, if that is the VGA's */
 {
@@ -1864,7 +1883,10 @@ static void know_address(const pm32_insn_t *in)
 static void store(const pm32_insn_t *in, int size, int t)
 {
     if (t == A_R0 || t == A_R12) { T.failed = true; return; }
-    if (!paged && in_video(rec.ea[T.i]) && store_open_video(in, size, t)) return;
+    if (!paged && in_video(rec.ea[T.i]) && open_video(in, size)) {
+        put_video(size, t, R(in->ea.base), (int32_t)in->ea.disp);
+        return;
+    }
     uint32_t a;
     if (size == 32) know_address(in);
     if (size == 32 && constant_address(in, &a) && is_soft(a)) {     /* its traces read it where it is */
@@ -3479,7 +3501,7 @@ void jit32_start(uint8_t *where, uint32_t size, bool with_paging)
     code_host = (uint32_t)(uintptr_t)fast_memory;
     piece_size = 0;
     J = size >= 2048u ? jit16_memory(JIT32_MEMORY) : NULL;
-    stack_key = stack_base = 0;
+    stack_key = slots_key = stack_base = 0;
     stack_narrow = false;
     if (!J) return;
     memset(J, 0, sizeof(*J));
@@ -3591,8 +3613,11 @@ void *jit32_piece(uint32_t host, uint32_t offset, uint32_t size, uint32_t epoch)
     piece_size = size;
     return J->same ? SLOTS : NULL;
 }
-/* fast32 has another stack segment from here on (often twice for each
- * interrupt: the traces stay). */
+/* fast32 has another stack segment from here on. Often twice for each
+ * interrupt (a DOS extender's handlers), and for some ten instructions: the
+ * traces stay, and so do the tags of their slots. There are no traces for
+ * the new one (jit32_traces()) until it has run JIT32_STAYS instructions:
+ * then jit32_stack_stays() gives all tags its key. */
 void jit32_stack(uint32_t base, uint32_t mask)
 {
     if (!J) return;
@@ -3607,14 +3632,19 @@ void jit32_stack(uint32_t base, uint32_t mask)
         }
         key = (k + 1u) << 28;
     }
-    const uint32_t change = key ^ stack_key;
-    for (jit16_slot_t *s = SLOTS; s != SLOTS + N_SLOTS + JIT16_PROBES - 1u; ++s)
-        if (s->tag < GONE) s->tag ^= change;
     stack_key = key;
     stack_base = base;
     stack_narrow = mask + 1u != 0u;
 }
-bool JIT32_SRAM(jit32_traces)(void) { return stack_key != NO_KEY; }
+void jit32_stack_stays(void)
+{
+    const uint32_t change = stack_key ^ slots_key;
+    if (!J || !change || stack_key == NO_KEY) return;
+    for (jit16_slot_t *s = SLOTS; s != SLOTS + N_SLOTS + JIT16_PROBES - 1u; ++s)
+        if (s->tag < GONE) s->tag ^= change;
+    slots_key = stack_key;
+}
+bool JIT32_SRAM(jit32_traces)(void) { return stack_key == slots_key; }
 
 #if defined(XLAT_HOST_TEST)
 #include <stdio.h>

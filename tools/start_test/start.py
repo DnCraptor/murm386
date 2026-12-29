@@ -104,6 +104,18 @@ for name, value in ('core0_stack_floor_runtime', floor), ('core0_stack_top_runti
 uc.mem_write(floor, UNUSED * ((top - 64 - floor) // 4))
 uc.mem_write(symbol['timer_callback'], b'\x01\x20\x70\x47')       # no sound: MOVS R0,#1; BX LR
 
+# Each entry that f16_tables() (fast32.inl) puts back for real mode is what the table begins with
+if 'fast16_protected' in symbol:
+    table = struct.unpack('<1024I', uc.mem_read(symbol['fast16_tables'], 4096))
+    for list_of in ('fast16_protected', 'fast16_protected_end'), ('fast16_own', 'fast16_own_end'):
+        begin, end = (symbol[name] for name in list_of)
+        for real, own in struct.iter_unpack('<2I', bytes(uc.mem_read(begin, end - begin))):
+            real, to = real - 0x20000000 & 0xFFFFFFFF, 0x20000000 + (real & 0x3FFFFF)
+            if to & 0x200000: to -= 0x10200000
+            for n in range((own - 0x20000000 >> 22) + 1):
+                if table[(real >> 22) + n] != to:
+                    sys.exit('%s: entry %x is %s, its table has %s' % (list_of[0], (real >> 22) + n, name_of(to), name_of(table[(real >> 22) + n])))
+
 # A disk with one FAT16 partition
 disk = bytearray((FIRST + SECTORS) * 512)
 struct.pack_into('<BBBBBBBBII', disk, 446, 0x80, 1, 1, 0, 6, 254, 63, 4, FIRST, SECTORS)
@@ -260,6 +272,10 @@ uc.hook_add(UC_HOOK_INTR, exception)
 
 # The timer's interrupt between two batches, and there is where the run stops to look:
 # within an IT block Unicorn does not go on as it was
+status, = [int(m[1]) for m in re.finditer(r'ldrb\S*\tr\d+, \[r0, #(\d+)\]', '\n'.join(run(prefix + 'objdump', '-d', '--no-show-raw-insn', '--disassemble=vga_step', elf)))] or [0]
+def retrace():                                          # (the picture is core 1's) vga_state->st01: 60 times a second for 1 ms
+    display, = struct.unpack('<I', uc.mem_read(symbol['vga_state'], 4))
+    if display and status: uc.mem_write(display + status, b'\x09' if now % 16667 < 1000 else b'\0')
 typed, looks, interrupts, stop_at = None, 0, 0, None
 inside, again, last, saved = False, False, 0, []
 CALLER = [R0, R1, R2, R3, UC_ARM_REG_R12, LR, UC_ARM_REG_XPSR, SP, UC_ARM_REG_FPSCR] + [getattr(arm_const, 'UC_ARM_REG_S%d' % k) for k in range(16)]
@@ -268,6 +284,7 @@ uc.mem_write(BACK, b'\x00\xbf\x00\xbf')
 def batch():
     global looks, inside, again, last, saved, stop_at, interrupts
     looks += 1
+    if typed is not None: retrace()
     if stop_at and time.perf_counter() > stop_at:
         stop_at = None
         return uc.emu_stop()

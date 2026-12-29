@@ -10,6 +10,10 @@
  *
  *   fast16_test [programs] [seed]
  *   fast16_test --irq            interrupts between batches
+ *   fast16_test --flags [programs] [seed]   shifts in memory and registers, and what reads each of their flags
+ *   fast16_test --compares [programs] [seed]   CMPS, SCAS: what they find, where they end, their flags
+ *   fast16_test --native [cases] [seed]     INTs of protected mode that a native handler takes without the host
+ *   fast16_test --when [programs] [seed]    one that waits comes after the instruction it comes after in XRIP
  *   fast16_test --bench=x|f      ARM instructions are counted by run.sh
  */
 #ifndef FAST16_JIT
@@ -50,7 +54,20 @@ const void *dos_api_memchr(const void *s, int v, size_t n) { return memchr(s, v,
 bool iomem_write_string(void *o, uint32_t a, uint32_t b, int n) { (void)o; (void)a; (void)b; (void)n; return false; }
 bool iomem_write_string_ptr(void *o, uint32_t a, const uint8_t *b, int n) { (void)o; (void)a; (void)b; (void)n; return false; }
 #endif
-bool rp2350_bios_handler(CPU *cpu, uint8_t id) { (void)cpu; (void)id; return false; }
+static unsigned native_calls;           /* --native: what a handler got, and what it leaves */
+static uint32_t native_got[8], native_leaves[8];
+static uint8_t native_id;
+bool rp2350_bios_handler(CPU *cpu, uint8_t id)
+{
+    if (!native_calls) return false;
+    ++native_calls;
+    native_id = id;
+    memcpy(native_got, cpu->gprx, 32);
+    x86_flags.value ^= id == 0x33 ? 0x8D5u : 0x41u;
+    for (unsigned k = 0; k < 8; ++k)    /* the low words; not SP */
+        if (k != 4) *(uint16_t *)&cpu->gprx[k] = (uint16_t)native_leaves[k];
+    return true;
+}
 #if FAST16_JIT
 timer_hw_t stub_timer;
 int config_mips_limit_milli;
@@ -178,10 +195,13 @@ static void port_tables(int p, uint32_t v) { (void)p; (void)v; }
 #define VGA_OUT(p, v)
 #define VGA_OUT16(p, v)
 #endif
+/* --when: OUT E1h, AL raises an IRQ */
+static unsigned raises;
+static void port_raises(int p) { if (raises && p == 0xE1) { raises--; active_cpu->intr = true; } }
 static u8 io_r8(void *o, int p) { (void)o; VGA_IN(p) port_waits(p); port_flush(p); port_pages(p); bus_note(p); return (u8)(p * 37 + 5); }
 static u16 io_r16(void *o, int p) { (void)o; VGA_IN16(p) port_waits(p); port_flush(p); port_pages(p); bus_note(p + 1); return (u16)(p * 1237 + 5); }
 static u32 io_r32(void *o, int p) { (void)o; bus_note(p + 2); return (u32)p * 0x9e3779b1u; }
-static void io_w8(void *o, int p, u8 v) { (void)o; VGA_OUT(p, v) port_waits(p); port_flush(p); port_tables(p, v); port_pages(p); bus_note(p); bus_note(v); }
+static void io_w8(void *o, int p, u8 v) { (void)o; port_raises(p); VGA_OUT(p, v) port_waits(p); port_flush(p); port_tables(p, v); port_pages(p); bus_note(p); bus_note(v); }
 static void io_w16(void *o, int p, u16 v) { (void)o; VGA_OUT16(p, v) port_waits(p); port_flush(p); port_tables(p, v); port_pages(p); bus_note(p); bus_note(v); }
 static void io_w32(void *o, int p, u32 v) { (void)o; bus_note(p); bus_note(v); }
 static int read_irq(void *o) { (void)o; return 0x60; }
@@ -699,7 +719,15 @@ static void instruction(uint16_t cs)
                 put(0x68); jump_field(3); code_len--; put(op); return;
             case 0xE4: case 0xE5: case 0xE6: case 0xE7: put(op); put((uint8_t)rnd()); return;
             case 0xCD: if (shifts) continue; put(op); put((uint8_t)rnd()); return;
-            case 0x9D: if (shifts) continue; put(0x68); put16(rnd() & 0x0ED5u); put(op); return;
+            case 0x9D:
+                if (shifts) continue;
+                put(0x68);
+#ifdef PROTECTED
+                put16(rnd() & 0x0ED5u);
+#else                                               /* now and then with TF, IOPL, NT */
+                put16(rnd() & (below(8) ? 0x0ED5u : 0x7FD5u));
+#endif
+                put(op); return;
             case 0xF4: if (below(20)) continue; put(op); return;
             default: continue;
         }
@@ -1269,6 +1297,340 @@ static int bench(bool fast, bool irqs)
     return !irqs || taken + cpu->intr == raised ? 0 : 1;
 }
 
+#ifndef PROTECTED
+/* ---- when does an IRQ come that was raised while IF was off? ----
+ * What lets it in: STI, POPF, IRET; what makes it wait: an instruction after
+ * STI and after a load of SS. Its handler notes where it came. */
+static void some(unsigned n)            /* instructions of one or two bytes */
+{
+    static const uint8_t kinds[][2] = { { 0x90 }, { 0x40 }, { 0x4B }, { 0x89, 0xC3 }, { 0x01, 0xD8 }, { 0x11, 0xD2 }, { 0x9C }, { 0x58 }, { 0x9F }, { 0x9E }, { 0xF8 }, { 0x43 } };
+    while (n--) {
+        const unsigned k = below(sizeof(kinds) / sizeof(kinds[0]));
+        put(kinds[k][0]);
+        if (kinds[k][1]) put(kinds[k][1]);
+        if (kinds[k][0] == 0x9C) put(0x58);        /* PUSHF, POP AX */
+        if (kinds[k][0] == 0x58) { code[code_len - 1] = 0x50; put(0x58); }
+    }
+}
+static int when(unsigned n, unsigned seed)
+{
+    /* CS = 510h: [0] = notes, PUSH BP; MOV BP,SP; PUSH AX; PUSH SI; MOV SI,CS:[0]; MOV AX,[BP+2]; MOV CS:[SI+100h],AX;
+     * MOV AX,[BP+6]; MOV CS:[SI+102h],AX; ADD WORD CS:[0],4; MOV AL,20h; OUT E1h,AL; POP SI; POP AX; POP BP; IRET */
+    static const uint8_t handler[] = { 0, 0, 0x55, 0x8B, 0xEC, 0x50, 0x56, 0x2E, 0x8B, 0x36, 0, 0, 0x8B, 0x46, 2, 0x2E, 0x89, 0x84, 0, 1,
+        0x8B, 0x46, 6, 0x2E, 0x89, 0x84, 2, 1, 0x2E, 0x83, 6, 0, 0, 4, 0xB0, 0x20, 0xE6, 0xE1, 0x5E, 0x58, 0x5D, 0xCF };
+    /* INT 1: PUSH BP; MOV BP,SP; AND WORD [BP+6],FEFFh; POP BP; INC WORD CS:[F0h]; IRET */
+    static const uint8_t trap[] = { 0x55, 0x8B, 0xEC, 0x81, 0x66, 6, 0xFF, 0xFE, 0x5D, 0x2E, 0xFF, 6, 0xF0, 0, 0xCF };
+    unsigned bad = 0, taken = 0;
+    unsigned long in_loop = 0;
+    for (unsigned k = 0; k < n && bad < 5; ++k) {
+        rng = (seed + k) * 2654435761u + 1u;
+        for (int j = 0; j < 4; ++j) rnd();
+        code_len = 0;
+        put(0xB9); put16(1 + below(6));         /* MOV CX: so many rounds */
+        const unsigned start = code_len;
+        for (unsigned parts = 1 + below(5); parts--;) {
+            put(0xFA);
+            some(below(4));
+            put(0xE6); put(0xE1);
+            some(below(3) ? below(4) : below(40));
+            const uint16_t popped = (uint16_t)((rnd() & 0x0CD5u) | (below(6) ? 0x202u : 2u) | (below(6) ? 0u : rnd() & 0x7100u));
+            switch (below(9)) {
+                case 0: case 1: put(0xFB); break;                       /* STI */
+                case 2: case 3: put(0x68); put16(popped); if (!below(3)) put(0x2E); put(0x9D); break;   /* POPF */
+                case 4:                                                 /* IRET */
+                    put(0x68); put16(popped); put(0x0E); put(0x68); put16(0x100u + code_len + 3u); put(0xCF); break;
+                case 5: put(0x8C); put(0xD0); put(0xFB); put(0x8E); put(0xD0); break;   /* MOV AX,SS; STI; MOV SS,AX */
+                case 6: put(0x16); put(0xFB); put(0x17); break;         /* PUSH SS; STI; POP SS */
+                case 7: put(0xFB); put(0x2E); put(0xA1); put16(0x100); break;   /* STI; MOV AX,CS:[100h] */
+                default: put(0xFB); put(0xFA); break;                   /* STI; CLI: only one of them */
+            }
+            some(below(5));
+        }
+        put(0x49); put(0x0F); put(0x85); put16(start - (code_len + 2u));        /* DEC CX; JNZ start */
+        put(0xFA); put(0xE6); put(0xE1); put(0xFB); put(0xF4);          /* CLI; OUT; STI; HLT: it ends the HLT */
+        put(0xFA); put(0xF4);
+        struct state t = {0}, x = {0}, f = {0};
+        for (int j = 0; j < 6; ++j) { t.seg[j] = 0x1000; t.base[j] = 0x10000; }
+        t.seg[regss] = 0x2000; t.base[regss] = 0x20000;
+        t.ip = 0x100; t.gpr[4] = 0x8000; t.flags = 0x202;
+        for (int fast = 0; fast < 2; ++fast) {
+            memset(ram + 0x5100, 0, 0x4000);
+            memset(ram + 0x27000, 0, 0x1000);
+            memcpy(ram + 0x5100, handler, sizeof(handler));
+            memcpy(ram + 0x5160, trap, sizeof(trap));
+            memcpy(ram + 4 * 0x60, (const uint8_t[]){ 2, 0, 0x10, 0x05 }, 4);
+            memcpy(ram + 4, (const uint8_t[]){ 0x60, 0, 0x10, 0x05 }, 4);
+            memcpy(ram + 0x10100, code, code_len);
+#if FAST16_JIT
+            jit16_flush();
+#endif
+            set(&t);
+            raises = 40 + 60u * (k & 1u);
+            cpu->intr = false;
+            for (unsigned steps = 0; (!halted || (cpu->intr && ifl)) && steps < 20000; ++steps) {
+                if (fast) run_guest(1 + below(200));
+                else run_instructions(1);
+            }
+            get(fast ? &f : &x);
+            (fast ? &f : &x)->steps = cpu->intr;
+            if (!fast) memcpy(after, ram + 0x5100, 0x4000), memcpy(after + 0x4000, ram + 0x27000, 0x1000);
+        }
+        taken += (after[0] | after[1] << 8) / 4u;
+        if (memcmp(&x, &f, sizeof(x)) || memcmp(after, ram + 0x5100, 0x4000) || memcmp(after + 0x4000, ram + 0x27000, 0x1000)) {
+            bad++;
+            printf("when: program %u differs\n", seed + k);
+            for (unsigned j = 0; j < code_len; ++j) printf("%02x%s", code[j], j + 1u < code_len ? " " : "\n");
+            show("xrip", &x); show("fast", &f);
+            for (unsigned j = 0; j < 4u; ++j)
+                printf("  IRQ %u: at %02x%02x, %02x%02x\n", j, after[0x101 + 4 * j], after[0x100 + 4 * j], ram[0x5201 + 4 * j], ram[0x5200 + 4 * j]);
+        }
+    }
+    raises = 0;
+    cpu->intr = false;
+    in_loop = fast16_retired;
+    printf("when: %u programs, %u differ; %u IRQs, %lu instructions in the loop\n", n, bad, taken, in_loop);
+    return bad != 0;
+}
+
+/* ---- shifts and their flags: C O Z S P, each by a branch over a MOV, now
+ * and then behind others that change some of the flags or none ---- */
+static void operand(unsigned field, bool wide)
+{
+    static const uint8_t places[][2] = { { 0x46, 0xF0 }, { 0x46, 0xF1 }, { 0x07, 0 }, { 0x04, 0 }, { 0x47, 6 } };     /* [BP-16], [BP-15], [BX], [SI], [BX+6] */
+    if (below(4)) {
+        const unsigned k = below(5);
+        put(places[k][0] | field << 3);
+        if (places[k][0] >= 0x40) put(places[k][1]);
+    } else {                            /* not BX, SP, BP, SI: AX DX, or DI for a word */
+        static const uint8_t words[] = { 0, 2, 7 }, bytes[] = { 0, 2, 4, 6 };
+        put(0xC0 | field << 3 | (wide ? words[below(3)] : bytes[below(4)]));
+    }
+}
+static int flags_test(unsigned n, unsigned seed)
+{
+    unsigned bad = 0;
+    for (unsigned k = 0; k < n && bad < 5; ++k) {
+        rng = (seed + k) * 2654435761u + 1u;
+        for (int j = 0; j < 4; ++j) rnd();
+        code_len = 0;
+        for (unsigned parts = 1 + below(5); parts--;) {
+            const bool wide = below(4) != 0;
+            const unsigned what = (unsigned[]){ 2, 3, 3, 4, 5, 5, 7, 7 }[below(8)];
+            if (below(2)) { put(0x81); put(0x46); put(0xF0); put16(rnd()); }    /* ADD [BP-16], x */
+            if (below(3)) {                             /* by one, or by n (RCL, RCR and O: only by one is defined) */
+                put(wide ? 0xD1 : 0xD0); operand(what, wide);
+            } else if (what >= 4) { put(wide ? 0xC1 : 0xC0); operand(what, wide); put(1 + below(7)); }
+            if (!below(3)) { put(0xD1); operand(what == 4 ? 2 : 3, true); }     /* the other half of a long */
+            for (unsigned looks = below(6); looks--;) {
+                static const uint8_t tests[] = { 0x72, 0x73, 0x74, 0x75, 0x78, 0x79, 0x7A, 0x7B, 0x70, 0x71 };
+                put(tests[below(10)]); put(2); put(0xB0 | (uint8_t[]){ 0, 2, 4, 6 }[below(4)]); put(rnd());   /* AL DL AH DH */
+                if (!below(4)) { put(0x89); put(0x47); put(0x20 + 2 * below(8)); }      /* MOV [BX+n], AX */
+                if (!below(6)) put(0x47);               /* INC DI: C stays */
+            }
+        }
+        put(0x49); put(0x0F); put(0x85); put16(0u - (code_len + 2u));   /* DEC CX; JNZ start */
+        put(0xF4);
+        struct state t = {0}, x = {0}, f = {0};
+        for (int j = 0; j < 6; ++j) { t.seg[j] = 0x1000; t.base[j] = 0x10000; }
+        t.seg[regss] = 0x2000; t.base[regss] = 0x20000; t.seg[regds] = 0x3000; t.base[regds] = 0x30000;
+        for (int j = 0; j < 8; ++j) t.gpr[j] = value16();
+        t.gpr[regcx] = 3 + below(12); t.gpr[regsp] = 0x8000; t.gpr[regbp] = 0x7000; t.gpr[regbx] = 0x4000; t.gpr[regsi] = 0x4002;
+        t.ip = 0x100; t.flags = 0x202 | (rnd() & 0x8D5u);
+        uint8_t data[64];
+        for (unsigned j = 0; j < sizeof(data); ++j) data[j] = below(3) ? rnd() : below(2) ? 0 : 0xFF;
+        for (int fast = 0; fast < 2; ++fast) {
+            memcpy(ram + 0x26FE0, data, 32); memcpy(ram + 0x34000, data, 64);
+            memcpy(ram + 0x10100, code, code_len);
+#if FAST16_JIT
+            jit16_flush();
+#endif
+            set(&t);
+            for (unsigned steps = 0; !halted && steps < 20000; ++steps) {
+                if (fast) run_guest(1 + below(200));
+                else run_instructions(1);
+            }
+            get(fast ? &f : &x);
+            if (!fast) memcpy(after, ram + 0x26FE0, 32), memcpy(after + 32, ram + 0x34000, 64);
+        }
+        x.flags &= ~0x10u; f.flags &= ~0x10u;           /* (A is not defined) */
+        if (memcmp(&x, &f, sizeof(x)) || memcmp(after, ram + 0x26FE0, 32) || memcmp(after + 32, ram + 0x34000, 64)) {
+            bad++;
+            printf("flags: program %u differs\n", seed + k);
+            for (unsigned j = 0; j < code_len; ++j) printf("%02x%s", code[j], j + 1u < code_len ? " " : "\n");
+            show("xrip", &x); show("fast", &f);
+        }
+    }
+    printf("flags: %u programs, %u differ\n", n, bad);
+    return bad != 0;
+}
+
+/* ---- CMPS and SCAS: blocks that are equal but for some bytes, up to and
+ * beyond the end of a segment, both ways ---- */
+static uint16_t in_a_segment(void) { return below(3) ? rnd() : below(2) ? 0xFFFFu - below(40) : below(40); }
+static int compares_test(unsigned n, unsigned seed)
+{
+    static uint8_t blocks[0x10000];
+    unsigned bad = 0;
+    for (unsigned k = 0; k < n && bad < 5; ++k) {
+        rng = (seed + k) * 2654435761u + 1u;
+        for (int j = 0; j < 4; ++j) rnd();
+        if (!(k & 63u))
+            for (unsigned j = 0; j < sizeof(blocks); ++j) blocks[j] = below(12) ? 0x20 : rnd();
+        code_len = 0;
+        for (unsigned parts = 1 + below(3); parts--;) {
+            const uint16_t si = in_a_segment(), di = below(2) ? si : in_a_segment();
+            put(0xBE); put16(si); put(0xBF); put16(di);         /* MOV SI, DI, CX, AX */
+            put(0xB9); put16(below(4) ? below(60) : below(4) ? below(2000) : 0);
+            put(0xB8); put(below(2) ? 0x20 : blocks[(di + below(40)) & 0xFFFFu]); put(below(3) ? 0x20 : rnd());
+            if (!below(5)) put(0xFD);                           /* STD */
+            if (below(5)) put(below(2) ? 0xF2 : 0xF3);
+            if (!below(5)) put((uint8_t[]){ 0x26, 0x36, 0x3E }[below(3)]);
+            put((uint8_t[]){ 0xA6, 0xA7, 0xAE, 0xAF }[below(4)]);
+            for (unsigned looks = below(4); looks--;) {
+                static const uint8_t tests[] = { 0x72, 0x73, 0x74, 0x75, 0x78, 0x79, 0x7A, 0x7B, 0x70, 0x71 };
+                put(tests[below(10)]); put(1); put(0x43);       /* Jcc over INC BX */
+            }
+            put(0x51); put(0x56); put(0x57); put(0x53);         /* PUSH CX, SI, DI, BX */
+            if (below(2)) put(0x9C);                            /* PUSHF */
+            put(0xFC);                                          /* CLD */
+        }
+        put(0x4D); put(0x0F); put(0x85); put16(0u - (code_len + 2u));   /* DEC BP; JNZ start */
+        put(0xF4);
+        struct state t = {0}, x = {0}, f = {0};
+        static const uint16_t segments[6] = { 0x4000, 0x1000, 0x2000, 0x3000, 0, 0 };
+        for (int j = 0; j < 6; ++j) { t.seg[j] = segments[j]; t.base[j] = (uint32_t)segments[j] << 4; }
+        for (int j = 0; j < 8; ++j) t.gpr[j] = value16();
+        t.gpr[regbp] = 2 + below(8); t.gpr[regsp] = 0x8000;
+        t.ip = 0x100; t.flags = 0x202 | (rnd() & 0x8D5u);
+        const unsigned another = below(0x10000);
+        for (int fast = 0; fast < 2; ++fast) {
+            memcpy(ram + 0x20000, blocks, sizeof(blocks)); memcpy(ram + 0x30000, blocks, sizeof(blocks)); memcpy(ram + 0x40000, blocks, sizeof(blocks));
+            for (unsigned j = another & 63u; j < 0x10000u; j += 64u + (another >> 8)) ram[0x40000 + j] ^= 0x81;
+            memcpy(ram + 0x10100, code, code_len);
+#if FAST16_JIT
+            jit16_flush();
+#endif
+            set(&t);
+            for (unsigned steps = 0; !halted && steps < 200000; ++steps) {
+                if (fast) run_guest(1 + below(200));
+                else run_instructions(1);
+            }
+            get(fast ? &f : &x);
+            if (!fast) memcpy(after, ram + 0x27E00, 512);
+        }
+        if (memcmp(&x, &f, sizeof(x)) || memcmp(after, ram + 0x27E00, 512)) {
+            bad++;
+            printf("compares: program %u differs\n", seed + k);
+            for (unsigned j = 0; j < code_len; ++j) printf("%02x%s", code[j], j + 1u < code_len ? " " : "\n");
+            show("xrip", &x); show("fast", &f);
+            for (unsigned j = 512; j; j -= 2)
+                if (memcmp(after + j - 2, ram + 0x27E00 + j - 2, 2)) {
+                    printf("  pushed as %u: %02x%02x, %02x%02x\n", (512 - j) / 2 + 1, after[j - 1], after[j - 2], ram[0x27E00 + j - 1], ram[0x27E00 + j - 2]);
+                    break;
+                }
+        }
+    }
+    printf("compares: %u programs, %u differ\n", n, bad);
+    return bad != 0;
+}
+
+/* ---- native_interrupt(): one INT in protected mode, everything about it
+ * right for the short way but, in half of the cases, one thing ---- */
+static int native_test(unsigned n, unsigned seed)
+{
+    enum { AT = 0x80000,                /* the tables */
+           ALL_RIGHT = 0, FUNCTION, VECTOR, HOOK, V86, WIDE_EDI, NULL_ES, NOT_300, OTHER_INT, OWN_GATE, WRONGS };
+    unsigned bad = 0, taken = 0;
+    for (unsigned k = 0; k < n && bad < 5; ++k) {
+        rng = (seed + k) * 2654435761u + 1u;
+        for (int j = 0; j < 4; ++j) rnd();
+        const bool simulated = below(2), bank = !below(3), wide = below(3) != 0;
+        const uint8_t inner = bank ? 0x10 : 0x33;
+        unsigned wrong = below(2) ? ALL_RIGHT : 1u + below(WRONGS - 1u);
+        if (!simulated && (wrong == WIDE_EDI || wrong == NULL_ES || wrong == NOT_300 || wrong == OTHER_INT)) wrong = ALL_RIGHT;
+        if ((simulated && wrong == OWN_GATE) || (wide && wrong == WIDE_EDI)) wrong = ALL_RIGHT;
+        /* the GDT: 08 code, 10 data, 18 the host's code, 20 data that has a base */
+        memset(ram + AT, 0, 0x1000);
+        const uint32_t code[2] = { 0x0000FFFFu, wide ? 0x00CF9B00u : 0x008F9B00u }, data[2] = { 0x0000FFFFu, 0x00CF9300u };
+        const uint32_t host[2] = { 0x0000FFFFu, 0x001F9B1Fu }, based[2] = { 0x4560FFFFu, 0x00CF9311u };
+        memcpy(ram + AT + 8, code, 8); memcpy(ram + AT + 0x10, data, 8);
+        memcpy(ram + AT + 0x18, host, 8); memcpy(ram + AT + 0x20, based, 8);
+        for (unsigned v = 0; v < 256; ++v)
+            memcpy(ram + AT + 0x800 + 8 * v, (uint32_t[2]){ 0x00180000u | 4u * v, 0x8E00u }, 8);
+        if (below(2)) memcpy(ram + AT + 0x800 + 8 * 0x31, (uint32_t[2]){ 0x00180000u | 0x3000u, 0x8E00u }, 8);      /* as DOS/4GW has it */
+        if (wrong == OWN_GATE) memcpy(ram + AT + 0x800 + 8 * inner, (uint32_t[2]){ 0x00180000u | 0x4000u, 0x8E00u }, 8);
+        gdtr.base = AT; gdtr.limit = 0x2F; idtr.base = AT + 0x800; idtr.limit = 0x7FF; ldtr_selector = 0;
+        /* the vectors of real mode */
+        *(uint32_t *)(ram + 4 * inner) = (uint32_t)NATIVE_BIOS_STUB_SEG << 16 | NATIVE_BIOS_STUB_OFF_FOR(inner);
+        if (bank || !below(3)) {                /* by way of a JMP */
+            const uint32_t to = *(uint32_t *)(ram + 4 * inner);
+            ram[0xFF065] = 0xEA; memcpy(ram + 0xFF066, &to, 4);
+            *(uint32_t *)(ram + 4 * inner) = 0xF000F065u;
+        }
+        if (wrong == VECTOR) *(uint32_t *)(ram + 4 * inner) = 0x12340056u;
+        static cpu_int_hook_t none;
+        cpu->int_hooks[inner] = wrong == HOOK ? &none : NULL;
+        uint32_t want[8], call[13];
+        for (unsigned j = 0; j < 8; ++j) { cpu->gprx[j].r32 = rnd() ^ rnd() << 16; native_leaves[j] = below(4) ? rnd() : 0xFFFFFFFFu; }
+        for (unsigned j = 0; j < 13; ++j) call[j] = rnd() ^ rnd() << 16;
+        static const uint8_t mouse[] = { 3, 4, 5, 6, 0x0B }, others[] = { 0, 1, 2, 7, 9, 0x0C, 0x14, 0x20 };
+        const uint32_t function = wrong == FUNCTION ? (bank ? 0x4F00u + below(5) : others[below(8)]) : bank ? 0x4F05u : mouse[below(5)];
+        cr0 = CR0_PE; protected_mode = 1; cpl = 0; stack32 = 1;
+        const bool other_es = below(2);
+        segregs[regcs] = 8; segment_base[regcs] = 0; segregs[regss] = segregs[regds] = 0x10; segment_base[regss] = segment_base[regds] = 0;
+        segregs[reges] = other_es ? 0x20 : 0x10; segment_base[reges] = other_es ? 0x114560 : 0;
+        set_code32(wide);
+        dwordregs[regsp] = 0x9000;
+        if (simulated) {
+            call[7] = (call[7] & 0xFFFF0000u) | function;
+            dwordregs[regax] = (dwordregs[regax] & 0xFFFF0000u) | (wrong == NOT_300 ? 0x0301u : 0x0300u);
+            dwordregs[regbx] = (dwordregs[regbx] & 0xFFFFFF00u) | (wrong == OTHER_INT ? 0x21 : inner);
+            dwordregs[regdi] = other_es && wide ? 0x1000u + below(0x70000) : below(0x8000) + 0x7000u;
+            if (wrong == WIDE_EDI) dwordregs[regdi] |= 0x10000u;
+            if (wrong == NULL_ES) segregs[reges] = 0;
+        } else {
+            dwordregs[regax] = (dwordregs[regax] & 0xFFFF0000u) | function;
+        }
+        const uint32_t at = segment_base[reges] + dwordregs[regdi];
+        if (simulated) for (unsigned j = 0; j < 13; ++j) mem_write32(at + 4 * j, call[j]);
+        v86_ran = wrong == V86;
+        x86_flags.value = 0x3202 | (rnd() & 0x8D5u); flags_op = 0;
+        const uint32_t flags = x86_flags.value;
+        XRIP_IP = firstip = 0x5678; first_esp = 0x9000;
+        for (unsigned j = 0; j < 8; ++j) want[j] = dwordregs[j];
+        native_calls = 1; native_id = 0;
+        const uint8_t vector = simulated ? 0x31 : inner;
+        intcall86(vector);
+        const char *what = NULL;
+        flags_now();
+        if (wrong != ALL_RIGHT) {               /* the host's gate, nothing else */
+            if (native_calls != 1 || segregs[regcs] != 0x18) what = "the handler was called";
+        } else if (native_calls != 2 || native_id != inner) {
+            what = "the handler was not called";
+        } else {
+            ++taken;
+            if (segregs[regcs] != 8 || XRIP_IP != 0x5678 || !protected_mode || code32 != wide) what = "not behind the INT";
+            if (x86_flags.value != (simulated ? flags & ~1u : flags)) what = "the flags";
+            for (unsigned j = 0; j < 8; ++j) {
+                const unsigned place = 7u - j;
+                if (simulated && j != 4 && native_got[j] != call[place]) what = "what the handler got";
+                const uint32_t left = ((simulated ? call[place] : want[j]) & 0xFFFF0000u) | (uint16_t)native_leaves[j];
+                if (dwordregs[j] != (simulated || j == 4 ? want[j] : left)) what = "the registers";
+                if (simulated && mem_read32(at + 4 * place) != (j == 4 ? call[place] : left)) what = "the registers of the call";
+            }
+            for (unsigned j = 8; simulated && j < 13; ++j) if (mem_read32(at + 4 * j) != call[j]) what = "the rest of the block";
+        }
+        if (what) { ++bad; printf("native: case %u (INT %02X, %02X, %u bits, wrong %u): %s\n", seed + k, vector, inner, wide ? 32 : 16, wrong, what); }
+        native_calls = 0;
+        cpu->int_hooks[inner] = NULL;
+        v86_ran = false;
+        reset86();
+    }
+    printf("native: %u cases, %u taken, %u differ\n", n, taken, bad);
+    return bad != 0;
+}
+#endif
+
 #include <signal.h>
 #include <ucontext.h>
 static void crashed(int number, siginfo_t *info, void *context)
@@ -1311,6 +1673,16 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1 && !strcmp(argv[1], "--irq"))
         return bench(true, true);
+#ifndef PROTECTED
+    if (argc > 1 && !strcmp(argv[1], "--when"))
+        return when(argc > 2 ? (unsigned)atoi(argv[2]) : 3000, argc > 3 ? (unsigned)atoi(argv[3]) : 1);
+    if (argc > 1 && !strcmp(argv[1], "--compares"))
+        return compares_test(argc > 2 ? (unsigned)atoi(argv[2]) : 10000, argc > 3 ? (unsigned)atoi(argv[3]) : 1);
+    if (argc > 1 && !strcmp(argv[1], "--native"))
+        return native_test(argc > 2 ? (unsigned)atoi(argv[2]) : 20000, argc > 3 ? (unsigned)atoi(argv[3]) : 1);
+    if (argc > 1 && !strcmp(argv[1], "--flags"))
+        return flags_test(argc > 2 ? (unsigned)atoi(argv[2]) : 10000, argc > 3 ? (unsigned)atoi(argv[3]) : 1);
+#endif
     if (argc > 1 && !strncmp(argv[1], "--bench", 7)) {
         return bench(argv[1][7] == '=' && argv[1][8] == 'f', false);
     }
