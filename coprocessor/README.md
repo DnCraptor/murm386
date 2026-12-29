@@ -1019,8 +1019,8 @@ was reported in the captured benchmark round.
   and 2802, texts 1027 and 2174, bitmaps 586 and 973, sieve 126 and 518.
 - [x] 32-bit instructions (66h) in fast16's traces (81.3). OWSPEED's regs32
   on a board, before and after: 0.80 and 51.6 MIPS.
-- [ ] Try on a board: no recording of traces that cannot have room (81.4).
-  OWSPEED's Code 32 KB went between 5.6 and 12.4 MIPS from run to run.
+- [x] No recording of traces that cannot have room (81.4). OWSPEED's Code
+  32 KB on a board: from 5.6 to 12.4 MIPS from run to run before, 15.7 after.
 - [ ] Traces of 16-bit protected mode: no more than 256, and OWSPEED's Code
   32 KB leaves 8 of 36 KB of their SRAM free then. A recording costs some
   300 thousand clocks for 48 instructions, by the model mostly cache misses.
