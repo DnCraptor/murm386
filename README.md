@@ -153,3 +153,4 @@ firmware/m2p2p-386-HSTX-504-P66-cd3c5e07-hanglog-stats.uf2: cd3c5e07 with FAST16
 firmware/m2p2p-386-HSTX-504-P66-c47a2677-int21-stats.uf2: c47a2677 with FAST16_STATS: INT 21h without the interpreter, DOS's twenty disk buffers repaired, text lines at once, COPY of the shell repaired; hang.log at Ctrl+Alt+Del as in cd3c5e07; main edc11e85 (WINN: bug-fix).
 firmware/m2p2p-386-HSTX-504-P66-ec5c4819-int21-stats.uf2: ec5c4819 with FAST16_STATS: c47a2677 and DIR of the shell with a path. To be tested instead of c47a2677.
 firmware/m2p2p-386-HSTX-504-P66-7c6f538f-irq5-stats.uf2: 7c6f538f with FAST16_STATS: ec5c4819 and the end of IRQs nobody waits for (TIM after Prince). To be tested instead of ec5c4819.
+firmware/m2p2p-386-HSTX-504-P66-a7cc1188-irq5-stats.uf2: a7cc1188 with FAST16_STATS: 7c6f538f and e0bb28f0 of main (32-bit operands in 16-bit traces). To be tested instead of 7c6f538f.
