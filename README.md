@@ -154,3 +154,4 @@ firmware/m2p2p-386-HSTX-504-P66-c47a2677-int21-stats.uf2: c47a2677 with FAST16_S
 firmware/m2p2p-386-HSTX-504-P66-ec5c4819-int21-stats.uf2: ec5c4819 with FAST16_STATS: c47a2677 and DIR of the shell with a path. To be tested instead of c47a2677.
 firmware/m2p2p-386-HSTX-504-P66-7c6f538f-irq5-stats.uf2: 7c6f538f with FAST16_STATS: ec5c4819 and the end of IRQs nobody waits for (TIM after Prince). To be tested instead of ec5c4819.
 firmware/m2p2p-386-HSTX-504-P66-a7cc1188-irq5-stats.uf2: a7cc1188 with FAST16_STATS: 7c6f538f and e0bb28f0 of main (32-bit operands in 16-bit traces). To be tested instead of 7c6f538f.
+firmware/m2p2p-386-HSTX-504-P66-f98a20b8-files-stats.uf2: f98a20b8 with FAST16_STATS: a7cc1188, reading files with the next sector by DMA, INT 10h text calls from protected mode. Reading by DMA is not tested on a board yet.
