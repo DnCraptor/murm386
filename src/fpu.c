@@ -407,6 +407,9 @@ static void fppush(FPU *fpu, double val)
 static void fppop(FPU *fpu)
 {
 	fpu->wide &= ~(1u << fpu->top);		/* it is empty now */
+#ifdef FPU_POPPED
+	fpu->f[fpu->top] = (union union32){ .i = FPU_POPPED }.f;
+#endif
 	fpu->top = (fpu->top + 1) & 7;
 	// set tw
 }

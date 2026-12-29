@@ -5128,3 +5128,6 @@ fast16_own_end:
 .set .Lr_8f, .Lfallback_m
 .set .Lr_c4, .Lfallback_m
 .set .Lr_c5, .Lfallback_m
+#if HAS_COLD
+#include "x87_quick.inc"
+#endif

@@ -1,8 +1,9 @@
 /*
  * The x87 for 16-bit code, behind fpu.c: fast16 has one of these functions
- * for an instruction, for its interpreter and for its traces (f16_x87_m,
- * f16_x87_r and f16p_x87 in fast16_m33.S), where fpu_exec2() would go through
- * the CPU's functions for each part of the operand, all of it from flash.
+ * for an instruction, for its interpreter (.Lm_x87, .Lr_x87, f16_fast_x87_m
+ * and f16_fast_x87_r in fast16_m33.S) and for its traces (fast16_x87.inl),
+ * where fpu_exec2() would go through the CPU's functions for each part of the
+ * operand, all of it from flash. x87_quick.inc is before some of them.
  *
  * at: the operand in the host's memory, plain memory and without translated
  * code near it (or the CPU, for an instruction with registers only), code:
@@ -117,6 +118,18 @@ X87_INLINE int32_t x87_chop(double a) { return (int32_t)a; }
 #define x87p_ddiv(a, b) ((a) / (b))
 #endif
 
+/* One register is empty now, or two */
+X87_INLINE void x87_popped(FPU *fpu, unsigned int n)
+{
+	const unsigned int k = fpu->top;
+	fpu->wide &= ~(n == 2 ? (0x101u << k | 0x101u << k >> 7) & 0xffu : 1u << k);
+	fpu->top = (k + n) & 7;
+#ifdef FPU_POPPED
+	X87_F(fpu)[k] = FPU_POPPED;
+	if (n == 2)
+		X87_F(fpu)[(k + 1) & 7] = FPU_POPPED;
+#endif
+}
 /* fpset(), for the register k */
 X87_INLINE uint32_t x87_set(FPU *fpu, unsigned int k, double val)
 {
@@ -247,22 +260,17 @@ X87_FN X87(arith)(void *cpu, FPU *fpu, uint32_t code)
 			return x87_exec(cpu, fpu, code);
 		fpu->f[d] = c;
 	}
-	if (code & 16) {
-		fpu->wide &= ~(1u << k);
-		fpu->top = (k + 1) & 7;
-	}
+	if (code & 16)
+		x87_popped(fpu, 1);
 	return 1;
 }
 
 /* FCOM and what is like it: the bits of the status word, and pops */
 X87_INLINE uint32_t X87(compares)(FPU *fpu, uint32_t bits, unsigned int pops)
 {
-	const unsigned int k = fpu->top;
 	fpu->sw = (fpu->sw & ~(C0 | C2 | C3)) | bits;
-	if (pops) {
-		fpu->wide &= ~(pops == 2 ? (0x101u << k | 0x101u << k >> 7) & 0xffu : 1u << k);
-		fpu->top = (k + pops) & 7;
-	}
+	if (pops)
+		x87_popped(fpu, pops);
 	return 1;
 }
 X87_FN X87(com32)(const void *at, FPU *fpu, uint32_t code)
@@ -354,11 +362,8 @@ X87_FN X87(fild64)(const void *at, FPU *fpu, uint32_t code)
 
 X87_INLINE uint32_t X87(pops)(FPU *fpu, uint32_t code)
 {
-	if (code & 1) {
-		const unsigned int k = fpu->top;
-		fpu->wide &= ~(1u << k);
-		fpu->top = (k + 1) & 7;
-	}
+	if (code & 1)
+		x87_popped(fpu, 1);
 	return 1;
 }
 X87_FN X87(fst32)(void *at, FPU *fpu, uint32_t code)
@@ -478,7 +483,6 @@ X87_INLINE bool X87(copy)(FPU *fpu, unsigned int to, unsigned int from)
 	}
 	if (!(fpu->rawtagw >> from & 1))
 		return false;
-	X87_F(fpu)[to] = f;
 	fpu->st[to] = fpu->st[from];
 	fpu->wide |= bit;
 	fpu->rawtagw |= bit;
@@ -497,10 +501,8 @@ X87_FN X87(fst)(void *cpu, FPU *fpu, uint32_t code)		/* DD: FST, FSTP; D9 and DF
 	const unsigned int k = fpu->top, i = (k + (code >> 8)) & 7;
 	if (i != k && !X87(copy)(fpu, i, k))
 		return x87_exec(cpu, fpu, code);
-	if ((code & 63) != 5 * 8 + 2) {
-		fpu->wide &= ~(1u << k);
-		fpu->top = (k + 1) & 7;
-	}
+	if ((code & 63) != 5 * 8 + 2)
+		x87_popped(fpu, 1);
 	return 1;
 }
 X87_FN X87(fxch)(void *cpu, FPU *fpu, uint32_t code)

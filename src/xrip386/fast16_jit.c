@@ -246,7 +246,7 @@ typedef struct {
     uint8_t host;               /* back there: HOST_*, */
     uint8_t lr;                 /* T.lr, */
     bool no_es;                 /* r0 = 0 for ES, */
-    bool saved;                 /* T.saved, */
+    bool saved, x87_r1;         /* T.saved, T.x87_r1, */
     uint32_t cs;                /* and S_CS */
     value_t value;
     uint32_t wide;              /* V_WIDE_IMM */
@@ -274,7 +274,9 @@ struct translation {
     bool marks;                 /* KIND_MARKS */
     uint8_t lr;                 /* LR_* */
     bool es;                    /* S_ESH is not 0 */
-    bool saved, x87;            /* fast16_x87.inl */
+    /* fast16_x87.inl: r0 to r3 are on the stack; it was looked whether there is
+     * an x87, and at its CW; CW was one for x87_quick.inc; r1 = S_FPU */
+    bool saved, x87, x87_mode, doubles, x87_r1;
     uint8_t r0;                 /* R0_* */
     uint16_t r0_disp;
     uint32_t cs;                /* S_CS */
@@ -868,6 +870,7 @@ static void rejoin(stub_t *s)
     s->host = T.host;
     s->no_es = T.r0 == R0_ES;
     s->saved = T.saved;
+    s->x87_r1 = T.x87_r1;
     s->cs = T.cs;
 }
 /* r0 = ES as a host address; if it may have none: elsewhere */
@@ -2592,6 +2595,7 @@ static void emit_stub(const stub_t *s)
         call_out(f16j_step, true);
         site_behind(s->i);
         if (s->saved) arm_e16(E, 0xB400u | SAVED);
+        if (s->x87_r1) state(LS_LDR, A_R1, S_FPU);
         sync_cs(s->cs);
         break;
     }

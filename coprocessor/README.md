@@ -1022,10 +1022,14 @@ was reported in the captured benchmark round.
 - [x] No recording of traces that cannot have room (81.4). OWSPEED's Code
   32 KB on a board: from 5.6 to 12.4 MIPS from run to run before, 15.7 after.
 - [ ] Traces of 16-bit protected mode: no more than 256, and OWSPEED's Code
-  32 KB leaves 8 of 36 KB of their SRAM free then. A recording costs some
-  300 thousand clocks for 48 instructions, by the model mostly cache misses.
-- [ ] Win16 code's x87 instructions go through fpu.c one by one, some 535
-  clocks each: OWSPEED's FPU test 0.46 MFLOPS.
+  32 KB takes 28 of 33 KB of their SRAM then. A recording costs some 300
+  thousand clocks for 48 instructions, by the model mostly cache misses.
+- [x] x87 instructions of 16-bit code in fast16 and its traces (81.5): some
+  170 clocks for a pass of OWSPEED's FPU test by the model, 2100 before.
+- [ ] The same on a board (it had 0.47 MFLOPS), and a program that computes in
+  real mode.
+- [ ] x87 divisions, comparisons, FXCH and FLD ST(i) of 16-bit code still call
+  a C function each.
 - [ ] A busy program's menu bar, scroll bars and MDI child windows still
   wait until it looks at its messages.
 - [ ] A click on a minimized program's icon does not open its system menu

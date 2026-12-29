@@ -471,16 +471,17 @@ static unsigned soft_at[64], n_soft, soft_writes[64], n_soft_writes;
 enum { SOFT_SAME = 0x8000 };            /* where the one before it writes */
 static uint8_t code_alias;              /* PROTECTED: the prefix of a data segment with the base of CS, */
 static uint32_t alias_was;              /* and its own base */
+static bool changing;                   /* a program with much of that */
 static bool own_code(void)
 {
-    if (below(4) || n_soft >= 60 || n_soft_writes >= 59) return false;
+    if ((!changing && below(4)) || n_soft >= 60 || n_soft_writes >= 59) return false;
     if (rnd() & 1) {                            /* MOV r16, imm16 */
         put((uint8_t)(0xB8 | (uint8_t[]){ 0, 1, 2, 3, 5, 6, 7 }[below(7)]));
         soft_at[n_soft++] = code_len;
         soft[code_len] = soft[code_len + 1] = 1;
         put16(rnd());
     } else {                                    /* INC or ADD WORD CS:[one of them], a constant into it */
-        const unsigned kind = below(8), x87 = below(3);         /* (or what the FPU has) */
+        const unsigned kind = below(changing ? 16 : 8), x87 = below(3);         /* (or what the FPU has) */
         const uint8_t seg = code_alias && rnd() & 1 ? code_alias : 0x2E;
         if (kind > 5u) {                        /* FILD, FLD1, FADDP, FISTP */
             put(seg); put(0xDF); put(0x06);
@@ -700,8 +701,10 @@ static bool calm;
 static unsigned calm_doubles;           /* 0: floats, mostly */
 static uint16_t calm_at;
 enum { CALM_FLOAT = 0, CALM_INTEGER = 128, CALM_CONTROL = 192, CALM_DOUBLE = 200, CALM_LONG = 264, CALM_LARGE = 392, CALM_SIZE = 424 };
+static bool calm_es;                    /* some of them at ES: */
 static void x87_operand(uint8_t op, unsigned group, unsigned place)
 {
+    if (calm_es && below(3)) put(0x26);
     static const struct { uint8_t load, in_modrm; } base[] = { { 0xBB, 7 }, { 0xBE, 4 }, { 0xBF, 5 }, { 0xBD, 6 } };
     const uint16_t at = (uint16_t)(calm_at + place);
     if (below(4)) { put(op); put((uint8_t)(group << 3 | 6)); put16(at); return; }
@@ -759,18 +762,23 @@ static void calm_instruction(void)
 }
 static uint8_t x87_start[1024];         /* the FPU before a program */
 static size_t x87_bytes;
-/* The registers as fpset() and setraw() leave them, and CW as setcw() */
+/* CW as setcw() has it, */
+static void x87_control(void)
+{
+    const uint32_t cw = 0x7Fu | (below(3) ? 3u : below(4)) << 8 | (below(3) ? 0 : below(4)) << 10;
+    *(uint16_t *)(x87_start + FPU_CW) = (uint16_t)cw;
+    x87_start[FPU_WIDE + 1] = cw >> 8 & 3u;
+    ((uint32_t *)x87_start)[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 | (cw & 0x300u ? 0 : FPU_INEXACT);
+    x87_start[FPU_TOP + 1] = cw >> 10 & 3u;
+}
+/* and the registers as fpset() and setraw() leave them */
 static void x87_random(void)
 {
     uint32_t *const f = (uint32_t *)x87_start;
     double *const st = (double *)(x87_start + FPU_ST);
-    const uint32_t cw = 0x7Fu | (below(3) ? 3u : below(4)) << 8 | (below(3) ? 0 : below(4)) << 10;
     memset(x87_start, 0, x87_bytes);
-    *(uint16_t *)(x87_start + FPU_CW) = (uint16_t)cw;
-    x87_start[FPU_WIDE + 1] = cw >> 8 & 3u;
-    f[FPU_MODE / 4] = (cw >> 10 & 1u) << 23 | (cw >> 11 & 1u) << 22 | (cw & 0x300u ? 0 : FPU_INEXACT);
+    x87_control();
     x87_start[FPU_TOP] = below(8);
-    x87_start[FPU_TOP + 1] = cw >> 10 & 3u;
     for (unsigned k = 0; k < 8; ++k) {
         const float v = (float)((int32_t)rnd() >> below(31)) / (float)(1u << below(20));
         memcpy(&f[FPU_F / 4 + k], &v, 4);
@@ -803,6 +811,9 @@ static void x87_numbers(uint8_t *to)
 
 static void instruction(uint16_t cs)
 {
+#if FAST16_JIT
+    if (changing && !below(3) && own_code()) return;
+#endif
 #ifdef TEST_X87
     if (calm && below(4)) { calm_instruction(); return; }
 #endif
@@ -1043,6 +1054,18 @@ static void get(struct state *t)
         const bool wide = x87[FPU_WIDE] >> k & 1, own = tags[1] >> k & 1;
         if (!wide || !own) memset(st + 8 * k, 0, 8);            /* only a copy of raw, or nothing */
         if (!wide || own) memset(raw + 12 * k, 0, 12);
+        if (wide && own) {              /* a double that is a float is the same (x87_quick.inc) */
+            uint32_t d[2];
+            memcpy(d, st + 8 * k, 8);
+            const uint32_t e = d[1] >> 20 & 0x7FF;
+            if (!(d[0] << 3) && (e - 897u < 254u || e == 0x7FF || !(d[0] | d[1] << 1))) {
+                const uint32_t f = (d[1] & 0xC0000000u) | (d[1] << 3 & 0x3FFFFFF8u) | d[0] >> 29;
+                memcpy(x87 + FPU_F + 4 * k, &f, 4);
+                memset(st + 8 * k, 0, 8);
+                x87[FPU_WIDE] &= ~(1u << k);
+            }
+        }
+        if (x87[FPU_WIDE] >> k & 1) memset(x87 + FPU_F + 4 * k, 0, 4);
     }
     tags[0] = 0;
     tags[1] &= x87[FPU_WIDE];
@@ -1276,8 +1299,24 @@ static int program(uint32_t seed)
 #endif
 #ifdef TEST_X87
     calm = !below(3);
+#if FAST16_JIT
+    changing = !below(6);
+    if (changing && below(2)) calm = true;
+#endif
     calm_doubles = below(2);
+    calm_es = !below(4);
     calm_at = (uint16_t)(below(0x10000u - CALM_SIZE) & (below(2) ? ~3u : ~0u));
+#ifndef PROTECTED
+    if (calm && !below(3)) {            /* the numbers right before the code or behind it, as in a .COM */
+        const uint32_t to = t0.ip + (rnd() & 1 ? 0x90u + below(16) : 0u - CALM_SIZE - below(8));
+        if (to <= 0x10000u - CALM_SIZE) {
+            t0.seg[regds] = t0.seg[regcs];
+            t0.base[regds] = t0.base[regcs];
+            calm_at = (uint16_t)to;
+        }
+    }
+    if (calm && calm_es) { t0.seg[reges] = t0.seg[regds]; t0.base[reges] = t0.base[regds]; }
+#endif
 #endif
 #ifndef NO_PAGING       /* (long enough for full batches up to the end of a page) */
     const unsigned count = below(4) ? 1 + below(24) : 30 + below(30);
@@ -1298,7 +1337,11 @@ static int program(uint32_t seed)
     starts[n_insns] = code_len;
 #if FAST16_JIT
     /* DEC BYTE CS:[counter]; JNZ the first instruction: the paths change */
+#if FAST16_JIT && defined(TEST_X87)
+    const unsigned times = changing ? 9 : below(4) ? 2 + below(8) : 1;
+#else
     const unsigned times = below(4) ? 2 + below(8) : 1;
+#endif
     put(0x2E); put(0xFE); put(0x0E); put16(t0.ip + code_len + 7);
     put(0x0F); put(0x85); put16(-(int)code_len);        /* back to 2 */
 #endif
@@ -1389,7 +1432,10 @@ static int program(uint32_t seed)
         if (run & 1) {
             for (int k = 0; k < 8; ++k) t.gpr[k] = rnd() << 16 | value16();
             t.flags = (rnd() & 0x0CD5u) | 0x0202u;
-            if (run == 3u && seed % 3u) t.cr0 = rnd() & 0x0Eu;  /* (there are traces of it already) */
+            if (run == 3u && seed % 3u == 1u) t.cr0 = rnd() & 0x0Eu;    /* (there are traces of it already) */
+#ifdef TEST_X87
+            if (run == 3u && seed % 3u == 2u) x87_control();
+#endif
         }
 #if FAST16_JIT && !defined(JIT16_EXACT)
         t.gpr[regsp] = 0x3000u + below(0xA000u);
@@ -1500,6 +1546,11 @@ static int program(uint32_t seed)
                     if (w < used) after[w] = (uint8_t)((after[w] & ~0x10) | (ram[w] & 0x10));
                     else f.hash = x.hash;               /* (or in a device) */
                 }
+#elif defined(TEST_X87)
+            if (shifts && f.seg[regcs] == 0xF000) {     /* and that #NM did */
+                const uint32_t w = f.base[regss] + ((f.gpr[4] + 4u) & 0xFFFFu);
+                if (w < used) after[w] = (uint8_t)((after[w] & ~0x10) | (ram[w] & 0x10));
+            }
 #endif
 #ifdef PROTECTED
             same_tables(after);
