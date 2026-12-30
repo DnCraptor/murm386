@@ -156,3 +156,5 @@ firmware/m2p2p-386-HSTX-504-P66-7c6f538f-irq5-stats.uf2: 7c6f538f with FAST16_ST
 firmware/m2p2p-386-HSTX-504-P66-a7cc1188-irq5-stats.uf2: a7cc1188 with FAST16_STATS: 7c6f538f and e0bb28f0 of main (32-bit operands in 16-bit traces). To be tested instead of 7c6f538f.
 firmware/m2p2p-386-HSTX-504-P66-f98a20b8-files-stats.uf2: f98a20b8 with FAST16_STATS: a7cc1188, reading files with the next sector by DMA, INT 10h text calls from protected mode. Reading by DMA is not tested on a board yet.
 firmware/m2p2p-386-HSTX-504-P66-f2e7c237-exepack-stats.uf2: f2e7c237 with FAST16_STATS: f98a20b8, aee72a3d of main (x87 of 16-bit code), EXEPACK programs above 64 KB, LOADFIX with small holes, the ISO key left of Z. Ran in picoem, not on a board yet.
+
+firmware/m2p2p-386-HSTX-504-P66-026a8af4-usb-lose-ack-stats.uf2: 026a8af4 (v1.46) with FAST16_STATS and USB_LOSE_ACK=3000: every 3 s a USB keyboard or mouse gets out of step, as after a lost ACK. It must be heard again within a second, and `JITMODE` counts how many times. A test of drivers/usbhid/usbhost_guard.c, not for use.
