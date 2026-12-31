@@ -2,6 +2,11 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.53
+
+- Programs packed with PKLITE 1.00 or 1.03 start above 64 KB, as those packed with EXEPACK do: started from the command line they hung, or stopped with `Divide overflow`. PKLITE 1.05 and later never needed it.
+- Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
+
 ## v1.52 (2026-12-31)
 
 [Release](https://github.com/DnCraptor/murm386/releases/tag/v.1.52)

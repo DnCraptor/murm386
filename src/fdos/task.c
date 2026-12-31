@@ -6910,6 +6910,20 @@ static int exe_is_exepack(COUNT fd)
       task_sec_read16(TASK_RELOC_OFF) == 0x4252;
 }
 
+/* PKLITE 1.00 and 1.03 write "PK" and their version behind the header, at
+   1Ch: minor version, then major version in the low four bits. Their code
+   takes 1000h off a segment next to the program's start and copies at FFFEh
+   from there: below 64 KB that is an address above 1 MB, which they expect
+   to wrap, as EXEPACK does. From 1.05 on the code is another. */
+static int exe_is_old_pklite(COUNT fd)
+{
+  return SftSeek(fd, 0x1c, SEEK_SET) == SUCCESS &&
+      DosRWSft(fd, 2 * sizeof(UWORD), task_sec_path_far(TASK_RELOC_OFF),
+               XFR_READ) == 2 * sizeof(UWORD) &&
+      task_sec_read16(TASK_RELOC_OFF + sizeof(UWORD)) == 0x4b50 &&
+      (task_sec_read16(TASK_RELOC_OFF) & 0x0fff) < 0x0105;
+}
+
 COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 {
   UWORD mem, env = 0, start_seg, asize = 0;
@@ -6942,7 +6956,8 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     rc = ChildEnvGuest(exp, &env, namep);
 
     /* Above 64 KB if there is room */
-    UWORD held = rc == SUCCESS && exe_is_exepack(fd) ? DosMemHoldLow() : 0;
+    UWORD held = rc == SUCCESS && (exe_is_exepack(fd) || exe_is_old_pklite(fd))
+        ? DosMemHoldLow() : 0;
 
     if (rc == SUCCESS)
       rc = ExecMemLargest(&asize, exe_size);
