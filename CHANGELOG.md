@@ -9,6 +9,7 @@ Versions with a release have their date and a link. The numbers between them wer
 - `tools/sst_test`: XRIP and the fast interpreters against a real 386, with the tests of SingleStepTests/80386 and the ROM of test386.asm. Its `README.md` has what differs.
 - The CPU as a 386 has it, found with these tests: CF and OF after `SHL` and `SHR` of a byte by 16 or 24, and `IDIV` by a byte in the one case where a 386 raises no exception though the quotient does not fit.
 - `CC1.EXE` of GCC is built from sources that are in this repository now, `apps/cc1`; it was frank-dev's file, converted. `apps/cc1/build.sh` makes it.
+- The sources of frank-dev that `fkas.com`, `fdlua.com`, `fdmedia.com` and the headers of GCC are built from are in the repository, too: `apps/frank-dev`. Their builds took them from the network.
 
 ## v1.52 (2026-12-31)
 

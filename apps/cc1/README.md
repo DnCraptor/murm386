@@ -15,7 +15,7 @@ It needs `arm-none-eabi-gcc` (14.2.Rel1, the one the firmware is built with) and
 | `gcc-2.95.3/gcc`, `include` | the files of GNU `gcc-core-2.95.3.tar.gz` that `cc1` for the target `thumb-coff` needs, with frank-dev's five changes to `config/arm/thumb.h` and `thumb.c`; `gcc-2.95.3/PATCHES.md` lists them |
 | `gcc-2.95.3/generated` | what `configure --target=thumb-coff` and GCC's `gen*` programs made: `insn-*.c`, `insn-*.h`, `genrtl.[ch]`, `tm.h`, `config.h` and others. In frank-dev this directory is `build`; here that name is ignored by git |
 | `port` | what the C library of the board lacks: `setjmp`, `signal`, `getpwd`, `perror` and others |
-| `build.sh` | compiles them against `apps/compiled/fdos/gcc/INCLUDE`, links one relocatable file, checks that the firmware has every function it takes (`src/compat/frank`), and converts it with `elf2ez` |
+| `build.sh` | compiles them against the headers of `apps/frank-dev/src/cc/include`, links one relocatable file, checks that the firmware has every function it takes (`src/compat/frank`), and converts it with `elf2ez` |
 
 All of it but `build.sh` and this file is copied unchanged from [frank-dev](https://github.com/rh1tech/frank-dev) at `2d2c4c8` (1.01): `third_party/gcc-2.95.3` and `tools/gcc295`. `build.sh` has the list of files and the options of frank-dev's `tools/gcc295/build.sh` and `tools/fkcc`.
 

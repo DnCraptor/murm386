@@ -10,8 +10,8 @@ by Mikhail Matveev. See COPYING and the notices in the sources.
 
 ## Build and install
 
-From the Murm386 root with the Pico SDK, ARM GCC, a host C compiler, Python 3
-and Git installed, run
+From the Murm386 root with the Pico SDK, ARM GCC, a host C compiler and
+Python 3 installed, run
 
     cmake -S apps/fc -B apps/fc/build -DCMAKE_BUILD_TYPE=Release
     cmake --build apps/fc/build --target fc
@@ -30,10 +30,10 @@ GCC on PATH or specify -DELF2EZ_HOST_GCC=C:/path/to/gcc.exe. To use an
 existing host converter with FRANK support set ELF2EZ_HOST_TOOL to its path.
 The fdhelpers target builds just fdlua and fdmedia.
 
-CMake fetches rh1tech/frank-dev at ab53dbd596049701e0a99f84ee65feaacbfca550
-(v1.00) for the sources and headers. For an offline build pass
--DFC_FRANK_DEV_DIR=C:/path/to/frank-dev at configure time. The source
-tree is read-only. The Python step only adapts the Lua driver and bindings.
+The sources and headers of frank-dev v1.00
+(ab53dbd596049701e0a99f84ee65feaacbfca550) that it needs are in
+apps/frank-dev; -DFC_FRANK_DEV_DIR=C:/path/to/frank-dev takes another
+tree. The source tree is read-only. The Python step only adapts the Lua driver and bindings.
 
 Copy all three .com files together to the DOS tools directory. Update them
 as a set. This FDC looks for FDLUA.COM and FDMEDIA.COM. The two companions

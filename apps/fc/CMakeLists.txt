@@ -25,21 +25,10 @@ set(API "${APPS}/api")
 include("${API}/ez-publish.cmake")
 include(host-elf2ez.cmake)
 
-# Only the Lua and media sources come from frank-dev. Never add its
-# top-level firmware project to the Pico SDK build.
-set(FC_FRANK_DEV_DIR "" CACHE PATH "Local frank-dev v1.00 sources for offline builds")
-if(FC_FRANK_DEV_DIR)
-    set(FRANK "${FC_FRANK_DEV_DIR}")
-else()
-    include(FetchContent)
-    FetchContent_Declare(fc_frank
-        GIT_REPOSITORY https://github.com/rh1tech/frank-dev.git
-        GIT_TAG ab53dbd596049701e0a99f84ee65feaacbfca550
-        GIT_SUBMODULES ""
-        SOURCE_SUBDIR third_party/lua)
-    FetchContent_MakeAvailable(fc_frank)
-    set(FRANK "${fc_frank_SOURCE_DIR}")
-endif()
+# The Lua and media sources of frank-dev v1.00 are in apps/frank-dev.
+# Never add its top-level firmware project to the Pico SDK build.
+set(FC_FRANK_DEV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../frank-dev" CACHE PATH "frank-dev v1.00 sources")
+set(FRANK "${FC_FRANK_DEV_DIR}")
 set(THIRD "${FRANK}/third_party")
 if(NOT EXISTS "${FRANK}/src/lua/lua_run.c" OR NOT EXISTS "${THIRD}/media/dr_wav.h")
     message(FATAL_ERROR "FC_FRANK_DEV_DIR must point to the frank-dev v1.00 source tree")

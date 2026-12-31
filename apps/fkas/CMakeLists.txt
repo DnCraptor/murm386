@@ -14,29 +14,9 @@ endif()
 # ====================================================================================
 cmake_minimum_required(VERSION 3.22)
 option(FKAS_HOST "Build fkas as a host console program" OFF)
-set(FKAS_FRANK_DEV_DIR "" CACHE PATH "Optional checkout of pinned frank-dev v1.00 (LF files)")
-
-# Only the standalone GPL assembler is imported; never link it into firmware.
-set(FKAS_REV ab53dbd596049701e0a99f84ee65feaacbfca550)
-set(FKAS_CACHE "${CMAKE_CURRENT_BINARY_DIR}/frank-upstream")
-file(MAKE_DIRECTORY "${FKAS_CACHE}")
-function(fkas_source relative filename sha256)
-    set(dst "${FKAS_CACHE}/${filename}")
-    if(FKAS_FRANK_DEV_DIR)
-        configure_file("${FKAS_FRANK_DEV_DIR}/${relative}" "${dst}" COPYONLY)
-    elseif(NOT EXISTS "${dst}")
-        file(DOWNLOAD "https://raw.githubusercontent.com/rh1tech/frank-dev/${FKAS_REV}/${relative}"
-            "${dst}.tmp" EXPECTED_HASH SHA256=${sha256} TLS_VERIFY ON)
-        file(RENAME "${dst}.tmp" "${dst}")
-    endif()
-    file(SHA256 "${dst}" actual)
-    if(NOT actual STREQUAL sha256)
-        message(FATAL_ERROR "Unexpected upstream ${relative}: ${actual}; use the pinned revision and LF line endings")
-    endif()
-endfunction()
-fkas_source(src/cc/fkas.c fkas.c 84e0802d504698550271003845040cf211b5f70cab1bd789800263e0c9dc1760)
-fkas_source(src/cc/fkas.h fkas.h dd45f704116337e09f8583893cc35ab7ef5e41db23fc19cf50078e24f24173fc)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${FKAS_CACHE}/LICENSE" COPYONLY)
+# Only the standalone GPL assembler is taken from frank-dev v1.00
+# (apps/frank-dev/src/cc); never link it into firmware.
+set(FKAS_CACHE "${CMAKE_CURRENT_SOURCE_DIR}/../frank-dev/src/cc")
 
 if(FKAS_HOST)
     project(fkas C)

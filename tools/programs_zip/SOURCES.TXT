@@ -14,13 +14,13 @@ GCC\ELF2EZ.COM,               MURM386.TXT    murm386: apps/elf2ez
   TCC\ELF2EZ.COM
 GCC\CC1.EXE (GCC 2.95.3)      GPL-2.TXT      murm386: apps/cc1 (from frank-dev:
                               or later       third_party/gcc-2.95.3, tools/gcc295)
-GCC\FKAS.COM                  GPL-3.TXT      frank-dev; murm386: apps/fkas
+GCC\FKAS.COM                  GPL-3.TXT      murm386: apps/fkas, apps/frank-dev
                               or later
-GCC\INCLUDE\                  GPL-3.TXT      frank-dev: src/cc/include
+GCC\INCLUDE\                  GPL-3.TXT      murm386: apps/frank-dev/src/cc/include
                               or later
 GCC\TCC.COM, TCC\             LGPL-21.TXT    murm386: apps/tcc
                               or later
-FDC\                          GPL-3.TXT      murm386: apps/fc; frank-dev
+FDC\                          GPL-3.TXT      murm386: apps/fc, apps/frank-dev
                               or later
 NATIVE\DOOM\                  GPL-2.TXT,     murm386: apps/doom
                               DOOM.TXT
