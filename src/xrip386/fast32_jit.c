@@ -2413,6 +2413,8 @@ static void shift(const pm32_insn_t *in)
     if (in->sub == 2 || in->sub == 3) { step(); return; }
     const unsigned need = T.need[T.i] & (in->sub < 4 ? F_C | F_O : F_ALL);
     if (need && (!by_imm || (in->sub < 4 && (memory || !wide)))) { step(); return; }
+    /* a byte by 16 or 24: a bit of it is in C on a 386 (op_grp2_8) */
+    if (need && size == 8 && (in->sub == 4 || in->sub == 5) && (n & 0x17u) == 0x10u) { step(); return; }
     if (memory && !in_place()) { step(); return; }
     const int sh = in->sub == 4 ? SH_LSL : in->sub == 5 ? SH_LSR : SH_ASR;
     const bool rotates = in->sub < 4;

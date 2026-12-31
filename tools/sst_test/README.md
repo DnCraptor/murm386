@@ -15,23 +15,26 @@ tools/sst_test/run.sh -v /path/to/80386/v1_ex_real_mode D2    # the files D2*, w
 
 It prints the files with failures and a total for XRIP, then the total for the fast interpreters. Flags that Intel leaves undefined are not compared (`80386.csv`), nor are the tests of `revocation_list.txt`.
 
-Result on v1.53, the same for XRIP and for the fast interpreters:
+Result on v1.53 with the shifts and `IDIV` below put right, the same for XRIP and for the fast interpreters:
 
 | | Tests |
 |---|---:|
-| passed | 1 617 835 |
-| failed where the 386 raises an exception | 140 559 |
-| failed otherwise | 305 |
+| passed | 1 618 121 |
+| failed where the 386 raises an exception | 140 560 |
+| failed otherwise | 18 |
 
 Run one instruction at a time, the fast interpreters leave most of them to XRIP: this run tests XRIP twice rather than them.
 
 What differs:
 
 - **Exceptions that XRIP does not raise** are nearly all of it. In real mode a 386 raises #GP or #SS when an operand goes past offset FFFFh of its segment, and #UD for `LOCK` before an instruction that cannot have it. XRIP wraps and ignores the prefix, as an 8086 does. Programs do not count on these.
-- **`SHL` and `SHR` of a byte by CL** (`D2.4`, `D2.5`, 278 tests): CF and OF after a count above 8.
-- **`IDIV` of a byte** (`F6.7`, 9 tests): the quotient that does not fit does not end in the handler of INT 0 where the 386 does.
 - **`IN EAX`** (5 tests) reads 7FFFFFFFh from a port without a device on the 386EX, FFFFFFFFh here: the test bench, not the CPU.
 - Thirteen single tests of far pointers and string instructions with 67h.
+
+Found with these tests and put right, in XRIP, in the fast interpreters and in the traces:
+
+- **`SHL` and `SHR` of a byte by 16 or 24** (`D2.4`, `D2.5`, 278 tests): a 386 leaves bit 0 of the byte in CF after `SHL`, bit 7 after `SHR`, as at a count of 8, and OF after `SHL` follows it. CF was 0.
+- **`IDIV` by a byte** (`F6.7`, 9 tests): a 386 raises no exception when the size of the dividend without its bit 14 gives a quotient of -128; AL is 80h then. XRIP raised #DE.
 
 ## test386.asm
 

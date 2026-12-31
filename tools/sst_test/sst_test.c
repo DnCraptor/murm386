@@ -196,7 +196,8 @@ static int run_test(chunk_t test, const uint32_t file_masks[REGISTER_COUNT])
     for (uint32_t i = 0, n = le32(mem.data); i < n; i++) note(le32(mem.data + 4 + i * 5) % RAM_SIZE);
 
     if (!run_to_halt()) {
-        snprintf(failure, sizeof failure, "no HLT reached");
+        snprintf(failure, sizeof failure, "no HLT reached; before: eax %08X ebx %08X ecx %08X edx %08X, now at %04X:%08X",
+                 values[R_EAX], values[R_EBX], values[R_ECX], values[R_EDX], segregs[regcs], XRIP_IP);
         return 0;
     }
 
@@ -216,8 +217,9 @@ static int run_test(chunk_t test, const uint32_t file_masks[REGISTER_COUNT])
         if (i == R_EFLAGS) mask &= 0x3FFFF;     /* 18 to 31 are reserved on the 386 */
         const uint32_t actual = get_register(i);
         if ((actual & mask) != (expected[i] & mask)) {
-            snprintf(failure, sizeof failure, "%s = %08X, expected %08X (mask %08X)",
-                     register_names[i], actual, expected[i], mask);
+            snprintf(failure, sizeof failure, "%s = %08X, expected %08X (mask %08X); before: eax %08X ebx %08X ecx %08X edx %08X eflags %08X",
+                     register_names[i], actual, expected[i], mask, values[R_EAX], values[R_EBX], values[R_ECX],
+                     values[R_EDX], values[R_EFLAGS]);
             return 0;
         }
     }
@@ -426,7 +428,7 @@ int main(int argc, char **argv)
                 chunk_t excp;
                 failed++;
                 faults += find_chunk(chunk.data + 4, chunk.length - 4, "EXCP", &excp);
-                if (shown++ < verbose) {
+                if (shown++ < verbose || getenv("SST_ALL")) {
                     chunk_t name;
                     find_chunk(chunk.data + 4, chunk.length - 4, "NAME", &name);
                     printf("  %s #%u \"%.*s\": %s\n", names[f], le32(chunk.data), (int)le32(name.data),

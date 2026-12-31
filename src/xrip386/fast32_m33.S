@@ -1350,6 +1350,11 @@ fast32p_sync:
 94: .byte   (80f - 94b) / 2, (81f - 94b) / 2, (82f - 94b) / 2, (83f - 94b) / 2
     .byte   (84f - 94b) / 2, (85f - 94b) / 2, (84f - 94b) / 2, (87f - 94b) / 2
 84:                             /* SHL: V = C ^ N */
+    .if \bits == 8              /* by 16 or 24 a 386 leaves a bit of the byte in C: XRIP's */
+    and     r1, r12, #0x17
+    cmp     r1, #0x10
+    beq     70f
+    .endif
     .if \bits != 32
     lsls    r3, r3, #(32 - \bits)
     .endif
@@ -1366,7 +1371,12 @@ fast32p_sync:
     .endif
     \store
     NEXT
-85: lsrs    r2, r3, r12         /* SHR: V = the sign, by one */
+85: .if \bits == 8
+    and     r1, r12, #0x17
+    cmp     r1, #0x10
+    beq     71f
+    .endif
+    lsrs    r2, r3, r12         /* SHR: V = the sign, by one */
     mrs     r9, apsr
     cmp     r12, #1
     ite     eq
@@ -1443,6 +1453,10 @@ fast32p_sync:
 97: movs    r1, #2
     b       99f
 98: movs    r1, #3
+    b       99f
+70: movs    r1, #4
+    b       99f
+71: movs    r1, #5
 99: movs    r2, #\bits          /* by more than one: XRIP's */
     .if cold
     bl      .Lrotate

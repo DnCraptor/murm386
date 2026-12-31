@@ -1669,6 +1669,8 @@ static void shift(const x86_insn_t *in)
     const bool top = keep & F_O && sub == 5u && n == 1u;
     const bool easy = imm && !(top && !memory) && !(kinds & ~(K_B | K_Z | K_S)) && (sub != 4u || s + (int)n < 32);
     const bool flags = (keep || kinds) && !ring;
+    /* a byte by 16 or 24: a bit of it is in C on a 386 (op_grp2_8); by CL the helper does it */
+    if (flags && imm && size == 8 && (sub == 4u || sub == 5u) && (n & 0x17u) == 0x10u) { step(); return; }
     if (flags && !easy && memory) { step(); return; }
     if (memory) { m = locate(in, S_CHANGE, size, &rare); access(LD(size), A_R12, m); }
     else T.r0 = R0_NONE;
