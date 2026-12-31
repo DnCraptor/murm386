@@ -8,6 +8,7 @@ Versions with a release have their date and a link. The numbers between them wer
 - Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
 - `tools/sst_test`: XRIP and the fast interpreters against a real 386, with the tests of SingleStepTests/80386 and the ROM of test386.asm. Its `README.md` has what differs.
 - The CPU as a 386 has it, found with these tests: CF and OF after `SHL` and `SHR` of a byte by 16 or 24, and `IDIV` by a byte in the one case where a 386 raises no exception though the quotient does not fit.
+- `tools/cc1_build`: `CC1.EXE` of GCC from its sources. The file in the archive of programs is the same as before.
 
 ## v1.52 (2026-12-31)
 

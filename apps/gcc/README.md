@@ -86,8 +86,10 @@ no firmware API slots are added. Batch commands require a command shell.
   [Frank Dev v1.00 headers](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/src/cc/include)
   and [fkas](../fkas/README.md).
 - `CC1.EXE` (or `CC1.ELF`): GPL-2.0-or-later; the pinned upstream
-  [GCC 2.95.3 source and COPYING](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/third_party/gcc-2.95.3)
-  and [port/build tools](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/tools/gcc295).
+  [GCC 2.95.3 source and COPYING](https://github.com/rh1tech/frank-dev/tree/2d2c4c8fa77087b5edc42ab1616d78aec192b3b4/third_party/gcc-2.95.3)
+  and [port/build tools](https://github.com/rh1tech/frank-dev/tree/2d2c4c8fa77087b5edc42ab1616d78aec192b3b4/tools/gcc295). At this
+  commit the generated files of GCC are there and it builds; how, and what the
+  file here is: [tools/cc1_build](../../tools/cc1_build/README.md).
 - `tcc.com`: LGPL-2.1-or-later; see [apps/tcc/COPYING](../tcc/COPYING)
   and the sources in that directory.
 
