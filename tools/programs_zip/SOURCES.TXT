@@ -12,10 +12,8 @@ WINN\                         MURM386.TXT    murm386: apps/win, apps/winapps,
 GCC\GCC.COM                   MURM386.TXT    murm386: apps/gcc
 GCC\ELF2EZ.COM,               MURM386.TXT    murm386: apps/elf2ez
   TCC\ELF2EZ.COM
-GCC\CC1.EXE (GCC 2.95.3)      GPL-2.TXT      frank-dev: third_party/gcc-2.95.3,
-                              or later       tools/gcc295
-                                             (how to build it: murm386,
-                                             tools/cc1_build)
+GCC\CC1.EXE (GCC 2.95.3)      GPL-2.TXT      murm386: apps/cc1 (from frank-dev:
+                              or later       third_party/gcc-2.95.3, tools/gcc295)
 GCC\FKAS.COM                  GPL-3.TXT      frank-dev; murm386: apps/fkas
                               or later
 GCC\INCLUDE\                  GPL-3.TXT      frank-dev: src/cc/include

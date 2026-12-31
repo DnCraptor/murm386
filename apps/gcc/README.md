@@ -4,7 +4,7 @@ Build this CMake project with the Pico SDK, as for `apps/fkas`. The build
 stages the SDK directly in `apps/compiled/fdos/gcc`: `gcc.com`, `INCLUDE/` (original
 Frank headers). The existing `tcc.com`, `fkas.com`,
 `elf2ez.com` and `CC1.EXE` remain in that same directory; their builds or
-updates are independent of this driver. Copy the required files and INCLUDE
+updates are independent of this driver (`CC1.EXE`: `apps/cc1/build.sh`). Copy the required files and INCLUDE
 to the SD card. `GCC_FRANK_DEV_DIR` can point to a local checkout of the
 pinned upstream revision for offline header staging.
 
@@ -85,11 +85,8 @@ no firmware API slots are added. Batch commands require a command shell.
   already tracked in [apps/fkas/LICENSE](../fkas/LICENSE). Sources:
   [Frank Dev v1.00 headers](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/src/cc/include)
   and [fkas](../fkas/README.md).
-- `CC1.EXE` (or `CC1.ELF`): GPL-2.0-or-later; the pinned upstream
-  [GCC 2.95.3 source and COPYING](https://github.com/rh1tech/frank-dev/tree/2d2c4c8fa77087b5edc42ab1616d78aec192b3b4/third_party/gcc-2.95.3)
-  and [port/build tools](https://github.com/rh1tech/frank-dev/tree/2d2c4c8fa77087b5edc42ab1616d78aec192b3b4/tools/gcc295). At this
-  commit the generated files of GCC are there and it builds; how, and what the
-  file here is: [tools/cc1_build](../../tools/cc1_build/README.md).
+- `CC1.EXE`: GPL-2.0-or-later; built from the sources in
+  [apps/cc1](../cc1/README.md): GCC 2.95.3 with frank-dev's port, `COPYING` there.
 - `tcc.com`: LGPL-2.1-or-later; see [apps/tcc/COPYING](../tcc/COPYING)
   and the sources in that directory.
 
