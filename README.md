@@ -69,6 +69,7 @@ GCC, TinyCC, WINN (the native Windows), Frank DEV Commander and native Doom, Duk
 - Four things run its code: `fast16` and `fast32`, interpreters in ARM assembly for 16-bit and 32-bit code (`src/xrip386/fast16_m33.S`, `fast32_m33.S`), short pieces of ARM code they make of what runs often (*traces*), and XRIP, the interpreter in C for the rest (`src/xrip386/cpu.c`). The firmware with paging has `fast16` and XRIP. `docs/FDOS-JIT-architecture.md` (in Russian) describes them.
 - The DOS environment uses the RP2350 port of the FreeDOS kernel in `src/fdos/`.
 - The native command shell is FCOM (`src/fdos/fcom/`).
+- CD-ROM: with at least one CD-ROM in the Disk Manager (Win+F12) - an image or an empty `[CD-ROM]` drive - DOS reads its discs without a driver or MSCDEX. The drives get the first free letters after the hard disks. Programs find MSCDEX 2.23 at INT 2Fh and the device `MSCD001`. ISO 9660 and High Sierra, names cut to 8.3, only data: images have no audio tracks. A disc changed in Win+F12 is changed for DOS at once. Without a CD-ROM there nothing of this is in memory, and no letter is taken. Remove a driver (`SSCDROM.SYS`) and `SHSUCDX` from `CONFIG.SYS` and `AUTOEXEC.BAT`: with them the same disc has a second letter.
 - `WIFI` in the shell connects DOS programs to the network through a USB modem (ESP32 with ZiModem): it starts a packet driver at INT 60h, for mTCP and others. `/T` sets the clock from the Internet; the variable `TZ` is the time zone, `SET TZ=EET-2EEST` for example. `WIFI /?` shows the parameters; the modem has to be set to COM1 in the settings (Win+F11).
 - `PING` and `WGET` in the shell use the same modem without any DOS program: `WGET https://host/path` downloads a file. HTTPS is up to the modem, which does not check the server's certificate. `PING /?` and `WGET /?` show the parameters.
 - `WEB` is a text browser in the shell, also through this modem: `WEB https://host/path`, or `WEB` with words to search for. It shows text, links, tables and forms, in Russian too, and saves files. There are no pictures, scripts and logins. Tab, Shift+Tab or the left and right arrows go to the next link or field and to the one before; a text field takes letters at once. Backspace goes back to the last page, F8 forward again. The mouse works, too (Win+F11 turns it on): links, fields and what the first and the last line offer. F1 shows the keys.
@@ -118,11 +119,11 @@ Real-mode code runs in `fast16` (`src/xrip386/fast16_m33.S`) here, too: `main()`
 
 ## EMM (for -emm.uf2 only)
 
-EMM (Expanded Memory Manager) is the software driver used to manage EMS (Expanded Memory Specification) in DOS.
+The files with `-emm` have 2 MB of expanded memory (EMS) with its page frame at D000, and its manager is in the firmware: EMS 4.0 (INT 67h, device `EMMXXXX0`), 128 pages of 16 KB. `CONFIG.SYS` needs no driver for it. The frame takes D000-DFFF from the upper memory (UMB).
 
-The LTEMM driver in `config.sys` must be loaded with `/P:D000` for the `-emm` firmware variant. Example:
+`LTEMM.EXE`, which was needed before, still works, but its line can go:
 ```text
-DEVICEHIGH=C:\LTEMM.EXE /P:D000
+REM DEVICEHIGH=C:\LTEMM.EXE /P:D000
 ```
 
 ## Audio

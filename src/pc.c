@@ -1853,6 +1853,19 @@ int pc_ata_is_cd_device(int ata_slot)
     return ide_is_cd_drive(ide, ata_slot & 1);
 }
 
+uint32_t pc_cd_sectors(int ata_slot, unsigned *changes, int *raw)
+{
+    if (!pc_ata_is_cd_device(ata_slot)) return 0;
+    return ide_cd_sectors(ata_slot < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2, ata_slot & 1, changes, raw);
+}
+
+int pc_cd_read(int ata_slot, uint32_t lba, int off, void *buf, int len, int raw)
+{
+    return pc_ata_is_cd_device(ata_slot) &&
+           ide_cd_read(ata_slot < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2, ata_slot & 1,
+                       lba, off, buf, len, raw);
+}
+
 static void cdrom_change_notify(int drivenum, const char *filename, int was_present) {
     if (!_pc_for_cdrom) return;
     IDEIFState *ide = drivenum < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2;

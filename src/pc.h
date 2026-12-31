@@ -149,6 +149,9 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	   u8 *fb, PCConfig *conf);
 /* Hardware type for ATA slot 0..3, regardless of the inserted file. */
 int pc_ata_is_cd_device(int ata_slot);
+/* See ide_cd_sectors(), ide_cd_read() */
+uint32_t pc_cd_sectors(int ata_slot, unsigned *changes, int *raw);
+int pc_cd_read(int ata_slot, uint32_t lba, int off, void *buf, int len, int raw);
 
 // XXX: still contains ESP32-specific logic
 void pc_vga_step(void *o);

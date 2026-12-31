@@ -2,6 +2,12 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.55
+
+- CD-ROM without drivers: if there is a CD-ROM in the disk manager (Win+F12), DOS gives it a letter and reads its discs by itself. `SSCDROM.SYS` (or another driver) in `CONFIG.SYS` and `SHSUCDX` or `MSCDEX` in `AUTOEXEC.BAT` can go; that also frees the memory they took. Without a CD-ROM there it takes no letter.
+- The files with `-emm` have the manager of the expanded memory in the firmware: EMS 4.0, 2 MB, page frame D000. `LTEMM.EXE` in `CONFIG.SYS` can go.
+- `DEL`, `REN` and changes of attributes on a CD-ROM drive are refused with `Access denied`, also with `SHSUCDX`.
+
 ## v1.54
 
 - The list of files in the disk manager (Win+F12) has a scroll bar, too. Its mark for more files below was never to be seen.

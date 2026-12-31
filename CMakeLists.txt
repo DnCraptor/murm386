@@ -544,6 +544,9 @@ set(EMU_CORE_SOURCES
     src/fdos/fdos_2528.c
     src/fdos/fdos_29h.c
     src/fdos/fdos_2fh.c
+    src/fdos/drivers.c
+    src/fdos/cdrom.c
+    src/fdos/emm.c
 
     src/dos_api.c
     src/compat/frank/exports.c
@@ -1191,6 +1194,9 @@ set(FDOS_WARN_SOURCES
     src/fdos/fdos_2528.c
     src/fdos/fdos_29h.c
     src/fdos/fdos_2fh.c
+    src/fdos/drivers.c
+    src/fdos/cdrom.c
+    src/fdos/emm.c
 )
 set_source_files_properties(${FDOS_WARN_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter;-Wno-sign-compare"

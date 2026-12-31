@@ -1117,9 +1117,8 @@ COUNT DosSetFattr(dos_far_ptr name, UWORD attrp)
     return result;
 
   set_fcbname_ref(pri_path_ref());
-/// TODO:
-///  if (result & IS_NETWORK)
-///    return remote_setfattr(attrp);
+  if (result & IS_NETWORK)
+    return (COUNT)network_redirector_mx(REM_SETATTR, NULL, (void *)(uintptr_t)attrp);
 
   if (result & IS_DEVICE)
     return DE_FILENOTFND;
@@ -1195,6 +1194,7 @@ COUNT DosRename(dos_far_ptr path1, dos_far_ptr path2)
   if ((result & (IS_NETWORK | IS_DEVICE)) == IS_DEVICE)
     return DE_FILENOTFND;
 
+  const bool to_network = (result & IS_NETWORK) != 0;
   result = truename_guest(path1, pri_path_far(), CDS_MODE_CHECK_DEV_PATH);
   dpb_watch_check_chain("DosRename 2");
   if (result < SUCCESS)
@@ -1204,6 +1204,10 @@ COUNT DosRename(dos_far_ptr path1, dos_far_ptr path2)
 
   if ((result & (IS_NETWORK | IS_DEVICE)) == IS_DEVICE)
     return DE_FILENOTFND;
+  if (((result & IS_NETWORK) != 0) != to_network)
+    return DE_DEVICE;
+  if (to_network)
+    return network_redirector(REM_RENAME);
 
   return dos_rename_ref(pri_path_ref(), sec_path_ref(), D_ALL);
 }
@@ -1621,9 +1625,8 @@ COUNT DosDelete(dos_far_ptr path, int attrib)
 
   set_fcbname_ref(pri_path_ref());
 
-  /// TODO:
-  ///  if (result & IS_NETWORK)
-  ///    return network_redirector(REM_DELETE);
+  if (result & IS_NETWORK)
+    return network_redirector(REM_DELETE);
 
   if (result & IS_DEVICE)
     return DE_FILENOTFND;

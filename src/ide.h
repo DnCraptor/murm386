@@ -46,6 +46,11 @@ int ide_has_drive(IDEIFState *s, int drive);
 /* Actual attached device type, independent of removable media state. */
 int ide_is_cd_drive(IDEIFState *s, int drive);
 
+/* For the CD-ROM of the DOS: the sectors of the medium, 0 without one, and
+ * its bytes, past the ports. */
+uint32_t ide_cd_sectors(IDEIFState *s, int drive, unsigned *changes, int *raw);
+int ide_cd_read(IDEIFState *s, int drive, uint32_t lba, int off, void *buf, int len, int raw);
+
 /* Hot-swap CD image: pass open FIL* on insert, NULL to eject */
 void ide_change_cd(IDEIFState *sif, int drive, FIL *f, int was_present);
 

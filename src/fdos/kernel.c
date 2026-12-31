@@ -5,6 +5,7 @@
 #include "286/cpu.h"
 #include "bios/bios.h"
 #include "fdos.h"
+#include "drivers.h"
 #include "i8254.h"
 #include "core0_stack.h"
 #include "boot_watch.h"
@@ -1553,17 +1554,16 @@ dos_far_ptr /*sft*/ idx_to_sft(int SftIndex)
     remote_rw/remote_getfree/etc, see proto.h for the macros built on
     top of these).
 
-    /// TODO: there is no network redirector (no NETX/IFS-equivalent
-    /// driver, no UNC path support) in this codebase. These always
-    /// reporting "failed/not handled" is the honest, correct
-    /// behavior for a system with no redirector loaded - exactly what
-    /// real DOS does when called with none loaded - not a shortcut:
-    /// truename() (below) relies on QRemote_Fn() failing here to fall
-    /// through to its local (non-networked) path resolution, the same
-    /// way it would on real DOS with no redirector present.
+    /// The only redirector in this codebase is the CD-ROM (cdrom.c); a
+    /// guest one (SHSUCDX) may take its place. For all else "failed/not
+    /// handled" is the honest, correct behavior - exactly what real DOS
+    /// does with no redirector loaded - not a shortcut: truename()
+    /// (below) relies on QRemote_Fn() failing here to fall through to
+    /// its local (non-networked) path resolution, the same way it
+    /// would on real DOS with no redirector present.
 */
 /*
-    The guest-visible contract of "no redirector loaded":
+    The guest-visible contract of "no redirector loaded" (no CD-ROM drive):
 
       INT 2Fh AX=1100h  -> AL = 00h  (fdos_2fh.c: installation check)
       INT 2Fh AX=1000h  -> AL = 00h  (SHARE not installed)
@@ -2600,6 +2600,9 @@ STATIC void init_kernel(CPU* cpu)
     /* initialize near data and MCBs */
     PreConfig2();
 
+    /* The CD-ROM and the EMM of the firmware are there before the drivers */
+    drivers_install();
+
     /* and process CONFIG.SYS one last time for device drivers */
     DoConfig(2);
 
@@ -2625,6 +2628,7 @@ STATIC void init_kernel(CPU* cpu)
 
     /* Init the file system one more time     */
     FsConfig();
+    cdrom_assign();
   
     configDone();
 

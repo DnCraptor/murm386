@@ -380,6 +380,7 @@ struct IDEState {
     uint8_t  cdrom_changed;
     uint8_t  media_event_pending; /* unreported ATAPI media-change event */
     uint8_t  cd_media_seen; /* at least one medium inserted since IDE init */
+    uint8_t  cd_changes;    /* counts ide_change_cd() for the CD-ROM of the DOS */
 
     /* underlying file (FatFS) */
     FIL*     fp;
@@ -1891,6 +1892,32 @@ int ide_is_cd_drive(IDEIFState *s, int drive)
     return ide_has_drive(s, drive) && s->drives[drive]->drive_kind == IDE_CD;
 }
 
+/* The CD-ROM of the DOS itself (fdos/cdrom.c) reads the image past the ports */
+uint32_t ide_cd_sectors(IDEIFState *sif, int drive, unsigned *changes, int *raw)
+{
+    if (!ide_is_cd_drive(sif, drive)) return 0;
+    IDEState *s = sif->drives[drive];
+    if (changes) *changes = s->cd_changes;
+    if (raw) *raw = s->cd_file_sector_size == 2352;
+    return media_present(s) ? (uint32_t)ide_cd_total_sectors(s) : 0;
+}
+
+/* Bytes of one sector, of its 2048 of data or (raw) of its 2352 */
+int ide_cd_read(IDEIFState *sif, int drive, uint32_t lba, int off, void *buf, int len, int raw)
+{
+    if (lba >= ide_cd_sectors(sif, drive, NULL, NULL)) return 0;
+    IDEState *s = sif->drives[drive];
+    const FSIZE_t old = f_tell(s->fp);
+    const FSIZE_t pos = (FSIZE_t)s->start_offset + (FSIZE_t)lba * s->cd_file_sector_size
+                      + (raw ? 0 : s->cd_file_data_offset) + off;
+    UINT br = 0;
+    const int ok = (old == pos || f_lseek(s->fp, pos) == FR_OK) &&
+                   f_read(s->fp, buf, len, &br) == FR_OK && br == (UINT)len;
+    /* A program in the middle of a transfer of its own goes on where it was */
+    if (s->xfer_left > 0) f_lseek(s->fp, old);
+    return ok;
+}
+
 /* Hot-swap CD image: pass open FIL* on insert, NULL to eject.
  * was_present: 1 if a disc was loaded before this call (for correct UA signalling
  * when eject+insert happen back-to-back without the guest seeing the empty tray). */
@@ -1902,6 +1929,7 @@ void ide_change_cd(IDEIFState *sif, int drive, FIL *f, int was_present)
     if (!s || s->drive_kind != IDE_CD) return;
 
     s->fp = f;
+    ++s->cd_changes;
     /* Eject clears ata[].iscdrom; the following insert reports
      * was_present=0. Preserve the device's history instead. */
     const int media_change = was_present || s->cd_media_seen;
