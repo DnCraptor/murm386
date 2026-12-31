@@ -1,0 +1,2 @@
+usage: /tmp/sst_test [-f] [-v] [-n tests of a file] FOLDER [first letters of the files]
+exit 2

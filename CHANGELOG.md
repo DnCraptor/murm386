@@ -6,6 +6,7 @@ Versions with a release have their date and a link. The numbers between them wer
 
 - Programs packed with PKLITE 1.00 or 1.03 start above 64 KB, as those packed with EXEPACK do: started from the command line they hung, or stopped with `Divide overflow`. PKLITE 1.05 and later never needed it.
 - Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
+- `tools/sst_test`: XRIP and the fast interpreters against a real 386, with the tests of SingleStepTests/80386 and the ROM of test386.asm. Its `README.md` has what differs.
 
 ## v1.52 (2026-12-31)
 
