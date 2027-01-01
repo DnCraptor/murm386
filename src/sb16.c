@@ -23,6 +23,7 @@
  */
 
 #include "sb16.h"
+#include "cdaudio.h"
 #include <pico.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1319,6 +1320,22 @@ void sb16_mixer_write_datab(void *opaque, uint32_t nport, uint32_t val)
     switch (s->mixer_nreg) {
     case 0x00:
         reset_mixer (s);
+        cdaudio_sb_volume(31, 31);
+        break;
+
+    /* The volume of the CD as the SB 2, the SB Pro and the SB 16 have it.
+     * Until a program sets it, it is the full one: there is no SBCONFIG or
+     * mixer program here that would do it at the start. */
+    case 0x08:
+        cdaudio_sb_volume((val >> 1 & 7u) * 31u / 7u, (val >> 1 & 7u) * 31u / 7u);
+        break;
+    case 0x28:
+        cdaudio_sb_volume((val >> 5 & 7u) * 31u / 7u, (val >> 1 & 7u) * 31u / 7u);
+        break;
+    case 0x36:
+    case 0x37:
+        s->mixer_regs[s->mixer_nreg] = (uint8_t)val;
+        cdaudio_sb_volume(s->mixer_regs[0x36] >> 3, s->mixer_regs[0x37] >> 3);
         break;
 
     case 0x80:

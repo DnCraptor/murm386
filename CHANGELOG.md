@@ -2,6 +2,11 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.56
+
+- Music from CD: the audio tracks of a CD-ROM image play through MSCDEX if a `.cue` or `.toc` with the same name lies beside it. Files `NAME01.iso`, `NAME02.cdr` and so on (from `bchunk`) play without one. Only with PSRAM.
+- The mixer of the Sound Blaster has its volume for the CD.
+
 ## v1.55
 
 - CD-ROM without drivers: if there is a CD-ROM in the disk manager (Win+F12), DOS gives it a letter and reads its discs by itself. `SSCDROM.SYS` (or another driver) in `CONFIG.SYS` and `SHSUCDX` or `MSCDEX` in `AUTOEXEC.BAT` can go; that also frees the memory they took. Without a CD-ROM there it takes no letter.

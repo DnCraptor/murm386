@@ -8,14 +8,15 @@
  *   programs   -- INT 2Fh AH=15h, MSCDEX             -- drives, sectors
  *   programs   -- the device MSCD001                 -- requests to a driver
  *
- * ISO 9660 and High Sierra. Names are cut to 8.3, as MSCDEX does. There is no
- * audio: the images have only the data track.
+ * ISO 9660 and High Sierra. Names are cut to 8.3, as MSCDEX does. The audio
+ * tracks are in ../cdaudio.c; a disc without a list of them has one, of data.
  */
 #include "hdrs.h"
 #include "bios/bios.h"
 #include "../mem.h"
 #include "sdcard.h"
 #include "drivers.h"
+#include "../cdaudio.h"
 
 /* pc.h and disk.h bring stdio.h, which hdrs.h does not get on with */
 extern int pc_ata_is_cd_device(int ata_slot);
@@ -532,12 +533,46 @@ static uint32_t from_red_book(uint32_t t)
     return ((t >> 16 & 0xFFu) * 60u + (t >> 8 & 0xFFu)) * 75u + (t & 0xFFu) - 150u;
 }
 
+/* Where the music is, if it plays */
+static void play_head(struct unit *u)
+{
+    uint32_t from, until;
+    if (cdaudio_status(u->slot, &from, &until) || cdaudio_busy(u->slot)) u->head = from;
+}
+
+/* For each of the four outputs: the channel of the disc, the volume */
+static uint8_t channels[8] = { 0, 255, 1, 255, 2, 255, 3, 255 };
+
+static uint16_t ioctl_output(struct unit *u, uint32_t from)
+{
+    /* The disc is changed in the disk manager, so: eject, lock and tray are done */
+    switch (pload8(from)) {
+    case 0: case 2:                                         /* eject, reset */
+        if (cdaudio_busy(u->slot)) cdaudio_stop();
+        cdaudio_stop();
+        return S_DONE;
+    case 1: case 5:
+        return S_DONE;
+    case 3: {
+        guest_read_block(from + 1u, channels, sizeof(channels));
+        const uint8_t input[2] = { channels[0], channels[2] }, volume[2] = { channels[1], channels[3] };
+        cdaudio_channels(input, volume);
+        return S_DONE;
+    }
+    default:
+        return S_ERROR | S_DONE | E_CMD;
+    }
+}
+
 static uint16_t ioctl_input(struct unit *u, uint32_t to)
 {
     unsigned changes = 0;
     int raw = 0;
     const uint32_t size = pc_cd_sectors(u->slot, &changes, &raw);
     const uint8_t code = pload8(to);
+    unsigned first = 1, tracks = cdaudio_tracks(u->slot, &first);
+    const uint32_t end = tracks ? cdaudio_leadout(u->slot) : size;
+    if (!tracks) tracks = 1;
     /* These are about the disc */
     if (!size && (code == 8 || (code >= 10 && code <= 12))) return S_ERROR | S_DONE | E_NOTRDY;
     switch (code) {
@@ -546,44 +581,59 @@ static uint16_t ioctl_input(struct unit *u, uint32_t to)
         break;
     case 1:                                                 /* the head */
         if (pload8(to + 1u) > 1) return S_ERROR | S_DONE | E_CMD;
+        play_head(u);
         pstore32(to + 2u, pload8(to + 1u) ? red_book(u->head) : u->head);
         break;
     case 4:                                                 /* channels, volumes */
-        for (unsigned i = 0; i < 4; ++i) pstore16(to + 1u + 2u * i, (uint16_t)(0xFF00u | i));
+        guest_write_block(to + 1u, channels, sizeof(channels));
         break;
     case 6:                                                 /* unlocked, both ways to address */
-        pstore32(to + 1u, 0x202u | (raw ? 4u : 0) | (size ? 0 : 0x800u));
+        pstore32(to + 1u, 0x202u | (raw ? 4u : 0) | (cdaudio_present() ? 0x110u : 0) | (size ? 0 : 0x800u));
         break;
     case 7:
         pstore16(to + 2u, pload8(to + 1u) ? RAW_SECTOR : SECTOR);
         break;
     case 8:
-        pstore32(to + 1u, size);
+        pstore32(to + 1u, end);
         break;
     case 9:                                                 /* another disc? */
         pstore8(to + 1u, size && u->reported == (uint8_t)changes ? 1 : 0xFF);
         if (size) u->reported = (uint8_t)changes;
         break;
-    case 10:                                                /* tracks 1 to 1, the end */
-        pstore16(to + 1u, 0x0101u);
-        pstore32(to + 3u, red_book(size));
+    case 10:                                                /* tracks, the end */
+        pstore8(to + 1u, (uint8_t)first);
+        pstore8(to + 2u, (uint8_t)(first + tracks - 1u));
+        pstore32(to + 3u, red_book(end));
         break;
-    case 11:
-        if (pload8(to + 1u) != 1) return S_ERROR | S_DONE | 0x08u;  /* no such sector */
-        pstore32(to + 2u, red_book(0));
-        pstore8(to + 6u, 0x41u);                            /* data */
+    case 11: {
+        uint32_t lba = 0;
+        uint8_t control = 0x41;                             /* data */
+        if (!cdaudio_track(u->slot, pload8(to + 1u), &lba, &control) &&
+            (cdaudio_tracks(u->slot, NULL) || pload8(to + 1u) != 1))
+            return S_ERROR | S_DONE | 0x08u;                /* no such sector */
+        pstore32(to + 2u, red_book(lba));
+        pstore8(to + 6u, control);
         break;
+    }
     case 12: {
-        const uint32_t in = u->head, m = red_book(in);
+        struct cdaudio_place p = { 0, 0, 1, 1, 0x41 };
+        play_head(u);
+        cdaudio_find(u->slot, u->head, &p);
+        const uint32_t m = red_book(u->head);
+        const uint32_t in = p.index ? u->head - p.start : p.start - u->head;
         const uint32_t t = in / (75u * 60u) << 16 | in / 75u % 60u << 8 | in % 75u;
-        const uint8_t q[10] = { 0x41, 1, 1, (uint8_t)(t >> 16), (uint8_t)(t >> 8), (uint8_t)t, 0,
+        const uint8_t q[10] = { p.control, (uint8_t)(p.track / 10u << 4 | p.track % 10u), p.index, (uint8_t)(t >> 16), (uint8_t)(t >> 8), (uint8_t)t, 0,
                                 (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m };
         guest_write_block(to + 1u, q, sizeof(q));
         break;
     }
-    case 15:                                                /* nothing plays */
-        guest_fill_block(to + 1u, 0, 10);
+    case 15: {                                              /* paused? from, to */
+        uint32_t from, until;
+        pstore16(to + 1u, cdaudio_status(u->slot, &from, &until));
+        pstore32(to + 3u, until ? red_book(from) : 0);
+        pstore32(to + 7u, until ? red_book(until) : 0);
         break;
+    }
     default:
         return S_ERROR | S_DONE | E_CMD;
     }
@@ -599,11 +649,11 @@ static uint16_t request_to(CPU *cpu, struct unit *u, uint32_t rq)
     case C_IOCTLIN:
         return ioctl_input(u, to);
     case 12:                                                /* IOCTL output */
-        /* The disc is changed in the disk manager, so: eject, lock, reset,
-         * the channels and the tray are done */
-        return pload8(to) <= 5 && pload8(to) != 4 ? S_DONE : S_ERROR | S_DONE | E_CMD;
+        return ioctl_output(u, to);
     case C_IFLUSH: case C_OFLUSH: case C_OPEN: case C_CLOSE:
+        return S_DONE;
     case 133:                                               /* stop audio */
+        cdaudio_stop();
         return S_DONE;
     case 128: case 130: case 131: {                         /* read, prefetch, seek */
         uint32_t lba = pload32(rq + 20u), n = pload16(rq + 18u);
@@ -619,11 +669,24 @@ static uint16_t request_to(CPU *cpu, struct unit *u, uint32_t rq)
         return read_guest(cpu, u, lba, 0, to, n * (all ? RAW_SECTOR : SECTOR), all) ?
                S_DONE : S_ERROR | S_DONE | 0x0Bu;
     }
-    case 132: case 136:                                     /* play, resume */
-        return S_ERROR | S_DONE | 0x0Cu;
+    case 132: {                                             /* play */
+        uint32_t lba = pload32(rq + 14u);
+        if (!size) return S_ERROR | S_DONE | E_NOTRDY;
+        if (pload8(rq + 13u) == 1) lba = from_red_book(lba);
+        return cdaudio_play(u->slot, lba, pload32(rq + 18u)) ? S_DONE : S_ERROR | S_DONE | 0x0Cu;
+    }
+    case 136:                                               /* resume */
+        return cdaudio_resume(u->slot) ? S_DONE : S_ERROR | S_DONE | 0x0Cu;
     default:
         return S_ERROR | S_DONE | E_CMD;
     }
+}
+
+/* With the busy bit while the music plays */
+static uint16_t answer(CPU *cpu, struct unit *u, uint32_t rq)
+{
+    const uint16_t status = request_to(cpu, u, rq);
+    return status | (cdaudio_busy(u->slot) ? S_BUSY : 0);
 }
 
 /* The interrupt entry of the device */
@@ -632,7 +695,7 @@ bool cdrom_request(CPU *cpu)
     const uint32_t from = at(DRIVERS_SEG, DRIVERS_REQUEST);
     const uint32_t rq = at(pload16(from + 2u), pload16(from));
     const uint8_t unit = pload8(rq + 1u);
-    pstore16(rq + 3u, unit < unit_count ? request_to(cpu, &units[unit], rq) : S_ERROR | S_DONE | E_UNIT);
+    pstore16(rq + 3u, unit < unit_count ? answer(cpu, &units[unit], rq) : S_ERROR | S_DONE | E_UNIT);
     return true;
 }
 
@@ -764,7 +827,7 @@ static bool mscdex(CPU *cpu)
     }
     case 0x10:
         pstore8(to + 1u, (uint8_t)(u - units));
-        pstore16(to + 3u, request_to(cpu, u, to));
+        pstore16(to + 3u, answer(cpu, u, to));
         error = 0;
         break;
     default:

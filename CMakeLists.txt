@@ -571,6 +571,7 @@ set(EMU_CORE_SOURCES
     src/fdd.c
     src/pci.c        # PCI bus
     src/misc.c       # Serial, RTC, CMOS
+    src/cdaudio.c    # The audio tracks of CD-ROM images
     src/netdrv.c     # Packet driver for the USB modem; WIFI, PING, WGET
     src/web.c        # The text browser WEB
     src/inflate.c    # gzip for it

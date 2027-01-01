@@ -67,6 +67,7 @@
 #endif
 #include "usbserial.h"
 #include "netdrv.h"
+#include "cdaudio.h"
 #ifdef NESPAD_GPIO_CLK
 #include "nespad.h"
 #endif
@@ -1509,6 +1510,13 @@ static void configure_guest_ram(void) {
         uint8_t *const place = (uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size());
         usbserial_set_rx_buffer(place, USBSERIAL_RX_BUFFER_SIZE);
         netdrv_set_memory(place + USBSERIAL_RX_BUFFER_SIZE);
+    }
+    /* The ring and the tracks of the CD-ROM drives, if there is one */
+    if ((config.iscd[0] || config.iscd[1] || config.iscd[2] || config.iscd[3]) &&
+        psram_usable_size() >= (1u << 20)) {
+        modem_memory += CDAUDIO_MEMORY_SIZE;
+        psram_reserve_top(CDAUDIO_MEMORY_SIZE);
+        cdaudio_set_memory((uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size()));
     }
     size_t detected_psram = psram_usable_size();
 #if !defined(NO_PAGING)
