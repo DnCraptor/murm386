@@ -147,7 +147,7 @@ static bool media(const char *name) {
 void dev_view(const char *path) {
     char tool[CAP],file[CAP];
     if (!media(path)) { cmdr_view(path); return; }
-    if (!find_tool("FDMEDIA.COM",tool) || !dos_encode(path,file,sizeof file)) {
+    if (!find_tool("FDMEDIA.COM",tool) || !fs_native(path,file,sizeof file)) {
         if (!ui_msg(&UI_DIALOG,"FDMEDIA.COM unavailable","Open in text/hex viewer?","View|Cancel"))
             cmdr_view(path);
         return;
@@ -257,7 +257,7 @@ static bool reserve(const char *near, const char *suffix, char *path, char *nati
         path[0]=0;
         return false;
     }
-    if (fdc_close(fd) || !dos_encode(path,native,CAP)) {
+    if (fdc_close(fd) || !fs_native(path,native,CAP)) {
         fs_unlink(path);
         path[0]=0;
         return false;
@@ -337,7 +337,7 @@ static int compile(const char *path,const char *file,enum build_mode mode,
     if (l && l->to_c) {
         if (!interpreter(l,tool)) { fdc_printf("Missing translator %s\n",l->elf ? l->elf : l->id); return -1; }
         char tmp[FSX_PATH],native[CAP],script[CAP];
-        if (!dos_encode(path,script,sizeof script) || !reserve(path,"C",tmp,native)) return -1;
+        if (!fs_native(path,script,sizeof script) || !reserve(path,"C",tmp,native)) return -1;
         const char *av[]={script,native,NULL};
         const bool last=S->last;
         S->last=false;
@@ -355,10 +355,10 @@ static int compile(const char *path,const char *file,enum build_mode mode,
 static int build_here(const char *path,enum build_mode mode,const char **args,
                       char *msg,size_t cap) {
     char native[CAP],tmp[FSX_PATH],exe[CAP],dst[FSX_PATH];
-    if (!dos_encode(path,native,CAP) || !fdc_file(native)) { fdc_puts("Cannot open source"); return -1; }
+    if (!fs_native(path,native,CAP) || !fdc_file(path)) { fdc_puts("Cannot open source"); return -1; }
     const char *name=fsx_name(native);
-    const lang_t *l=lang_by_path(native);
-    if (!source(native) && !(l && (l->to_c || l->gcc))) {
+    const lang_t *l=lang_by_path(path);
+    if (!source(path) && !(l && (l->to_c || l->gcc))) {
         fdc_puts("Use Ctrl+F9 to run a script");
         return -1;
     }
@@ -407,7 +407,7 @@ static int build_here(const char *path,enum build_mode mode,const char **args,
 static int execute(const char *path,const lang_t *l,enum build_mode mode,
                    const char **args,char *msg,size_t cap) {
     char tool[CAP],script[CAP];
-    if (path && !dos_encode(path,script,CAP)) return -1;
+    if (path && !fs_native(path,script,CAP)) return -1;
     if (path && (source(path) || (l && (l->gcc || l->to_c)))) {
         char cwd[FSX_PATH],dir[FSX_PATH];
         strcpy(dir,path);
@@ -428,7 +428,7 @@ static int execute(const char *path,const lang_t *l,enum build_mode mode,
         return -1;
     }
     if (path) {
-        if (!fdc_file(script)) { fdc_printf("Cannot open %s\n",script); return -1; }
+        if (!fdc_file(path)) { fdc_printf("Cannot open %s\n",script); return -1; }
         *--args=script; /* callers reserve slot 0 */
     }
     return script_child(l,tool,args);
@@ -521,6 +521,7 @@ int dev_dispatch(const char *native,const char *dir) {
         if (!fsx_join(dir,word,path)) {
             ui_msg(&UI_ERROR,"File","Invalid DOS file name","OK"); return DONE;
         }
+        fs_real(path);
     }
     if (run && file && !last_dot(fsx_name(path))) {
         static const char *const suffix[]={".ELF",".APP",".C",".RSP",".LUA",NULL};

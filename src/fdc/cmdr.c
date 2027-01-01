@@ -61,7 +61,7 @@ struct cmdr_state {
     bool leave;                 /* a program starts when FDC has left */
     char lang_drive;
     char *todo;                 /* lines of the user menu that are still to run */
-    char at[2][40];             /* back from a program: the names under the cursors */
+    char at[2][256];            /* back from a program: the names under the cursors */
 };
 #define S ((struct cmdr_state *)fdc_block[FDC_CMDR])
 #define P (S->P)
@@ -122,28 +122,45 @@ static char *commas(uint64_t v, char out[28]) {
 
 /* ---- drawing ---- */
 
-/* " name    ext": small letters for files, the extension in its column */
-static void draw_name(int x, int y, const fsx_entry_t *e, uint8_t a) {
-    scr_fill(x, y, NAME_W, 1, ' ', a);
+/* Does the name fit into the columns for eight letters and three? */
+static bool fits(const char *name) {
+    const char *dot = strchr(name, '.');
+    if (strchr(name, ' ')) return false;
+    if (!dot) return utf8_len(name) <= 8;
+    return dot != name && dot - name == utf8_offset(name, utf8_len(name) - utf8_len(dot)) &&
+           utf8_len(name) - utf8_len(dot) <= 8 && utf8_len(dot) <= 4 && !strchr(dot + 1, '.');
+}
+
+/* " name    ext": small letters for files, the extension in its column. A long
+ * name as it is, and } if that is not all of it. */
+static void draw_name(int x, int y, const fsx_entry_t *e, int w, uint8_t a) {
+    scr_fill(x, y, w, 1, ' ', a);
     if (is_up(e)) { scr_puts(x, y, "..", a); return; }
     const char *s = e->name, *dot = last_dot(s);
     int n = 0;
     uint32_t c;
-    if (dot == s) dot = NULL;
-    while (n < 8 && s != dot && (c = utf8_next(&s)) != 0) scr_put(x + n++, y, e->attr & AM_DIR ? c : fold(c), a);
+    if (!fits(s)) {
+        while (n < w && (c = utf8_next(&s)) != 0) scr_put(x + n++, y, c, a);
+        if (*s) scr_put(x + w - 1, y, '}', a);
+        return;
+    }
+    char plain[40];
+    dos_decode(e->alias, plain);
+    const bool small = !(e->attr & AM_DIR) && !strcmp(plain, s);    /* no letters of its own */
+    while (n < 8 && s != dot && (c = utf8_next(&s)) != 0) scr_put(x + n++, y, small ? fold(c) : c, a);
     if (e->attr & 6) scr_put(x + 8, y, 0x2591, a);          /* hidden or system */
     if (!dot) return;
-    for (n = 9, s = dot + 1; n < NAME_W && (c = utf8_next(&s)) != 0; n++) scr_put(x + n, y, e->attr & AM_DIR ? c : fold(c), a);
+    for (n = 9, s = dot + 1; n < NAME_W && (c = utf8_next(&s)) != 0; n++) scr_put(x + n, y, small ? fold(c) : c, a);
 }
 
-/* size, date and time: 25 columns */
-static void draw_rest(int x, int y, const fsx_entry_t *e, uint8_t a) {
+/* size, date and time: 25 columns; the size alone: 9 */
+static void draw_rest(int x, int y, const fsx_entry_t *e, bool size_only, uint8_t a) {
     char s[48];
     if ((e->attr & AM_DIR) && !e->sized) strcpy(s, is_up(e) ? "►UP--DIR◄" : "►SUB-DIR◄");
     else if (e->size < 1000000000u) snprintf(s, sizeof s, "%9lu", (unsigned long)e->size);
     else snprintf(s, sizeof s, "%8luK", (unsigned long)(e->size / 1024));
     scr_puts(x, y, s, a);
-    if (!e->date) return;
+    if (!e->date || size_only) return;
     snprintf(s, sizeof s, "%2u.%02u.%02u", e->date & 31, (e->date >> 5) & 15, ((e->date >> 9) + 1980) % 100);
     scr_puts(x + 10, y, s, a);
     snprintf(s, sizeof s, "%3u:%02u", (e->time >> 11) % 24, (e->time >> 5) & 63);
@@ -261,9 +278,9 @@ static void draw_panel(int i) {
         if (p->view == FULL) {
             scr_fill(cx, cy, w - 2, 1, ' ', a);
             for (int c = 0; c < nl; c++) scr_put(x + lines[c], cy, 0x2502, a);
-            draw_rest(cx + 13, cy, e, a);
+            draw_rest(cx + 13, cy, e, false, a);
         }
-        draw_name(cx, cy, e, a);
+        draw_name(cx, cy, e, NAME_W, a);
     }
     if (!opt.mini) return;
     const int iy = below + 1;
@@ -275,8 +292,14 @@ static void draw_panel(int i) {
         const int sl = utf8_len(s);
         scr_putsn(x + 1 + (w - 2 - sl > 0 ? (w - 2 - sl) / 2 : 0), iy, s, w - 2, A_MARK, false);
     } else if (cur_entry(p)) {
-        draw_name(x + 1, iy, cur_entry(p), A_PANEL);
-        draw_rest(x + 14, iy, cur_entry(p), A_PANEL);
+        /* A long name takes the place of the time, the date and the size */
+        const fsx_entry_t *e = cur_entry(p);
+        const int len = fits(e->name) || is_up(e) ? NAME_W : e->width, all = w - 2;
+        const int room = len <= NAME_W ? NAME_W : len <= all - 10 ? all - 10 : all;
+        if (room < all) {
+            draw_rest(x + 2 + room, iy, e, room > NAME_W, A_PANEL);
+        }
+        draw_name(x + 1, iy, e, room, A_PANEL);
     }
 }
 
@@ -343,6 +366,24 @@ static void fix_cursor(panel_t *p) {
     if (p->cur >= p->top + n) p->top = p->cur - n + 1;
     if (p->top > p->l.n - n) p->top = p->l.n - n;
     if (p->top < 0) p->top = 0;
+}
+
+/* Left and Right in three columns as VC has them: in the first and the last
+ * one the cursor stays where it is and the files move, by a column. */
+static void column(panel_t *p, bool right) {
+    const int rows = list_rows(), last = p->l.n - 1, n = page(p);
+    const int from_top = p->cur - p->top;
+    if (right) {
+        p->cur = p->cur + rows < last ? p->cur + rows : last;
+        if (from_top < n - rows) return;
+        p->top = p->top + rows < last ? p->top + rows : last;
+        if (last - p->top + 1 < n && p->top) p->cur = p->top = last;    /* less than a screen: End */
+        return;
+    }
+    p->cur = p->cur > rows ? p->cur - rows : 0;
+    if (from_top >= rows) return;
+    p->top -= rows;
+    if (p->top < 0) p->cur = p->top = 0;                                /* Home */
 }
 
 static void find_name(panel_t *p, const char *name) {
@@ -576,7 +617,9 @@ static void copy_move(bool move, bool one) {
     }
     if (!dest[0]) return;
     if (!fsx_join(p->path, dest, dpath)) { error_box("Cannot use", dest, FR_INVALID_NAME); return; }
-    const bool into_dir = fsx_is_dir(dpath);
+    char own[FSX_PATH];                     /* a directory gets other small and capital letters */
+    const bool letters = move && n == 1 && fsx_join(p->path, p->l.e[first].name, own) && !strcasecmp(own, dpath);
+    const bool into_dir = !letters && fsx_is_dir(dpath);
     if (!into_dir && n > 1) {
         error_box("Not a directory:", dpath, FR_NO_PATH);
         return;
@@ -595,7 +638,7 @@ static void copy_move(bool move, bool one) {
             goto done;
         }
         if (!into_dir) strcpy(dst,dpath);
-        if (!strcasecmp(src,dst)) continue;
+        if (letters ? !strcmp(src,dst) : !strcasecmp(src,dst)) continue;
         const FRESULT r = move ? fsx_move(&op, src, dst) : fsx_copy(&op, src, dst);
         if (r != FR_OK) {
             ui_progress_close(&c.pg);
@@ -874,13 +917,15 @@ static void run_command(const char *line) {
     panel_t *p = &P[act];
     while (*line == ' ') line++;
     if (!*line) return;
-    char native[123], cwd[128];
-    if (!dos_encode(line,native,sizeof native) || !dos_encode(p->path,cwd,sizeof cwd)) {
+    char native[123];
+    if (!dos_encode(line,native,sizeof native)) {
         ui_msg(&UI_ERROR,"Command","Use at most 122 DOS characters (CP866).","OK");
         return;
     }
     if (!fs_chdir(p->path)) { error_box("Cannot change directory",p->path,3); return; }
     screen_user(true);
+    char cwd[FSX_PATH];
+    if (!dos_encode(p->path,cwd,sizeof cwd)) fs_native(p->path,cwd,sizeof cwd);
     fdc_printf("%s>%s\n",cwd,native);
     screen_capture();
     const int is = dev_dispatch(native,p->path);
@@ -932,9 +977,7 @@ static void history(void) {
 
 /* A text file of up to 32 KB as UTF-8 with \n only, or NULL */
 static char *load_text(const char *path) {
-    char name[PROGRAM_PATH];
-    if (!dos_encode(path,name,sizeof name)) return NULL;
-    const int f = fdc_open(name);
+    const int f = fdc_open(path);
     if (f < 0) return NULL;
     char *raw = malloc(32769), *text = NULL;
     const int n = raw ? fdc_read(f,raw,32768) : -1;
@@ -956,10 +999,14 @@ static char *load_text(const char *path) {
 }
 
 /* !.! the file under the cursor, ! without its extension, !: its drive,
- * !\\ its directory, !! a ! */
+ * !\\ its directory, !! a !. By short names: the commands are for programs. */
 static void substitute(const char *in, char *out, int cap) {
     panel_t *p = &P[act];
-    const char *name = cur_entry(p) ? cur_entry(p)->name : "", *dot = last_dot(name);
+    char name[40] = "", native[PROGRAM_PATH], dir[FSX_PATH];
+    if (cur_entry(p)) dos_decode(cur_entry(p)->alias,name);
+    const char *const dot = last_dot(name);
+    if (fs_native(p->path,native,sizeof native)) dos_decode(native,dir);
+    else strcpy(dir,p->path);
     int o = 0;
     while (*in && o < cap-1) {
         const char *put = in;
@@ -967,15 +1014,15 @@ static void substitute(const char *in, char *out, int cap) {
         if (*in == '!') {
             if (!strncmp(in,"!.!",3)) put = name, n = (int)strlen(name), used = 3;
             else if (in[1] == '!') used = 2;
-            else if (in[1] == ':') put = p->path, n = 2, used = 2;
-            else if (in[1] == '\\') put = p->path+2, n = (int)strlen(put), used = 2;
+            else if (in[1] == ':') put = dir, n = 2, used = 2;
+            else if (in[1] == '\\') put = dir+2, n = (int)strlen(put), used = 2;
             else put = name, n = (int)(dot && dot != name ? (size_t)(dot-name) : strlen(name));
         }
         if (n > cap-1-o) n = cap-1-o;
         memcpy(out+o,put,(size_t)n);
         o += n;
         in += used;
-        if (used == 2 && put == p->path+2 && !fsx_is_root(p->path) && o < cap-1) out[o++] = '\\';
+        if (used == 2 && put == dir+2 && !fsx_is_root(dir) && o < cap-1) out[o++] = '\\';
     }
     out[o] = 0;
 }
@@ -1102,15 +1149,14 @@ static bool by_extension(const char *name, char *out, int cap) {
 static void ini_path(char *path) { menu_path(true,"FDC.INI",path); }
 
 static void save_setup(void) {
-    char path[FSX_PATH], name[PROGRAM_PATH], s[2*FSX_PATH+160], dir[2][FSX_PATH];
+    char path[FSX_PATH], s[2*FSX_PATH+160];
     ini_path(path);
-    for (int i=0; i<2; i++) if (!dos_encode(P[i].path,dir[i],sizeof dir[i])) strcpy(dir[i],"C:\\");
     const int n = snprintf(s,sizeof s,
         "left=%d %d %d\r\nright=%d %d %d\r\nactive=%d\r\noptions=%d %d %d %d %d %d %d %d\r\n"
         "leftdir=%s\r\nrightdir=%s\r\n",
         P[0].view,P[0].sort,P[0].shown,P[1].view,P[1].sort,P[1].shown,act,
-        opt.hidden,opt.prompt,opt.keybar,opt.mini,opt.clock,opt.menubar,opt.down,opt.esc,dir[0],dir[1]);
-    const int f = dos_encode(path,name,sizeof name) ? fdc_create(name) : -1;
+        opt.hidden,opt.prompt,opt.keybar,opt.mini,opt.clock,opt.menubar,opt.down,opt.esc,P[0].path,P[1].path);
+    const int f = fdc_create(path);
     const bool ok = f >= 0 && fdc_write(f,s,n) == n;
     if (f >= 0) fdc_close(f);
     if (!ok) error_box("Cannot save the setup",path,112);
@@ -1177,10 +1223,11 @@ static void open_current(void) {
         enter_dir(p, e->name);
         return;
     }
-    char line[384];
-    if (shell_name(e->name) && by_extension(e->name,line,sizeof line)) run_command(line);
-    else if (is_exec(e->name) && shell_name(e->name)) {
-        snprintf(line,sizeof line,".\\%s",e->name);
+    char line[384], alias[40];
+    dos_decode(e->alias,alias);         /* programs start by their short names */
+    if (shell_name(alias) && by_extension(e->name,line,sizeof line)) run_command(line);
+    else if (is_exec(e->name) && shell_name(alias)) {
+        snprintf(line,sizeof line,".\\%s",alias);
         run_command(line);
     } else view_current(false);
 }
@@ -1289,8 +1336,7 @@ static void do_it(int does, int i) {
             p->sort = (fsx_sort_t)(does - M_NAME);
             if (p->sort == FSX_UNSORTED) reread(p, NULL);
             else if (cur_entry(p)) {        /* what is selected stays so */
-                char name[sizeof cur_entry(p)->name];
-                strcpy(name, cur_entry(p)->name);
+                const char *name = cur_entry(p)->name;
                 fsx_list_sort(&p->l, p->sort);
                 find_name(p, name);
             }
@@ -1397,8 +1443,10 @@ static bool click(kbd_key_t *k) {
     panel_t *p = &P[i];
     if (!on_screen(i) || p->view == INFO) return true;
     act = i;
-    if (r == -1) p->cur -= p->view == BRIEF ? rows : 1;         /* the titles and the line under: scroll */
-    else if (r == rows) p->cur += p->view == BRIEF ? rows : 1;
+    if (r == -1 || r == rows) {             /* the titles and the line under: scroll */
+        if (p->view == BRIEF) column(p, r == rows);
+        else p->cur += r == rows ? 1 : -1;
+    }
     if (r < 0 || r >= rows) return true;
     int col = p->view == BRIEF ? (k->x - px(i) - 1) / 13 : 0;
     if (col > 2) col = 2;
@@ -1501,8 +1549,9 @@ static void key(kbd_key_t *k) {
         } else ui_line_key(&cmd, k);
     } else if (c == KEY_ENTER) {
         if (cur_entry(p)) {
-            char t[FSX_PATH + 2];
-            snprintf(t, sizeof t, "%s ", cur_entry(p)->name);
+            char t[FSX_PATH * 2 + 4];
+            const char *name = cur_entry(p)->name, *q = strpbrk(name, " &;,=+()[]") ? "\"" : "";
+            snprintf(t, sizeof t, "%s%s%s ", q, name, q);
             ui_line_insert(&cmd, t);
         }
     } else if (c == KEY_TAB) {
@@ -1518,7 +1567,7 @@ static void key(kbd_key_t *k) {
         else if (p->cur < p->top + page(p) - 1) p->cur = p->top + page(p) - 1;
         else p->cur += page(p) - 1;
     } else if ((c == KEY_HOME || c == KEY_END) && (empty || ctrl)) p->cur = c == KEY_HOME ? 0 : p->l.n - 1;
-    else if ((c == KEY_LEFT || c == KEY_RIGHT) && empty && !ctrl) p->cur += c == KEY_LEFT ? -list_rows() : list_rows();
+    else if ((c == KEY_LEFT || c == KEY_RIGHT) && empty && !ctrl) column(p, c == KEY_RIGHT);
     else if (c == KEY_INS && empty) {
         fsx_entry_t *e = cur_entry(p);
         if (e && !is_up(e)) e->mark ^= 1;
@@ -1552,29 +1601,25 @@ static void text(walk_t *w, char *s, size_t cap) {
 
 /* Selected files: Ctrl+M selects them again */
 static void marks(walk_t *w, panel_t *p) {
-    char name[sizeof p->l.e->name];
+    char name[256*3];
     if (w->save) {
         char *const limit = w->at+1024;
-        for (int i=0; i<p->l.n && w->at<limit; i++) if (p->l.e[i].mark || p->l.e[i].was) TEXT(w,p->l.e[i].name);
+        for (int i=0; i<p->l.n && w->at<limit; i++)
+            if (p->l.e[i].mark || p->l.e[i].was) {
+                snprintf(name,sizeof name,"%s",p->l.e[i].name);
+                TEXT(w,name);
+            }
         *name = 0;
         TEXT(w,name);
         return;
     }
-    fsx_list_t *l = &p->l;
-    int cap = 0;
     for (;;) {
         *name = 0;
         TEXT(w,name);
         if (w->full || !*name) return;
-        if (l->n == cap) {
-            fsx_entry_t *e = realloc(l->e,(size_t)(cap += 32)*sizeof *e);
-            if (!e) { w->full = true; return; }
-            l->e = e;
-            l->cap = cap;
-        }
-        memset(&l->e[l->n],0,sizeof *l->e);
-        strcpy(l->e[l->n].name,name);
-        l->e[l->n++].was = 1;
+        fsx_entry_t *e = fsx_list_add(&p->l,name);
+        if (!e) { w->full = true; return; }
+        e->was = 1;
     }
 }
 
@@ -1592,7 +1637,7 @@ static void walk(walk_t *w, int lines) {
         }
         RAW(w,p->cur); RAW(w,p->top); RAW(w,p->sort); RAW(w,p->view); RAW(w,p->files); RAW(w,p->shown);
         TEXT(w,p->filter);
-        if (w->save) strcpy(S->at[i],cur_entry(p) ? cur_entry(p)->name : "");
+        if (w->save) snprintf(S->at[i],sizeof S->at[i],"%s",cur_entry(p) ? cur_entry(p)->name : "");
         TEXT(w,S->at[i]);
         marks(w,p);
     }

@@ -2092,64 +2092,133 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
         }
         break;
       }
-        /* Windows95 / EDR-DOS long filename API.
-           Ported from original kernel/inthndlr.c case 0x71.
-
-           Most LFN subfunctions in the original kernel fall through to
-           unsupp: AL=00, CF=1.  AX therefore becomes 7100h.
-
-           AL=42h and AL=A6h are special: original validates the DOS file
-           handle and, for shared/network SFT entries, gives the redirector
-           INT 2Fh/AH=11h a chance to handle the request.  Local filesystem
-           support is still reported as unsupported. */
+        /* The long filename API of Windows 95. AX=7100h with CF=1: not
+           supported, also for the drives of redirectors - the program takes
+           the call for short names then. */
        case 0x71:
         switch (R_AL)
         {
 #ifdef WITHLFNAPI
-          case 0x0d:
+          case 0x0d:                    /* reset the drive */
+            flush();
+            R_CF = 0;
+            break;
           case 0x39:
           case 0x3a:
+            rc = DosLfnMkRmdir(R_FP_DS_DX, R_AL == 0x39);
+            goto lfn_check;
           case 0x3b:
-          case 0x47:
-          case 0x4e:
-          case 0x4f:
-          case 0xa0:
-          case 0xa1:
-          case 0xa2:
-          case 0xa8:
-          case 0xaa:
-            goto lfn_unsupp;
-
-          case 0x56:
-          case 0x60:
-            switch (R_CL)
-            {
-              case 0x00:
-              case 0x01:
-              case 0x02:
-                goto lfn_unsupp;
-              default:
-                goto lfn_unsupp;
-            }
-
+            rc = DosLfnChangeDir(R_FP_DS_DX);
+            goto lfn_check;
           case 0x41:
-            if (R_SI != 0)
-              goto lfn_unsupp;
-            rc = DosLfnDelete(R_FP_DS_DX);
-            if (rc == DE_INVLDFUNC)
-              goto lfn_unsupp;
-            goto short_check;
-
+            if (R_SI > 1)
+              goto error_invalid;
+            rc = R_SI ? DosLfnDeleteAll(R_FP_DS_DX, R_CX) : DosLfnDelete(R_FP_DS_DX);
+            goto lfn_check;
           case 0x43:
-            if (R_BL != 0)
-              goto lfn_unsupp;
-            rc = DosLfnGetFattr(R_FP_DS_DX);
-            if (rc == DE_INVLDFUNC)
-              goto lfn_unsupp;
-            if (rc < SUCCESS)
-              goto error_exit;
-            R_CX = (UWORD)rc;
-            goto short_check;
+          {
+            if (R_BL == 0)
+            {
+              rc = DosLfnGetFattr(R_FP_DS_DX);
+              if (rc >= SUCCESS)
+                R_CX = (UWORD)rc;
+              goto lfn_check;
+            }
+            if (R_BL > 8)
+              goto error_invalid;
+            UWORD cx = R_CX, si = R_SI, di = R_DI;
+            ULONG size = 0;
+            rc = DosLfnFileAttr(R_FP_DS_DX, R_BL, &cx, &si, &di, &size);
+            if (rc >= SUCCESS)
+            {
+              R_CX = cx;
+              R_SI = si;
+              R_DI = di;
+              if (R_BL == 2)
+              {
+                R_AX = (UWORD)size;
+                R_DX = (UWORD)(size >> 16);
+              }
+            }
+            goto lfn_check;
+          }
+          case 0x47:
+            rc = DosLfnGetCuDir(R_DL, R_FP_DS_SI);
+            if (rc >= SUCCESS)
+              R_AX = 0x0100;
+            goto lfn_check;
+          case 0x4e:
+          {
+            if (R_SI > 1)
+              goto error_invalid;
+            UWORD lost = 0;
+            const long result = DosLfnFindFirst(R_FP_DS_DX, R_CX, R_FP_ES_DI, R_SI != 0, &lost);
+            rc = result < 0 ? (COUNT)result : SUCCESS;
+            if (rc >= SUCCESS)
+            {
+              R_AX = (UWORD)result;
+              R_CX = lost;
+            }
+            goto lfn_check;
+          }
+          case 0x4f:
+          {
+            if (R_SI > 1)
+              goto error_invalid;
+            UWORD lost = 0;
+            rc = DosLfnFindNext(R_BX, R_FP_ES_DI, R_SI != 0, &lost);
+            if (rc >= SUCCESS)
+              R_CX = lost;
+            goto lfn_check;
+          }
+          case 0xa1:
+            rc = DosLfnFindClose(R_BX);
+            goto lfn_check;
+          case 0x56:
+            rc = DosLfnRename(R_FP_DS_DX, R_FP_ES_DI);
+            goto lfn_check;
+          case 0x60:
+            if (R_CL > 2)
+              goto error_invalid;
+            rc = DosLfnTruename(R_FP_DS_SI, R_FP_ES_DI, R_CL);
+            goto lfn_check;
+          case 0xa0:
+            rc = DosLfnVolume(R_FP_DS_DX, R_FP_ES_DI, R_CX);
+            if (rc >= SUCCESS)
+            {
+              R_AX = 0;
+              R_BX = 0x4006;            /* keeps the case, Unicode, long names */
+              R_CX = 255;
+              R_DX = 260;
+            }
+            goto lfn_check;
+          case 0xa6:
+            rc = DosLfnHandleInfo(R_BX, R_FP_DS_DX);
+            goto lfn_check;
+          case 0xa7:
+          {
+            if (R_BL > 1)
+              goto error_invalid;
+            if (R_BL == 0)
+            {
+              UWORD date, time, hundredths;
+              rc = DosLfnTimeToDos(R_FP_DS_SI, &date, &time, &hundredths);
+              if (rc >= SUCCESS)
+              {
+                R_CX = time;
+                R_DX = date;
+                R_BH = (UBYTE)hundredths;
+              }
+            }
+            else
+              rc = DosLfnTimeFromDos(R_DX, R_CX, R_BH, R_FP_ES_DI);
+            goto lfn_check;
+          }
+          case 0xa8:
+            if (R_DH > 1)
+              goto error_invalid;
+            rc = DosLfnShortName(R_FP_DS_SI, R_FP_ES_DI, R_DH != 0);
+            goto lfn_check;
 
           case 0x6c:
           {
@@ -2170,18 +2239,6 @@ dispatch:                       /* re-entry point for AH=5Dh AL=00h
             break;
           }
 
-          case 0xa9:
-            goto lfn_unsupp;
-
-          case 0xa7:
-            switch (R_BL)
-            {
-              case 0x00:
-              case 0x01:
-                goto lfn_unsupp;
-              default:
-                goto lfn_unsupp;
-            }
 #endif
           default:
             goto lfn_unsupp;
@@ -2863,6 +2920,10 @@ short_check:
         goto error_exit;
     R_CF = 0;
     goto exit_dispatch;
+
+lfn_check:
+    if (rc != DE_INVLDFUNC)
+        goto short_check;
 
 lfn_unsupp:
     R_AL = 0x00;

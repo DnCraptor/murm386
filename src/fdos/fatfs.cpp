@@ -72,6 +72,24 @@ static int cds_current_path_equals_ref(dos_far_ptr p, fdos_path_ref path)
   return 0;
 }
 
+/* Is the current directory the one at path, or one below it? */
+static bool cds_current_path_inside_ref(dos_far_ptr p, fdos_path_ref path)
+{
+  if (far_is_null(p))
+    return false;
+  char current[MAX_CDSPATH];
+  cds_ref(p).copy_current_path(current, sizeof(current));
+  for (size_t i = 0; i < sizeof(current); ++i)
+  {
+    const UBYTE a = fdos_path_get(path, i);
+    if (a == 0)
+      return current[i] == 0 || current[i] == '\\';
+    if (a != (UBYTE)current[i])
+      return false;
+  }
+  return false;
+}
+
 #if DIAG
 extern volatile unsigned int dos_diag_kernel_code;
 #endif
@@ -859,8 +877,11 @@ static UBYTE lfn_checksum(const char *name)
   return sum;
 }
 
-static int create_lfn_file(f_node_ptr fnp, fdos_path_ref path,
-                           unsigned attrib, const UNICODE *name);
+static int create_lfn_entry(f_node_ptr fnp, fdos_path_ref path,
+                            const struct dirent *entry, const UNICODE *name);
+struct lfn_tunnel;
+static lfn_tunnel *tunnel_take(f_node_ptr fnp);
+static const UNICODE *tunnel_name(const lfn_tunnel *t);
 
 /*
 Migrated from fatfs.c verbatim.
@@ -922,8 +943,19 @@ int dos_open_ref(fdos_path_ref path, unsigned flags, unsigned attrib, int fd,
   }
   else if (status == DE_FILENOTFND && (flags & O_CREAT))
   {
-    int ret = long_name ? create_lfn_file(fnp, path, attrib, long_name)
-                        : alloc_find_free_ref(fnp, path);
+    lfn_tunnel *const tunnel = long_name ? NULL : tunnel_take(fnp);
+    if (tunnel)
+      long_name = tunnel_name(tunnel);
+    int ret;
+    if (long_name)
+    {
+      struct dirent entry;
+      init_direntry(&entry, attrib, FREE, "           ");
+      ret = create_lfn_entry(fnp, path, &entry, long_name);
+    }
+    else
+      ret = alloc_find_free_ref(fnp, path);
+    free(tunnel);
     if (ret != SUCCESS)
       return ret;
     status = S_CREATED;
@@ -1696,6 +1728,54 @@ BOOL fcbmatch(const char *fcbname1, const char *fcbname2)
  *  '.'
  */
 static bool lfn_metadata(const lfn_entry &entry);
+static UNICODE lfn_char(const lfn_entry &entry, unsigned index);
+
+/* A program that knows only short names saves a file by deleting or renaming
+ * the old one and creating it anew. Like Windows, give what comes back under
+ * the same short name soon after that its long name again. */
+struct lfn_tunnel {
+  dos_far_ptr dpb;
+  CLUSTER directory;
+  ddate date;
+  dtime time;
+  char alias[11];
+  UNICODE name[261];
+};
+enum { TUNNELS = 4, TUNNEL_SECONDS = 30 };
+static lfn_tunnel *tunnels[TUNNELS];
+
+static const UNICODE *tunnel_name(const lfn_tunnel *t) { return t->name; }
+
+static unsigned tunnel_seconds(dtime t)
+{
+  return ((t >> 11) * 60u + ((t >> 5) & 63u)) * 60u + (t & 31u) * 2u;
+}
+
+static bool tunnel_same(const lfn_tunnel *t, f_node_ptr fnp, const char *alias)
+{
+  return t && FP_SEG(t->dpb) == FP_SEG(fnp->f_dpb) && FP_OFF(t->dpb) == FP_OFF(fnp->f_dpb) &&
+         t->directory == DM_GET32(fnp->f_dmp, dm_dircluster) && !memcmp(t->alias, alias, 11);
+}
+
+static void tunnel_put(f_node_ptr fnp, lfn_tunnel *t, unsigned length)
+{
+  t->name[length] = 0;
+  t->dpb = fnp->f_dpb;
+  t->directory = DM_GET32(fnp->f_dmp, dm_dircluster);
+  t->date = dos_getdate();
+  t->time = dos_gettime();
+  lfn_tunnel *const less = (lfn_tunnel *)realloc(
+      t, offsetof(lfn_tunnel, name) + (length + 1) * sizeof(UNICODE));
+  if (less)
+    t = less;
+  unsigned at = 0;
+  while (at < TUNNELS - 1 && !tunnel_same(tunnels[at], fnp, t->alias))
+    ++at;
+  free(tunnels[at]);
+  for (; at; --at)
+    tunnels[at] = tunnels[at - 1];
+  tunnels[0] = t;
+}
 
 COUNT remove_lfn_entries(f_node_ptr fnp)
 {
@@ -1703,6 +1783,12 @@ COUNT remove_lfn_entries(f_node_ptr fnp)
 
   const UBYTE checksum = lfn_checksum(fnp->f_dir.dir_name);
   unsigned rows = 0;
+  unsigned length = 0;
+  lfn_tunnel *kept = NULL;
+  if (!(fnp->f_dir.dir_attrib & D_DIR))
+    kept = (lfn_tunnel *)malloc(sizeof(*kept));
+  if (kept)
+    memcpy(kept->alias, fnp->f_dir.dir_name, sizeof(kept->alias));
   for (unsigned ordinal = 1; ordinal <= 20 && ordinal <= original_diroff; ++ordinal)
   {
     DM_SET16(fnp->f_dmp, dm_entry, (UWORD)(original_diroff - ordinal));
@@ -1713,12 +1799,24 @@ COUNT remove_lfn_entries(f_node_ptr fnp)
     if (!lfn_metadata(entry) || entry.lfn_checksum != checksum ||
         (entry.lfn_id & ~0x40) != ordinal)
       break;
+    for (unsigned i = 0; kept && i < 13; ++i)
+    {
+      const UNICODE ch = lfn_char(entry, i);
+      if (ch == 0 || ch == 0xffff)
+        break;
+      kept->name[length++] = ch;
+    }
     if (entry.lfn_id & 0x40)
     {
       rows = ordinal;
       break;
     }
   }
+
+  if (kept && rows)
+    tunnel_put(fnp, kept, length);
+  else
+    free(kept);
 
   for (unsigned i = rows; i > 0; --i)
   {
@@ -1910,46 +2008,28 @@ static int lfn_find(f_node_ptr fnp, const UNICODE *name, unsigned length,
   return DE_FILENOTFND;
 }
 
-static bool lfn_short_name(const char *name, char *alias)
-{
-  const char *dot = strchr(name, '.');
-  const size_t base = dot ? (size_t)(dot - name) : strlen(name);
-  const size_t ext = dot ? strlen(dot + 1) : 0;
-  if (!base || base > 8 || (dot && (!ext || ext > 3)))
-    return false;
-  memset(alias, ' ', 11);
-  for (size_t i = 0; name[i]; ++i)
-  {
-    const UBYTE ch = (UBYTE)name[i];
-    if (name + i == dot)
-      continue;
-    if (ch == ' ' || strchr(".\"[]:|<>+=;,", ch))
-      return false;
-    alias[dot && name + i > dot ? 7 + (name + i - dot) : i] = DosUpFChar(ch);
-  }
-  return true;
-}
-
 static unsigned lfn_alias_part(char *out, unsigned limit,
-                               const char *begin, const char *end)
+                               const UNICODE *begin, const UNICODE *end)
 {
   unsigned n = 0;
   while (begin < end && n < limit)
   {
-    UBYTE ch = DosUpFChar((UBYTE)*begin++);
+    const UNICODE ch = ff_wtoupper(*begin++);
     if (ch == ' ' || ch == '.')
       continue;
-    out[n++] = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ? ch : '_';
+    out[n++] = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ? (char)ch : '_';
   }
   return n;
 }
 
-static int lfn_make_alias(f_node_ptr fnp, const char *name, char *alias)
+static int lfn_make_alias(f_node_ptr fnp, const UNICODE *name, unsigned length,
+                          char *alias)
 {
-  const char *end = name + strlen(name);
-  const char *dot = strrchr(name, '.');
-  if (dot == name)
-    dot = NULL;
+  const UNICODE *const end = name + length;
+  const UNICODE *dot = NULL;
+  for (const UNICODE *p = name + 1; p < end; ++p)
+    if (*p == '.')
+      dot = p;
   for (unsigned number = 1; number <= 65535; ++number)
   {
     char digits[5];
@@ -2000,55 +2080,440 @@ static UNICODE lfn_oem_to_unicode(UBYTE ch, UWORD code_page)
   return ff_oem2uni(ch, code_page);
 }
 
-/* Resolve one component against an already canonical short parent path. */
+/* The commander of the firmware works with UTF-8: its long names are exact,
+ * whatever code page DOS has. Its short names are those of CP866. */
+UBYTE dos_lfn_utf8;
+
+static UWORD lfn_code_page(void)
+{
+  UWORD code_page, system_page;
+  if (dos_lfn_utf8)
+    return 866;
+  DosGetCodepage(&code_page, &system_page);
+  return code_page;
+}
+
+static UBYTE lfn_unicode_to_oem(UNICODE ch, UWORD code_page)
+{
+  if (ch < 128)
+    return (UBYTE)ch;
+  if (code_page == 437)
+  {
+    for (unsigned b = 128; b < 256; ++b)
+      if (lfn_oem_to_unicode((UBYTE)b, code_page) == ch)
+        return (UBYTE)b;
+    return 0;
+  }
+  const UNICODE b = ff_uni2oem(ch, code_page);
+  return b < 256 ? (UBYTE)b : 0;
+}
+
+/* name as UTF-16 into wide[256]; its length, or -1 */
+int dos_lfn_decode(const char *name, UNICODE *wide)
+{
+  const UWORD code_page = lfn_code_page();
+  unsigned n = 0;
+  while (*name)
+  {
+    UBYTE ch = (UBYTE)*name++;
+    ULONG c;
+    if (!dos_lfn_utf8 || ch < 0x80)
+      c = lfn_oem_to_unicode(ch, code_page);
+    else
+    {
+      unsigned more = ch >= 0xf0 ? 3 : ch >= 0xe0 ? 2 : 1;
+      if (ch < 0xc2 || ch > 0xf4)
+        return -1;
+      c = ch & (0x3fu >> more);
+      for (; more; --more, ++name)
+      {
+        if (((UBYTE)*name & 0xc0) != 0x80)
+          return -1;
+        c = c << 6 | ((UBYTE)*name & 0x3f);
+      }
+    }
+    if (!c || n + (c > 0xffff) >= 255)
+      return -1;
+    if (c > 0xffff)
+    {
+      c -= 0x10000;
+      wide[n++] = (UNICODE)(0xd800 + (c >> 10));
+      c = 0xdc00 + (c & 0x3ff);
+    }
+    wide[n++] = (UNICODE)c;
+  }
+  wide[n] = 0;
+  return (int)n;
+}
+
+/* wide for the caller: its length, or -1 if there is no place. *lost: it has
+ * characters that the code page has not, and out has _ for them. */
+int dos_lfn_encode(const UNICODE *wide, char *out, size_t capacity, BOOL *lost)
+{
+  const UWORD code_page = lfn_code_page();
+  size_t n = 0;
+  while (*wide)
+  {
+    ULONG c = *wide++;
+    if (n + (dos_lfn_utf8 && c >= 0x80 ? 4 : 1) >= capacity)
+      return -1;
+    if (!dos_lfn_utf8 || c < 0x80)
+    {
+      UBYTE ch = lfn_unicode_to_oem((UNICODE)c, code_page);
+      if (!ch)
+      {
+        ch = '_';
+        if (lost)
+          *lost = TRUE;
+      }
+      out[n++] = (char)ch;
+      continue;
+    }
+    if (c >= 0xd800 && c < 0xdc00 && *wide >= 0xdc00 && *wide < 0xe000)
+      c = 0x10000 + ((c & 0x3ff) << 10) + (*wide++ & 0x3ff);
+    if (c < 0x800)
+      out[n++] = (char)(0xc0 | c >> 6);
+    else
+    {
+      if (c < 0x10000)
+        out[n++] = (char)(0xe0 | c >> 12);
+      else
+      {
+        out[n++] = (char)(0xf0 | c >> 18);
+        out[n++] = (char)(0x80 | (c >> 12 & 0x3f));
+      }
+      out[n++] = (char)(0x80 | (c >> 6 & 0x3f));
+    }
+    out[n++] = (char)(0x80 | (c & 0x3f));
+  }
+  if (n >= capacity)
+    return -1;
+  out[n] = 0;
+  return (int)n;
+}
+
+/* Is the name one of DOS, apart from the case of its letters? */
+static bool lfn_short_name(const UNICODE *name, char *alias)
+{
+  const UWORD code_page = lfn_code_page();
+  unsigned n = 0, limit = 8;
+  memset(alias, ' ', 11);
+  for (; *name; ++name)
+  {
+    if (*name == '.')
+    {
+      if (limit == 11 || n == 0 || !name[1])
+        return false;
+      limit = 11;
+      n = 8;
+      continue;
+    }
+    UBYTE ch = lfn_unicode_to_oem(dos_lfn_utf8 ? ff_wtoupper(*name) : *name, code_page);
+    if (n == limit || ch <= ' ' || strchr("\"[]:|<>+=;,", ch))
+      return false;
+    alias[n++] = dos_lfn_utf8 ? ch : DosUpFChar(ch);
+  }
+  return n != 0;
+}
+
+/* Resolve one component against an already canonical short parent path.
+ * create 0: it has to be there. 1: if it is not, short_name is what it is to
+ * get, and wide the long name for it (none if the short one is as good).
+ * LFN_KEEP: wide, also for one that is there. Returns 1 if it is there. */
 int dos_lfn_component(const char *parent, const char *name, UNICODE *wide,
-                      char *short_name, BOOL directory, BOOL create)
+                      char *short_name, BOOL directory, int create)
 {
   f_node_ptr fnp = dir_open(parent, FALSE, fnode_slot(0));
   if (!fnp)
     return DE_PATHNOTFND;
-  UWORD code_page, system_page;
-  DosGetCodepage(&code_page, &system_page);
-  unsigned length = 0;
-  while (name[length])
-  {
-    const UBYTE ch = (UBYTE)name[length];
-    if (length == 255 || ch < ' ' || strchr("\"*:<>?|", ch))
+  for (const char *p = name; *p; ++p)
+    if ((UBYTE)*p < ' ' || strchr("\"*:<>?|", *p))
       return DE_PATHNOTFND;
-    wide[length] = lfn_oem_to_unicode(ch, code_page);
-    if (!wide[length])
-      return DE_PATHNOTFND;
-    ++length;
-  }
-  wide[length] = 0;
+  const int length = dos_lfn_decode(name, wide);
+  if (length <= 0)
+    return DE_PATHNOTFND;
   char alias[11];
-  const bool fits = lfn_short_name(name, alias);
+  const bool fits = lfn_short_name(wide, alias);
   int status = lfn_find(fnp, wide, length, fits ? alias : NULL);
-  if (status == SUCCESS)
+  const bool found = status == SUCCESS;
+  if (found)
   {
     if (directory && !(fnp->f_dir.dir_attrib & D_DIR))
       return DE_PATHNOTFND;
-    ConvertName83ToNameSZ(short_name, fnp->f_dir.dir_name);
-    wide[0] = 0;
-    return SUCCESS;
+    memcpy(alias, fnp->f_dir.dir_name, sizeof(alias));
   }
-  if (status != DE_FILENOTFND)
-    return status;
-  if (directory)
-    return DE_PATHNOTFND;
-  if (!create)
-    return DE_FILENOTFND;
-  if (!fits && (status = lfn_make_alias(fnp, name, alias)) < 0)
-    return status;
+  else
+  {
+    if (status != DE_FILENOTFND)
+      return status;
+    if (directory)
+      return DE_PATHNOTFND;
+    if (!create)
+      return DE_FILENOTFND;
+    if (!fits && (status = lfn_make_alias(fnp, wide, length, alias)) < 0)
+      return status;
+  }
   ConvertName83ToNameSZ(short_name, alias);
-  if (fits && strcmp(short_name, name) == 0)
+  if ((found && create != LFN_KEEP) || strcmp(short_name, name) == 0)
     wide[0] = 0;
+  return found;
+}
+
+/* The next entry of the directory from *index on, that is no row of a long
+ * name: in fnp, with its long name, if it has one, in wide[261]. */
+static int lfn_next(f_node_ptr fnp, unsigned *index, UNICODE *wide)
+{
+  unsigned remaining = 0;               /* rows that are still to come */
+  bool complete = false;
+  UBYTE checksum = 0;
+  for (;;)
+  {
+    if (*index >= 65535)
+      return DE_FILENOTFND;
+    DM_SET16(fnp->f_dmp, dm_entry, (UWORD)*index);
+    const int status = dir_read(fnp);
+    if (status <= 0)
+      return status == 0 || status == DE_SEEK ? DE_FILENOTFND : status;
+    ++*index;
+    if (fnp->f_dir.dir_name[0] == DELETED)
+    {
+      remaining = 0;
+      complete = false;
+      continue;
+    }
+    if (fnp->f_dir.dir_attrib != D_LFN)
+    {
+      if (!complete || remaining || checksum != lfn_checksum(fnp->f_dir.dir_name))
+        wide[0] = 0;
+      return SUCCESS;
+    }
+    lfn_entry entry;
+    memcpy(&entry, &fnp->f_dir, sizeof(entry));
+    const unsigned ordinal = entry.lfn_id & 0x1f;
+    if ((entry.lfn_id & 0xe0) == 0x40 && ordinal && ordinal <= 20)
+    {
+      remaining = ordinal;
+      checksum = entry.lfn_checksum;
+      wide[ordinal * 13] = 0;
+    }
+    complete = remaining && ordinal == remaining && lfn_metadata(entry) &&
+               entry.lfn_checksum == checksum;
+    if (!complete)
+    {
+      remaining = 0;
+      continue;
+    }
+    --remaining;
+    for (unsigned i = 0; i < 13; ++i)
+      wide[remaining * 13 + i] = lfn_char(entry, i);
+  }
+}
+
+/* A name without a row for it, as it is to be seen: Windows NT marks the
+ * small letters of a short name in the entry. */
+static void lfn_visible(const struct dirent *dir, UNICODE *wide)
+{
+  const UWORD code_page = lfn_code_page();
+  const bool label = (dir->dir_attrib & D_VOLID) != 0;
+  unsigned n = 0;
+  if (wide[0])
+    return;
+  for (unsigned i = 0; i < 11; ++i)
+  {
+    UBYTE ch = (UBYTE)dir->dir_name[i];
+    if (!label && i == 8 && ch != ' ')
+      wide[n++] = '.';
+    if (!label && ch == ' ')
+      continue;
+    if (ch >= 'A' && ch <= 'Z' && (dir->dir_case & (i < 8 ? 0x08 : 0x10)))
+      ch += 'a' - 'A';
+    wide[n++] = lfn_oem_to_unicode(ch, code_page);
+  }
+  while (n && wide[n - 1] == ' ')
+    --n;
+  wide[n] = 0;
+}
+
+/* The name to be seen of the entry with the short name alias in parent */
+int dos_lfn_entry_name(const char *parent, const char *alias, UNICODE *wide)
+{
+  char name[11];
+  unsigned index = 0;
+  int status;
+  f_node_ptr fnp = dir_open(parent, FALSE, fnode_slot(0));
+  if (!fnp)
+    return DE_PATHNOTFND;
+  ConvertNameSZToName83(name, alias);
+  while ((status = lfn_next(fnp, &index, wide)) == SUCCESS)
+    if (!(fnp->f_dir.dir_attrib & D_VOLID) && fcbmatch(name, fnp->f_dir.dir_name))
+    {
+      lfn_visible(&fnp->f_dir, wide);
+      return SUCCESS;
+    }
+  return status;
+}
+
+static bool lfn_wild(const UNICODE *mask, const UNICODE *name)
+{
+  const UNICODE *star = NULL, *retry = NULL;
+  bool dot = false;
+  for (const UNICODE *p = name; *p; ++p)
+    if (*p == '.')
+      dot = true;
+  for (;;)
+  {
+    if (*mask == '*')
+    {
+      star = ++mask;
+      retry = name;
+      continue;
+    }
+    if (*name && *mask && (*mask == '?' ? *name != '.'
+                                        : ff_wtoupper(*mask) == ff_wtoupper(*name)))
+    {
+      ++mask;
+      ++name;
+      continue;
+    }
+    if (*mask == '?')                   /* for nothing before a dot or the end */
+    {
+      ++mask;
+      continue;
+    }
+    if (!*name)
+    {
+      if (!dot && *mask == '.')         /* NAME.* and *. have names without one */
+      {
+        dot = true;
+        ++mask;
+        continue;
+      }
+      if (!*mask)
+        return true;
+      return false;
+    }
+    if (!star)
+      return false;
+    mask = star;
+    name = ++retry;
+  }
+}
+
+/* Start a search in the directory at path; the mask is set by the caller. */
+int dos_lfn_find_open(const char *path, struct dos_lfn_search *search)
+{
+  f_node_ptr fnp = dir_open(path, FALSE, fnode_slot(0));
+  if (!fnp)
+    return DE_PATHNOTFND;
+  search->drive = (UBYTE)(path[0] - 'A');
+  search->directory = DM_GET32(fnp->f_dmp, dm_dircluster);
+  search->entry = 0;
   return SUCCESS;
 }
 
-static int create_lfn_file(f_node_ptr fnp, fdos_path_ref path,
-                           unsigned attrib, const UNICODE *name)
+/* The next match: its entry, and its name to be seen in wide[261] */
+int dos_lfn_find_next(struct dos_lfn_search *search, struct dirent *dir,
+                      UNICODE *wide)
 {
+  f_node_ptr fnp = fnode_slot(0);
+  unsigned index = search->entry;
+  int status;
+  bool wild = false, tilde = false, all = true;
+  unsigned length = 0;
+  for (const UNICODE *p = search->mask; *p; ++p, ++length)
+  {
+    wild |= *p == '*' || *p == '?';
+    tilde |= *p == '~';
+    all &= *p == (length == 8 ? '.' : '?');
+  }
+  all = (all && length == 12) ||
+        (length == 3 && search->mask[0] == '*' && search->mask[1] == '.' && search->mask[2] == '*');
+  const bool labels = (search->allowed & ~(D_RDONLY | D_ARCHIVE)) == D_VOLID;
+  fnp->f_dpb = get_dpb(search->drive);
+  if (far_is_null(fnp->f_dpb) || media_check(fnp->f_dpb) < 0)
+    return DE_INVLDDRV;
+  dir_init_fnode(fnp, search->directory);
+  while ((status = lfn_next(fnp, &index, wide)) == SUCCESS)
+  {
+    const UBYTE attrib = fnp->f_dir.dir_attrib;
+    if (((attrib & D_VOLID) != 0) != labels ||
+        (!labels && (attrib & (D_HIDDEN | D_SYSTEM | D_DIR) & ~search->allowed)))
+      continue;
+    if (search->required & ~attrib)
+      continue;
+    const bool has_long = wide[0] != 0;
+    lfn_visible(&fnp->f_dir, wide);
+    bool match = all || lfn_wild(search->mask, wide);
+    /* *.htm is not to find, and to delete, page.html for its PAGE~1.HTM */
+    if (!match && has_long && (!wild || tilde))
+    {
+      UNICODE name[14] = {0};
+      struct dirent plain = fnp->f_dir;
+      plain.dir_case = 0;
+      lfn_visible(&plain, name);
+      match = lfn_wild(search->mask, name);
+    }
+    if (match)
+    {
+      *dir = fnp->f_dir;
+      search->entry = (UWORD)index;
+      return SUCCESS;
+    }
+  }
+  search->entry = 65535;
+  return status == DE_FILENOTFND ? DE_NFILES : status;
+}
+
+/* The entry of a file or directory; put it back with changes */
+int dos_get_entry(const char *path, struct dirent *dir)
+{
+  f_node_ptr fnp = fnode_slot(0);
+  const int status = find_fname_ref(fdos_path_native(path), D_ALL, fnp);
+  if (status == SUCCESS)
+    *dir = fnp->f_dir;
+  return status;
+}
+
+int dos_put_entry(const char *path, const struct dirent *dir)
+{
+  f_node_ptr fnp = fnode_slot(0);
+  int status = find_fname_ref(fdos_path_native(path), D_ALL, fnp);
+  if (status != SUCCESS)
+    return status;
+  fnp->f_dir = *dir;
+  status = merge_file_changes(fnp, FALSE);
+  return status != SUCCESS ? status : dir_write(fnp) ? SUCCESS : DE_ACCESS;
+}
+
+/* The long name that the file at the place of fnp lost a moment ago */
+static lfn_tunnel *tunnel_take(f_node_ptr fnp)
+{
+  char alias[11];
+  dmatch_read_name_pat(fnp->f_dmp, alias);
+  for (unsigned i = 0; i < TUNNELS; ++i)
+  {
+    lfn_tunnel *const t = tunnels[i];
+    if (!tunnel_same(t, fnp, alias))
+      continue;
+    tunnels[i] = NULL;
+    const unsigned then = tunnel_seconds(t->time), now = tunnel_seconds(dos_gettime());
+    unsigned length = 0;
+    while (t->name[length])
+      ++length;
+    if (t->date == dos_getdate() && now >= then && now - then <= TUNNEL_SECONDS &&
+        lfn_find(fnp, t->name, length, NULL) == DE_FILENOTFND)
+      return t;
+    free(t);
+    break;
+  }
+  return NULL;
+}
+
+/* A new entry at path, which is not there: that one with another name */
+static int create_lfn_entry(f_node_ptr fnp, fdos_path_ref path,
+                            const struct dirent *entry, const UNICODE *name)
+{
+  const struct dirent contents = *entry;
   if (!split_path_ref(path, fnp))
     return DE_PATHNOTFND;
   unsigned length = 0;
@@ -2113,7 +2578,11 @@ static int create_lfn_file(f_node_ptr fnp, fdos_path_ref path,
     if (dir_read(fnp) < 0)
       break;
     if (written == rows)
-      init_direntry(&fnp->f_dir, attrib, FREE, alias);
+    {
+      fnp->f_dir = contents;
+      memcpy(fnp->f_dir.dir_name, alias, sizeof(alias));
+      fnp->f_dir.dir_case = 0;
+    }
     else
     {
       const unsigned ordinal = rows - written;
@@ -2158,16 +2627,82 @@ static int create_lfn_file(f_node_ptr fnp, fdos_path_ref path,
   return DE_ACCESS;
 }
 
-COUNT dos_rename_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib)
+/* Is the file of this entry open? Closing it would write the old entry. */
+static bool entry_is_open(f_node_ptr fnp)
+{
+  for (dos_far_ptr block = fatfs_lol.sfthead(); !far_is_end(block); )
+  {
+    const sfttbl_ref table(block);
+    const UWORD count = table.count();
+    for (UWORD j = 0; j < count; ++j)
+    {
+      const sft_ref sftp(table.entry(j));
+      const dos_far_ptr dpb = sftp.dcb();
+      if (sftp.count() != 0 && !(sftp.flags() & SFT_FDEVICE) &&
+          FP_SEG(fnp->f_dpb) == FP_SEG(dpb) && FP_OFF(fnp->f_dpb) == FP_OFF(dpb) &&
+          fnp->f_diridx == sftp.dir_index() && fnp->f_dirsector == sftp.dir_sector())
+        return true;
+    }
+    block = table.next();
+  }
+  return false;
+}
+
+/* The new entry first, and then the old one goes: what fails on the way
+ * leaves the file with a name. */
+static COUNT move_entry(f_node_ptr fnp1, f_node_ptr fnp2, fdos_path_ref path2,
+                        const UNICODE *name)
+{
+  const unsigned old = DM_GET16(fnp1->f_dmp, dm_entry);
+  const CLUSTER from = DM_GET32(fnp1->f_dmp, dm_dircluster);
+  struct dirent entry = fnp1->f_dir;
+  const bool directory = (entry.dir_attrib & D_DIR) != 0;
+  COUNT ret = (COUNT)create_lfn_entry(fnp2, path2, &entry, name);
+  if (ret != SUCCESS)
+    return ret;
+  const CLUSTER to = DM_GET32(fnp2->f_dmp, dm_dircluster);
+
+  DM_SET16(fnp1->f_dmp, dm_entry, (UWORD)old);
+  if (dir_read(fnp1) <= 0 || remove_lfn_entries(fnp1) < 0)
+    return DE_ACCESS;
+  *(fnp1->f_dir.dir_name) = DELETED;
+  if (!dir_write(fnp1))
+    return DE_ACCESS;
+
+  if (directory && from != to)
+  {
+    CLUSTER parent = to;
+#ifdef WITHFAT32
+    const dpb_ref d(fnp1->f_dpb);
+    if (d.dpb_fatsize() == 0 && parent == d.dpb_xrootclst())
+      parent = 0;
+#endif
+    dir_init_fnode(fnp1, getdstart(fnp1->f_dpb, &entry));
+    DM_SET16(fnp1->f_dmp, dm_entry, 1);
+    if (dir_read(fnp1) <= 0 || memcmp(fnp1->f_dir.dir_name, "..         ", 11))
+      return DE_ACCESS;
+    setdstart(fnp1->f_dpb, &fnp1->f_dir, parent);
+    if (!dir_write(fnp1))
+      return DE_ACCESS;
+  }
+  return SUCCESS;
+}
+
+/* name: the long name (empty: it has none), and everything that the calls
+ * for long names can do; NULL: a program renames by short names. */
+COUNT dos_rename_long_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib,
+                          const UNICODE *name)
 {
   REG f_node_ptr fnp1;
   REG f_node_ptr fnp2;
   COUNT ret;
   char *fcbname;
 
-  /* prevent renaming of the current directory of that drive */
+  /* prevent renaming of the current directory of that drive, and of those above it */
   dos_far_ptr /* -> struct cds */ _cds = get_cds((COUNT)fdos_path_get(path1, 0) - 'A');
-  if (cds_current_path_equals_ref(_cds, path1))
+  if (fdos_path_get(path1, 3) == 0)
+    return DE_ACCESS;
+  if (cds_current_path_inside_ref(_cds, path1))
     return DE_RMVCUDIR;
 
   /* first check if the source file exists                        */
@@ -2180,13 +2715,51 @@ COUNT dos_rename_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib)
   /* one, it's an error.                                          */
   fnp2 = fnode_slot(1);
   ret = find_fname_ref(path2, attrib, fnp2);
-  if (ret != DE_FILENOTFND)
-    return ret == SUCCESS ? DE_ACCESS : ret;
+  const bool same_directory =
+      DM_GET32(fnp1->f_dmp, dm_dircluster) == DM_GET32(fnp2->f_dmp, dm_dircluster);
+  if (ret == SUCCESS)
+  {
+    /* with a long name it can be the same file: other small and capital letters */
+    if (!name || !same_directory ||
+        DM_GET16(fnp1->f_dmp, dm_entry) != DM_GET16(fnp2->f_dmp, dm_entry))
+      return DE_ACCESS;
+  }
+  else if (ret != DE_FILENOTFND)
+    return ret;
+
+  if (name)
+  {
+    const bool directory = (fnp1->f_dir.dir_attrib & D_DIR) != 0;
+    if (directory)
+    {
+      if (fdos_path_len(path2, FDOS_PATHLEN) >= MAX_CDSPATH)
+        return DE_PATHNOTFND;
+      size_t i = 0;                     /* not into itself */
+      while (fdos_path_get(path1, i) && fdos_path_get(path1, i) == fdos_path_get(path2, i))
+        ++i;
+      if (!fdos_path_get(path1, i) && fdos_path_get(path2, i) == '\\')
+        return DE_ACCESS;
+    }
+    else if (entry_is_open(fnp1))
+      return DE_ACCESS;
+    if (name[0] || !same_directory)
+      return move_entry(fnp1, fnp2, path2, name);
+    /* without a long name: where it is, so files keep their order */
+  }
+
+  lfn_tunnel *const tunnel = name || (fnp1->f_dir.dir_attrib & D_DIR) || entry_is_open(fnp1)
+                                 ? NULL : tunnel_take(fnp2);
+  if (tunnel)
+  {
+    ret = move_entry(fnp1, fnp2, path2, tunnel_name(tunnel));
+    free(tunnel);
+    return ret;
+  }
 
   BYTE fcbname_buf[FNAME_SIZE + FEXT_SIZE];
   dmatch_read_name_pat(fnp2->f_dmp, fcbname_buf);
   fcbname = fcbname_buf;
-  if (DM_GET32(fnp1->f_dmp, dm_dircluster) == DM_GET32(fnp2->f_dmp, dm_dircluster))
+  if (same_directory)
   {
     /* rename in the same directory: change the directory entry in-place */
     fnp2 = fnp1;
@@ -2219,9 +2792,15 @@ COUNT dos_rename_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib)
 
   /* put the fnode's name into the directory.                     */
   dos_api_memcpy(fnp2->f_dir.dir_name, fcbname, FNAME_SIZE + FEXT_SIZE);
+  fnp2->f_dir.dir_case = 0;     /* the letters of the old name */
 
   /* SUCCESSful completion, return it                             */
   return dir_write(fnp2) ? SUCCESS : DE_ACCESS;
+}
+
+COUNT dos_rename_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib)
+{
+  return dos_rename_long_ref(path1, path2, attrib, NULL);
 }
 
 COUNT dos_rename(BYTE *path1, BYTE *path2, int attrib)
@@ -2376,7 +2955,7 @@ COUNT dos_setfattr(BYTE *name, UWORD attrp)
 /* create a directory - returns success or a negative error     */
 /* number                                                       */
 /*                                                              */
-COUNT dos_mkdir_ref(fdos_path_ref dir)
+COUNT dos_mkdir_long_ref(fdos_path_ref dir, const UNICODE *name)
 {
   REG f_node_ptr fnp;
   CLUSTER free_fat, parent;
@@ -2431,7 +3010,17 @@ COUNT dos_mkdir_ref(fdos_path_ref dir)
     return ret;
 
   /* Write the new directory entry                         */
-  if (!dir_write(fnp))
+  if (name && name[0])
+  {
+    const struct dirent entry = fnp->f_dir;
+    ret = create_lfn_entry(fnp, dir, &entry, name);
+    if (ret != SUCCESS)
+    {
+      link_fat(fnp->f_dpb, free_fat, FREE);
+      return ret;
+    }
+  }
+  else if (!dir_write(fnp))
     return DE_ACCESS;
 
   /* Craft the new directory. Note that if we're in a new  */
@@ -2467,6 +3056,11 @@ COUNT dos_mkdir_ref(fdos_path_ref dir)
     return DE_ACCESS;
 
   return SUCCESS;
+}
+
+COUNT dos_mkdir_ref(fdos_path_ref dir)
+{
+  return dos_mkdir_long_ref(dir, NULL);
 }
 
 COUNT dos_mkdir(BYTE *dir)

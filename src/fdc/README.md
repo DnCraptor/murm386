@@ -112,8 +112,9 @@ SET has no effect on the next one.
   an image, Left/Right seek ten seconds in non-MOD audio. +/- adjust volume.
   Esc exits. Playback is foreground only. Images and modules must fit RAM.
 
-The FDC command line accepts 122 CP866 bytes. Panels use DOS 8.3 names
-and 80 columns by 25 to 50 rows. Editor contents are UTF-8. The TinyCC
+The FDC command line accepts 122 CP866 bytes. Panels use long
+names (on a CD those of DOS) and 80 columns by 25 to 50 rows. Programs start by
+their short names, and `FDC.MNU` and `FDC.EXT` give them short ones, too. Editor contents are UTF-8. The TinyCC
 project reader accepts up to 16 KiB and 256 arguments, including # comments,
 quoted names, -D, -U, -I, -include, -w and -std=. It reserves the build mode
 and output name. Use the tool directly for other switches.

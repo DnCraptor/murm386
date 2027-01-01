@@ -56,11 +56,13 @@ uint8_t phys_read8(uint32_t linear);
 uint16_t phys_read16(uint32_t linear);
 void phys_write16(uint32_t linear, uint16_t value);
 void phys_write(uint32_t linear, const void *data, size_t size);
+void phys_read(uint32_t linear, void *data, size_t size);
+void fdc_long_names(bool on);   /* AX=71xxh takes and gives UTF-8: only around a call */
 uint16_t dos_alloc_low(uint32_t bytes);         /* a segment, or 0 */
 void dos_free_low(uint16_t seg);
 uint32_t dos_yield(void);       /* the devices run; microseconds */
 
-/* ---- files of DOS, and text to its output */
+/* ---- files of DOS, and text to its output. Names are in UTF-8 (fs.c) */
 int fdc_open(const char *name);                 /* to read it */
 int fdc_create(const char *name);
 int fdc_read(int handle, void *data, int size);

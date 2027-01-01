@@ -1,0 +1,94 @@
+39 -7139 
+39 -7139 
+39 E0005 
+3B -713B 
+47 -0100 T\My long directory\Second level name
+C:\T\My long directory\Second level name
+6C -0008 
+6C -0008 
+6C -0008 
+6C -0008 
+6C -0008 
+4E -7100 
+ .|. 100
+ ..|.. 100
+ A rather long file name number 1.text|ARATHE~1.TEX 200
+ A rather long file name number 2.text|ARATHE~2.TEX 200
+ readme.txt|README.TXT 200
+ PLAIN.TXT|PLAIN.TXT 200
+E000A -71A1 
+4E -7100 
+ readme.txt|README.TXT 200
+ PLAIN.TXT|PLAIN.TXT 200
+E000A -71A1 
+4E -7100 
+ A rather long file name number 1.text|ARATHE~1.TEX 200
+E000A -71A1 
+4E -7100 
+ A rather long file name number 1.text|ARATHE~1.TEX 200
+ A rather long file name number 2.text|ARATHE~2.TEX 200
+E000A -71A1 
+60 -7160 C:\T\MYLONG~1\SECOND~1\ARATHE~2.TEX
+60 -7160 C:\T\My long directory\Second level name\A rather long file name number 2.text
+60 -7160 C:\T\My long directory\Second level name\new one.txt
+60 -7160 C:\T\My long directory\x*.?t
+56 -7156 
+56 -7156 
+56 E0005 
+56 -7156 
+56 -7156 
+8F -0008 E0005 
+4E -7100 
+ .|. 100
+ ..|.. 100
+ ReadMe.TXT|README.TXT 200
+ A rather long file name number 2.text|ARATHE~2.TEX 200
+ OTHER.TXT|OTHER.TXT 200
+E000A -71A1 
+4E -7100 
+ .|. 100
+ ..|.. 100
+ Second level name|SECOND~1 100
+ in the parent.c|INTHEP~1.C 200
+ Moved to the parent.text|MOVEDT~1.TEX 200
+E000A -71A1 
+3B -713B 
+56 -7156 
+56 -7156 
+56 E0005 
+3B -713B 
+47 -0100 T\Level moved up\inside of it
+3B -713B 
+47 -0100 T\Level moved up
+3B -713B 
+43 -7143 0010 3C21 
+43 -7143 0021 3C21 
+43 -7143 0021 3C21 
+43 -7143 2345 3C21 
+43 -7143 2345 3C21 
+A0 -0000 FAT32
+6C -0008 
+86 -5686 
+8C -0008 
+4E -7100 
+ EDITOR.BAK|EDITOR.BAK 200
+ Editor makes a backup.c|EDITOR~1.C 200
+E000A -71A1 
+6C -0008 
+8C -0008 
+81 -4181 
+86 -5686 
+6C -0008 
+6C -0008 
+6C -0008 
+41 -7141 
+41 E0002 
+3A E0005 
+4E -7100 
+ keep me.login|KEEPME~1.LOG 200
+ EDITOR.BAK|EDITOR.BAK 200
+ Editor makes a backup.c|EDITOR~1.C 200
+ Saved by a temporary.c|SAVEDB~1.C 200
+E000A -71A1 
+4E E0002 
+done

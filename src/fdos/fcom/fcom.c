@@ -71,6 +71,8 @@ static inline const char *fcom_strrchr(const char *s, int c)
 #endif
 
 #define FCOM_LINE_MAX          126u
+#define FCOM_NAME_MAX          261u   /* a path with long names, and its 0 */
+#define FCOM_LONG_BYTES        318u   /* the record of AX=714Eh */
 #define FCOM_WORK_OFFSET       0x0100u
 #define FCOM_STACK_GUARD       16u
 #define FCOM_STACK_RESERVE     0x2000u
@@ -113,6 +115,8 @@ struct fcom_guest_layout {
   char path2[128];
   dmatch find;
   UBYTE io[256];
+  UBYTE find_more[19];      /* find, io and this: a long name, or what a search
+                               for one gives (FCOM_LONG_BYTES) */
   UWORD owned_env_seg;
   UWORD owned_env_bytes;
   UBYTE persistent;
@@ -746,32 +750,260 @@ static unsigned dos_get_drive(CPU *cpu, UWORD command_psp)
   return CPU_AL;
 }
 
+/*
+ * Files by their names. AX=71xxh takes the long ones; on a drive that has none
+ * (a CD) it answers 7100h, and the call of DOS for short names does it.
+ */
+#define FCOM_NAME_OFFSET(field) \
+  (FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, field))
+
+static_assert(offsetof(struct fcom_guest_layout, find_more) + 19 -
+              offsetof(struct fcom_guest_layout, find) == FCOM_LONG_BYTES);
+
+/* ax: the call for short names. Its AX, or its error below 0; CX stays. */
+static int fcom_name_call(CPU *cpu, UWORD command_psp, UWORD ax, UWORD cx,
+                          const char *name, const char *other)
+{
+  const size_t n = strlen(name) + 1;
+  const size_t m = other != NULL ? strlen(other) + 1 : 0;
+  const int big = n > sizeof(((struct fcom_guest_layout *)0)->path) ||
+                  m > sizeof(((struct fcom_guest_layout *)0)->path2);
+  const UWORD at = big ? FCOM_NAME_OFFSET(find) : FCOM_NAME_OFFSET(path);
+  /* path and path2 are one after the other */
+  const UWORD to = big ? FCOM_NAME_OFFSET(path) : FCOM_NAME_OFFSET(path2);
+  int tries;
+
+  if (n > FCOM_NAME_MAX || m > 256u)
+    return -3;
+
+  for (tries = 0; tries < 2; ++tries) {
+    fcom_guest_write(fcom_guest_linear(command_psp, at), name, n);
+    if (other != NULL)
+      fcom_guest_write(fcom_guest_linear(command_psp, to), other, m);
+
+    SET_DS(command_psp);
+    SET_ES(command_psp);
+    CPU_DX = at;
+    CPU_DI = to;
+    CPU_CX = cx;
+    if (tries != 0) {
+      CPU_AX = ax;
+    } else {
+      CPU_AX = 0x7100 | (ax >> 8);
+      CPU_SI = 0;                       /* 41h: no wildcards */
+      CPU_BX = ax & 0xffu;              /* 43h: what to do; 3Dh: the mode */
+      if ((ax >> 8) == 0x3d || (ax >> 8) == 0x3c) {
+        CPU_AX = 0x716c;
+        CPU_SI = at;
+        CPU_DX = (ax >> 8) == 0x3d ? 0x01 : 0x12;
+        if ((ax >> 8) == 0x3c)
+          CPU_BX = 2;
+      }
+    }
+    fcom_intcall(cpu, command_psp, 0x21, "FCOM file");
+    if (!int21_failed(cpu))
+      return CPU_AX;
+    if (tries != 0 || CPU_AX != 0x7100)
+      break;
+  }
+  return -(int)CPU_AX;
+}
+
 static int dos_change_dir(CPU *cpu, UWORD command_psp,
                           const fcom_guest_ref &g, const char *path)
 {
-  size_t n = strlen(path);
+  int rc;
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), path, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AH = 0x3b;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM CHDIR");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  rc = fcom_name_call(cpu, command_psp, 0x3b00, 0, path, NULL);
+  return rc < 0 ? rc : 0;
 }
 
+/* The path without the drive, by its long names if they fit */
 static int dos_get_cwd(CPU *cpu, UWORD command_psp,
-                       const fcom_guest_ref &g, unsigned drive)
+                       const fcom_guest_ref &g, unsigned drive,
+                       char *dst, size_t dst_size)
 {
-  memset(g.path(), 0, decltype(g.path())::size());
-  SET_DS(command_psp);
-  CPU_SI = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_DL = (UBYTE)drive;
-  CPU_AH = 0x47;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM get CWD");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  const uint32_t at = fcom_guest_linear(command_psp, FCOM_NAME_OFFSET(find));
+  int tries;
+
+  (void)g;
+  for (tries = 0; tries < 2; ++tries) {
+    fcom_guest_fill(at, 0, FCOM_NAME_MAX);
+    SET_DS(command_psp);
+    CPU_SI = FCOM_NAME_OFFSET(find);
+    CPU_DL = (UBYTE)drive;
+    CPU_AX = tries == 0 ? 0x7147 : 0x4700;
+    fcom_intcall(cpu, command_psp, 0x21, "FCOM get CWD");
+    if (!int21_failed(cpu)) {
+      const size_t n = fcom_guest_strnlen(at, FCOM_NAME_MAX);
+
+      if (n < dst_size && n < FCOM_NAME_MAX) {
+        fcom_guest_read(at, dst, n + 1);
+        return 0;
+      }
+    }
+  }
+  return -3;
+}
+
+/*
+ * A search for files. What was found is in the native heap: the commands that
+ * run before the next one (FOR) may search, too. The handle of DOS is closed
+ * in any case.
+ */
+class fcom_search {
+public:
+  struct found {
+    dmatch dta;                         /* of a search for short names */
+    char name[FCOM_NAME_MAX];
+    char alias[13];
+    UBYTE attributes;
+    ULONG size;
+  };
+
+  fcom_search(CPU *cpu, UWORD command_psp)
+      : cpu(cpu), psp_(command_psp), handle_(-1),
+        f_((struct found *)calloc(1, sizeof(struct found))) {}
+  ~fcom_search() { close(); free(f_); }
+  fcom_search(const fcom_search &) = delete;
+  fcom_search &operator=(const fcom_search &) = delete;
+
+  const struct found *operator->() const { return f_; }
+  int is_dir() const { return (f_->attributes & D_DIR) != 0; }
+  int is_dots() const {
+    return strcmp(f_->name, ".") == 0 || strcmp(f_->name, "..") == 0;
+  }
+
+  int first(const char *pattern, UWORD attributes) {
+    const size_t n = strlen(pattern) + 1;
+    int rc;
+
+    if (f_ == NULL)
+      return -8;
+    close();
+    if (n > FCOM_NAME_MAX)
+      return -3;
+    fcom_guest_write(fcom_guest_linear(psp_, FCOM_NAME_OFFSET(path)), pattern,
+                     n < 256u ? n : 256u);
+    if (n <= 256u) {
+      SET_DS(psp_);
+      CPU_DX = FCOM_NAME_OFFSET(path);
+      CPU_CX = attributes & 0xffu;
+      CPU_AX = 0x714e;
+      rc = record();
+      if (rc >= 0)
+        handle_ = CPU_AX;
+      if (rc != -0x7100)
+        return rc;
+    }
+    if (n > sizeof(((struct fcom_guest_layout *)0)->path))
+      return -3;
+    CPU_DX = FCOM_NAME_OFFSET(path);
+    CPU_CX = attributes;
+    CPU_AH = 0x4e;
+    return short_record();
+  }
+
+  int next() {
+    if (handle_ >= 0) {
+      CPU_BX = (UWORD)handle_;
+      CPU_AX = 0x714f;
+      return record();
+    }
+    CPU_AH = 0x4f;
+    return short_record();
+  }
+
+private:
+  void close() {
+    if (handle_ < 0)
+      return;
+    CPU_BX = (UWORD)handle_;
+    CPU_AX = 0x71a1;
+    fcom_intcall(cpu, psp_, 0x21, "FCOM end of search");
+    handle_ = -1;
+  }
+
+  int record() {
+    const uint32_t at = fcom_guest_linear(psp_, FCOM_NAME_OFFSET(find));
+    UWORD handle;
+
+    SET_ES(psp_);
+    CPU_DI = FCOM_NAME_OFFSET(find);
+    CPU_SI = 1;
+    fcom_intcall(cpu, psp_, 0x21, "FCOM find");
+    if (int21_failed(cpu))
+      return -(int)CPU_AX;
+    handle = CPU_AX;
+    f_->attributes = fcom_guest_read8(at);
+    fcom_guest_read(at + 32u, &f_->size, sizeof(f_->size));
+    fcom_guest_read(at + 0x130u, f_->alias, sizeof(f_->alias));
+    f_->alias[sizeof(f_->alias) - 1] = '\0';
+    fcom_guest_read(at + 0x2cu, f_->name, FCOM_NAME_MAX - 1);
+    f_->name[FCOM_NAME_MAX - 1] = '\0';
+    if ((CPU_CX & 1u) != 0)             /* too long, or of other letters */
+      strcpy(f_->name, f_->alias);
+    CPU_AX = handle;
+    return 0;
+  }
+
+  int short_record() {
+    const UWORD ax = CPU_AX, cx = CPU_CX, dx = CPU_DX;
+    const uint32_t at = fcom_guest_linear(psp_, FCOM_NAME_OFFSET(find));
+    int rc;
+
+    fcom_guest_write(at, &f_->dta, sizeof(f_->dta));
+    SET_DS(psp_);
+    CPU_DX = FCOM_NAME_OFFSET(find);
+    CPU_AH = 0x1a;
+    fcom_intcall(cpu, psp_, 0x21, "FCOM set find DTA");
+    CPU_AX = ax;
+    CPU_CX = cx;
+    CPU_DX = dx;
+    fcom_intcall(cpu, psp_, 0x21, "FCOM find");
+    rc = int21_failed(cpu) ? -(int)CPU_AX : 0;
+    fcom_guest_read(at, &f_->dta, sizeof(f_->dta));
+    SET_DS(psp_);
+    CPU_DX = (UWORD)offsetof(psp, ps_cmd);
+    CPU_AH = 0x1a;
+    fcom_intcall(cpu, psp_, 0x21, "FCOM restore DTA");
+    f_->attributes = (UBYTE)f_->dta.dm_attr_fnd;
+    f_->size = f_->dta.dm_size;
+    memcpy(f_->alias, f_->dta.dm_name, sizeof(f_->alias));
+    f_->alias[sizeof(f_->alias) - 1] = '\0';
+    strcpy(f_->name, f_->alias);
+    return rc;
+  }
+
+  CPU *cpu;
+  UWORD psp_;
+  int handle_;
+  struct found *f_;
+};
+
+/* Does DOS take this path as it is, with a name cut nowhere? */
+static int fcom_is_short_path(const char *path)
+{
+  for (;;) {
+    size_t n = strcspn(path, "\\/:");
+    const char *dot = (const char *)memchr(path, '.', n);
+    size_t stem = dot != NULL ? (size_t)(dot - path) : n;
+    size_t i;
+
+    if (!(n <= 2 && strspn(path, ".") >= n)) {
+      if (stem > 8 || n - stem > 4 || (dot != NULL && stem == 0))
+        return 0;
+      for (i = 0; i < n; ++i)
+        if (strchr(" +,;=[]", path[i]) != NULL ||
+            (path[i] == '.' && i != stem))
+          return 0;
+    }
+    path += n;
+    if (*path == '\0')
+      return 1;
+    ++path;
+  }
 }
 
 static char *fcom_env_alloc_value(UWORD command_psp, const char *name,
@@ -841,9 +1073,13 @@ static void prompt_append_path(CPU *cpu, UWORD command_psp,
   prompt_append_char(dst, left, ':');
   prompt_append_char(dst, left, '\\');
 
-  if (dos_get_cwd(cpu, command_psp, g, 0) == 0 &&
-      g.path()[0] != '\0')
-    prompt_append_text(dst, left, g.path());
+  {
+    auto cwd = g.path();        /* text has the prompt */
+
+    if (dos_get_cwd(cpu, command_psp, g, 0,
+                    cwd, decltype(g.path())::size()) == 0)
+      prompt_append_text(dst, left, cwd);
+  }
 }
 
 static void prompt_append_date(CPU *cpu, UWORD command_psp,
@@ -1148,19 +1384,6 @@ static int dos_find_first_attr(CPU *cpu, UWORD command_psp,
   return int21_failed(cpu) ? -(int)CPU_AX : 0;
 }
 
-static int dos_find_first(CPU *cpu, UWORD command_psp,
-                          const fcom_guest_ref &g, const char *pattern)
-{
-  return dos_find_first_attr(cpu, command_psp, g, pattern, 0x37);
-}
-
-static int dos_find_next(CPU *cpu, UWORD command_psp)
-{
-  CPU_AH = 0x4f;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM find next");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
-}
-
 struct fcom_dir_options {
   UBYTE bare;
   UBYTE wide;
@@ -1323,21 +1546,25 @@ static int fcom_dir_attr_matches(const struct fcom_dir_options *options,
 
 static unsigned fcom_dir_write_entry(CPU *cpu, UWORD command_psp,
                                      const fcom_guest_ref &g,
+                                     const fcom_search &find,
                                      const struct fcom_dir_options *options,
                                      unsigned wide_column)
 {
   int n;
 
   if (options->bare) {
-    n = snprintf(g.text(), decltype(g.text())::size(), "%s\r\n",
-                 g.find()->dm_name);
-  } else if (options->wide) {
-    if (g.find()->dm_attr_fnd & D_DIR)
+    dos_puts(cpu, command_psp, g, find->name);
+    dos_puts(cpu, command_psp, g, "\r\n");
+    return wide_column;
+  }
+
+  if (options->wide) {
+    if (find.is_dir())
       n = snprintf(g.text(), decltype(g.text())::size(), "[%-12s]",
-                   g.find()->dm_name);
+                   find->alias);
     else
       n = snprintf(g.text(), decltype(g.text())::size(), "%-14s",
-                   g.find()->dm_name);
+                   find->alias);
 
     if (n > 0) {
       fcom_write(cpu, command_psp,
@@ -1352,22 +1579,26 @@ static unsigned fcom_dir_write_entry(CPU *cpu, UWORD command_psp,
       wide_column = 0;
     }
     return wide_column;
-  } else if (g.find()->dm_attr_fnd & D_DIR) {
-    n = snprintf(g.text(), decltype(g.text())::size(), "%-13s <DIR>\r\n",
-                 g.find()->dm_name);
-  } else {
-    auto find = g.find();
-    n = snprintf(g.text(), decltype(g.text())::size(), "%-13s %10lu\r\n",
-                 find->dm_name, (unsigned long)find->dm_size);
   }
 
-  if (n > 0) {
-    if ((size_t)n >= decltype(g.text())::size())
-      n = (int)decltype(g.text())::size() - 1;
-    fcom_write(cpu, command_psp,
-               FCOM_WORK_OFFSET +
-                 (UWORD)offsetof(struct fcom_guest_layout, text),
-               (UWORD)n);
+  {
+    const int has_long = strcmp(find->name, find->alias) != 0;
+
+    if (find.is_dir())
+      n = snprintf(g.text(), decltype(g.text())::size(), "%-13s <DIR>%s",
+                   find->alias, has_long ? "      " : "");
+    else
+      n = snprintf(g.text(), decltype(g.text())::size(), "%-13s %10lu%s",
+                   find->alias, (unsigned long)find->size,
+                   has_long ? " " : "");
+    if (n > 0)
+      fcom_write(cpu, command_psp,
+                 FCOM_WORK_OFFSET +
+                   (UWORD)offsetof(struct fcom_guest_layout, text),
+                 (UWORD)n);
+    if (has_long)
+      dos_puts(cpu, command_psp, g, find->name);
+    dos_puts(cpu, command_psp, g, "\r\n");
   }
 
   return wide_column;
@@ -1427,25 +1658,19 @@ static void __hfa_func(builtin_dir)(CPU *cpu, UWORD command_psp,
     return;
   }
 
-  memset(&g.find(), 0, sizeof(dmatch));
-  if (set_find_dta(cpu, command_psp) < 0) {
-    dos_puts(cpu, command_psp, g, "Unable to set DTA\r\n");
-    return;
-  }
+  fcom_search find(cpu, command_psp);
 
-  rc = dos_find_first(cpu, command_psp, g, g.path2());
+  rc = find.first(g.path2(), 0x37);
   if (rc < 0) {
-    restore_default_dta(cpu, command_psp);
     dos_puts(cpu, command_psp, g, "File not found\r\n");
     return;
   }
 
   do {
-    if (strcmp(g.find()->dm_name, ".") != 0 &&
-        strcmp(g.find()->dm_name, "..") != 0 &&
-        fcom_dir_attr_matches(&options, g.find()->dm_attr_fnd)) {
+    if (!find.is_dots() &&
+        fcom_dir_attr_matches(&options, find->attributes)) {
       wide_column = fcom_dir_write_entry(
-          cpu, command_psp, g, &options, wide_column);
+          cpu, command_psp, g, find, &options, wide_column);
 
       if (!options.wide || wide_column == 0)
         ++displayed_lines;
@@ -1460,30 +1685,21 @@ static void __hfa_func(builtin_dir)(CPU *cpu, UWORD command_psp,
       }
     }
 
-    rc = dos_find_next(cpu, command_psp);
+    rc = find.next();
   } while (rc == 0);
 
   if (options.wide && wide_column != 0)
     dos_puts(cpu, command_psp, g, "\r\n");
-
-  restore_default_dta(cpu, command_psp);
 }
 
 
 static int dos_open_read(CPU *cpu, UWORD command_psp,
                          const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x3d00, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-  memcpy(g.path(), name, n + 1);
-
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AX = 0x3d00;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM open");
-  return int21_failed(cpu) ? -(int)CPU_AX : (int)CPU_AX;
+  (void)g;
+  return rc;
 }
 
 static int fcom_read(CPU *cpu, UWORD command_psp,
@@ -2587,28 +2803,14 @@ static int fcom_fddebug_open_append(CPU *cpu, UWORD command_psp,
   size_t n = strlen(name);
   int handle;
 
-  if (n == 0 || n >= decltype(g.path())::size() ||
-      n >= decltype(g.fddebug_name())::size())
+  if (n == 0 || n >= decltype(g.fddebug_name())::size())
     return 0;
 
-  memcpy(g.path(), name, n + 1);
-
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AX = 0x3d01;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM FDDEBUG open");
-
-  if (int21_failed(cpu)) {
-    SET_DS(command_psp);
-    CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-    CPU_CX = 0;
-    CPU_AH = 0x3c;
-    fcom_intcall(cpu, command_psp, 0x21, "FCOM FDDEBUG create");
-    if (int21_failed(cpu))
-      return 0;
-  }
-
-  handle = CPU_AX;
+  handle = fcom_name_call(cpu, command_psp, 0x3d01, 0, name, NULL);
+  if (handle < 0)
+    handle = fcom_name_call(cpu, command_psp, 0x3c00, 0, name, NULL);
+  if (handle < 0)
+    return 0;
 
   CPU_BX = (UWORD)handle;
   CPU_CX = 0;
@@ -2828,41 +3030,44 @@ static void builtin_break(CPU *cpu, UWORD command_psp,
   }
 }
 
+/* The whole path, by short names of what is there */
 static int fcom_truepath(CPU *cpu, UWORD command_psp,
                          const fcom_guest_ref &g,
                          const char *source,
                          char *destination,
                          size_t destination_size)
 {
-  size_t n = strlen(source);
+  const uint32_t at = fcom_guest_linear(command_psp, FCOM_NAME_OFFSET(find));
+  const size_t n = strlen(source) + 1;
+  int tries;
 
-  if (n >= decltype(g.path())::size() || destination_size == 0)
+  (void)g;
+  if (n > 256u || destination_size == 0)
     return 0;
 
-  memcpy(g.path(), source, n + 1);
-  memset(g.text(), 0, decltype(g.text())::size());
+  for (tries = 0; tries < 2; ++tries) {
+    fcom_guest_write(fcom_guest_linear(command_psp, FCOM_NAME_OFFSET(path)),
+                     source, n);
+    fcom_guest_fill(at, 0, FCOM_NAME_MAX);
+    SET_DS(command_psp);
+    CPU_SI = FCOM_NAME_OFFSET(path);
+    SET_ES(command_psp);
+    CPU_DI = FCOM_NAME_OFFSET(find);
+    CPU_CX = 1;
+    CPU_AX = tries == 0 ? 0x7160 : 0x6000;
+    fcom_intcall(cpu, command_psp, 0x21, "FCOM TRUENAME");
+    if (!int21_failed(cpu)) {
+      const size_t len = fcom_guest_strnlen(at, FCOM_NAME_MAX);
 
-  SET_DS(command_psp);
-  CPU_SI = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  SET_ES(command_psp);
-  CPU_DI = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, text);
-  CPU_AH = 0x60;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM TRUENAME");
-
-  if (int21_failed(cpu))
-    return 0;
-
-  {
-    auto text = g.text();
-    n = 0;
-    while (n < decltype(g.text())::size() && text[n] != '\0')
-      ++n;
+      if (len >= destination_size || len >= FCOM_NAME_MAX)
+        return 0;
+      fcom_guest_read(at, destination, len + 1);
+      return 1;
+    }
+    if (CPU_AX != 0x7100)
+      return 0;
   }
-  if (n >= destination_size)
-    return 0;
-
-  memcpy(destination, g.text(), n + 1);
-  return 1;
+  return 0;
 }
 
 static void __hfa_func(builtin_truename)(CPU *cpu, UWORD command_psp,
@@ -2871,6 +3076,12 @@ static void __hfa_func(builtin_truename)(CPU *cpu, UWORD command_psp,
   char *p = skip_space(args);
   static char current_dir[] = ".";
 
+  if (*p == '"') {
+    char *end = strchr(++p, '"');
+
+    if (end != NULL)
+      *end = '\0';
+  }
   if (*p == '\0')
     p = current_dir;
 
@@ -2888,30 +3099,14 @@ static int fcom_get_drive_directory(CPU *cpu, UWORD command_psp,
                                     unsigned drive,
                                     char *dst, size_t dst_size)
 {
-  size_t used = 0;
-
   if (drive >= 26u || dst_size < 4)
     return 0;
 
-  dst[used++] = (char)('A' + drive);
-  dst[used++] = ':';
-  dst[used++] = '\\';
-
-  if (dos_get_cwd(cpu, command_psp, g, drive + 1u) < 0)
-    return 0;
-
-  if (g.path()[0] != '\0') {
-    size_t n = strlen(g.path());
-
-    if (used + n >= dst_size)
-      return 0;
-
-    memcpy(dst + used, g.path(), n);
-    used += n;
-  }
-
-  dst[used] = '\0';
-  return 1;
+  dst[0] = (char)('A' + drive);
+  dst[1] = ':';
+  dst[2] = '\\';
+  return dos_get_cwd(cpu, command_psp, g, drive + 1u,
+                     dst + 3, dst_size - 3) == 0;
 }
 
 static int fcom_cd_dir(CPU *cpu, UWORD command_psp,
@@ -3202,71 +3397,37 @@ static char *__hfa_func(next_argument)(char **cursor)
 static int __hfa_func(fcom_mkdir)(CPU *cpu, UWORD command_psp,
                      const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x3900, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AH = 0x39;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM MKDIR");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  return rc < 0 ? rc : 0;
 }
 
 static int __hfa_func(fcom_rmdir)(CPU *cpu, UWORD command_psp,
                      const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x3a00, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AH = 0x3a;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM RMDIR");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  return rc < 0 ? rc : 0;
 }
 
 static int __hfa_func(dos_unlink)(CPU *cpu, UWORD command_psp,
                       const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x4100, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AH = 0x41;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM DEL");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  return rc < 0 ? rc : 0;
 }
 
 static int __hfa_func(dos_rename_file)(CPU *cpu, UWORD command_psp,
-                           const fcom_guest_ref &g,
                            const char *old_name, const char *new_name)
 {
-  size_t old_len = strlen(old_name);
-  size_t new_len = strlen(new_name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x5600, 0,
+                                old_name, new_name);
 
-  if (old_len >= decltype(g.path())::size() || new_len >= decltype(g.path2())::size())
-    return -3;
-
-  memcpy(g.path(), old_name, old_len + 1);
-  memcpy(g.path2(), new_name, new_len + 1);
-
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  SET_ES(command_psp);
-  CPU_DI = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path2);
-  CPU_AH = 0x56;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM RENAME");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  return rc < 0 ? rc : 0;
 }
 
 /* Complete; waiting on the commands that should report per-file errors
@@ -3280,8 +3441,56 @@ KEEP_UNUSED static void report_file_error(CPU *cpu, UWORD command_psp,
   dos_puts(cpu, command_psp, g, "'\r\n");
 }
 
-#define FCOM_RMDIR_SLOTS      256u
-#define FCOM_RMDIR_PATH_BYTES 128u
+/* A buffer in the native heap */
+template <typename T>
+struct fcom_heap {
+  explicit fcom_heap(size_t n) : p((T *)calloc(n, sizeof(T))) {}
+  ~fcom_heap() { free(p); }
+  fcom_heap(const fcom_heap &) = delete;
+  fcom_heap &operator=(const fcom_heap &) = delete;
+  operator T *() const { return p; }
+  T *const p;
+};
+
+/* A list of names in the native heap */
+class fcom_names {
+public:
+  fcom_names() : first_(NULL), last_(NULL) {}
+  ~fcom_names() { while (pop()) ; }
+  fcom_names(const fcom_names &) = delete;
+  fcom_names &operator=(const fcom_names &) = delete;
+
+  struct item { struct item *next, *before; char name[1]; };
+
+  int add(const char *name) {
+    const size_t n = strlen(name) + 1;
+    struct item *i = (struct item *)malloc(offsetof(struct item, name) + n);
+
+    if (i == NULL)
+      return 0;
+    memcpy(i->name, name, n);
+    i->next = NULL;
+    i->before = last_;
+    *(last_ != NULL ? &last_->next : &first_) = i;
+    last_ = i;
+    return 1;
+  }
+  const struct item *first() const { return first_; }
+  const struct item *last() const { return last_; }
+  int pop() {
+    struct item *i = last_;
+
+    if (i == NULL)
+      return 0;
+    last_ = i->before;
+    *(last_ != NULL ? &last_->next : &first_) = NULL;
+    free(i);
+    return 1;
+  }
+
+private:
+  struct item *first_, *last_;
+};
 
 static void __hfa_func(fcom_dirfct_error)(CPU *cpu, UWORD command_psp,
                               const fcom_guest_ref &g,
@@ -3472,11 +3681,6 @@ static int __hfa_func(fcom_rmdir_confirm)(CPU *cpu, UWORD command_psp,
   return ch == 'Y';
 }
 
-static uint32_t __hfa_func(fcom_rmdir_slot)(uint32_t storage, unsigned index)
-{
-  return storage + (uint32_t)index * FCOM_RMDIR_PATH_BYTES;
-}
-
 static int __hfa_func(fcom_rmdir_join)(char *dst, size_t dst_size,
                            const char *directory,
                            const char *name)
@@ -3507,16 +3711,8 @@ static int __hfa_func(fcom_recursive_rmdir)(CPU *cpu, UWORD command_psp,
                                 int quiet)
 {
   UWORD attributes;
-  UWORD storage_seg = 0;
-  uint32_t storage;
-  char current[FCOM_RMDIR_PATH_BYTES];
-  char next[FCOM_RMDIR_PATH_BYTES];
-  unsigned used = 1;
-  unsigned scan_index;
-  int result = -1;
-
-  if (strlen(directory) >= FCOM_RMDIR_PATH_BYTES)
-    return -3;
+  fcom_names directories;
+  const struct fcom_names::item *at;
 
   if (fcom_get_file_attr(cpu, command_psp, g,
                          directory, &attributes) < 0 ||
@@ -3527,120 +3723,53 @@ static int __hfa_func(fcom_recursive_rmdir)(CPU *cpu, UWORD command_psp,
       !fcom_rmdir_confirm(cpu, command_psp, g, directory))
     return -1;
 
-  {
-    const UWORD paras = (UWORD)(((size_t)FCOM_RMDIR_SLOTS *
-                                FCOM_RMDIR_PATH_BYTES + 15u) >> 4);
-    int allocated = guest_alloc(cpu, command_psp, paras);
-
-    if (allocated < 0)
-      return allocated;
-    storage_seg = (UWORD)allocated;
-    storage = fcom_guest_linear(storage_seg, 0);
-  }
-
-  fcom_guest_fill(storage, 0,
-                  (size_t)FCOM_RMDIR_SLOTS * FCOM_RMDIR_PATH_BYTES);
-  fcom_guest_write(fcom_rmdir_slot(storage, 0),
-                   directory, strlen(directory) + 1u);
+  fcom_heap<char> path(FCOM_NAME_MAX);
+  if (path == NULL || !directories.add(directory))
+    return -8;
 
   /*
    * Original rmdir_withfiles() recursively visits directories first,
-   * then files, then removes the directory. The native port keeps the
-   * same order but stores the recursion list in guest DOS memory.
+   * then files, then removes the directory. Here a directory gives those in
+   * it to the end of the list, and the list is removed from its end.
    */
-  for (scan_index = 0;
-       scan_index < used && scan_index < FCOM_RMDIR_SLOTS;
-       ++scan_index) {
+  for (at = directories.first(); at != NULL; at = at->next) {
     int rc;
 
-    fcom_guest_read(fcom_rmdir_slot(storage, scan_index),
-                    current, sizeof(current));
-    current[sizeof(current) - 1u] = '\0';
+    if (!fcom_rmdir_join(path, FCOM_NAME_MAX, at->name, "*.*"))
+      return -1;
 
-    if (!fcom_rmdir_join(g.batch_arg(), decltype(g.batch_arg())::size(),
-                         current, "*.*"))
-      goto done;
+    {
+      fcom_search find(cpu, command_psp);
 
-    memset(&g.find(), 0, sizeof(dmatch));
-    if (set_find_dta(cpu, command_psp) < 0)
-      goto done;
-
-    rc = dos_find_first_attr(cpu, command_psp, g,
-                             g.batch_arg(), D_DIR);
-    while (rc == 0) {
-      if ((g.find()->dm_attr_fnd & D_DIR) &&
-          strcmp(g.find()->dm_name, ".") != 0 &&
-          strcmp(g.find()->dm_name, "..") != 0) {
-        if (used >= FCOM_RMDIR_SLOTS) {
-          restore_default_dta(cpu, command_psp);
-          goto done;
-        }
-
-        if (!fcom_rmdir_join(next, sizeof(next),
-                             current, g.find()->dm_name)) {
-          restore_default_dta(cpu, command_psp);
-          goto done;
-        }
-        fcom_guest_write(fcom_rmdir_slot(storage, used),
-                         next, strlen(next) + 1u);
-        ++used;
-      }
-
-      rc = dos_find_next(cpu, command_psp);
+      for (rc = find.first(path, D_DIR); rc == 0; rc = find.next())
+        if (find.is_dir() && !find.is_dots() &&
+            (!fcom_rmdir_join(path, FCOM_NAME_MAX, at->name, find->name) ||
+             !directories.add(path)))
+          return -1;
     }
-
-    restore_default_dta(cpu, command_psp);
-
-    if (!fcom_rmdir_join(g.batch_arg(), decltype(g.batch_arg())::size(),
-                         current, "*.*"))
-      goto done;
-
-    memset(&g.find(), 0, sizeof(dmatch));
-    if (set_find_dta(cpu, command_psp) < 0)
-      goto done;
 
     /*
      * FA_NORMAL in the original is zero. It therefore enumerates ordinary
      * files but does not forcibly include hidden or system entries.
      */
-    rc = dos_find_first_attr(cpu, command_psp, g,
-                             g.batch_arg(), 0);
-    while (rc == 0) {
-      if (!(g.find()->dm_attr_fnd & D_DIR) &&
-          fcom_rmdir_join(g.path2(), decltype(g.path2())::size(),
-                           current, g.find()->dm_name)) {
-        (void)dos_unlink(cpu, command_psp, g, g.path2());
+    {
+      fcom_search find(cpu, command_psp);
 
-        if (set_find_dta(cpu, command_psp) < 0) {
-          restore_default_dta(cpu, command_psp);
-          goto done;
-        }
-      }
-
-      rc = dos_find_next(cpu, command_psp);
+      fcom_rmdir_join(path, FCOM_NAME_MAX, at->name, "*.*");
+      for (rc = find.first(path, 0); rc == 0; rc = find.next())
+        if (!find.is_dir() &&
+            fcom_rmdir_join(path, FCOM_NAME_MAX, at->name, find->name))
+          (void)dos_unlink(cpu, command_psp, g, path);
     }
-
-    restore_default_dta(cpu, command_psp);
   }
 
-  if (scan_index != used)
-    goto done;
+  do {
+    if (fcom_rmdir(cpu, command_psp, g, directories.last()->name) < 0)
+      return -1;
+    directories.pop();
+  } while (directories.last() != NULL);
 
-  while (used != 0) {
-    fcom_guest_read(fcom_rmdir_slot(storage, --used),
-                    current, sizeof(current));
-    current[sizeof(current) - 1u] = '\0';
-
-    if (fcom_rmdir(cpu, command_psp, g, current) < 0)
-      goto done;
-  }
-
-  result = 0;
-
-done:
-  if (storage_seg != 0)
-    guest_free(cpu, command_psp, storage_seg);
-  return result;
+  return 0;
 }
 #pragma GCC diagnostic pop
 
@@ -3695,30 +3824,29 @@ static void __hfa_func(builtin_rmdir)(CPU *cpu, UWORD command_psp,
                       "RMDIR", directory);
 }
 
-static int __hfa_func(make_delete_name)(const fcom_guest_ref &g,
-                            const char *pattern, const char *found)
+static int __hfa_func(fcom_rename_build_path)(char *dst, size_t dst_size,
+                                  const char *source_pattern,
+                                  const char *name)
 {
-  const char *slash1 = fcom_strrchr(pattern, '\\');
-  const char *slash2 = fcom_strrchr(pattern, '/');
-  const char *slash = slash1;
+  const char *slash1 = fcom_strrchr(source_pattern, '\\');
+  const char *slash2 = fcom_strrchr(source_pattern, '/');
+  const char *colon = fcom_strrchr(source_pattern, ':');
+  const char *cut = slash1;
+  size_t prefix;
+  size_t n = strlen(name);
 
-  if (slash2 != NULL && (slash == NULL || slash2 > slash))
-    slash = slash2;
+  if (slash2 != NULL && (cut == NULL || slash2 > cut))
+    cut = slash2;
+  if (colon != NULL && (cut == NULL || colon > cut))
+    cut = colon;
 
-  if (slash != NULL) {
-    size_t prefix = (size_t)(slash - pattern + 1);
-    size_t name_len = strlen(found);
+  prefix = cut != NULL ? (size_t)(cut - source_pattern + 1) : 0;
+  if (prefix + n >= dst_size)
+    return 0;
 
-    if (prefix + name_len >= decltype(g.path2())::size())
-      return 0;
-    memcpy(g.path2(), pattern, prefix);
-    memcpy(g.path2() + prefix, found, name_len + 1);
-  } else {
-    if (strlen(found) >= decltype(g.path2())::size())
-      return 0;
-    strcpy(g.path2(), found);
-  }
-
+  if (prefix != 0)
+    memcpy(dst, source_pattern, prefix);
+  memcpy(dst + prefix, name, n + 1);
   return 1;
 }
 
@@ -3992,53 +4120,50 @@ static void __hfa_func(builtin_del)(CPU *cpu, UWORD command_psp,
         return;
     }
 
-    memset(&g.find(), 0, sizeof(dmatch));
-    if (set_find_dta(cpu, command_psp) < 0)
-      return;
+    fcom_search find(cpu, command_psp);
+    fcom_heap<char> path(FCOM_NAME_MAX);
 
-    rc = dos_find_first_attr(cpu, command_psp, g,
-                             g.batch_arg(), 0x20);
+    if (path == NULL) {
+      dos_puts(cpu, command_psp, g, "Out of memory.\r\n");
+      return;
+    }
+    rc = find.first(g.batch_arg(), 0x20);
     while (rc == 0) {
-      if (!(g.find()->dm_attr_fnd & D_DIR) &&
-          make_delete_name(g, g.batch_arg(), g.find()->dm_name)) {
+      if (!find.is_dir()) {
         int answer = 1;
 
+        if (!fcom_rename_build_path(path, FCOM_NAME_MAX,
+                                    g.batch_arg(), find->name)) {
+          dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
+          return;
+        }
         matched = 1;
 
         if (options.prompt)
           answer = fcom_del_confirm_file(
-              cpu, command_psp, g, g.path2(), &all);
+              cpu, command_psp, g, path, &all);
 
-        if (answer < 0) {
-          restore_default_dta(cpu, command_psp);
+        if (answer < 0)
           return;
-        }
 
         if (answer) {
           if (options.verbose && !options.prompt) {
             dos_puts(cpu, command_psp, g, "Deleting file \"");
-            dos_puts(cpu, command_psp, g, g.path2());
+            dos_puts(cpu, command_psp, g, path);
             dos_puts(cpu, command_psp, g, "\".\r\n");
           }
 
-          if (dos_unlink(cpu, command_psp, g, g.path2()) == 0)
+          if (dos_unlink(cpu, command_psp, g, path) == 0)
             ++count;
           else {
-            dos_puts(cpu, command_psp, g, g.path2());
+            dos_puts(cpu, command_psp, g, path);
             dos_puts(cpu, command_psp, g, "\r\n");
-          }
-
-          if (set_find_dta(cpu, command_psp) < 0) {
-            restore_default_dta(cpu, command_psp);
-            return;
           }
         }
       }
 
-      rc = dos_find_next(cpu, command_psp);
+      rc = find.next();
     }
-
-    restore_default_dta(cpu, command_psp);
 
     if (!matched)
       dos_puts(cpu, command_psp, g, "File not found.\r\n");
@@ -4061,146 +4186,74 @@ static void __hfa_func(builtin_del)(CPU *cpu, UWORD command_psp,
   }
 }
 
-static int __hfa_func(fcom_rename_fill_component)(char *dst, size_t dst_size,
-                                      const char *pattern,
-                                      const char *source)
+/* A part of the new name: * is the rest of the old one, ? a letter of it. */
+static int fcom_mask_part(char *dst, size_t dst_size, size_t *out,
+                          const char *source, size_t source_len,
+                          const char *mask, size_t mask_len)
 {
-  size_t out = 0;
-
-  while (*pattern != '\0' && out + 1 < dst_size) {
-    switch (*pattern++) {
-    case '?':
-      if (*source != '\0')
-        dst[out++] = *source;
-      break;
-
-    case '*': {
-      size_t n = strlen(source);
-
-      if (n >= dst_size - out)
-        n = dst_size - out - 1;
-
-      memcpy(dst + out, source, n);
-      out += n;
-      source += n;
-      dst[out] = '\0';
-      return 1;
+  for (; mask_len != 0; ++mask, --mask_len) {
+    if (*mask == '*') {
+      if (*out + source_len >= dst_size)
+        return 0;
+      memcpy(dst + *out, source, source_len);
+      *out += source_len;
+      source += source_len;
+      source_len = 0;
+    } else {
+      if (*mask != '?' || source_len != 0) {
+        if (*out + 1 >= dst_size)
+          return 0;
+        dst[(*out)++] = *mask == '?' ? *source : *mask;
+      }
+      if (source_len != 0) {
+        ++source;
+        --source_len;
+      }
     }
-
-    default:
-      dst[out++] = pattern[-1];
-      break;
-    }
-
-    if (*source != '\0')
-      ++source;
   }
-
-  dst[out] = '\0';
-  return *pattern == '\0';
-}
-
-static int __hfa_func(fcom_rename_apply_mask)(char *dst, size_t dst_size,
-                                  const char *source_name,
-                                  const char *destination_mask)
-{
-  const char *source_dot = fcom_strrchr(source_name, '.');
-  const char *mask_dot = fcom_strrchr(destination_mask, '.');
-  char source_base[13];
-  char source_ext[4];
-  char mask_base[13];
-  char mask_ext[4];
-  char result_base[13];
-  char result_ext[4];
-  size_t n;
-
-  if (source_dot == source_name)
-    source_dot = NULL;
-  if (mask_dot == destination_mask)
-    mask_dot = NULL;
-
-  n = source_dot != NULL
-      ? (size_t)(source_dot - source_name)
-      : strlen(source_name);
-  if (n >= sizeof(source_base))
-    return 0;
-  memcpy(source_base, source_name, n);
-  source_base[n] = '\0';
-
-  if (source_dot != NULL) {
-    if (strlen(source_dot + 1) >= sizeof(source_ext))
-      return 0;
-    strcpy(source_ext, source_dot + 1);
-  } else {
-    source_ext[0] = '\0';
-  }
-
-  n = mask_dot != NULL
-      ? (size_t)(mask_dot - destination_mask)
-      : strlen(destination_mask);
-  if (n >= sizeof(mask_base))
-    return 0;
-  memcpy(mask_base, destination_mask, n);
-  mask_base[n] = '\0';
-
-  if (mask_dot != NULL) {
-    if (strlen(mask_dot + 1) >= sizeof(mask_ext))
-      return 0;
-    strcpy(mask_ext, mask_dot + 1);
-  } else {
-    mask_ext[0] = '\0';
-  }
-
-  if (!fcom_rename_fill_component(
-          result_base, sizeof(result_base),
-          mask_base, source_base) ||
-      !fcom_rename_fill_component(
-          result_ext, sizeof(result_ext),
-          mask_ext, source_ext))
-    return 0;
-
-  n = strlen(result_base);
-  if (result_ext[0] != '\0') {
-    size_t en = strlen(result_ext);
-
-    if (n + 1 + en >= dst_size)
-      return 0;
-
-    memcpy(dst, result_base, n);
-    dst[n++] = '.';
-    memcpy(dst + n, result_ext, en + 1);
-  } else {
-    if (n >= dst_size)
-      return 0;
-    memcpy(dst, result_base, n + 1);
-  }
-
   return 1;
 }
 
-static int __hfa_func(fcom_rename_build_path)(char *dst, size_t dst_size,
-                                  const char *source_pattern,
-                                  const char *name)
+/* The new name of a file by a mask: what is before the last dot, and what is
+ * after it. keep: a mask without a dot leaves the extension (COPY). */
+static int fcom_apply_mask(char *dst, size_t dst_size,
+                           const char *source, const char *mask, int keep)
 {
-  const char *slash1 = fcom_strrchr(source_pattern, '\\');
-  const char *slash2 = fcom_strrchr(source_pattern, '/');
-  const char *colon = fcom_strrchr(source_pattern, ':');
-  const char *cut = slash1;
-  size_t prefix;
-  size_t n = strlen(name);
+  const char *source_dot = fcom_strrchr(source, '.');
+  const char *mask_dot = fcom_strrchr(mask, '.');
+  size_t out = 0;
 
-  if (slash2 != NULL && (cut == NULL || slash2 > cut))
-    cut = slash2;
-  if (colon != NULL && (cut == NULL || colon > cut))
-    cut = colon;
+  if (source_dot == source)
+    source_dot = NULL;
+  if (mask_dot == mask)
+    mask_dot = NULL;
+  if (mask_dot == NULL && !keep)
+    source_dot = NULL;          /* the mask is for all of the name */
 
-  prefix = cut != NULL ? (size_t)(cut - source_pattern + 1) : 0;
-  if (prefix + n >= dst_size)
+  const char *const source_ext = source_dot != NULL ? source_dot + 1 : "";
+  const char *const mask_ext = mask_dot != NULL ? mask_dot + 1 :
+                               keep ? "*" : "";
+
+  if (!fcom_mask_part(dst, dst_size, &out, source,
+                      source_dot != NULL ? (size_t)(source_dot - source)
+                                         : strlen(source),
+                      mask, mask_dot != NULL ? (size_t)(mask_dot - mask)
+                                             : strlen(mask)))
     return 0;
 
-  if (prefix != 0)
-    memcpy(dst, source_pattern, prefix);
-  memcpy(dst + prefix, name, n + 1);
+  if (out + 1 >= dst_size)
+    return 0;
+  {
+    const size_t dot = out;
+
+    dst[out++] = '.';
+    if (!fcom_mask_part(dst, dst_size, &out, source_ext, strlen(source_ext),
+                        mask_ext, strlen(mask_ext)))
+      return 0;
+    if (out == dot + 1)
+      out = dot;
+  }
+  dst[out] = '\0';
   return 1;
 }
 
@@ -4229,56 +4282,44 @@ static void __hfa_func(builtin_rename)(CPU *cpu, UWORD command_psp,
     return;
   }
 
-  memset(&g.find(), 0, sizeof(dmatch));
-  if (set_find_dta(cpu, command_psp) < 0)
-    return;
+  /* All the names before the first change: a new one could be found, too. */
+  fcom_names names;
+  const struct fcom_names::item *at;
+  {
+    fcom_search find(cpu, command_psp);
 
-  rc = dos_find_first_attr(cpu, command_psp, g,
-                           source, 0x37);
-  if (rc < 0) {
-    restore_default_dta(cpu, command_psp);
+    for (rc = find.first(source, 0x37); rc == 0; rc = find.next())
+      if (!find.is_dots() && !names.add(find->name)) {
+        dos_puts(cpu, command_psp, g, "Out of memory.\r\n");
+        return;
+      }
+  }
+  if (names.first() == NULL) {
     dos_puts(cpu, command_psp, g, "File not found.\r\n");
     return;
   }
 
-  do {
-    if (strcmp(g.find()->dm_name, ".") != 0 &&
-        strcmp(g.find()->dm_name, "..") != 0) {
-      /* A full expression each: with paging what one of them writes comes
-         to the guest at its end, and the last one reads the first one's. */
-      int ok = fcom_rename_apply_mask(
-          g.program(), decltype(g.program())::size(),
-          g.find()->dm_name, destination);
+  fcom_heap<char> paths(3u * FCOM_NAME_MAX);
+  char *const old_path = paths, *const new_path = paths + FCOM_NAME_MAX,
+       *const new_name = new_path + FCOM_NAME_MAX;
 
-      ok = ok && fcom_rename_build_path(
-          g.batch_arg(), decltype(g.batch_arg())::size(),
-          source, g.find()->dm_name);
-      ok = ok && fcom_rename_build_path(
-          g.path2(), decltype(g.path2())::size(),
-          source, g.program());
-      if (!ok) {
-        restore_default_dta(cpu, command_psp);
-        dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
-        return;
-      }
-
-      if (dos_rename_file(cpu, command_psp, g,
-                          g.batch_arg(), g.path2()) < 0) {
-        restore_default_dta(cpu, command_psp);
-        dos_puts(cpu, command_psp, g, "rename\r\n");
-        return;
-      }
-
-      if (set_find_dta(cpu, command_psp) < 0) {
-        restore_default_dta(cpu, command_psp);
-        return;
-      }
+  if (paths == NULL) {
+    dos_puts(cpu, command_psp, g, "Out of memory.\r\n");
+    return;
+  }
+  for (at = names.first(); at != NULL; at = at->next) {
+    if (!fcom_apply_mask(new_name, FCOM_NAME_MAX, at->name, destination, 0) ||
+        !fcom_rename_build_path(old_path, FCOM_NAME_MAX, source, at->name) ||
+        !fcom_rename_build_path(new_path, FCOM_NAME_MAX, source, new_name)) {
+      dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
+      return;
     }
 
-    rc = dos_find_next(cpu, command_psp);
-  } while (rc == 0);
-
-  restore_default_dta(cpu, command_psp);
+    if (dos_rename_file(cpu, command_psp, old_path, new_path) < 0) {
+      dos_puts(cpu, command_psp, g, "rename\r\n");
+      return;
+    }
+  }
 }
 
 
@@ -4828,20 +4869,11 @@ static int fcom_get_file_attr(CPU *cpu, UWORD command_psp,
                               const fcom_guest_ref &g,
                               const char *name, UWORD *attributes)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x4300, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AX = 0x4300;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM ATTRIB get");
-
-  if (int21_failed(cpu))
-    return -(int)CPU_AX;
-
+  (void)g;
+  if (rc < 0)
+    return rc;
   *attributes = CPU_CX;
   return 0;
 }
@@ -4851,19 +4883,10 @@ KEEP_UNUSED static int fcom_set_file_attr(CPU *cpu, UWORD command_psp,
                               const fcom_guest_ref &g,
                               const char *name, UWORD attributes)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x4301, attributes, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_CX = attributes;
-  CPU_AX = 0x4301;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM ATTRIB set");
-
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  return rc < 0 ? rc : 0;
 }
 
 static void builtin_beep(CPU *cpu, UWORD command_psp,
@@ -5198,6 +5221,8 @@ struct fcom_copy_item {
 
 struct fcom_copy_parse {
   struct fcom_copy_item *items;
+  /* paths while it works: FCOM_NAME_MAX each */
+  char *match, *target, *source, *other;
   unsigned count;
   unsigned groups;
   int opt_y;
@@ -5211,23 +5236,12 @@ static int fcom_create_mode(CPU *cpu, UWORD command_psp,
                             const fcom_guest_ref &g,
                             const char *name, int append)
 {
-  size_t n = strlen(name);
-
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-
+  (void)g;
   if (append) {
-    SET_DS(command_psp);
-    CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-    CPU_AX = 0x3d01;
-    fcom_intcall(cpu, command_psp, 0x21, "FCOM COPY open append");
+    const int handle = fcom_name_call(cpu, command_psp, 0x3d01, 0, name, NULL);
 
-    if (!int21_failed(cpu)) {
-      UWORD handle = CPU_AX;
-
-      CPU_BX = handle;
+    if (handle >= 0) {
+      CPU_BX = (UWORD)handle;
       CPU_CX = 0;
       CPU_DX = 0;
       CPU_AX = 0x4202;
@@ -5235,16 +5249,11 @@ static int fcom_create_mode(CPU *cpu, UWORD command_psp,
       if (!int21_failed(cpu))
         return handle;
 
-      fcom_close(cpu, command_psp, handle);
+      fcom_close(cpu, command_psp, (UWORD)handle);
     }
   }
 
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_CX = 0;
-  CPU_AH = 0x3c;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM COPY create");
-  return int21_failed(cpu) ? -(int)CPU_AX : (int)CPU_AX;
+  return fcom_name_call(cpu, command_psp, 0x3c00, 0, name, NULL);
 }
 
 static int fcom_copy_write(CPU *cpu, UWORD command_psp,
@@ -5329,148 +5338,6 @@ static int fcom_copy_join_path(char *dst, size_t dst_size,
   return 1;
 }
 
-static int fcom_copy_build_match(char *dst, size_t dst_size,
-                                 const char *pattern,
-                                 const char *matched_name)
-{
-  const char *slash1 = fcom_strrchr(pattern, '\\');
-  const char *slash2 = fcom_strrchr(pattern, '/');
-  const char *colon = fcom_strrchr(pattern, ':');
-  const char *cut = slash1;
-  size_t prefix;
-  size_t name_len = strlen(matched_name);
-
-  if (slash2 != NULL && (cut == NULL || slash2 > cut))
-    cut = slash2;
-  if (colon != NULL && (cut == NULL || colon > cut))
-    cut = colon;
-
-  prefix = cut != NULL ? (size_t)(cut - pattern + 1) : 0;
-  if (prefix + name_len >= dst_size)
-    return 0;
-
-  if (prefix != 0)
-    memcpy(dst, pattern, prefix);
-  memcpy(dst + prefix, matched_name, name_len + 1);
-  return 1;
-}
-
-static int fcom_copy_apply_component(char *dst, size_t dst_size,
-                                     const char *source,
-                                     const char *mask)
-{
-  size_t out = 0;
-  size_t src = 0;
-
-  while (*mask != '\0') {
-    if (*mask == '*') {
-      size_t n = strlen(source + src);
-
-      if (out + n >= dst_size)
-        return 0;
-      memcpy(dst + out, source + src, n);
-      out += n;
-      src += n;
-      ++mask;
-      continue;
-    }
-
-    if (*mask == '?') {
-      if (source[src] != '\0') {
-        if (out + 1 >= dst_size)
-          return 0;
-        dst[out++] = source[src++];
-      }
-      ++mask;
-      continue;
-    }
-
-    if (out + 1 >= dst_size)
-      return 0;
-
-    dst[out++] = *mask++;
-    if (source[src] != '\0')
-      ++src;
-  }
-
-  dst[out] = '\0';
-  return 1;
-}
-
-static int fcom_copy_apply_mask(char *dst, size_t dst_size,
-                                const char *source_name,
-                                const char *mask)
-{
-  const char *source_dot = fcom_strrchr(source_name, '.');
-  const char *mask_dot = fcom_strrchr(mask, '.');
-  char source_base[13];
-  char source_ext[4];
-  char mask_base[13];
-  char mask_ext[4];
-  char result_base[13];
-  char result_ext[4];
-  size_t n;
-
-  if (source_dot == source_name)
-    source_dot = NULL;
-  if (mask_dot == mask)
-    mask_dot = NULL;
-
-  n = source_dot != NULL
-      ? (size_t)(source_dot - source_name)
-      : strlen(source_name);
-  if (n >= sizeof(source_base))
-    return 0;
-  memcpy(source_base, source_name, n);
-  source_base[n] = '\0';
-
-  if (source_dot != NULL) {
-    if (strlen(source_dot + 1) >= sizeof(source_ext))
-      return 0;
-    strcpy(source_ext, source_dot + 1);
-  } else {
-    source_ext[0] = '\0';
-  }
-
-  n = mask_dot != NULL ? (size_t)(mask_dot - mask) : strlen(mask);
-  if (n >= sizeof(mask_base))
-    return 0;
-  memcpy(mask_base, mask, n);
-  mask_base[n] = '\0';
-
-  if (mask_dot != NULL) {
-    if (strlen(mask_dot + 1) >= sizeof(mask_ext))
-      return 0;
-    strcpy(mask_ext, mask_dot + 1);
-  } else {
-    strcpy(mask_ext, source_ext);
-  }
-
-  if (!fcom_copy_apply_component(result_base, sizeof(result_base),
-                                  source_base, mask_base))
-    return 0;
-  if (!fcom_copy_apply_component(result_ext, sizeof(result_ext),
-                                  source_ext, mask_ext))
-    return 0;
-
-  n = strlen(result_base);
-  if (result_ext[0] != '\0') {
-    size_t en = strlen(result_ext);
-
-    if (n + 1 + en >= dst_size)
-      return 0;
-    memcpy(dst, result_base, n);
-    dst[n++] = '.';
-    memcpy(dst + n, result_ext, en + 1);
-  } else {
-    if (n >= dst_size)
-      return 0;
-    memcpy(dst, result_base, n + 1);
-  }
-
-  return 1;
-}
-
 static int fcom_copy_destination(char *dst, size_t dst_size,
                                  const char *destination,
                                  const char *source_name,
@@ -5481,7 +5348,6 @@ static int fcom_copy_destination(char *dst, size_t dst_size,
   const char *slash2 = fcom_strrchr(destination, '/');
   const char *colon = fcom_strrchr(destination, ':');
   const char *cut = slash1;
-  char generated[16];
   size_t prefix;
 
   if (destination_is_directory)
@@ -5500,18 +5366,14 @@ static int fcom_copy_destination(char *dst, size_t dst_size,
     return 1;
   }
 
-  if (!fcom_copy_apply_mask(generated, sizeof(generated),
-                            source_name, mask))
-    return 0;
-
   prefix = cut != NULL ? (size_t)(cut - destination + 1) : 0;
-  if (prefix + strlen(generated) >= dst_size)
+  if (prefix >= dst_size)
     return 0;
 
   if (prefix != 0)
     memcpy(dst, destination, prefix);
-  strcpy(dst + prefix, generated);
-  return 1;
+  return fcom_apply_mask(dst + prefix, dst_size - prefix,
+                         source_name, mask, 1);
 }
 
 static int fcom_copy_confirm_overwrite(CPU *cpu, UWORD command_psp,
@@ -5780,18 +5642,18 @@ static __attribute__((noinline)) int fcom_copy_to_itself(
     const struct fcom_copy_parse *parse, unsigned first, unsigned last,
     const char *base)
 {
-  char target[128];
-  char source[128];
+  char *const target = parse->other;
+  char *const source = parse->source;
   unsigned i;
 
-  strcpy(source, g.path2());
-  if (!fcom_truepath(cpu, command_psp, g, source, target, sizeof(target)))
+  if (!fcom_truepath(cpu, command_psp, g, parse->target,
+                     target, FCOM_NAME_MAX))
     return 0;
 
   for (i = first; i <= last; ++i) {
-    if (fcom_copy_destination(source, sizeof(source),
+    if (fcom_copy_destination(source, FCOM_NAME_MAX,
                               parse->items[i].name, base, 0) &&
-        fcom_truepath(cpu, command_psp, g, source, source, sizeof(source)) &&
+        fcom_truepath(cpu, command_psp, g, source, source, FCOM_NAME_MAX) &&
         strcasecmp(source, target) == 0)
       return 1;
   }
@@ -5814,6 +5676,10 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
                  strchr(lead->name, '?') != NULL;
   int rc;
   int found = 0;
+  char *const match = parse->match;
+  char *const target = parse->target;
+  char *const source_path = parse->source;
+  fcom_search find(cpu, command_psp);
 
   if (!wildcard) {
     if (!fcom_copy_source_exists(cpu, command_psp, g, lead->name)) {
@@ -5823,18 +5689,11 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
       return 0;
     }
 
-    if (strlen(lead->name) >= decltype(g.batch_arg())::size())
-      return 0;
-    strcpy(g.batch_arg(), lead->name);
+    strcpy(match, lead->name);
     found = 1;
   } else {
-    memset(&g.find(), 0, sizeof(dmatch));
-    if (set_find_dta(cpu, command_psp) < 0)
-      return 0;
-
-    rc = dos_find_first_attr(cpu, command_psp, g, lead->name, 0x21);
+    rc = find.first(lead->name, 0x21);
     if (rc < 0) {
-      restore_default_dta(cpu, command_psp);
       fcom_copy_error1(cpu, command_psp, g,
                        "File not found - ", lead->name);
       return 0;
@@ -5851,78 +5710,66 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
         (destination_flags & FCOM_COPY_ASCII) != 0;
 
     if (wildcard) {
-      if (g.find()->dm_attr_fnd & D_DIR) {
-        rc = dos_find_next(cpu, command_psp);
+      if (find.is_dir()) {
+        rc = find.next();
         continue;
       }
 
-      if (!fcom_copy_build_match(g.batch_arg(),
-                                 decltype(g.batch_arg())::size(),
-                                 lead->name, g.find()->dm_name)) {
-        restore_default_dta(cpu, command_psp);
+      if (!fcom_rename_build_path(match, FCOM_NAME_MAX,
+                                  lead->name, find->name)) {
+        dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
         return 0;
       }
       found = 1;
     }
 
-    auto source_name_ref = g.batch_arg();
-    source_name = source_name_ref;
+    source_name = match;
     base = fcom_copy_basename(source_name);
 
-    if (!fcom_copy_destination(g.path2(), decltype(g.path2())::size(),
+    if (!fcom_copy_destination(target, FCOM_NAME_MAX,
                                destination, base,
                                destination_is_directory)) {
-      if (wildcard)
-        restore_default_dta(cpu, command_psp);
+      dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
       return 0;
     }
 
     if (fcom_copy_to_itself(cpu, command_psp, g, parse, first, last, base)) {
       dos_puts(cpu, command_psp, g, "Cannot copy '");
-      dos_puts(cpu, command_psp, g, g.path2());
+      dos_puts(cpu, command_psp, g, target);
       dos_puts(cpu, command_psp, g, "' to itself\r\n");
-      if (wildcard)
-        restore_default_dta(cpu, command_psp);
       return 0;
     }
 
     confirmation = parse->opt_y
         ? 1
         : fcom_copy_confirm_overwrite(
-              cpu, command_psp, g, g.path2(), all);
+              cpu, command_psp, g, target, all);
     if (confirmation < 0) {
-      if (wildcard)
-        restore_default_dta(cpu, command_psp);
       return 0;
     }
     if (!confirmation) {
       if (wildcard)
-        rc = dos_find_next(cpu, command_psp);
+        rc = find.next();
       continue;
     }
 
     output = fcom_create_mode(cpu, command_psp, g,
-                              g.path2(), append_destination);
+                              target, append_destination);
     if (output < 0) {
       fcom_copy_error1(cpu, command_psp, g,
-                       "Unable to open file '", g.path2());
+                       "Unable to open file '", target);
       dos_puts(cpu, command_psp, g, "'\r\n");
-      if (wildcard)
-        restore_default_dta(cpu, command_psp);
       return 0;
     }
 
     for (i = first; i <= last; ++i) {
-      char source_path[128];
       int input;
       int ascii = (parse->items[i].flags & FCOM_COPY_ASCII) != 0;
 
       /* a mask here is one for the name that the first source matched */
-      if (!fcom_copy_destination(source_path, sizeof(source_path),
+      if (!fcom_copy_destination(source_path, FCOM_NAME_MAX,
                                  parse->items[i].name, base, 0)) {
         fcom_close(cpu, command_psp, (UWORD)output);
-        if (wildcard)
-          restore_default_dta(cpu, command_psp);
         return 0;
       }
 
@@ -5932,32 +5779,20 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
                          "Unable to open file '", source_path);
         dos_puts(cpu, command_psp, g, "'\r\n");
         fcom_close(cpu, command_psp, (UWORD)output);
-        if (wildcard)
-          restore_default_dta(cpu, command_psp);
         return 0;
       }
 
-      {
-        auto path2 = g.path2();
-        int n = snprintf(g.text(), decltype(g.text())::size(),
-                         "%s %s %s\r\n", source_path,
-                         (append_destination || i != first)
-                             ? "=>>" : "=>",
-                         static_cast<const char *>(path2));
-        if (n > 0)
-          (void)fcom_write(cpu, command_psp,
-              FCOM_WORK_OFFSET +
-                (UWORD)offsetof(struct fcom_guest_layout, text),
-              (UWORD)n);
-      }
+      dos_puts(cpu, command_psp, g, source_path);
+      dos_puts(cpu, command_psp, g,
+               (append_destination || i != first) ? " =>> " : " => ");
+      dos_puts(cpu, command_psp, g, target);
+      dos_puts(cpu, command_psp, g, "\r\n");
 
       rc = fcom_copy_stream(cpu, command_psp, g,
                             (UWORD)input, (UWORD)output, ascii);
       fcom_close(cpu, command_psp, (UWORD)input);
       if (rc < 0) {
         fcom_close(cpu, command_psp, (UWORD)output);
-        if (wildcard)
-          restore_default_dta(cpu, command_psp);
         dos_puts(cpu, command_psp, g, "COPY failed\r\n");
         return 0;
       }
@@ -5969,8 +5804,6 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
       if (fcom_copy_write(cpu, command_psp, g,
                           (UWORD)output, 1) < 0) {
         fcom_close(cpu, command_psp, (UWORD)output);
-        if (wildcard)
-          restore_default_dta(cpu, command_psp);
         return 0;
       }
     }
@@ -5979,11 +5812,9 @@ static int fcom_copy_group(CPU *cpu, UWORD command_psp,
     ++*copied;
 
     if (wildcard)
-      rc = dos_find_next(cpu, command_psp);
+      rc = find.next();
   } while (wildcard && rc == 0);
 
-  if (wildcard)
-    restore_default_dta(cpu, command_psp);
 
   return found;
 }
@@ -6043,6 +5874,17 @@ static void __hfa_func(builtin_copy)(CPU *cpu, UWORD command_psp,
     dos_puts(cpu, command_psp, g, "Out of memory.\r\n");
     return;
   }
+
+  fcom_heap<char> paths(4u * FCOM_NAME_MAX);
+  if (paths == NULL) {
+    free(parse->items);
+    dos_puts(cpu, command_psp, g, "Out of memory.\r\n");
+    return;
+  }
+  parse->match = paths;
+  parse->target = paths + FCOM_NAME_MAX;
+  parse->source = parse->target + FCOM_NAME_MAX;
+  parse->other = parse->source + FCOM_NAME_MAX;
 
   parse->count = item_count;
   memset(parse->items, 0, items_bytes);
@@ -7620,8 +7462,21 @@ static int exec_program(CPU *cpu, UWORD command_psp, const fcom_guest_ref &g,
 
     if (n + e >= decltype(g.filename())::size())
       return -2;
-    memcpy(g.filename(), name, n);
-    memcpy(g.filename() + n, suffixes[i], e + 1);
+    {
+      auto filename = g.filename();
+
+      memcpy(filename, name, n);
+      memcpy(filename + n, suffixes[i], e + 1);
+      /* AH=4Bh takes the short names only */
+      if (!fcom_is_short_path(filename) &&
+          !fcom_truepath(cpu, command_psp, g, filename,
+                         filename, decltype(g.filename())::size()))
+        return -2;
+      if (!fcom_is_short_path(filename)) {      /* it is not there */
+        rc = -2;
+        continue;
+      }
+    }
 
     /*
      * The final candidate cannot fall through to another suffix.  Return it
@@ -9141,10 +8996,17 @@ static int dos_file_exists(CPU *cpu, UWORD command_psp,
 {
   int rc;
 
-  memset(&g.find(), 0, sizeof(dmatch));
-  if (set_find_dta(cpu, command_psp) < 0)
+  {
+    fcom_search find(cpu, command_psp);
+
+    if (find.first(name, 0x01 | 0x02 | 0x04 | 0x20) == 0)
+      return 1;
+  }
+  if (!fcom_is_short_path(command_basename(name)))
     return 0;
 
+  /* IF EXIST C:\\DIR\\NUL: a device, which only the old call finds */
+  (void)set_find_dta(cpu, command_psp);
   rc = dos_find_first_attr(cpu, command_psp, g, name,
                            0x01 | 0x02 | 0x04 | 0x20);
   restore_default_dta(cpu, command_psp);
@@ -9206,7 +9068,7 @@ static int execute_if(CPU *cpu, UWORD command_psp,
       if (if_left[0] == '"' && if_left_len >= 2 &&
           if_left[if_left_len - 1] == '"') {
         memmove(if_left, if_left + 1, if_left_len);
-        if_left[if_left_len - 1] = '\0';
+        if_left[if_left_len - 2] = '\0';
       }
     }
 
@@ -9281,7 +9143,8 @@ static int execute_if(CPU *cpu, UWORD command_psp,
 }
 
 
-static void expand_for_variable(const char *command, char variable,
+/* 0 if it does not fit: part of a name would be the name of another file. */
+static int expand_for_variable(const char *command, char variable,
                                 const char *value,
                                 char *dst, size_t dst_size)
 {
@@ -9296,6 +9159,8 @@ static void expand_for_variable(const char *command, char variable,
 
       while (*p != '\0' && out < end)
         *out++ = *p++;
+      if (*p != '\0')
+        break;
       command += 2;
       continue;
     }
@@ -9304,6 +9169,7 @@ static void expand_for_variable(const char *command, char variable,
   }
 
   *out = '\0';
+  return *command == '\0';
 }
 
 static int for_pattern_has_wildcards(const char *s)
@@ -9313,12 +9179,11 @@ static int for_pattern_has_wildcards(const char *s)
 
 /*
  * What a FOR needs until its last item. Its line comes in the keyboard
- * buffer and a found file in g.find(), and the commands that it runs use
- * both, a batch file with a FOR of its own among them. In the heap, for the
- * native stack is what the programs below it live on.
+ * buffer, and the commands that it runs use it, a batch file with a FOR of its
+ * own among them. In the heap, for the native stack is what the programs below
+ * it live on.
  */
 struct fcom_for_state {
-  dmatch find;
   char line[FCOM_LINE_MAX + 1];
 };
 
@@ -9328,32 +9193,40 @@ static int for_is_delimiter(char c)
   return c == ' ' || c == '\t' || c == ',' || c == ';' || c == '=';
 }
 
-/* The variable is the name, with the path of the pattern it was found by. */
+/* The variable is the name, with the path of the pattern it was found by.
+ * FCOM_FOR_LONG and no message, with quiet, if that is too long. */
+#define FCOM_FOR_LONG 0x10000
 static int execute_for_value(CPU *cpu, UWORD command_psp,
                              const fcom_guest_ref &g,
                              char variable, const char *path, size_t path_len,
-                             const char *name, const char *command)
+                             const char *name, const char *command,
+                             int quiet)
 {
+  int ok;
+
   {
     auto item = g.for_item();
     size_t name_len = strlen(name);
 
-    if (path_len + name_len >= decltype(g.for_item())::size()) {
-      dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
-      return 0;
+    ok = path_len + name_len < decltype(g.for_item())::size();
+    if (ok) {
+      memcpy(item, path, path_len);
+      memcpy(item + path_len, name, name_len + 1);
     }
-    memcpy(item, path, path_len);
-    memcpy(item + path_len, name, name_len + 1);
   }
 
-  expand_for_variable(command, variable, g.for_item(),
-                      g.for_command(), decltype(g.for_command())::size());
+  if (!ok || !expand_for_variable(command, variable, g.for_item(),
+                                  g.for_command(),
+                                  decltype(g.for_command())::size())) {
+    if (!quiet)
+      dos_puts(cpu, command_psp, g, "Filename too long.\r\n");
+    return quiet ? FCOM_FOR_LONG : 0;
+  }
   return execute_command_line(cpu, command_psp, g, g.for_command());
 }
 
 static int execute_for_pattern(CPU *cpu, UWORD command_psp,
                                const fcom_guest_ref &g,
-                               struct fcom_for_state *state,
                                char variable, const char *pattern,
                                const char *command)
 {
@@ -9363,34 +9236,28 @@ static int execute_for_pattern(CPU *cpu, UWORD command_psp,
   while (path_len != 0 && strchr("\\/:", pattern[path_len - 1]) == NULL)
     --path_len;
 
-  memset(&g.find(), 0, sizeof(dmatch));
-  if (set_find_dta(cpu, command_psp) < 0)
-    return 0;
+  fcom_search find(cpu, command_psp);
 
   /* COMMAND.COM: no hidden files and no directories, "." and ".." among them. */
-  rc = dos_find_first_attr(cpu, command_psp, g, pattern, 0);
-  while (rc >= 0) {
+  for (rc = find.first(pattern, 0); rc >= 0; rc = find.next()) {
+    int done;
+
     /* batch.c:406 chkCBreak(BREAK_FORCMD) - see execute_for() */
     if (fcom_chk_cbreak(cpu, command_psp, g, BREAK_FORCMD))
       break;
 
-    memcpy(&state->find, &g.find(), sizeof(dmatch));
-    if (execute_for_value(cpu, command_psp, g, variable, pattern, path_len,
-                          state->find.dm_name, command) < 0) {
-      restore_default_dta(cpu, command_psp);
+    /* LFNFOR ON: the long name, or the short one if that is too long */
+    done = FCOM_FOR_LONG;
+    if (g.lfnfor_enabled())
+      done = execute_for_value(cpu, command_psp, g, variable, pattern,
+                               path_len, find->name, command, 1);
+    if (done == FCOM_FOR_LONG)
+      done = execute_for_value(cpu, command_psp, g, variable, pattern,
+                               path_len, find->alias, command, 0);
+    if (done < 0)
       return -1;
-    }
-
-    memcpy(&g.find(), &state->find, sizeof(dmatch));
-    if (set_find_dta(cpu, command_psp) < 0) {
-      restore_default_dta(cpu, command_psp);
-      return -1;
-    }
-
-    rc = dos_find_next(cpu, command_psp);
   }
 
-  restore_default_dta(cpu, command_psp);
   return 0;
 }
 
@@ -9505,11 +9372,11 @@ static int execute_for_line(CPU *cpu, UWORD command_psp,
       *p++ = '\0';
 
     if (for_pattern_has_wildcards(item))
-      rc = execute_for_pattern(cpu, command_psp, g, state,
+      rc = execute_for_pattern(cpu, command_psp, g,
                                variable, item, command);
     else
       rc = execute_for_value(cpu, command_psp, g,
-                             variable, "", 0, item, command);
+                             variable, "", 0, item, command, 0);
 
     if (rc < 0)
       return rc;
@@ -9560,34 +9427,19 @@ static int dos_open_mode(CPU *cpu, UWORD command_psp,
                          const fcom_guest_ref &g,
                          const char *name, UBYTE mode)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x3d00u | mode, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AX = 0x3d00u | mode;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM redirect open");
-  return int21_failed(cpu) ? -(int)CPU_AX : (int)CPU_AX;
+  (void)g;
+  return rc;
 }
 
 static int dos_create_file(CPU *cpu, UWORD command_psp,
                            const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x3c00, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_CX = 0;
-  CPU_AH = 0x3c;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM redirect create");
-  return int21_failed(cpu) ? -(int)CPU_AX : (int)CPU_AX;
+  (void)g;
+  return rc;
 }
 
 static int dos_seek_end(CPU *cpu, UWORD command_psp, UWORD handle)
@@ -10056,17 +9908,10 @@ static int split_pipe_command(const fcom_guest_ref &g, const char *line)
 static int dos_delete_file(CPU *cpu, UWORD command_psp,
                            const fcom_guest_ref &g, const char *name)
 {
-  size_t n = strlen(name);
+  const int rc = fcom_name_call(cpu, command_psp, 0x4100, 0, name, NULL);
 
-  if (n >= decltype(g.path())::size())
-    return -3;
-
-  memcpy(g.path(), name, n + 1);
-  SET_DS(command_psp);
-  CPU_DX = FCOM_WORK_OFFSET + (UWORD)offsetof(struct fcom_guest_layout, path);
-  CPU_AH = 0x41;
-  fcom_intcall(cpu, command_psp, 0x21, "FCOM delete pipe temp");
-  return int21_failed(cpu) ? -(int)CPU_AX : 0;
+  (void)g;
+  return rc < 0 ? rc : 0;
 }
 
 static void build_pipe_temp_name(UWORD command_psp, const fcom_guest_ref &g)

@@ -2,6 +2,16 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.64
+
+- Left and Right in the three columns of `FDC` work as in Volkov Commander: in the last column the cursor stays where it is and the files move by a column, in the first one the same to the left. A click on the titles and on the line under the files does it, too.
+- Long file names work everywhere on FAT disks. DOS has all calls of `AX=71xxh` that programs for Windows 95 know: search, create directories, rename and move, attributes and times, current directory, full names. A rename and a move write the new name first and remove the old one after it.
+- A program that knows only short names and saves a file through a temporary one or a `.BAK` leaves the long name as it was.
+- `FDC` shows long names, copies, moves, renames, finds, views, edits and starts files with them. A name that is not all in its column ends with `}`, the line under the files has more of it. Letters that the screen cannot show are `?` there and stay right on the disk.
+- The prompt and its commands (`DIR`, `COPY`, `REN`, `DEL`, `MD`, `CD`, `RD /S`, `TYPE`, `IF EXIST`, `FOR`, `CALL`, redirection) and the start of programs take long names. Names with blanks go in quotes: `copy "My letter.text" "C:\Old letters"`. `DIR` has the long name after the short one and the size. `FOR` gives short names, after `LFNFOR ON` long ones.
+- `IF EXIST` did not find a file whose name was in quotes, and `TRUENAME` did not take quotes.
+- `*.htm` does not find `page.html` any more by its short name when it is a search for long names.
+
 ## v1.63
 
 - With `VGA512` and the USB modem or a CD-ROM Quake found too little memory ("Only 5.1 megs of memory available"). XMS has 160 KB more than in v1.62 (64 KB more than in v1.61), with the modem 192 KB, and with a CD-ROM another 16 KB: tables of the traces and the modem's buffers are in the PSRAM under the addresses of display memory, which was not used.

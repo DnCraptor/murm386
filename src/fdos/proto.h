@@ -99,6 +99,24 @@ COUNT DosForceDup(unsigned OldHandle, unsigned NewHandle);
 long DosLfnOpen(dos_far_ptr fname, unsigned flags, unsigned attrib);
 COUNT DosLfnGetFattr(dos_far_ptr fname);
 COUNT DosLfnDelete(dos_far_ptr fname);
+COUNT DosLfnDeleteAll(dos_far_ptr name, UWORD attributes);
+COUNT DosLfnMkRmdir(dos_far_ptr dir, BOOL make);
+COUNT DosLfnChangeDir(dos_far_ptr dir);
+COUNT DosLfnRename(dos_far_ptr path1, dos_far_ptr path2);
+COUNT DosLfnGetCuDir(UBYTE drive, dos_far_ptr to);
+COUNT DosLfnTruename(dos_far_ptr from, dos_far_ptr to, unsigned kind);
+COUNT DosLfnFileAttr(dos_far_ptr name, unsigned what, UWORD *cx, UWORD *si, UWORD *di,
+                     ULONG *size);
+long DosLfnFindFirst(dos_far_ptr name, UWORD attributes, dos_far_ptr to, bool dos_dates,
+                     UWORD *lost);
+COUNT DosLfnFindNext(UWORD handle, dos_far_ptr to, bool dos_dates, UWORD *lost);
+COUNT DosLfnFindClose(UWORD handle);
+COUNT DosLfnVolume(dos_far_ptr root, dos_far_ptr to, UWORD size);
+COUNT DosLfnHandleInfo(UWORD handle, dos_far_ptr to);
+COUNT DosLfnTimeToDos(dos_far_ptr from, UWORD *date, UWORD *time, UWORD *hundredths);
+COUNT DosLfnTimeFromDos(UWORD date, UWORD time, UWORD hundredths, dos_far_ptr to);
+COUNT DosLfnShortName(dos_far_ptr from, dos_far_ptr to, bool with_dot);
+void dos_lfn_process_end(UWORD psp);
 COUNT fdos_truename_native(const char *src, char *dest, COUNT mode);
 long DosOpenSft(dos_far_ptr fname, unsigned flags, unsigned attrib);
 COUNT DosClose(COUNT hndl);

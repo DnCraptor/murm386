@@ -511,6 +511,9 @@ extern "C" COUNT FreeProcessMem(UWORD ps)
 
   /* Packets must not go to receivers in memory that is free */
   netdrv_process_end(ps);
+#ifdef WITHLFNAPI
+  dos_lfn_process_end(ps);
+#endif
 
   BYTE oldumbstate = (UBYTE)guest_lol.uppermem_link() & 1;
 

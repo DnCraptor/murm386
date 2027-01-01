@@ -398,8 +398,11 @@ static int find_win(const char *path) {
     return -1;
 }
 
-static int open_win(const char *path) {
-    if (path && path[0]) {
+static int open_win(const char *name) {
+    char path[FSX_PATH] = "";
+    if (name && name[0]) {
+        strcpy(path, name);
+        fs_real(path);                      /* one file, one window */
         const int i = find_win(path);
         if (i >= 0) return act = i;
     }
@@ -415,7 +418,7 @@ static int open_win(const char *path) {
         return -1;
     }
     w->doc = d;
-    if (path && path[0]) {
+    if (path[0]) {
         if (fsx_exists(path)) {
             if (!doc_load(d,path)) {
                 doc_free(d);

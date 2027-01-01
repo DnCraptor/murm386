@@ -320,16 +320,21 @@ bits for flags (bits 11-8 are internal FreeDOS bits only)
 */
 /* One INT 21h operation owns this scratch space. Guest buffers are copied
    through the paging-aware accessors before the FAT walk starts. */
-static char lfn_input[260];
+static char lfn_input[384];           /* UTF-8 for the commander of the firmware */
 static char lfn_path[FDOS_PATHLEN];
-static UNICODE lfn_name[256];
+static UNICODE lfn_name[261];
+static const char *lfn_mask;            /* LFN_MASK: the last part of the path */
+static bool lfn_exists;
 
 static bool path_separator(char ch)
 {
   return ch == '\\' || ch == '/';
 }
 
-static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
+/* The canonical short path of source, in lfn_path and the SDA. create as for
+ * dos_lfn_component(), or LFN_MASK: all but the last part, which is lfn_mask. */
+enum { LFN_MASK = 3 };
+static COUNT resolve_lfn_path(dos_far_ptr source, int create)
 {
   const uint32_t linear = dosfns_far_linear(source);
   const size_t size = guest_strnlen_block(linear, sizeof(lfn_input));
@@ -338,11 +343,13 @@ static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
   guest_read_block(linear, lfn_input, size);
   lfn_input[size] = 0;
   lfn_name[0] = 0;
+  lfn_mask = NULL;
+  lfn_exists = true;
   if (path_separator(lfn_input[0]) && path_separator(lfn_input[1]))
     return DE_PATHNOTFND;
 
   /* Let the existing parser recognize DOS devices, including \\DEV\\. */
-  if (size < FDOS_PATHLEN && EFFECTIVE(IsDevice(lfn_input)))
+  if (create != LFN_MASK && size < FDOS_PATHLEN && EFFECTIVE(IsDevice(lfn_input)))
     return truename_guest(source, pri_path_far(), CDS_MODE_CHECK_DEV_PATH);
 
   char root[FDOS_PATHLEN];
@@ -400,6 +407,11 @@ static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
     if (directory)
       *next++ = 0;
 
+    if (create == LFN_MASK && !directory)
+    {
+      lfn_mask = component;
+      break;
+    }
     if (!strcmp(component, ".."))
     {
       if (length > floor)
@@ -420,9 +432,10 @@ static COUNT resolve_lfn_path(dos_far_ptr source, bool create)
 
       char alias[13];
       const int status = dos_lfn_component(lfn_path, component, lfn_name,
-                                           alias, directory, create && !directory);
+                                           alias, directory, directory ? 0 : create);
       if (status < 0)
         return status;
+      lfn_exists = status != 0;
       const size_t alias_len = strlen(alias);
       const bool separator = lfn_path[length - 1] != '\\';
       if (length + separator + alias_len >= sizeof(lfn_path))
@@ -444,7 +457,7 @@ static long open_sft(dos_far_ptr fname, unsigned flags, unsigned attrib, bool lf
   /* Keep the canonical path in the resident guest SDA.  A 128-byte native
      pathname snapshot both wastes the constrained core0 stack and breaks the
      paging boundary abstraction. */
-  COUNT path_result = lfn ? resolve_lfn_path(fname, flags & O_CREAT)
+  COUNT path_result = lfn ? resolve_lfn_path(fname, (flags & O_CREAT) != 0)
                           : truename_guest(fname, pri_path_far(), CDS_MODE_CHECK_DEV_PATH);
   dpb_watch_check_chain("DosOpenSft 1");
   if (path_result < SUCCESS) {
@@ -1036,7 +1049,7 @@ long DosLfnOpen(dos_far_ptr fname, unsigned mode, unsigned attrib)
 
 COUNT DosLfnGetFattr(dos_far_ptr fname)
 {
-  const COUNT result = resolve_lfn_path(fname, false);
+  const COUNT result = resolve_lfn_path(fname, 0);
   if (result < 0)
     return result;
   if (result & IS_DEVICE)
@@ -1050,7 +1063,7 @@ COUNT DosLfnGetFattr(dos_far_ptr fname)
  * canonical short DOS path and FAT attributes, not a pointer into the SDA. */
 int frank_dos_resolve(dos_far_ptr fname, char *out, size_t capacity)
 {
-  const COUNT result = resolve_lfn_path(fname, false);
+  const COUNT result = resolve_lfn_path(fname, 0);
   if (result < 0)
     return result;
   if (result & (IS_DEVICE | IS_NETWORK))
@@ -1065,7 +1078,7 @@ int frank_dos_resolve(dos_far_ptr fname, char *out, size_t capacity)
 
 COUNT DosLfnDelete(dos_far_ptr fname)
 {
-  const COUNT result = resolve_lfn_path(fname, false);
+  const COUNT result = resolve_lfn_path(fname, 0);
   if (result < 0)
     return result;
   if (result & IS_DEVICE)
@@ -1567,14 +1580,18 @@ COUNT DosGetCuDir(UBYTE drive, dos_far_ptr dst)
    Migrated from upstream dosfns.c; network-redirector branch dropped in
    the same style already used above for DosMkRmdir/DosRenameTrue in
    this file (no network_redirector() in this port). */
+static COUNT change_to_pri_path(COUNT result);
 COUNT DosChangeDir(dos_far_ptr s)
 {
   COUNT result;
 
   result = truename_guest(s, pri_path_far(), CDS_MODE_CHECK_DEV_PATH);
   dpb_watch_check_chain("DosChangeDir");
-  if (result < SUCCESS)
-    return DE_PATHNOTFND;
+  return result < SUCCESS ? DE_PATHNOTFND : change_to_pri_path(result);
+}
+
+static COUNT change_to_pri_path(COUNT result)
+{
 
   set_fcbname_ref(pri_path_ref());
 
@@ -1806,6 +1823,513 @@ COUNT DosSetFtimeSft(int sft_idx, ddate dp, dtime tp)
   sft.date(dp);
   sft.time(tp);
 
+  return SUCCESS;
+}
+
+/* ------------------------------------------------------------------
+   The functions for long names, INT 21h AX=71xxh. On a drive of a
+   redirector they return DE_INVLDFUNC: the program goes on with the
+   ones for short names.
+   ------------------------------------------------------------------ */
+
+static void store_string(dos_far_ptr to, const char *s)
+{
+  const uint32_t segment = (uint32_t)FP_SEG(to) << 4;
+  UWORD at = FP_OFF(to);
+  do
+    pstore8(segment + at++, (UBYTE)*s);
+  while (*s++);
+}
+
+/* Is there no more than X:\ ? */
+static bool lfn_is_root(void) { return lfn_path[3] == 0; }
+
+COUNT DosLfnMkRmdir(dos_far_ptr dir, BOOL make)
+{
+  const COUNT result = resolve_lfn_path(dir, make ? 1 : 0);
+  if (result < 0)
+    return result;
+  if ((result & IS_DEVICE) || lfn_is_root())
+    return DE_ACCESS;
+  return make ? dos_mkdir_long_ref(pri_path_ref(), lfn_name) : dos_rmdir_ref(pri_path_ref());
+}
+
+COUNT DosLfnChangeDir(dos_far_ptr dir)
+{
+  const COUNT result = resolve_lfn_path(dir, 0);
+  if (result < 0)
+    return result == DE_INVLDFUNC ? result : DE_PATHNOTFND;
+  return change_to_pri_path(result);
+}
+
+COUNT DosLfnRename(dos_far_ptr path1, dos_far_ptr path2)
+{
+  COUNT result = resolve_lfn_path(path1, 0);
+  if (result < 0)
+    return result;
+  if (result & IS_DEVICE)
+    return DE_FILENOTFND;
+  char from[FDOS_PATHLEN];
+  strcpy(from, lfn_path);
+  result = resolve_lfn_path(path2, LFN_KEEP);
+  if (result < 0)
+    return result;
+  if (result & IS_DEVICE)
+    return DE_FILENOTFND;
+  if (from[0] != lfn_path[0])
+    return DE_DEVICE;
+  if (lfn_is_root())
+    return DE_ACCESS;
+  return dos_rename_long_ref(fdos_path_native(from), pri_path_ref(), D_ALL, lfn_name);
+}
+
+/* The path in lfn_path with its long names, from offset on; to[] may hold
+ * no more than 260 bytes, or 384 for the commander. lfn_name has the last
+ * part if it is not there. */
+extern UBYTE dos_lfn_utf8;
+static COUNT store_long_path(dos_far_ptr to, size_t offset, bool missing)
+{
+  /* lfn_input is free by now */
+  size_t capacity = dos_lfn_utf8 ? sizeof(lfn_input) : 260;
+  size_t length = 3;
+  char parent[FDOS_PATHLEN];
+  const char *tail = NULL;
+  if (missing)
+  {
+    /* to the end of the buffer: lfn_name is for the other parts now */
+    BOOL lost;
+    if (!lfn_name[0])
+    {
+      const char *const last = strrchr(lfn_path, '\\') + 1;
+      dos_lfn_decode(last, lfn_name);
+    }
+    const int n = dos_lfn_encode(lfn_name, lfn_input, capacity, &lost);
+    if (n < 0 || (size_t)n + 8 > capacity)
+      return DE_PATHNOTFND;
+    capacity -= (size_t)n + 1;
+    tail = (const char *)memmove(lfn_input + capacity, lfn_input, (size_t)n + 1);
+  }
+  memcpy(lfn_input, lfn_path, 3);
+  lfn_input[3] = 0;
+  for (const char *p = lfn_path + 3; *p; )
+  {
+    const char *end = strchr(p, '\\');
+    const size_t n = end ? (size_t)(end - p) : strlen(p);
+    char alias[13];
+    const size_t before = p == lfn_path + 3 ? 3 : (size_t)(p - lfn_path) - 1;
+    if (n >= sizeof(alias))
+      return DE_PATHNOTFND;
+    memcpy(alias, p, n);
+    alias[n] = 0;
+    memcpy(parent, lfn_path, before);
+    parent[before] = 0;
+    if (length > 3)
+    {
+      if (length + 1 >= capacity)
+        return DE_PATHNOTFND;
+      lfn_input[length++] = '\\';
+    }
+    if (missing && !end)
+    {
+      memmove(lfn_input + length, tail, strlen(tail) + 1);
+      break;
+    }
+    const int status = dos_lfn_entry_name(parent, alias, lfn_name);
+    BOOL lost = FALSE;
+    int got = status == SUCCESS
+                  ? dos_lfn_encode(lfn_name, lfn_input + length, capacity - length, &lost) : status;
+    if (status == SUCCESS && lost && length + n < capacity)
+    {
+      /* what the code page has not would not be found again */
+      strcpy(lfn_input + length, alias);
+      got = (int)n;
+    }
+    if (got < 0)
+      return got == -1 ? DE_PATHNOTFND : (COUNT)got;
+    length += (size_t)got;
+    p += n + (end != NULL);
+  }
+  store_string(to, lfn_input + offset);
+  return SUCCESS;
+}
+
+COUNT DosLfnGetCuDir(UBYTE drive, dos_far_ptr to)
+{
+  if (drive-- == 0)
+    drive = (UBYTE)dosfns_idata.default_drive();
+  const char name[] = {(char)('A' + (drive & 0x1f)), ':', 0};
+  const COUNT result = fdos_truename_native(name, lfn_path, CDS_MODE_SKIP_PHYSICAL);
+  if (result < SUCCESS)
+    return DE_INVLDDRV;
+  if (result & IS_NETWORK)
+    return DE_INVLDFUNC;
+  /* A directory of JOIN or SUBST is not where its path is: its short names */
+  const COUNT physical = fdos_truename_native(name, lfn_input, 0);
+  if (physical < SUCCESS || strcmp(lfn_input, lfn_path))
+  {
+    store_string(to, lfn_path[2] ? lfn_path + 3 : "");
+    return SUCCESS;
+  }
+  return store_long_path(to, 3, false);
+}
+
+/* AX=7160h: kind 0 the full path, 1 by short names, 2 by long ones */
+COUNT DosLfnTruename(dos_far_ptr from, dos_far_ptr to, unsigned kind)
+{
+  COUNT result = resolve_lfn_path(from, kind ? 0 : LFN_KEEP);
+  if (kind == 0 && result == DE_PATHNOTFND)
+  {
+    /* wildcards are allowed in what is not looked up */
+    result = resolve_lfn_path(from, LFN_MASK);
+    if (result < 0)
+      return result;
+    if (!lfn_mask || !strpbrk(lfn_mask, "*?") || dos_lfn_decode(lfn_mask, lfn_name) <= 0)
+      return DE_PATHNOTFND;
+    const size_t n = strlen(lfn_path);
+    if (n + 3 > sizeof(lfn_path))
+      return DE_PATHNOTFND;
+    strcpy(lfn_path + n, n == 3 ? "_" : "\\_");
+    return store_long_path(to, 0, true);
+  }
+  if (result < 0)
+    return result;
+  if (result & IS_DEVICE)
+  {
+    guest_read_block(pri_path_ref().guest_linear, lfn_path, sizeof(lfn_path));
+    store_string(to, lfn_path);
+    return SUCCESS;
+  }
+  if (kind == 1)
+  {
+    store_string(to, lfn_path);
+    return SUCCESS;
+  }
+  return store_long_path(to, 0, !lfn_exists);
+}
+
+/* AX=7143h: BL 1, 3, 5, 7 set the attributes and the times of the last
+ * write, access and of creation, 2, 4, 6, 8 get a size and the times. */
+COUNT DosLfnFileAttr(dos_far_ptr name, unsigned what, UWORD *cx, UWORD *si, UWORD *di,
+                     ULONG *size)
+{
+  COUNT result = resolve_lfn_path(name, 0);
+  if (result < 0)
+    return result;
+  if (result & IS_DEVICE)
+    return DE_FILENOTFND;
+  if (what == 1)
+    return dos_setfattr_ref(pri_path_ref(), *cx);
+  struct dirent entry;
+  result = (COUNT)dos_get_entry(lfn_path, &entry);
+  if (result < 0)
+    return result;
+  switch (what)
+  {
+    case 2:
+    {
+      UWORD free_clusters, sector, clusters;
+      const UWORD spc = DosGetFree((UBYTE)(lfn_path[0] - 'A' + 1), &free_clusters, &sector, &clusters);
+      const ULONG unit = spc == 0xffff ? 1 : (ULONG)spc * sector;
+      *size = (entry.dir_size + unit - 1) / unit * unit;
+      return SUCCESS;
+    }
+    case 3: entry.dir_time = *cx; entry.dir_date = *di; break;
+    case 4: *cx = entry.dir_time; *di = entry.dir_date; return SUCCESS;
+    case 5: entry.dir_accdate = *di; break;
+    case 6: *di = entry.dir_accdate; return SUCCESS;
+    case 7:
+      entry.dir_crtime = *cx;
+      entry.dir_crdate = *di;
+      entry.dir_crtimems = (UBYTE)*si;
+      break;
+    case 8:
+      *cx = entry.dir_crtime;
+      *di = entry.dir_crdate;
+      *si = entry.dir_crtimems;
+      return SUCCESS;
+    default: return DE_INVLDFUNC;
+  }
+  return (COUNT)dos_put_entry(lfn_path, &entry);
+}
+
+/* ---- searching */
+
+enum { LFN_SEARCHES = 32, LFN_SEARCH_BASE = 0x7100 };
+static struct dos_lfn_search *lfn_searches[LFN_SEARCHES];
+
+/* A process ends, and with it the searches that it has not closed */
+void dos_lfn_process_end(UWORD psp)
+{
+  for (unsigned i = 0; i < LFN_SEARCHES; ++i)
+    if (lfn_searches[i] && lfn_searches[i]->psp == psp)
+    {
+      free(lfn_searches[i]);
+      lfn_searches[i] = NULL;
+    }
+}
+
+/* 100 ns since 1601 from the date and time of DOS, and back */
+static uint64_t dos_to_filetime(ddate date, dtime time, unsigned hundredths)
+{
+  static const UWORD before[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+  if (!date)
+    return 0;
+  const unsigned year = 1980 + (date >> 9), month = ((date >> 5) & 15) ? (date >> 5) & 15 : 1;
+  const unsigned y = year - 1601;
+  const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+  const ULONG days = y * 365 + y / 4 - y / 100 + y / 400 + before[(month - 1) % 12] +
+                     (leap && month > 2) + (date & 31) - ((date & 31) != 0);
+  return ((uint64_t)days * 86400 + (time >> 11) * 3600u + ((time >> 5) & 63) * 60u +
+          (time & 31) * 2u) * 10000000u + hundredths * 100000u;
+}
+
+static bool filetime_to_dos(uint64_t t, UWORD *date, UWORD *time, UWORD *hundredths)
+{
+  const uint64_t units = t / 100000u;           /* of 10 ms */
+  const ULONG seconds = (ULONG)(units / 100 % 86400);
+  ULONG days = (ULONG)(units / 8640000);
+  unsigned year = 1601;
+  for (;; ++year)
+  {
+    const unsigned n = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 366 : 365;
+    if (days < n)
+      break;
+    days -= n;
+    if (year > 2107)
+      return false;
+  }
+  if (year < 1980 || year > 2107)
+    return false;
+  const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+  unsigned month = 1;
+  for (;; ++month)
+  {
+    const unsigned n = month == 2 ? 28 + leap : month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;
+    if (days < n)
+      break;
+    days -= n;
+  }
+  *date = (UWORD)((year - 1980) << 9 | month << 5 | (days + 1));
+  *time = (UWORD)(seconds / 3600 << 11 | (seconds / 60 % 60) << 5 | (seconds % 60) / 2);
+  *hundredths = (UWORD)((seconds & 1) * 100 + units % 100);
+  return true;
+}
+
+static void store_time(uint32_t at, ddate date, dtime time, unsigned hundredths, bool dos)
+{
+  const uint64_t t = dos ? (uint64_t)((ULONG)date << 16 | time) : dos_to_filetime(date, time, hundredths);
+  pstore32(at, (ULONG)t);
+  pstore32(at + 4, (ULONG)(t >> 32));
+}
+
+/* The record of 318 bytes. The short name is always in it. */
+static COUNT lfn_found(struct dirent *entry, dos_far_ptr to, bool dos_dates, UWORD *lost)
+{
+  const uint32_t at = dosfns_far_linear(to);
+  char alias[FNAME_SIZE + FEXT_SIZE + 2];
+  BOOL unknown = FALSE;
+  ConvertName83ToNameSZ(alias, entry->dir_name);
+  /* lfn_input is free: a mask is kept as UTF-16 */
+  if (dos_lfn_encode(lfn_name, lfn_input, 260, &unknown) < 0)
+  {
+    strcpy(lfn_input, alias);
+    unknown = TRUE;
+  }
+  guest_fill_block(at, 0, 0x2c);
+  pstore32(at, entry->dir_attrib);
+  store_time(at + 4, entry->dir_crdate, entry->dir_crtime, entry->dir_crtimems, dos_dates);
+  store_time(at + 12, entry->dir_accdate, 0, 0, dos_dates);
+  store_time(at + 20, entry->dir_date, entry->dir_time, 0, dos_dates);
+  pstore32(at + 32, entry->dir_size);
+  guest_write_block(at + 0x2c, lfn_input, strlen(lfn_input) + 1);
+  guest_write_block(at + 0x130, alias, strlen(alias) + 1);
+  *lost = unknown;
+  return SUCCESS;
+}
+
+/* A handle, or an error */
+long DosLfnFindFirst(dos_far_ptr name, UWORD attributes, dos_far_ptr to, bool dos_dates,
+                     UWORD *lost)
+{
+  const COUNT result = resolve_lfn_path(name, LFN_MASK);
+  if (result < 0)
+    return result;
+  if (!lfn_mask)
+    return DE_FILENOTFND;
+  const int length = dos_lfn_decode(lfn_mask, lfn_name);
+  if (length <= 0)
+    return DE_FILENOTFND;
+  unsigned slot = 0;
+  while (slot < LFN_SEARCHES && lfn_searches[slot])
+    ++slot;
+  if (slot == LFN_SEARCHES)
+    return DE_TOOMANY;
+  struct dos_lfn_search *const search = (struct dos_lfn_search *)malloc(
+      offsetof(struct dos_lfn_search, mask) + ((size_t)length + 1) * sizeof(UNICODE));
+  if (!search)
+    return DE_NOMEM;
+  memcpy(search->mask, lfn_name, ((size_t)length + 1) * sizeof(UNICODE));
+  search->psp = dosfns_idata.cu_psp();
+  search->allowed = (UBYTE)attributes;
+  search->required = (UBYTE)(attributes >> 8) & 0x3f;
+  struct dirent entry;
+  int status = dos_lfn_find_open(lfn_path, search);
+  if (status == SUCCESS)
+    status = dos_lfn_find_next(search, &entry, lfn_name);
+  if (status != SUCCESS)
+  {
+    free(search);
+    return status == DE_NFILES ? DE_FILENOTFND : status;
+  }
+  lfn_found(&entry, to, dos_dates, lost);
+  lfn_searches[slot] = search;
+  return LFN_SEARCH_BASE + (long)slot;
+}
+
+COUNT DosLfnFindNext(UWORD handle, dos_far_ptr to, bool dos_dates, UWORD *lost)
+{
+  const unsigned slot = handle - LFN_SEARCH_BASE;
+  if (slot >= LFN_SEARCHES || !lfn_searches[slot])
+    return DE_INVLDHNDL;
+  struct dirent entry;
+  const int status = dos_lfn_find_next(lfn_searches[slot], &entry, lfn_name);
+  return status == SUCCESS ? lfn_found(&entry, to, dos_dates, lost)
+                           : (COUNT)status;
+}
+
+COUNT DosLfnFindClose(UWORD handle)
+{
+  const unsigned slot = handle - LFN_SEARCH_BASE;
+  if (slot >= LFN_SEARCHES || !lfn_searches[slot])
+    return DE_INVLDHNDL;
+  free(lfn_searches[slot]);
+  lfn_searches[slot] = NULL;
+  return SUCCESS;
+}
+
+/* AX=7141h with SI=1: all the files that the mask has */
+COUNT DosLfnDeleteAll(dos_far_ptr name, UWORD attributes)
+{
+  const COUNT result = resolve_lfn_path(name, LFN_MASK);
+  if (result < 0)
+    return result;
+  if (!lfn_mask || dos_lfn_decode(lfn_mask, lfn_name) <= 0)
+    return DE_FILENOTFND;
+  size_t length = 0;
+  while (lfn_name[length])
+    ++length;
+  struct dos_lfn_search *const search = (struct dos_lfn_search *)malloc(
+      offsetof(struct dos_lfn_search, mask) + (length + 1) * sizeof(UNICODE));
+  if (!search)
+    return DE_NOMEM;
+  memcpy(search->mask, lfn_name, (length + 1) * sizeof(UNICODE));
+  search->allowed = (UBYTE)attributes & ~(D_DIR | D_VOLID);
+  search->required = (UBYTE)(attributes >> 8) & 0x3f;
+  const size_t n = strlen(lfn_path);
+  struct dirent entry;
+  bool any = false;
+  int status = dos_lfn_find_open(lfn_path, search);
+  while (status == SUCCESS &&
+         (status = dos_lfn_find_next(search, &entry, lfn_name)) == SUCCESS)
+  {
+    char alias[FNAME_SIZE + FEXT_SIZE + 2];
+    ConvertName83ToNameSZ(alias, entry.dir_name);
+    if (n + 1 + strlen(alias) >= sizeof(lfn_path))
+      status = DE_PATHNOTFND;
+    else
+    {
+      strcpy(lfn_path + n, n == 3 ? "" : "\\");
+      strcat(lfn_path, alias);
+      status = dos_delete_ref(fdos_path_native(lfn_path), D_ALL);
+      any = true;
+    }
+  }
+  free(search);
+  return status == DE_NFILES ? (any ? SUCCESS : DE_FILENOTFND) : (COUNT)status;
+}
+
+/* ---- the rest */
+
+/* AX=71A0h: what the disk of X:\ can do */
+COUNT DosLfnVolume(dos_far_ptr root, dos_far_ptr to, UWORD size)
+{
+  const COUNT result = resolve_lfn_path(root, 0);
+  if (result < 0)
+    return result;
+  const cds_ref drive(dosfns_idata.current_ldt());
+  const dos_far_ptr dpb = drive.dpb();
+  const char *const name = !far_is_null(dpb) && dpb_ref(dpb).is_fat32() ? "FAT32" : "FAT";
+  if (size > strlen(name))
+    store_string(to, name);
+  return SUCCESS;
+}
+
+/* AX=71A6h: a file by its handle */
+COUNT DosLfnHandleInfo(UWORD handle, dos_far_ptr to)
+{
+  const dos_far_ptr entry = get_sft(handle);
+  if (far_is_end(entry))
+    return DE_INVLDHNDL;
+  const sft_ref sft(entry);
+  if (sft.flags() & (SFT_FDEVICE | SFT_FSHARED))
+    return DE_INVLDFUNC;
+  const uint32_t at = dosfns_far_linear(to);
+  guest_fill_block(at, 0, 52);
+  pstore32(at, sft.attrib());
+  store_time(at + 20, sft.date(), sft.time(), 0, false);
+  pstore32(at + 28, sft.flags() & 0x1f);                /* the disk */
+  pstore32(at + 36, sft.size());
+  pstore32(at + 40, 1);
+  pstore32(at + 44, sft.dir_sector());
+  pstore32(at + 48, sft.dir_index());
+  return SUCCESS;
+}
+
+/* AX=71A7h: the time at DS:SI to CX, DX and BH, or back to ES:DI */
+COUNT DosLfnTimeToDos(dos_far_ptr from, UWORD *date, UWORD *time, UWORD *hundredths)
+{
+  const uint32_t at = dosfns_far_linear(from);
+  const uint64_t t = (uint64_t)pload32(at + 4) << 32 | pload32(at);
+  return filetime_to_dos(t, date, time, hundredths) ? SUCCESS : DE_INVLDDATA;
+}
+
+COUNT DosLfnTimeFromDos(UWORD date, UWORD time, UWORD hundredths, dos_far_ptr to)
+{
+  store_time(dosfns_far_linear(to), date, time, hundredths, false);
+  return SUCCESS;
+}
+
+/* AX=71A8h: a short name for a long one, without looking at the disk */
+COUNT DosLfnShortName(dos_far_ptr from, dos_far_ptr to, bool with_dot)
+{
+  const uint32_t linear = dosfns_far_linear(from);
+  const size_t size = guest_strnlen_block(linear, 256);
+  char name[11], text[FNAME_SIZE + FEXT_SIZE + 2];
+  if (size == 0 || size >= 256)
+    return DE_INVLDDATA;
+  guest_read_block(linear, lfn_input, size);
+  lfn_input[size] = 0;
+  const char *dot = strrchr(lfn_input, '.');
+  if (dot == lfn_input)
+    dot = NULL;
+  memset(name, ' ', sizeof(name));
+  unsigned n = 0, limit = 8;
+  for (const char *p = lfn_input; *p; ++p)
+  {
+    const UBYTE ch = DosUpFChar((UBYTE)*p);
+    if (p == dot)
+    {
+      n = 8;
+      limit = 11;
+    }
+    else if (n < limit && ch > ' ' && ch != '.')
+      name[n++] = strchr("\"[]:|<>+=;,*?/\\", ch) ? '_' : (char)ch;
+  }
+  ConvertName83ToNameSZ(text, name);
+  if (with_dot)
+    store_string(to, text);
+  else
+    guest_write_block(dosfns_far_linear(to), name, sizeof(name));
   return SUCCESS;
 }
 

@@ -1,0 +1,47 @@
+C:\S\First long directory
+SOMELO~1.TEX           5 some long text file.text
+ANOTHE~1.TEX           5 another text file.text
+SHORT.TXT              7
+some long text file.text
+another text file.text
+one
+some long text file.text => ..\copied under a long name.c
+1 file(s) copied.
+some long text file.text => ..\Plain\some long text file.text
+another text file.text => ..\Plain\another text file.text
+2 file(s) copied.
+some long text file.text => ..\some long text file.back
+another text file.text => ..\another text file.back
+2 file(s) copied.
+FIRSTL~1      <DIR>      First long directory
+PLAIN         <DIR>      Plain
+COPIED~1.C             5 copied under a long name.c
+SOMELO~1.BAC           5 some long text file.back
+ANOTHE~1.BAC           5 another text file.back
+[FIRSTL~1    ][PLAIN       ]COPIED~1.C    SOMELO~1.BAC  ANOTHE~1.BAC  
+RENAME~1.NEW           5 renamed to this one.newext
+SOMELO~1.NEW           5 some long text file.newext
+SHORT.TXT              7 Short.Txt
+exists
+nul
+RENAME~1.NEW
+SOMELO~1.NEW
+two
+one
+"C:\S\some long text file.back"
+"C:\S\another text file.back"
+C:\L\LFN.COM => ..\My long program name.com
+1 file(s) copied.
+47 -0100 S\First long directory
+47 -0100 S
+batch a long batch file parameter
+C:\S
+Deleting file "copied under a long name.c".
+FIRSTL~1      <DIR>      First long directory
+PLAIN         <DIR>      Plain
+MYLONG~1.COM        1804 My long program name.com
+ALONGB~1.BAT          19 a long batch file.bat
+MYLONG~1.COM        1804 My long program name.com
+ALONGB~1.BAT          19 a long batch file.bat
+C:\S\ALONGB~1.BAT
+done

@@ -107,8 +107,7 @@ static void draw_hex(const doc_t *doc, uint32_t top, int y0, int h) {
 }
 
 void cmdr_view(const char *path) {
-    char native[128];
-    int f = dos_encode(path, native, sizeof native) ? fdc_open(native) : -1;
+    int f = fdc_open(path);
     if (f < 0) {
         ui_msg(&UI_ERROR, "View", "Cannot open the file", "OK");
         return;

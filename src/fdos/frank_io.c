@@ -149,7 +149,8 @@ int frank_fd_rename(void *scratch, const char *from, const char *to)
     if (rc < 0) return rc;
     rc = stage_path(scratch, FRANK_PATH_MAX, to);
     if (rc < 0) return rc;
-    /* The FDOS long-filename backend has open/delete but no LFN rename. */
+    rc = DosLfnRename(scratch_far(scratch, 0), scratch_far(scratch, FRANK_PATH_MAX));
+    if (rc != DE_INVLDFUNC) return rc;
     return DosRename(scratch_far(scratch, 0), scratch_far(scratch, FRANK_PATH_MAX));
 }
 
@@ -218,45 +219,16 @@ int frank_fd_find(void *scratch, const char *dir, uint8_t state[FRANK_DTA_SIZE],
     return find_entry(scratch, pattern, state, info);
 }
 
-/* FDOS currently creates directories via its 8.3 service. Resolve the
- * parent (possibly LFN), reject a non-8.3 leaf instead of truncating it. */
-static bool short_leaf(const char *s)
-{
-    unsigned base = 0, ext = 0;
-    bool dot = false;
-    for (; *s; ++s) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '.' && !dot && base) { dot = true; continue; }
-        if (c <= ' ' || c >= 127 || strchr("\"*+,/:;<=>?[\\]|.", c)) return false;
-        if (dot) { if (++ext > 3) return false; }
-        else if (++base > 8) return false;
-    }
-    return base && (!dot || ext);
-}
 int frank_fd_mkdir(void *scratch, const char *path)
 {
-    char parent[FRANK_PATH_MAX], canon[FRANK_PATH_MAX];
+    char name[FRANK_PATH_MAX];
     size_t n = strlen(path);
-    if (!n || n >= sizeof parent) return DE_PATHNOTFND;
-    memcpy(parent, path, n + 1);
-    while (n > 1 && (parent[n-1] == '\\' || parent[n-1] == '/')) parent[--n] = 0;
-    size_t cut = n;
-    while (cut && parent[cut-1] != '/' && parent[cut-1] != '\\' && parent[cut-1] != ':') --cut;
-    const char *leaf = path + cut;
-    char name[13];
-    if (n - cut >= sizeof name) return DE_INVLDPARM;
-    memcpy(name, leaf, n - cut); name[n - cut] = 0;
-    if (!short_leaf(name)) return DE_INVLDPARM;
-    if (cut) parent[cut] = 0; else strcpy(parent, ".");
-    int rc = frank_fd_resolve(scratch, parent, canon);
+    if (!n || n >= sizeof name) return DE_PATHNOTFND;
+    memcpy(name, path, n + 1);
+    while (n > 1 && (name[n-1] == '\\' || name[n-1] == '/')) name[--n] = 0;
+    int rc = stage_path(scratch, 0, name);
     if (rc < 0) return rc;
-    if (!(rc & D_DIR)) return DE_PATHNOTFND;
-    n = strlen(canon);
-    if (!n || n + 1 + strlen(name) >= sizeof canon) return DE_PATHNOTFND;
-    if (canon[n-1] != '\\') canon[n++] = '\\';
-    strcpy(canon+n, name);
-    rc = stage_path(scratch, 0, canon);
-    return rc < 0 ? rc : DosMkRmdir(scratch_far(scratch, 0), 0x39);
+    return DosLfnMkRmdir(scratch_far(scratch, 0), TRUE);
 }
 int frank_fd_rmdir(void *scratch, const char *path)
 {

@@ -117,9 +117,7 @@ void doc_free(doc_t *d) {
 /* ---- files ---- */
 
 bool doc_load(doc_t *d, const char *path) {
-    char file[128];
-    if (!dos_encode(path,file,sizeof file)) return false;
-    int f = fdc_open(file);
+    int f = fdc_open(path);
     if (f < 0) return false;
     remove_lines(d, 0, d->n);
     if (!insert_lines(d, 0, 1)) { fdc_close(f); return false; }

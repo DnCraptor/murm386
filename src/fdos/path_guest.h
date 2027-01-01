@@ -67,7 +67,26 @@ int find_fname_ref(fdos_path_ref path, int attr, f_node_ptr fnp);
 int dos_open_ref(fdos_path_ref path, unsigned flags, unsigned attrib, int fd,
                  const UNICODE *long_name);
 int dos_lfn_component(const char *parent, const char *name, UNICODE *wide,
-                      char *short_name, BOOL directory, BOOL create);
+                      char *short_name, BOOL directory, int create);
+#define LFN_KEEP 2
+int dos_lfn_decode(const char *name, UNICODE *wide);
+int dos_lfn_encode(const UNICODE *wide, char *out, size_t capacity, BOOL *lost);
+int dos_lfn_entry_name(const char *parent, const char *alias, UNICODE *wide);
+/* A search by AX=714Eh: what it keeps between two calls */
+struct dos_lfn_search {
+  CLUSTER directory;
+  UWORD psp;
+  UWORD entry;
+  UBYTE drive, allowed, required;
+  UNICODE mask[1];              /* as long as it is */
+};
+int dos_lfn_find_open(const char *path, struct dos_lfn_search *search);
+int dos_lfn_find_next(struct dos_lfn_search *search, struct dirent *dir, UNICODE *wide);
+int dos_get_entry(const char *path, struct dirent *dir);
+int dos_put_entry(const char *path, const struct dirent *dir);
+COUNT dos_rename_long_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib,
+                          const UNICODE *name);
+COUNT dos_mkdir_long_ref(fdos_path_ref dir, const UNICODE *name);
 COUNT dos_rename_ref(fdos_path_ref path1, fdos_path_ref path2, int attrib);
 COUNT dos_getfattr_ref(fdos_path_ref name);
 COUNT dos_setfattr_ref(fdos_path_ref name, UWORD attrp);

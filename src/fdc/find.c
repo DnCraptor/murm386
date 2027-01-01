@@ -86,9 +86,9 @@ bool find_size(const char *dir, uint64_t *bytes) {
 }
 
 /* ---- the tree */
-enum { MAX_LEVEL = 30, NAME = 40 };
-typedef struct { char name[NAME]; uint8_t level, last; uint32_t lines; } dir_t;
-typedef struct { wait_t w; dir_t *d; int n, cap; bool full; } tree_ctx;
+enum { MAX_LEVEL = 30 };
+typedef struct { const char *name; uint8_t level, last; uint32_t lines; } dir_t;
+typedef struct { wait_t w; dir_t *d; int n, cap; bool full; fsx_names_t *names; } tree_ctx;
 
 static int add_dir(void *ctx, const char *path, const fsx_entry_t *e, int level) {
     tree_ctx *c = ctx;
@@ -100,9 +100,11 @@ static int add_dir(void *ctx, const char *path, const fsx_entry_t *e, int level)
         if (!d) { c->full = true; return STOP; }
         c->d = d, c->cap = cap;
     }
-    dir_t *d = &c->d[c->n++];
+    dir_t *d = &c->d[c->n];
     memset(d, 0, sizeof *d);
-    strncpy(d->name, e->name, NAME - 1);
+    d->name = fsx_keep(&c->names, e->name);
+    if (!d->name) { c->full = true; return STOP; }
+    c->n++;
     d->level = (uint8_t)(level + 1);
     return level + 1 < MAX_LEVEL ? GO_ON : NOT_INTO;
 }
@@ -111,12 +113,12 @@ static void tree_line(void *ctx, int i, char *out, int cap) {
     const tree_ctx *c = ctx;
     const dir_t *d = &c->d[i];
     int o = 0;
-    for (int l = 1; l <= d->level && o < cap - NAME - 12; l++) {
+    for (int l = 1; l <= d->level && o < cap - 24; l++) {
         const char *s = l == d->level ? (d->last ? "└──" : "├──") : (d->lines >> l & 1) ? "│  " : "   ";
         strcpy(out + o, s);
         o += (int)strlen(s);
     }
-    strcpy(out + o, d->name);
+    utf8_copy(out + o, cap - o, d->name, cap);
 }
 
 static void tree_path(const tree_ctx *c, int i, char *out, int cap) {
@@ -140,8 +142,9 @@ bool find_tree(char *path) {
     if (c->d) {
         char at[FSX_PATH];
         c->cap = 64, c->n = 1;
-        snprintf(c->d[0].name, NAME, "%.3s", path);
-        strcpy(at, c->d[0].name);
+        snprintf(at, sizeof at, "%.3s", path);
+        c->d[0].name = fsx_keep(&c->names, at);
+        if (!c->d[0].name) c->d[0].name = "C:\\";
         walk(at, 0, true, add_dir, c);
         waited(&c->w);
         uint32_t more = 0;                  /* the levels that go on below */
@@ -161,6 +164,7 @@ bool find_tree(char *path) {
         while (cur >= 0 && k.code != KEY_ENTER);
         if (cur >= 0) tree_path(c, cur, path, FSX_PATH), ok = true;
     }
+    fsx_forget(&c->names);
     free(c->d);
     free(c);
     return ok;
@@ -210,7 +214,7 @@ bool wild(const char *m, const char *s) {
     return false;
 }
 
-typedef struct { char path[172]; uint32_t size; uint16_t date, time; } hit_t;
+typedef struct { const char *path; uint32_t size; uint16_t date, time; } hit_t;
 typedef struct {
     wait_t w;
     const char *mask;
@@ -219,6 +223,7 @@ typedef struct {
     uint8_t *buffer;
     hit_t *h;
     int n, cap;
+    fsx_names_t *names;
 } find_ctx;
 enum { BUFFER = 16384 };
 
@@ -230,12 +235,10 @@ static uint8_t small(uint8_t c) {
 }
 
 static bool contains(find_ctx *c, const char *path) {
-    char name[128];
     const int keep = c->text_n - 1;
     int have = 0, got;
     bool found = false;
-    if (!dos_encode(path, name, sizeof name)) return false;
-    const int f = fdc_open(name);
+    const int f = fdc_open(path);
     if (f < 0) return false;
     while (!found && (got = fdc_read(f, c->buffer + have, BUFFER - have)) > 0) {
         for (int i = have; i < have + got; i++) c->buffer[i] = small(c->buffer[i]);
@@ -261,7 +264,7 @@ static int add_hit(void *ctx, const char *path, const fsx_entry_t *e, int level)
     (void)level;
     if (!waiting(&c->w, "Find File", "Searching", path)) return STOP;
     if (!wild(c->mask, e->name)) return GO_ON;
-    if (!fsx_join(path, e->name, full) || strlen(full) >= sizeof c->h->path) return GO_ON;
+    if (!fsx_join(path, e->name, full)) return GO_ON;
     if (c->text_n && ((e->attr & AM_DIR) || !contains(c, full))) return GO_ON;
     if (c->n == c->cap) {
         const int cap = c->cap ? 2 * c->cap : 32;
@@ -269,8 +272,10 @@ static int add_hit(void *ctx, const char *path, const fsx_entry_t *e, int level)
         if (!h) return STOP;
         c->h = h, c->cap = cap;
     }
-    hit_t *h = &c->h[c->n++];
-    strcpy(h->path, full);
+    hit_t *h = &c->h[c->n];
+    h->path = fsx_keep(&c->names, full);
+    if (!h->path) return STOP;
+    c->n++;
     h->size = e->attr & AM_DIR ? UINT32_MAX : e->size;
     h->date = e->date, h->time = e->time;
     return GO_ON;
@@ -320,6 +325,7 @@ bool find_files(char *dir, char *mask, int mask_cap, char *what, int what_cap, v
             }
         }
     }
+    fsx_forget(&c->names);
     free(c->buffer);
     free(c->h);
     free(c);

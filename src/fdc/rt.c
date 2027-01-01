@@ -75,6 +75,10 @@ uint8_t phys_read8(uint32_t linear) { return pload8(linear); }
 uint16_t phys_read16(uint32_t linear) { return pload16(linear); }
 void phys_write16(uint32_t linear, uint16_t value) { pstore16(linear, value); }
 void phys_write(uint32_t linear, const void *data, size_t size) { guest_write_block(linear, data, size); }
+void phys_read(uint32_t linear, void *data, size_t size) { guest_read_block(linear, data, size); }
+
+extern uint8_t dos_lfn_utf8;    /* src/fdos/fatfs.cpp */
+void fdc_long_names(bool on) { dos_lfn_utf8 = on; }
 
 uint32_t dos_yield(void) {
     regs_t r = {0};
@@ -98,23 +102,6 @@ static bool set_path(const char *name) {
     if (!name || strlen(name) >= sizeof RT->low.path) return false;
     strcpy(RT->low.path, name);
     return true;
-}
-
-int fdc_open(const char *name) {
-    if (!set_path(name)) return -1;
-    regs_t r = {.ax = 0x716c, .dx = 1, .si = LOW(path)};    /* a long name, too */
-    int err = dos_call(&r);
-    if (err == 0x7100) {
-        r = (regs_t){.ax = 0x3d00, .dx = LOW(path)};
-        err = dos_call(&r);
-    }
-    return err ? -1 : r.ax;
-}
-
-int fdc_create(const char *name) {
-    if (!set_path(name)) return -1;
-    regs_t r = {.ax = 0x3c00, .dx = LOW(path)};
-    return dos_call(&r) ? -1 : r.ax;
 }
 
 /* Through a block of DOS that is there only now: programs have all the rest */
@@ -159,17 +146,6 @@ int32_t fdc_seek(int handle, int32_t offset, int origin) {
 int32_t fdc_length(int handle) {
     const int32_t here = fdc_seek(handle, 0, SEEK_CUR), end = fdc_seek(handle, 0, SEEK_END);
     return here < 0 || end < 0 || fdc_seek(handle, here, SEEK_SET) < 0 ? -1 : end;
-}
-
-bool fdc_file(const char *name) {
-    if (!set_path(name)) return false;
-    regs_t r = {.ax = 0x7143, .dx = LOW(path)};
-    int err = dos_call(&r);
-    if (err == 0x7100) {
-        r = (regs_t){.ax = 0x4300, .dx = LOW(path)};
-        err = dos_call(&r);
-    }
-    return !err;
 }
 
 static void print(const char *s) {
