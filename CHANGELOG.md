@@ -2,6 +2,11 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.62
+
+- Quake is about 3% faster with paging ([pull request 1](https://github.com/DnCraptor/murm386/pull/1) by rh1tech, measured there on an M2): x87 instructions that the FPU cannot do go from the traces to C directly, `REP MOVS` and `REP STOS` within a page run from them, traces without room in SRAM wait in PSRAM, and the run of pages that waits longest is in SRAM.
+- XMS has 96 KB less: the traces have them.
+
 ## v1.61
 
 - `FDC` leaves PSRAM while a program runs that it started: the program gets as much XMS as from the prompt. It kept 160 KB and more for its data, and Quake did not start from it with "Only 5.0 megs of memory available". The panels, the command line and the history wait in a small block of DOS memory. FDC still has its memory while its editor builds and runs something, and while `FDMEDIA.COM` shows a file.
