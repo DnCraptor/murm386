@@ -44,4 +44,9 @@ ALONGB~1.BAT          19 a long batch file.bat
 MYLONG~1.COM        1804 My long program name.com
 ALONGB~1.BAT          19 a long batch file.bat
 C:\S\ALONGB~1.BAT
+long
+a name of more than sixty five letters has six rows or more in its directory.text => two
+1 file(s) copied.
+ANAMEO~1.TEX           6 a name of more than sixty five letters has six rows or more in its directory.text
+ANOTHE~1.TEX           6 another name of more than sixty five letters which has also six rows in its directory.text
 done

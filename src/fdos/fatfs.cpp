@@ -1777,6 +1777,18 @@ static void tunnel_put(f_node_ptr fnp, lfn_tunnel *t, unsigned length)
   tunnels[0] = t;
 }
 
+/* dir_read() and dir_write() exchange 05h and E5h in the first byte: E5h is the
+ * mark of what is deleted on the disk, 05h in f_dir. In a row of a long name
+ * this byte is its number, and the fifth row of more than five has 05h. */
+static lfn_entry lfn_row(f_node_ptr fnp)
+{
+  lfn_entry entry;
+  memcpy(&entry, &fnp->f_dir, sizeof(entry));
+  if (entry.lfn_id == (UBYTE)EXT_DELETED)
+    entry.lfn_id = (UBYTE)DELETED;
+  return entry;
+}
+
 COUNT remove_lfn_entries(f_node_ptr fnp)
 {
   unsigned original_diroff = DM_GET16(fnp->f_dmp, dm_entry);
@@ -1794,8 +1806,7 @@ COUNT remove_lfn_entries(f_node_ptr fnp)
     DM_SET16(fnp->f_dmp, dm_entry, (UWORD)(original_diroff - ordinal));
     if (dir_read(fnp) <= 0)
       break;
-    lfn_entry entry;
-    memcpy(&entry, &fnp->f_dir, sizeof(entry));
+    const lfn_entry entry = lfn_row(fnp);
     if (!lfn_metadata(entry) || entry.lfn_checksum != checksum ||
         (entry.lfn_id & ~0x40) != ordinal)
       break;
@@ -1981,8 +1992,7 @@ static int lfn_find(f_node_ptr fnp, const UNICODE *name, unsigned length,
       return status == 0 || status == DE_SEEK ? DE_FILENOTFND : status;
     if (fnp->f_dir.dir_attrib == D_LFN)
     {
-      lfn_entry entry;
-      memcpy(&entry, &fnp->f_dir, sizeof(entry));
+      const lfn_entry entry = lfn_row(fnp);
       const unsigned ordinal = entry.lfn_id & 0x1f;
       if ((entry.lfn_id & 0xe0) == 0x40)
       {
@@ -2287,8 +2297,7 @@ static int lfn_next(f_node_ptr fnp, unsigned *index, UNICODE *wide)
         wide[0] = 0;
       return SUCCESS;
     }
-    lfn_entry entry;
-    memcpy(&entry, &fnp->f_dir, sizeof(entry));
+    const lfn_entry entry = lfn_row(fnp);
     const unsigned ordinal = entry.lfn_id & 0x1f;
     if ((entry.lfn_id & 0xe0) == 0x40 && ordinal && ordinal <= 20)
     {
@@ -2622,6 +2631,8 @@ static int create_lfn_entry(f_node_ptr fnp, fdos_path_ref path,
         else
           entry.lfn_name11_12[i - 11] = ch;
       }
+      if (entry.lfn_id == (UBYTE)DELETED)       /* as lfn_row() */
+        entry.lfn_id = (UBYTE)EXT_DELETED;
       memcpy(&fnp->f_dir, &entry, sizeof(entry));
     }
     if (!dir_write(fnp))

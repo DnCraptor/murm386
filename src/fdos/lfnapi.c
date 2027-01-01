@@ -260,7 +260,8 @@ COUNT lfn_create_entries(UWORD handle, dos_far_ptr lip)
 
     guest_unicode_to_lfn(lip, (UWORD)(i * CHARS_IN_LFN_ENTRY), lfn(fnp));
     lfn(fnp)->lfn_checksum = sfn_checksum;
-    lfn(fnp)->lfn_id = id;
+    /* dir_write() exchanges 05h and E5h, the mark of what is deleted */
+    lfn(fnp)->lfn_id = id == (UBYTE)DELETED ? (UBYTE)EXT_DELETED : id;
     fnp->f_dir.dir_attrib = D_LFN;
 
     if (!dir_write(fnp))
@@ -316,6 +317,8 @@ COUNT lfn_dir_read(UWORD handle, dos_far_ptr lip)
       break;
 
     real_id = lfn(fnp)->lfn_id;
+    if (real_id == (UBYTE)EXT_DELETED)
+      real_id = (UBYTE)DELETED;
     if ((real_id & 0x3f) > 20)
       return LHE_DAMAGEDFS;
 

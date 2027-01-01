@@ -7,6 +7,7 @@ Versions with a release have their date and a link. The numbers between them wer
 [Release](https://github.com/DnCraptor/murm386/releases/tag/v.1.65)
 
 - Native programs (`.ELF`), such as those that `FDC` builds and the languages of the archive, get long names from `readdir`. They had the short ones, `ANOTHE~1.TEX` for `Another long file name.text`.
+- A long name of more than 65 characters was damaged when it was written, and not found when it came from a PC: one of its rows in the directory was marked as deleted. Such a file had its short name only. Its contents are as they were, and `REN` gives it a long name again.
 
 ## v1.64
 

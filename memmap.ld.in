@@ -151,6 +151,9 @@ SECTIONS
         *frank_io.c.o(.text* .rodata*)
         *dosfns.cpp.obj(.text.frank_dos_* .rodata.frank_dos_*)
         *dosfns.cpp.o(.text.frank_dos_* .rodata.frank_dos_*)
+        /* The functions for long names, AX=71xxh */
+        *dosfns.cpp.obj(.text.DosLfn* .rodata.DosLfn*)
+        *dosfns.cpp.o(.text.DosLfn* .rodata.DosLfn*)
         *bios_16h.c.obj(.text.frank_bios_* .rodata.frank_bios_*)
         *bios_16h.c.o(.text.frank_bios_* .rodata.frank_bios_*)
         *bios_10h.c.obj(.text.frank_bios_text_* .rodata.frank_bios_text_*)

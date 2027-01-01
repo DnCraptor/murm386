@@ -232,6 +232,10 @@ This version was made and tried on M2, mostly without paging. For M1, PC, Z2 and
 - [ ] A picture in the files without `HSTX`: the PIO driver writes six data pins in a row (`drivers/hdmi/hdmi.c:1662`), and here the clock is between them (GPIO14 and 15).
 - [ ] Sound without HDMI: the board has a codec at GPIO23 and GPIO28 to 31, and no driver for it (`drivers/audio/audio.c:322`).
 
+### Names with other letters in native programs
+
+- [ ] `readdir` and `fopen` take the code page of DOS (`src/fdos/frank_io.c`), `printf` takes UTF-8: a name with letters beyond ASCII opens, but looks wrong when it is printed. `fopen` should take both.
+
 ### DOS memory of programs started from FDC
 
 - [ ] About 20 KB more of it, as from the prompt: a second shell starts them (`src/fdos/fcom/fcom.c`, `src/fdc/run.c`), and the first one could.

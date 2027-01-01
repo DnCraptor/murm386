@@ -47,4 +47,14 @@ rd /s /q "First long directory"
 rd /s /q Plain
 dir
 truename "a long batch file.bat"
+md C:\S\V
+cd C:\S\V
+echo long>"a name of more than sixty five letters has six rows or more in its directory.text"
+type "a name of more than sixty five letters has six rows or more in its directory.text"
+copy "a name of more than sixty five letters has six rows or more in its directory.text" two
+ren two "another name of more than sixty five letters which has also six rows in its directory.text"
+dir
+del *.text
+dir
+cd C:\S
 echo done
