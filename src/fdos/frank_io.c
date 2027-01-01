@@ -10,6 +10,7 @@ extern uint32_t arm_native_dos_guest_linear(const void *ptr);
 /* These two adapters live beside FDOS's private path resolver and SDA. */
 extern int frank_dos_resolve(dos_far_ptr path, char *out, size_t capacity);
 extern int frank_dos_find(dos_far_ptr dta, dos_far_ptr pattern, int first);
+extern int frank_dos_found_name(const void *dta, char *out, size_t capacity);
 _Static_assert(sizeof(dmatch) == FRANK_DTA_SIZE, "Frank DTA size");
 _Static_assert(sizeof(((dmatch *)0)->dm_name) == sizeof(((FrankFileInfo *)0)->name),
                "Frank short name size");
@@ -217,6 +218,11 @@ int frank_fd_find(void *scratch, const char *dir, uint8_t state[FRANK_DTA_SIZE],
     if (pattern[n - 1] != '\\') pattern[n++] = '\\';
     memcpy(pattern + n, "*.*", 4);
     return find_entry(scratch, pattern, state, info);
+}
+
+bool frank_fd_long_name(const uint8_t state[FRANK_DTA_SIZE], char *out, size_t capacity)
+{
+    return frank_dos_found_name(state, out, capacity) == SUCCESS;
 }
 
 int frank_fd_mkdir(void *scratch, const char *path)

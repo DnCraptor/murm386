@@ -23,3 +23,5 @@ apps/elf2ez/build-host/
 tools/elf2ez
 apps/frank-dev/build-lang/
 !apps/compiled/frankdev/**
+__pycache__/
+*.pyc

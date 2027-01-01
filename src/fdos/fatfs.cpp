@@ -2353,6 +2353,27 @@ int dos_lfn_entry_name(const char *parent, const char *alias, UNICODE *wide)
   return status;
 }
 
+/* The name to be seen of what a search by AH=4Eh found last: entry is the
+ * number of entries it has read, so the rows of the name are just before. */
+int dos_lfn_found_name(unsigned drive, CLUSTER directory, unsigned entry, UNICODE *wide)
+{
+  unsigned index = entry > 21 ? entry - 21 : 0;
+  int status;
+  f_node_ptr fnp = fnode_slot(0);
+  fnp->f_dpb = get_dpb((COUNT)drive);
+  if (far_is_null(fnp->f_dpb) || media_check(fnp->f_dpb) < 0)
+    return DE_INVLDDRV;
+  dir_init_fnode(fnp, directory);
+  do
+    status = lfn_next(fnp, &index, wide);
+  while (status == SUCCESS && index < entry);
+  if (status == SUCCESS && index != entry)
+    status = DE_FILENOTFND;
+  if (status == SUCCESS)
+    lfn_visible(&fnp->f_dir, wide);
+  return status;
+}
+
 static bool lfn_wild(const UNICODE *mask, const UNICODE *name)
 {
   const UNICODE *star = NULL, *retry = NULL;

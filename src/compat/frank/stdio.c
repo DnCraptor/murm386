@@ -450,7 +450,8 @@ static FrankDirent *p_readdir(PDIR *d)
         if(strcmp(d->info.name,".") && strcmp(d->info.name,".."))break;
     }
     memset(&d->entry,0,sizeof d->entry);
-    memcpy(d->entry.d_name,d->info.name,sizeof d->info.name);
+    if(!frank_fd_long_name(d->state,d->entry.d_name,sizeof d->entry.d_name))
+        memcpy(d->entry.d_name,d->info.name,sizeof d->info.name);
     d->entry.d_type=(d->info.attr&FRANK_ATTR_DIR)?4:8;
     d->entry.d_size=(d->info.attr&FRANK_ATTR_DIR)?0:(int32_t)d->info.size;
     return &d->entry;

@@ -72,6 +72,7 @@ int dos_lfn_component(const char *parent, const char *name, UNICODE *wide,
 int dos_lfn_decode(const char *name, UNICODE *wide);
 int dos_lfn_encode(const UNICODE *wide, char *out, size_t capacity, BOOL *lost);
 int dos_lfn_entry_name(const char *parent, const char *alias, UNICODE *wide);
+int dos_lfn_found_name(unsigned drive, CLUSTER directory, unsigned entry, UNICODE *wide);
 /* A search by AX=714Eh: what it keeps between two calls */
 struct dos_lfn_search {
   CLUSTER directory;

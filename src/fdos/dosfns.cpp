@@ -1794,6 +1794,21 @@ int frank_dos_find(dos_far_ptr dta, dos_far_ptr pattern, int first)
   return rc;
 }
 
+/* The long name of what frank_dos_find() found, by its DTA. None if the code
+ * page has not all of its letters: open() would not find it then. */
+int frank_dos_found_name(const void *dta, char *out, size_t capacity)
+{
+  dmatch dm;
+  BOOL lost = FALSE;
+  memcpy(&dm, dta, sizeof(dm));
+  if (dm.dm_drive & 0x80)
+    return DE_INVLDFUNC;
+  const int status = dos_lfn_found_name(dm.dm_drive, dm.dm_dircluster, dm.dm_entry, lfn_name);
+  if (status != SUCCESS)
+    return status;
+  return dos_lfn_encode(lfn_name, out, capacity, &lost) < 0 || lost ? DE_FILENOTFND : SUCCESS;
+}
+
 COUNT DosGetFtime(COUNT hndl, ddate * dp, dtime * tp)
 {
   dos_far_ptr _s = get_sft(hndl);

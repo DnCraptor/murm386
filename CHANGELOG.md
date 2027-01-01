@@ -2,6 +2,12 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.65 (2027-01-01)
+
+[Release](https://github.com/DnCraptor/murm386/releases/tag/v.1.65)
+
+- Native programs (`.ELF`), such as those that `FDC` builds and the languages of the archive, get long names from `readdir`. They had the short ones, `ANOTHE~1.TEX` for `Another long file name.text`.
+
 ## v1.64
 
 - Left and Right in the three columns of `FDC` work as in Volkov Commander: in the last column the cursor stays where it is and the files move by a column, in the first one the same to the left. A click on the titles and on the line under the files does it, too.

@@ -329,9 +329,10 @@ static int dir_read(int h,pmapp_dirent *out)
         if (strcmp(d->info.name,".") && strcmp(d->info.name,"..")) break;
     }
     memset(out,0,sizeof *out);
-    /* FDOS exposes canonical 8.3 names, without original FAT case. The SDK
-     * expects lower-case short names; preserve non-ASCII bytes unchanged. */
-    for (size_t i=0;i<sizeof d->info.name && d->info.name[i];++i) {
+    /* A name of 8.3 in capitals has no case of its own. The SDK expects small
+     * letters there; preserve non-ASCII bytes unchanged. */
+    if (!frank_fd_long_name(d->dta,out->name,sizeof out->name) || !strcmp(out->name,d->info.name))
+      for (size_t i=0;i<sizeof d->info.name && d->info.name[i];++i) {
         char c=d->info.name[i];out->name[i]=c>='A' && c<='Z' ? (char)(c+'a'-'A') : c;
     }
     out->is_dir=(d->info.attr&FRANK_ATTR_DIR)!=0;out->size=out->is_dir?0:d->info.size;

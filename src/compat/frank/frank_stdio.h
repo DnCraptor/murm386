@@ -1,5 +1,6 @@
 #ifndef MURM386_FRANK_STDIO_H
 #define MURM386_FRANK_STDIO_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,6 +35,9 @@ int frank_fd_resolve(void *scratch, const char *path, char out[FRANK_PATH_MAX]);
 int frank_fd_stat(void *scratch, const char *path, FrankFileInfo *info);
 int frank_fd_find(void *scratch, const char *dir, uint8_t state[FRANK_DTA_SIZE],
                   FrankFileInfo *info);
+/* The name of what frank_fd_find() has just found as the disk has it, long or
+ * with small letters. False, and out undefined: take the one in info. */
+bool frank_fd_long_name(const uint8_t state[FRANK_DTA_SIZE], char *out, size_t capacity);
 int frank_fd_mkdir(void *scratch, const char *path);
 int frank_fd_rmdir(void *scratch, const char *path);
 #endif
