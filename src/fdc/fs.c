@@ -45,27 +45,6 @@ bool fs_chdir(const char *path) {
     return this_drive() == fsx_drive(path);
 }
 
-/* FCOM consumes the original /C command tail (quoting, pipes, redirection).
- * Never pass it through an argv re-quoting routine. */
-int fs_shell(const char *line) {
-    low_t *low = low_block();
-    char native[123];
-    if (!dos_encode(line,native,sizeof native)) return FR_INVALID_NAME;
-    memset(low,0,sizeof *low);
-    strcpy(low->path,"COMMAND.COM");
-    const int n = snprintf((char *)low->tail+1,sizeof low->tail-1," /C %s\r",native) - 1;
-    low->tail[0] = (uint8_t)n;
-    const uint16_t seg = low_seg();
-    const uint16_t params[7] = {0,LOW(tail),seg,LOW(fcb[0]),seg,LOW(fcb[1]),seg};
-    memcpy(low->params,params,sizeof params);
-    regs_t r = {.ax = 0x4b00, .dx = LOW(path), .bx = LOW(params)};
-    int error = dos_call(&r);
-    if (error) return error;
-    r = (regs_t){.ax = 0x4d00};
-    fdc_int(0x21,&r);
-    return 0;
-}
-
 const char *last_dot(const char *s) {
     const char *dot = NULL;
     for (; *s; s++) if (*s == '.') dot = s;

@@ -2,7 +2,7 @@
 
 Firmware that turns an RP2350 board into a PC/AT-compatible computer: a 386 with a native BIOS and FreeDOS 7.1 kernel, VGA or HDMI output, disks on the SD card or a USB drive, PS/2 and USB input, Sound Blaster and AdLib. It also has WINN, a native implementation of the Windows 3.x API.
 
-Current version: **1.60**. What is new: [CHANGELOG.md](CHANGELOG.md). Files: [Releases](https://github.com/DnCraptor/murm386/releases). More documentation: [wiki](https://github.com/DnCraptor/murm386/wiki/Overview) and `docs/`.
+Current version: **1.61**. What is new: [CHANGELOG.md](CHANGELOG.md). Files: [Releases](https://github.com/DnCraptor/murm386/releases). More documentation: [wiki](https://github.com/DnCraptor/murm386/wiki/Overview) and `docs/`.
 
 ## Builds
 
@@ -18,7 +18,7 @@ One `.uf2` file for each board, with or without paging, with or without EMS, and
 
 VGA or HDMI and the sound output are detected at the start or selected in the settings (Win+F11), so there are no separate files for them.
 
-The name of a file, for example `m2p2p-386-HSTX-504MHz-1.6V-P66-v1.60-emm-jit32.uf2`:
+The name of a file, for example `m2p2p-386-HSTX-504MHz-1.6V-P66-v1.61-emm-jit32.uf2`:
 
 | Part | Meaning |
 |---|---|
@@ -27,7 +27,7 @@ The name of a file, for example `m2p2p-386-HSTX-504MHz-1.6V-P66-v1.60-emm-jit32.
 | `386` | the processor |
 | `HSTX` | M2, PC, C2: VGA and HDMI by the HSTX block of the RP2350. Without it: by PIO, the only way on M1 and Z2, see below |
 | `504MHz-1.6V-P66` | clock and voltage of the RP2350, 66 MHz as the safe clock of the PSRAM. The firmware finds a faster one at the start, up to 133 MHz; `config.ini` can limit it |
-| `v1.60` | the version |
+| `v1.61` | the version |
 | `emm` | with 2 MB of EMS, see [EMM](#emm-for--emmuf2-only). Slower than without: take it only for programs that need EMS |
 | `jit32` | with the translator from x86 to ARM, always together with `p` |
 
@@ -55,7 +55,7 @@ The authoritative GPIO map is `src/board_config.h`. Board-specific Pico SDK head
 
 ## Programs for the disk
 
-GCC, TinyCC, WINN (the native Windows), Lua and a viewer for Frank DEV Commander, and native Doom, Duke Nukem 3D and UFO: Enemy Unknown are not in the firmware. They are files for the disk, in one archive with the release: `murm386-v1.60-programs.zip`.
+GCC, TinyCC, WINN (the native Windows), Lua and a viewer for Frank DEV Commander, and native Doom, Duke Nukem 3D and UFO: Enemy Unknown are not in the firmware. They are files for the disk, in one archive with the release: `murm386-v1.61-programs.zip`.
 
 1. Unpack it to the root of the SD card, which is the disk C: of the PC. That gives `C:\WINN`, `C:\GCC`, `C:\TCC`, `C:\FDC` and `C:\NATIVE`; nothing else on the card changes.
 2. Add three lines to `AUTOEXEC.BAT` (`FDAUTO.BAT`, if there is one) and `FILES=60` to `CONFIG.SYS`, as `MURM386.TXT` in the archive says.
@@ -69,7 +69,7 @@ GCC, TinyCC, WINN (the native Windows), Lua and a viewer for Frank DEV Commander
 - Four things run its code: `fast16` and `fast32`, interpreters in ARM assembly for 16-bit and 32-bit code (`src/xrip386/fast16_m33.S`, `fast32_m33.S`), short pieces of ARM code they make of what runs often (*traces*), and XRIP, the interpreter in C for the rest (`src/xrip386/cpu.c`). The firmware with paging has `fast16` and XRIP. `docs/FDOS-JIT-architecture.md` (in Russian) describes them.
 - The DOS environment uses the RP2350 port of the FreeDOS kernel in `src/fdos/`.
 - The native command shell is FCOM (`src/fdos/fcom/`).
-- `FDC` is Frank DEV Commander, a command of the shell: two panels with files, a viewer and an editor with a menu for the compilers. It starts by itself if the disk has neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`. The panels, menus and keys are those of Volkov Commander 4.05: F1 shows the keys, F9 or Alt the menus, F2 the user menu (`FDC.MNU`), F10 leaves it. It needs PSRAM: its memory is from XMS, and a program that it starts has about 20 KB of DOS memory less than one from the prompt, because a second shell starts it. Compilers, Lua (`FDLUA.COM`), the viewer of pictures and sound (`FDMEDIA.COM`) and other languages are programs on the disk, in `PATH` or in `C:\FDC`. The code is in `src/fdc`, from [frank-dev](https://github.com/rh1tech/frank-dev) by Mikhail Matveev, [described here](src/fdc/README.md).
+- `FDC` is Frank DEV Commander, a command of the shell: two panels with files, a viewer and an editor with a menu for the compilers. It starts by itself if the disk has neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`. The panels, menus and keys are those of Volkov Commander 4.05: F1 shows the keys, F9 or Alt the menus, F2 the user menu (`FDC.MNU`), F10 leaves it. It needs PSRAM: its data is in XMS, which is free while a program runs. Such a program has about 20 KB of DOS memory less than one from the prompt, because a second shell starts it. Compilers, Lua (`FDLUA.COM`), the viewer of pictures and sound (`FDMEDIA.COM`) and other languages are programs on the disk, in `PATH` or in `C:\FDC`. The code is in `src/fdc`, from [frank-dev](https://github.com/rh1tech/frank-dev) by Mikhail Matveev, [described here](src/fdc/README.md).
 - CD-ROM: with at least one CD-ROM in the Disk Manager (Win+F12) - an image or an empty `[CD-ROM]` drive - DOS reads its discs without a driver or MSCDEX. The drives get the first free letters after the hard disks. Programs find MSCDEX 2.23 at INT 2Fh and the device `MSCD001`. ISO 9660 and High Sierra, names cut to 8.3. A disc changed in Win+F12 is changed for DOS at once. Without a CD-ROM there nothing of this is in memory, and no letter is taken. Remove a driver (`SSCDROM.SYS`) and `SHSUCDX` from `CONFIG.SYS` and `AUTOEXEC.BAT`: with them the same disc has a second letter.
 - Music from CD (only with PSRAM): the audio tracks of an image play if the list of them lies beside it, with the same name: `Quake.cue` or `Quake.toc` (of cdrdao) with `Quake.bin`. In the Disk Manager (Win+F12) choose the image, not the list. The tracks may be in the image or in files of their own (`FILE "track02.bin" BINARY`, uncompressed; WAVE, MP3 and others are not played). What `bchunk` makes needs no list: choose `out01.iso`, and `out02.cdr`, `out03.cdr` and so on are its tracks. Programs play them through MSCDEX or the device `MSCD001`, not yet through the ports of the IDE drive (Windows with its own driver). While a CD-ROM is in the Disk Manager at the start, this takes 128 KB of the PSRAM. With `-nosound`, Quake itself sets the volume of its music to 0.
 - `WIFI` in the shell connects DOS programs to the network through a USB modem (ESP32 with ZiModem): it starts a packet driver at INT 60h, for mTCP and others. `/T` sets the clock from the Internet; the variable `TZ` is the time zone, `SET TZ=EET-2EEST` for example. `WIFI /?` shows the parameters; the modem has to be set to COM1 in the settings (Win+F11).

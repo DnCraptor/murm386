@@ -48,18 +48,45 @@ static int split(char *s, const char **v, int max) {
     return n;
 }
 
-static int spawn(const char *exe, const char *const *v, uint16_t env) {
-    spawn_t r;
-    if (dos_spawn(exe,v,env,&r)) {
-        if (r.error) fdc_printf("Cannot start %s (DOS error %u)\n",exe,r.error);
+struct run_state {
+    char bindir[PROGRAM_PATH];
+    bool last;                  /* FDC has nothing to do after the program */
+    bool leaves;
+    dev_back_t back;
+};
+#define S ((struct run_state *)fdc_block[FDC_RUN])
+#define bindir (S->bindir)
+FDC_STATE(struct run_state, FDC_RUN);
+_Static_assert(sizeof S->back.cwd == FSX_PATH, "a path");
+
+static int ended(const char *exe, const spawn_t *r, int bad) {
+    if (bad) {
+        if (r->error) fdc_printf("Cannot start %s (DOS error %u)\n",exe,r->error);
         else fdc_printf("Invalid or oversized arguments for %s\n",exe);
         return -1;
     }
-    if (r.type) {
-        fdc_printf("%s terminated (%u)\n",exe,r.type);
+    if (r->type) {
+        fdc_printf("%s terminated (%u)\n",exe,r->type);
         return -1;
     }
-    return r.code;
+    return r->code;
+}
+
+static int spawn(const char *exe, const char *const *v, uint16_t env) {
+    spawn_t r;
+    const int bad = dos_spawn(exe,v,env,&r);
+    return ended(exe,&r,bad);
+}
+
+/* The program itself, not a tool for it: without FDC if it can be */
+static int start(const char *exe, const char *const *v, uint16_t env) {
+    if (S->last && fdc_leave(exe,v,env)) {
+        S->leaves = true;
+        return 0;
+    }
+    const int rc = spawn(exe,v,env);
+    if (env) dos_free_low(env);
+    return rc;
 }
 
 static int child(const char *exe, const char *const *args) {
@@ -69,7 +96,7 @@ static int child(const char *exe, const char *const *args) {
 /* The Frank libc supplies its own getenv. The loader consumes this
  * per-EXEC hint, leaving the parent DOS environment and argv untouched. */
 static int script_child(const lang_t *l,const char *exe,const char **args) {
-    if (!ext(exe,".elf")) return child(exe,args);
+    if (!ext(exe,".elf")) return start(exe,args,0);
     unsigned kb=l->stack_kb<64 ? 64 : l->stack_kb;
     if (kb>512) { fdc_puts("Requested script stack exceeds 512 KiB"); return -1; }
     char block[32]={0};
@@ -77,9 +104,7 @@ static int script_child(const lang_t *l,const char *exe,const char **args) {
     uint16_t seg=dos_alloc_low(sizeof block);
     if (!seg) { fdc_puts("No memory for script environment"); return -1; }
     phys_write((uint32_t)seg<<4,block,sizeof block);
-    int rc=spawn(exe,args,seg);
-    dos_free_low(seg);
-    return rc;
+    return start(exe,args,seg);
 }
 
 void dev_wait(int code, unsigned elapsed) {
@@ -96,12 +121,7 @@ static bool beside(char *out, const char *dir, const char *name) {
     return n>0 && n<(int)CAP && fdc_file(out);
 }
 
-struct run_state {
-    char bindir[PROGRAM_PATH];
-};
-#define S ((struct run_state *)fdc_block[FDC_RUN])
-#define bindir (S->bindir)
-FDC_STATE(struct run_state, FDC_RUN);
+
 /* Programs that FDC starts are in PATH, or where the archive of the programs
  * has FDLUA.COM and FDMEDIA.COM: C:\FDC, on the disk that DOS came from. */
 void dev_init(void) {
@@ -319,7 +339,10 @@ static int compile(const char *path,const char *file,enum build_mode mode,
         char tmp[FSX_PATH],native[CAP],script[CAP];
         if (!dos_encode(path,script,sizeof script) || !reserve(path,"C",tmp,native)) return -1;
         const char *av[]={script,native,NULL};
+        const bool last=S->last;
+        S->last=false;
         int rc=script_child(l,tool,av);
+        S->last=last;
         if (!rc) rc=tcc(path,fsx_name(native),out,mode,l->cflags);
         fs_unlink(tmp);
         return rc;
@@ -375,8 +398,9 @@ static int build_here(const char *path,enum build_mode mode,const char **args,
         }
         fdc_printf("Cannot install output (%d)\n",rc);
     }
-    if (!rc) rc=child(exe,args);
-    fs_unlink(tmp);
+    if (!rc) rc=start(exe,args,0);
+    if (S->leaves) strcpy(S->back.tmp,tmp);
+    else fs_unlink(tmp);
     return rc;
 }
 
@@ -390,11 +414,12 @@ static int execute(const char *path,const lang_t *l,enum build_mode mode,
         fsx_parent(dir);
         if (!fs_cwd(-1,cwd) || !fs_chdir(dir)) { fdc_puts("Cannot enter source directory"); return -1; }
         int rc=build_here(path,mode,args,msg,cap);
-        if (!fs_chdir(cwd)) fdc_puts("Cannot restore working directory");
+        if (S->leaves) strcpy(S->back.cwd,cwd);
+        else if (!fs_chdir(cwd)) fdc_puts("Cannot restore working directory");
         return rc;
     }
     if (mode!=RUN) { fdc_puts("Use Ctrl+F9 to run a script"); return -1; }
-    if (path && (ext(path,".elf") || ext(path,".o") || ext(path,".app"))) return child(script,args);
+    if (path && (ext(path,".elf") || ext(path,".o") || ext(path,".app"))) return start(script,args,0);
     if (!l && path && ext(path,".lua")) l=lang_by_cmd("lua");
     if (!l) { fdc_puts("No Frank language registered for this extension"); return -1; }
     if (!path && !l->repl) { fdc_printf("%s FILE [args]\n",l->id); return -1; }
@@ -435,37 +460,66 @@ static void languages(void) {
     fdc_puts("Stack values are requests from languages.ini. The DOS loader controls the actual stack.");
 }
 
-/* Return false for ordinary commands. FCOM receives their original command tail. */
-bool dev_dispatch(const char *native,const char *dir) {
-    for (const char *p=native; *p; ++p) if (*p=='<' || *p=='>' || *p=='|') return false;
+dev_back_t *dev_state(void) { return &S->back; }
+
+/* After the program */
+static int finish(int rc, unsigned began) {
+    if (S->leaves) {
+        S->back.wait=true;
+        S->back.start=began;
+        return LEAVES;
+    }
+    dev_wait(rc,dos_yield()-began);
+    return DONE;
+}
+
+bool dev_back(void) {
+    dev_back_t *b=&S->back;
+    const spawn_t *r=fdc_result();
+    if (b->wait) dev_wait(ended("the program",r,r->error),dos_yield()-b->start);
+    if (*b->tmp) fs_unlink(b->tmp);
+    if (*b->cwd && !fs_chdir(b->cwd)) fdc_puts("Cannot restore working directory");
+    const bool waited=b->wait;
+    memset(b,0,sizeof *b);
+    return waited;
+}
+
+static int foreground(const char *exe, const char *const *args) {
+    const unsigned began=dos_yield();
+    S->last=true;
+    const int rc=start(exe,args,0);
+    S->last=false;
+    return finish(rc,began);
+}
+
+/* FCOM receives the original command tail of ordinary commands. */
+int dev_dispatch(const char *native,const char *dir) {
+    for (const char *p=native; *p; ++p) if (*p=='<' || *p=='>' || *p=='|') return NOT_MINE;
     char copy[123],path[FSX_PATH],word[FSX_PATH];
     const char *v[NARGS+3];
     strcpy(copy,native);
     int n=split(copy,v+1,NARGS);
-    if (n<1) return false;
+    if (n<1) return NOT_MINE;
     const char *cmd=v[1];
     bool run=!strcasecmp(cmd,"run"), edit=!strcasecmp(cmd,"edit"), view=!strcasecmp(cmd,"view") || !strcasecmp(cmd,"play");
-    if (!strcasecmp(cmd,"lang") && n==1) { languages(); dev_wait(0,0); return true; }
+    if (!strcasecmp(cmd,"lang") && n==1) { languages(); dev_wait(0,0); return DONE; }
     const lang_t *l=lang_by_cmd(cmd);
     static const char *const tools[]={"TCC.COM","GCC.COM","FKAS.COM"};
     for (unsigned i=0;i<sizeof tools/sizeof tools[0];i++) {
         size_t len=strlen(tools[i])-4;
         if (!strcasecmp(cmd,tools[i]) || (strlen(cmd)==len && !strncasecmp(cmd,tools[i],len))) {
             char exe[CAP];
-            if (!find_tool(tools[i],exe)) return false;
-            unsigned start=dos_yield();
-            int rc=child(exe,v+2);
-            dev_wait(rc,dos_yield()-start);
-            return true;
+            if (!find_tool(tools[i],exe)) return NOT_MINE;
+            return foreground(exe,v+2);
         }
     }
-    if (!run && !edit && !view && !l && !dev_file(cmd) && !ext(cmd,".elf") && !ext(cmd,".app")) return false;
+    if (!run && !edit && !view && !l && !dev_file(cmd) && !ext(cmd,".elf") && !ext(cmd,".app")) return NOT_MINE;
     int idx=run || edit || view || l ? 2 : 1;
     const char *file=v[idx];
     if (file) {
         dos_decode(file,word);
         if (!fsx_join(dir,word,path)) {
-            ui_msg(&UI_ERROR,"File","Invalid DOS file name","OK"); return true;
+            ui_msg(&UI_ERROR,"File","Invalid DOS file name","OK"); return DONE;
         }
     }
     if (run && file && !last_dot(fsx_name(path))) {
@@ -475,21 +529,22 @@ bool dev_dispatch(const char *native,const char *dir) {
             int len=snprintf(candidate,sizeof candidate,"%s%s",word,suffix[i]);
             if (len>0 && len<(int)sizeof candidate && fsx_join(dir,candidate,path) && fsx_exists(path))
                 break;
-            if (!suffix[i+1]) { fdc_puts("Program not found"); dev_wait(-1,0); return true; }
+            if (!suffix[i+1]) { fdc_puts("Program not found"); dev_wait(-1,0); return DONE; }
         }
     }
     if (edit) {
         ide_edit(file ? path : NULL,dir);
-        return true;
+        return DONE;
     }
-    if (file && (view || (run && media(path)))) { dev_view(path); return true; }
+    if (file && (view || (run && media(path)))) { dev_view(path); return DONE; }
     int rc=-1;
-    unsigned start=dos_yield();
+    const unsigned began=dos_yield();
     if (!file && !l) fdc_puts("Specify a file name");
     else {
         if (!l) l=lang_by_path(path);
+        S->last=true;
         rc=execute(file ? path : NULL,l,RUN,v+idx+(file!=NULL),NULL,0);
+        S->last=false;
     }
-    dev_wait(rc,dos_yield()-start);
-    return true;
+    return finish(rc,began);
 }

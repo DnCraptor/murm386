@@ -16,6 +16,10 @@ typedef struct {
     fdos_tool_stack outside;
     low_t low;
     uint16_t seg;
+    uint32_t without;
+    spawn_t result;
+    bool go;
+    uint16_t env, keep, kept;   /* segments; the size of what is in keep */
 } rt_t;
 void *fdc_block[FDC_BLOCKS];
 #define RT ((rt_t *)fdc_block[FDC_RT])
@@ -33,6 +37,7 @@ void *fdc_calloc(size_t count, size_t size) {
 }
 
 uint32_t fdc_memory(void) { return fdos_tool_memory(); }
+uint32_t fdc_memory_without(void) { return RT->without; }
 
 /* ---- interrupts */
 struct request { int number; regs_t *regs; };
@@ -284,11 +289,11 @@ static bool make_tail(uint8_t tail[128], const char *const args[]) {
     return true;
 }
 
-int dos_spawn(const char *path, const char *const args[], uint16_t env, spawn_t *result) {
+/* What INT 21h, AX=4B00h, gets */
+static bool prepare(const char *path, const char *const args[], uint16_t env) {
     low_t *low = &RT->low;
-    memset(result, 0, sizeof *result);
     memset(low, 0, sizeof *low);
-    if (!make_tail(low->tail, args) || !set_path(path)) return -1;
+    if (!make_tail(low->tail, args) || !set_path(path)) return false;
     memcpy(low->params, &env, sizeof env);
     farptr(low->params + 2, LOW(tail));
     farptr(low->params + 6, LOW(fcb[0]));
@@ -299,6 +304,12 @@ int dos_spawn(const char *path, const char *const args[], uint16_t env, spawn_t 
         dos_call(&r);
         si = r.si;
     }
+    return true;
+}
+
+int dos_spawn(const char *path, const char *const args[], uint16_t env, spawn_t *result) {
+    memset(result, 0, sizeof *result);
+    if (!prepare(path, args, env)) return -1;
     regs_t r = {.ax = 0x4b00, .dx = LOW(path), .bx = LOW(params)};
     if (dos_call(&r)) { result->error = r.ax; return -1; }
     r = (regs_t){.ax = 0x4d00};
@@ -308,6 +319,48 @@ int dos_spawn(const char *path, const char *const args[], uint16_t env, spawn_t 
     return 0;
 }
 
+static bool leave(uint16_t env) {
+    guest_write_block((uint32_t)RT->seg << 4, &RT->low, sizeof RT->low);
+    RT->env = env;
+    return RT->go = true;
+}
+
+bool fdc_leave(const char *path, const char *const args[], uint16_t env) {
+    return prepare(path, args, env) && leave(env);
+}
+
+/* FCOM consumes the original /C command tail (quoting, pipes, redirection).
+ * Never pass it through an argv re-quoting routine. */
+bool fdc_leave_shell(const char *line) {
+    low_t *low = &RT->low;
+    if (strlen(line) > sizeof low->tail - 6) return false;
+    memset(low, 0, sizeof *low);
+    strcpy(low->path, "COMMAND.COM");
+    low->tail[0] = (uint8_t)(snprintf((char *)low->tail + 1, sizeof low->tail - 1, " /C %s\r", line) - 1);
+    farptr(low->params + 2, LOW(tail));
+    farptr(low->params + 6, LOW(fcb[0]));
+    farptr(low->params + 10, LOW(fcb[1]));
+    return leave(0);
+}
+
+bool fdc_keep(const void *data, size_t size) {
+    if (!(RT->keep = dos_alloc_low(size))) return false;
+    guest_write_block((uint32_t)RT->keep << 4, data, size);
+    RT->kept = (uint16_t)size;
+    return true;
+}
+
+size_t fdc_kept(void *data, size_t size) {
+    if (!RT->keep) return 0;
+    if (size > RT->kept) size = RT->kept;
+    guest_read_block((uint32_t)RT->keep << 4, data, size);
+    dos_free_low(RT->keep);
+    RT->keep = RT->kept = 0;
+    return size;
+}
+
+const spawn_t *fdc_result(void) { return &RT->result; }
+
 /* ---- the command */
 static int body(void *opaque) {
     (void)opaque;
@@ -316,41 +369,81 @@ static int body(void *opaque) {
 
 bool fdc_possible(void) { return fdos_tool_memory() >= 256u * 1024u; }
 
-int fdc_command(const struct fdc_shell *shell) {
+/* What is left of FDC while a program runs: this, on the stack of the shell */
+typedef struct {
+    spawn_t result;
+    bool go;
+    uint16_t seg, env, keep, kept;
+} between_t;
+
+static bool visit(const struct fdc_shell *shell, between_t *b, int *rc) {
     const unsigned size[FDC_BLOCKS] = {
         [FDC_CMDR] = FDC_CMDR_size, [FDC_IDE] = FDC_IDE_size, [FDC_LANG] = FDC_LANG_size,
         [FDC_RT] = sizeof(rt_t), [FDC_RUN] = FDC_RUN_size, [FDC_SCREEN] = FDC_SCREEN_size,
         [FDC_VIEW] = FDC_VIEW_size,
     };
     void *before[FDC_BLOCKS];
-    int rc = 1;
-    if (!fdc_possible() || depth == NESTED - 1) {
-        shell->print(shell->context, "Not enough XMS memory.\n");
-        return 1;
-    }
+    const uint32_t without = fdos_tool_memory();
     memcpy(before, fdc_block, sizeof before);
     ++depth;
     const uint16_t owner = (uint16_t)(OWNER + depth);
     fdos_tool_end(owner);               /* of one that a reset ended */
-    bool ok = true;
+    bool ok = fdc_possible();
     for (unsigned i = 0; i < FDC_BLOCKS; ++i)
         ok = (fdc_block[i] = ok ? fdc_calloc(1, size[i]) : NULL) != NULL;
     void *const stack = ok ? fdc_realloc(NULL, STACK_SIZE) : NULL;
+    b->go = false;
     if (stack) {
         RT->shell = shell;
-        regs_t r = {.ax = 0x4800, .bx = (sizeof(low_t) + 15u) >> 4};
-        shell->interrupt(shell->context, 0x21, &r);
-        if (!r.carry) {
-            RT->seg = r.ax;
-            rc = fdos_tool_run(stack, STACK_SIZE, &RT->outside, body, NULL);
-            r = (regs_t){.ax = 0x4900, .es = RT->seg};
-            shell->interrupt(shell->context, 0x21, &r);
-        } else
-            shell->print(shell->context, "Not enough memory.\n");
+        RT->without = without;
+        RT->seg = b->seg;
+        RT->keep = b->keep;
+        RT->kept = b->kept;
+        RT->result = b->result;
+        *rc = fdos_tool_run(stack, STACK_SIZE, &RT->outside, body, NULL);
+        *b = (between_t){RT->result, RT->go, b->seg, RT->env, RT->keep, RT->kept};
     } else
         shell->print(shell->context, "Not enough XMS memory.\n");
     fdos_tool_end(owner);
     --depth;
     memcpy(fdc_block, before, sizeof before);
+    return b->go;
+}
+
+static void free_low(const struct fdc_shell *shell, uint16_t seg) {
+    regs_t r = {.ax = 0x4900, .es = seg};
+    if (seg) shell->interrupt(shell->context, 0x21, &r);
+}
+
+static void between(const struct fdc_shell *shell, between_t *b) {
+    regs_t r = {.ax = 0x4b00, .dx = LOW(path), .bx = LOW(params), .ds = b->seg, .es = b->seg};
+    shell->interrupt(shell->context, 0x21, &r);
+    b->result = (spawn_t){.error = r.carry ? (r.ax ? r.ax : 1) : 0};
+    if (!r.carry) {
+        r = (regs_t){.ax = 0x4d00};
+        shell->interrupt(shell->context, 0x21, &r);
+        b->result.type = hi(r.ax);
+        b->result.code = lo(r.ax);
+    }
+    free_low(shell, b->env);
+}
+
+int fdc_command(const struct fdc_shell *shell) {
+    between_t b = {0};
+    int rc = 1;
+    if (!fdc_possible() || depth == NESTED - 1) {
+        shell->print(shell->context, "Not enough XMS memory.\n");
+        return 1;
+    }
+    regs_t r = {.ax = 0x4800, .bx = (sizeof(low_t) + 15u) >> 4};
+    shell->interrupt(shell->context, 0x21, &r);
+    if (r.carry) {
+        shell->print(shell->context, "Not enough memory.\n");
+        return 1;
+    }
+    b.seg = r.ax;
+    while (visit(shell, &b, &rc)) between(shell, &b);
+    free_low(shell, b.keep);            /* there was no memory to come back */
+    free_low(shell, b.seg);
     return rc;
 }

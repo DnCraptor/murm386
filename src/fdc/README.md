@@ -16,6 +16,11 @@ of XMS, its code runs on a stack there, and interrupts are made on the stack of
 the shell. Its variables are in blocks (`FDC_STATE`), since one FDC can run in
 a shell that another started.
 
+A program does not run beside FDC: `fdc_leave()` notes it, `fdc_main()` returns,
+all of the XMS is free, and when the program has ended FDC starts anew. What it
+has to know then is in a block of DOS memory (`walk()` in `cmdr.c`). Only what
+the editor builds and runs, and `FDMEDIA.COM`, run while FDC is there.
+
 ## Programs and languages
 
 Languages are not in the firmware. FDC looks for `FDLUA.COM`, `FDMEDIA.COM`

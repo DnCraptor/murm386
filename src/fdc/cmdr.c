@@ -58,6 +58,10 @@ struct cmdr_state {
     char mask[40], find_mask[64], find_text[64];
     char home[PROGRAM_PATH];    /* where FDC.INI, FDC.MNU and FDC.EXT are */
     bool quit;
+    bool leave;                 /* a program starts when FDC has left */
+    char lang_drive;
+    char *todo;                 /* lines of the user menu that are still to run */
+    char at[2][40];             /* back from a program: the names under the cursors */
 };
 #define S ((struct cmdr_state *)fdc_block[FDC_CMDR])
 #define P (S->P)
@@ -834,8 +838,8 @@ static void memory(void) {
     snprintf(m, sizeof m,
              "Conventional memory     %10s bytes\n"
              "Largest free block      %10s bytes\n"
-             "Largest free XMS block  %10s bytes",
-             commas(all, a), commas((uint64_t)r.bx * 16, b), commas(fdc_memory(), c));
+             "XMS for a program       %10s bytes",
+             commas(all, a), commas((uint64_t)r.bx * 16, b), commas(fdc_memory_without(), c));
     ui_msg(&UI_DIALOG, "Memory information", m, "OK");
 }
 
@@ -879,15 +883,14 @@ static void run_command(const char *line) {
     screen_user(true);
     fdc_printf("%s>%s\n",cwd,native);
     screen_capture();
-    int err = 0;
-    if (!dev_dispatch(native,p->path)) {
-        err = fs_shell(line);
-        screen_capture();
+    const int is = dev_dispatch(native,p->path);
+    if (is == LEAVES || (is == NOT_MINE && fdc_leave_shell(native))) {
+        S->leave = true;
+        return;
     }
     W = vid_cols();
     H = vid_rows();
     draw_all();
-    if (err) error_box("Cannot start COMMAND.COM",line,err);
     char next[FSX_PATH];
     if (fs_cwd(-1,next) && strcasecmp(next,p->path)) {
         strcpy(p->path,next);
@@ -980,6 +983,8 @@ static void substitute(const char *in, char *out, int cap) {
 typedef struct { const char *key, *title, *body; } user_t;
 enum { USER_ITEMS = 40 };
 
+enum { TODO = 2048 };
+
 static void user_line(void *ctx, int i, char *out, int cap) {
     const user_t *u = (const user_t *)ctx+i;
     snprintf(out,(size_t)cap,"%-3s  %s",u->key,u->title);
@@ -1042,6 +1047,9 @@ static void user_menu(bool main) {
     if (s >= 0) {
         const char *b = u[s].body;
         char line[384], done[384];
+        int all = 0;
+        free(S->todo);
+        S->todo = malloc(TODO);
         draw_all();
         while (*b == ' ' || *b == '\t') {
             int o = 0;
@@ -1050,7 +1058,16 @@ static void user_menu(bool main) {
             if (*b) b++;
             line[o] = 0;
             substitute(line,done,sizeof done);
-            run_command(done);
+            const int len = (int)strlen(done);
+            if (!S->todo || all+len+2 > TODO) {
+                free(S->todo);
+                S->todo = NULL;
+                ui_msg(&UI_ERROR,"User Menu","The commands are too long.","OK");
+                break;
+            }
+            memcpy(S->todo+all,done,(size_t)len);
+            S->todo[all+len] = '\n';
+            S->todo[all += len+1] = 0;
         }
     }
     free(u);
@@ -1278,7 +1295,7 @@ static void do_it(int does, int i) {
                 find_name(p, name);
             }
             break;
-        case M_REREAD: lang_init(p->path[0]); reread_both(); break;
+        case M_REREAD: lang_init(S->lang_drive = p->path[0]); reread_both(); break;
         case M_FILTER: {
             const int was = act;
             act = i;
@@ -1512,6 +1529,139 @@ static void key(kbd_key_t *k) {
     else ui_line_key(&cmd, k);
 }
 
+/* ---- FDC leaves the memory to a program, and comes back ---- */
+
+typedef struct { char *at, *end; bool save, full; } walk_t;
+
+static void raw(walk_t *w, void *p, size_t n) {
+    if (w->full || (size_t)(w->end-w->at) < n) { w->full = true; return; }
+    memcpy(w->save ? w->at : p,w->save ? p : w->at,n);
+    w->at += n;
+}
+#define RAW(w, x) raw(w,&(x),sizeof (x))
+
+static void text(walk_t *w, char *s, size_t cap) {
+    uint16_t n = (uint16_t)(w->save ? strlen(s) : 0);
+    RAW(w,n);
+    if (n >= cap) w->full = true;
+    if (w->full) return;
+    raw(w,s,n);
+    s[n] = 0;
+}
+#define TEXT(w, x) text(w,x,sizeof (x))
+
+/* Selected files: Ctrl+M selects them again */
+static void marks(walk_t *w, panel_t *p) {
+    char name[sizeof p->l.e->name];
+    if (w->save) {
+        char *const limit = w->at+1024;
+        for (int i=0; i<p->l.n && w->at<limit; i++) if (p->l.e[i].mark || p->l.e[i].was) TEXT(w,p->l.e[i].name);
+        *name = 0;
+        TEXT(w,name);
+        return;
+    }
+    fsx_list_t *l = &p->l;
+    int cap = 0;
+    for (;;) {
+        *name = 0;
+        TEXT(w,name);
+        if (w->full || !*name) return;
+        if (l->n == cap) {
+            fsx_entry_t *e = realloc(l->e,(size_t)(cap += 32)*sizeof *e);
+            if (!e) { w->full = true; return; }
+            l->e = e;
+            l->cap = cap;
+        }
+        memset(&l->e[l->n],0,sizeof *l->e);
+        strcpy(l->e[l->n].name,name);
+        l->e[l->n++].was = 1;
+    }
+}
+
+static void walk(walk_t *w, int lines) {
+    char line[UI_LINE_MAX*4];
+    for (int i=0; i<2; i++) {
+        panel_t *p = &P[i];
+        TEXT(w,p->path);
+        for (int d=0; d<FSX_DRIVES; d++) {
+            bool has = p->last[d];
+            RAW(w,has);
+            if (!has) continue;
+            if (!p->last[d] && !(p->last[d] = calloc(1,FSX_PATH))) { w->full = true; return; }
+            text(w,p->last[d],FSX_PATH);
+        }
+        RAW(w,p->cur); RAW(w,p->top); RAW(w,p->sort); RAW(w,p->view); RAW(w,p->files); RAW(w,p->shown);
+        TEXT(w,p->filter);
+        if (w->save) strcpy(S->at[i],cur_entry(p) ? cur_entry(p)->name : "");
+        TEXT(w,S->at[i]);
+        marks(w,p);
+    }
+    RAW(w,act); RAW(w,panels_on); RAW(w,opt); RAW(w,S->menu); RAW(w,S->item); RAW(w,S->lang_drive);
+    TEXT(w,S->mask); TEXT(w,S->find_mask); TEXT(w,S->find_text);
+    if (w->save) ui_line_get(&cmd,line,sizeof line);
+    TEXT(w,line);
+    if (!w->save && !w->full) ui_line_init(&cmd,line,122);
+    dev_back_t *b = dev_state();
+    RAW(w,b->wait); RAW(w,b->start);
+    TEXT(w,b->cwd); TEXT(w,b->tmp);
+    bool has = S->todo;
+    RAW(w,has);
+    if (has && !S->todo && !(S->todo = calloc(1,TODO))) { w->full = true; return; }
+    if (has) text(w,S->todo,TODO);
+    RAW(w,lines);
+    for (int i=0; i<lines && !w->full; i++) text(w,hist[w->save ? (hist_n-lines+i)%HIST : i],sizeof hist[0]);
+    if (!w->save) hist_n = hist_pos = lines;
+}
+
+/* As much of the history as 1 KB has place for, and none if DOS memory is short */
+static void keep_state(void) {
+    enum { MOST = 12288 };
+    char *b = malloc(MOST);
+    int lines = 0;
+    for (int n=0; lines<HIST && lines<hist_n; lines++)
+        if ((n += (int)strlen(hist[(hist_n-1-lines)%HIST])+2) > 1024) break;
+    bool ok = false;
+    while (b && !ok) {
+        walk_t w = {.at = b, .end = b+MOST, .save = true};
+        walk(&w,lines);
+        ok = !w.full && fdc_keep(b,(size_t)(w.at-b));
+        if (!lines) break;
+        lines = 0;
+    }
+    free(b);
+}
+
+static bool load_state(void) {
+    enum { MOST = 12288 };
+    char *b = malloc(MOST);
+    const size_t n = b ? fdc_kept(b,MOST) : 0;
+    walk_t w = {.at = b, .end = b+n};
+    if (n) walk(&w,0);
+    free(b);
+    return n && !w.full;
+}
+
+/* What the user menu has still to run. True: FDC has to leave */
+static bool run_todo(void) {
+    while (S->todo && !S->leave) {
+        char line[384], *end = strchr(S->todo,'\n');
+        if (!end) {
+            free(S->todo);
+            S->todo = NULL;
+            break;
+        }
+        snprintf(line,sizeof line,"%.*s",(int)(end-S->todo),S->todo);
+        memmove(S->todo,end+1,strlen(end+1)+1);
+        run_command(line);
+    }
+    return S->leave;
+}
+
+static int leave(void) {
+    keep_state();               /* without the memory for it FDC starts anew after the program */
+    return 0;
+}
+
 int fdc_main(void) {
     char start[FSX_PATH];
     opt.hidden = opt.prompt = opt.keybar = opt.mini = opt.clock = opt.down = opt.esc = true;
@@ -1527,12 +1677,30 @@ int fdc_main(void) {
     strcpy(S->home,dev_dir());
     if (!fsx_is_dir(S->home)) S->home[3] = 0;
     load_setup();
-    strcpy(P[act].path,start);
-    if (!*P[act^1].path || !fsx_is_dir(P[act^1].path)) strcpy(P[act^1].path,start);
-    lang_init(start[0]);
     ui_line_init(&cmd,"",122);
-    reread_both();
+    const bool back = load_state();
+    bool waited = false;
+    if (back) {
+        waited = dev_back();
+        W = vid_cols();
+        H = vid_rows();
+        if (!fs_cwd(-1,start)) strcpy(start,P[act].path);
+        if (strcasecmp(start,P[act].path)) {
+            strcpy(P[act].path,start);
+            P[act].cur = P[act].top = 0;
+            S->at[act][0] = 0;
+            fsx_list_free(&P[act].l);
+        }
+    } else {
+        S->lang_drive = start[0];
+        strcpy(P[act].path,start);
+    }
+    if (!*P[act^1].path || !fsx_is_dir(P[act^1].path)) strcpy(P[act^1].path,start);
+    lang_init(S->lang_drive);
+    if (run_todo()) return leave();
+    for (int i=0; i<2; i++) reread(&P[i],back && S->at[i][0] ? S->at[i] : back ? "" : NULL);
     draw_all();
+    if (back && !waited && fdc_result()->error) error_box("Cannot start the program","",fdc_result()->error);
     uint32_t clock_at = 0;
     enum { NO_ALT, ALT_ALONE, ALT_USED } alt_is = NO_ALT;
     while (!S->quit) {
@@ -1549,6 +1717,7 @@ int fdc_main(void) {
             else if (alt_is == ALT_ALONE) {
                 alt_is = NO_ALT;
                 pulldown(act ? 4 : 0);
+                if (S->leave || run_todo()) return leave();
                 fix_cursor(&P[act]);
                 draw_all();
             }
@@ -1561,6 +1730,7 @@ int fdc_main(void) {
         }
         alt_is = ALT_USED;
         key(&k);
+        if (S->leave || run_todo()) return leave();
         for (int i=0; i<2; i++) fix_cursor(&P[i]);
         draw_all();
     }

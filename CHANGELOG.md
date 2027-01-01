@@ -2,6 +2,11 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.61
+
+- `FDC` leaves PSRAM while a program runs that it started: the program gets as much XMS as from the prompt. It kept 160 KB and more for its data, and Quake did not start from it with "Only 5.0 megs of memory available". The panels, the command line and the history wait in a small block of DOS memory. FDC still has its memory while its editor builds and runs something, and while `FDMEDIA.COM` shows a file.
+- Alt+F5 in `FDC` tells how much XMS a program gets, not what is free beside FDC.
+
 ## v1.60 (2027-01-01)
 
 [Release](https://github.com/DnCraptor/murm386/releases/tag/v.1.60)

@@ -79,3 +79,14 @@ int dos_find_program(const char *name, char out[PROGRAM_PATH]); /* 0: found */
 typedef struct { uint16_t error; uint8_t type, code; } spawn_t;
 /* args without argv[0]. 0: it ran. -1: an error of DOS, or 0 for bad arguments */
 int dos_spawn(const char *path, const char *const args[], uint16_t env, spawn_t *result);
+
+/* ---- a program without FDC in memory: fdc_main() returns after fdc_leave()
+ * (no dos_call() between them: they use the same memory),
+ * all of FDC's XMS is free while the program runs, and fdc_main() starts anew.
+ * What it has to know then is in a block of DOS memory. */
+bool fdc_leave(const char *path, const char *const args[], uint16_t env);  /* env is freed after it */
+bool fdc_leave_shell(const char *line);         /* COMMAND /C, a line in CP866 */
+bool fdc_keep(const void *data, size_t size);
+size_t fdc_kept(void *data, size_t size);       /* 0: FDC starts for the first time */
+const spawn_t *fdc_result(void);                /* of that program */
+uint32_t fdc_memory_without(void);              /* the largest free block when FDC has left */

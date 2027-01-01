@@ -19,7 +19,6 @@ typedef int FRESULT;
 enum { FR_OK=0, FR_NO_PATH=3, FR_DENIED=5, FR_MEMORY=8, FR_INVALID_NAME=123 };
 bool fs_cwd(int drive, char *path);
 bool fs_chdir(const char *path);
-int fs_shell(const char *line);
 bool fsx_join(const char *base, const char *rel, char *out);
 const char *fsx_name(const char *path);
 bool fsx_is_dir(const char *path);
