@@ -29,6 +29,7 @@ void ui_shadow(int x, int y, int w, int h);
 /* A window that keeps what it covered (and its shadow) and puts it back. */
 typedef struct {
     int x, y, w, h;
+    int ox, oy, ow, oh;     /* with the margin */
     uint32_t *saved;
 } ui_win_t;
 bool ui_win_open(ui_win_t *win, int x, int y, int w, int h, uint8_t attr, const char *title, bool dbl);
@@ -60,6 +61,16 @@ void ui_line_draw(ui_line_t *l, int x, int y, int w, uint8_t attr, bool cursor);
 int ui_msg(const ui_scheme_t *s, const char *title, const char *text, const char *buttons);
 /* A question with one input line; false for Esc. buf is UTF-8. */
 bool ui_input(const char *title, const char *prompt, char *buf, int cap);
+/* The same with buttons under the line: the number of the one that was chosen,
+ * 0 for Enter in the line, -1 for the last one (Cancel) and Esc. F10 is the
+ * second of three. */
+int ui_ask(const char *title, const char *prompt, char *buf, int cap, const char *buttons);
+/* A list of n lines that text() gives, with a line to type a name in (search).
+ * Returns the line and the key: Enter, or one that the list does not know.
+ * -1 for Esc. w: the width, 0 for that of the longest line. */
+typedef void (*ui_text_fn)(void *ctx, int i, char *out, int cap);
+int ui_list(const char *title, ui_text_fn text, void *ctx, int n, int sel, int w, bool search, kbd_key_t *key);
+void ui_scrollbar(int x, int y, int h, int n, int top, uint8_t attr);
 /* A list to choose from (items separated by '|', '-' a separator line, '~'
  * marks the hot letter: "~Name|~Extension|-|E~xit"); returns the index chosen,
  * -1 for Esc, UI_MENU_LEFT / UI_MENU_RIGHT for the arrows (a menu bar moves to
@@ -67,6 +78,9 @@ bool ui_input(const char *title, const char *prompt, char *buf, int cap);
  * x, y < 0: centred. */
 #define UI_MENU_LEFT (-2)
 #define UI_MENU_RIGHT (-3)
+/* the mouse was pressed over the menu, in this column of the bar */
+#define UI_MENU_AT(x) (-100 - (int)(x))
+#define UI_MENU_COLUMN(s) (-100 - (s))
 int ui_menu(const char *title, const char *items, int x, int y, int sel);
 
 /* A progress window: a title, two lines of text, a bar. Cancel with Esc. */
@@ -81,5 +95,7 @@ void ui_progress_close(ui_progress_t *p);
 
 /* the bottom line of function keys: labels[i] for F1..F10 (NULL: empty) */
 void ui_keybar(int y, const char *const labels[10]);
+/* a click on it becomes the function key */
+bool ui_keybar_key(int y, kbd_key_t *k);
 
 bool ui_file_dialog(const char *title, char *path, int cap, bool save);

@@ -478,7 +478,7 @@ set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-f
 set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
 # The same, and the JavaScript engine is large
 set_source_files_properties(src/js_api.c PROPERTIES COMPILE_OPTIONS "-Os")
-foreach(f cmdr doc filedlg fs hl ide lang rt run screen text ui view)
+foreach(f cmdr doc filedlg find fs hl ide lang rt run screen text ui view)
     set_source_files_properties(src/fdc/${f}.c PROPERTIES COMPILE_OPTIONS "-Os")
 endforeach()
 # It is copied to where the display lends memory (src/xrip386/lent_code.h): no
@@ -584,6 +584,7 @@ set(EMU_CORE_SOURCES
     src/fdc/ide.c    # the editor
     src/fdc/doc.c
     src/fdc/filedlg.c
+    src/fdc/find.c
     src/fdc/fs.c
     src/fdc/hl.c
     src/fdc/lang.c

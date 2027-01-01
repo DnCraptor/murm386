@@ -32,6 +32,8 @@ void *fdc_calloc(size_t count, size_t size) {
     return p;
 }
 
+uint32_t fdc_memory(void) { return fdos_tool_memory(); }
+
 /* ---- interrupts */
 struct request { int number; regs_t *regs; };
 

@@ -548,7 +548,8 @@ static const char fcom_text_cmdhelp_fdc[] =
   "\n"
   "FDC\n"
   "\n"
-  "F1 in FDC shows the keys, F10 leaves it. FDC also starts when there is no\n"
+  "F1 in FDC shows the keys, F9 the menus, F2 your own menu from FDC.MNU, F10\n"
+  "leaves it. Shift-F9 saves the setup. FDC also starts when there is no\n"
   "FDAUTO.BAT and no AUTOEXEC.BAT. It needs PSRAM. Compilers, Lua and the viewer\n"
   "of pictures and sound are programs on the disk, in PATH or in C:\\FDC.\n";
 __attribute__((section(".hfa.fcom_text_cmdhelp_web")))

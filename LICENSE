@@ -71,6 +71,9 @@ This project incorporates code from the following projects:
    Frank DEV Commander, the command FDC of the firmware (src/fdc)
    License: GNU GPL v3 or later (src/fdc/COPYING). A firmware file with it is
    distributed under these terms; the sources are this repository.
+   Its look, menus, keys and texts are those of Volkov Commander 4.05,
+   Copyright 1991-2000 Vsevolod V. Volkov
+   License: BSD 2-clause (src/fdc/COPYING.VC)
 
 ---
 

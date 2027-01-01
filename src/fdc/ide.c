@@ -721,13 +721,19 @@ static const int menu_cmds[NMENU][10] = {
 static int menu_bar(int m) {
     for (;;) {
         draw();
-        scr_put(menu_x[m] - 1, 0, ' ', 0x20);
-        scr_put(menu_x[m], 0, (uint8_t)menus[m][1], 0x24);
-        scr_puts(menu_x[m] + 1, 0, menus[m] + 2, 0x20);
-        scr_put(menu_x[m] + (int)strlen(menus[m]) - 1, 0, ' ', 0x20);
+        scr_put(menu_x[m] - 1, 0, ' ', 0x0F);
+        scr_put(menu_x[m], 0, (uint8_t)menus[m][1], 0x0E);
+        scr_puts(menu_x[m] + 1, 0, menus[m] + 2, 0x0F);
+        scr_put(menu_x[m] + (int)strlen(menus[m]) - 1, 0, ' ', 0x0F);
         const int s = ui_menu(NULL, menu_items[m], menu_x[m] - 2, 1, 0);
         if (s == UI_MENU_LEFT) m = (m + NMENU - 1) % NMENU;
         else if (s == UI_MENU_RIGHT) m = (m + 1) % NMENU;
+        else if (s <= UI_MENU_AT(0)) {              /* another menu of the bar */
+            const int x = UI_MENU_COLUMN(s);
+            int i = NMENU - 1;
+            while (i && x < menu_x[i] - 1) i--;
+            m = i;
+        }
         else return s < 0 ? C_NONE : menu_cmds[m][s];
     }
 }
@@ -849,11 +855,40 @@ static void command(int c) {
 }
 
 /* ---- keys ---- */
+/* a press of the mouse: a menu, a window, the place in its text */
+static void click(const kbd_key_t *k) {
+    if (k->y == 0) {
+        int m = NMENU - 1;
+        while (m && k->x < menu_x[m] - 1) m--;
+        command(menu_bar(m));
+        return;
+    }
+    for (int j = -1; j < nwin; j++) {       /* the active one is over the others */
+        const int i = j < 0 ? act : j;
+        if (i < 0) continue;
+        edwin_t *w = wins[i];
+        const int r = k->y - w->y - 1, c = k->x - w->x - 1;
+        if (r < -1 || c < -1 || r > w->h - 2 || c > w->w - 2) continue;
+        if (act != i) { act = i; return; }
+        if (r == -1 && c >= 1 && c <= 3) { command(C_CLOSEWIN); return; }
+        if (r == -1 && c >= w->w - 6) { command(C_ZOOM); return; }
+        if (r < 0 || c < 0 || r >= text_h(w) || c >= w->w - 2) return;
+        pos_t p = {w->top + r, 0};
+        if (p.line >= w->doc->n) p.line = w->doc->n - 1;
+        p.col = doc_col_at(w->doc, p.line, w->left + c, tabsize);
+        w->cur = p;
+        w->sel = false;
+        w->want = w->left + c;
+        return;
+    }
+}
+
 static void key(const kbd_key_t *k) {
     edwin_t *w = A();
     const bool ctrl = k->mods & KMOD_CTRL, alt = k->mods & KMOD_ALT, shift = k->mods & KMOD_SHIFT;
     const uint32_t c = k->code;
 
+    if (c == KEY_CLICK || c == KEY_DOUBLE) { click(k); return; }
     /* the IDE's own keys */
     if (c == KEY_F10) return command(menu_bar(0));
     if (alt && KEY_IS_CHAR(c)) {

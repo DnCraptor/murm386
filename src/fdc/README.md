@@ -8,6 +8,9 @@ adapted from [frank-dev v1.00](https://github.com/rh1tech/frank-dev/tree/ab53dbd
 by Mikhail Matveev. License: GPL-3.0-or-later, see [COPYING](COPYING) and the
 notices in the sources.
 
+The look, the menus, the keys and the texts of the panels are those of Volkov
+Commander 4.05 by Vsevolod V. Volkov, see [COPYING.VC](COPYING.VC).
+
 `rt.c` is what it has of the C library and of DOS: its memory is from the pool
 of XMS, its code runs on a stack there, and interrupts are made on the stack of
 the shell. Its variables are in blocks (`FDC_STATE`), since one FDC can run in
@@ -32,20 +35,57 @@ active drive. Type lang to see the resolved programs and stack requests.
 
 ## Keys
 
+The bottom line shows what the function keys do, also with Shift, Ctrl and Alt.
+
 | Keys | Action |
 | --- | --- |
-| Tab, arrows, PgUp/PgDn, Home/End | Change panel or selection |
-| Enter | Open directory, run a program, project or script, otherwise view |
-| Ins, keypad +, - and * | Mark, select or unselect by mask, invert file marks |
-| F1, F2 or F9 | Help, panel menu |
-| F3 | Open media or view up to the first 4 MiB of a file. F4 toggles hex, F7 searches UTF-8 bytes, F8 cycles encodings |
-| F4 | Open the built-in IDE on the selection, or a new window on a directory |
-| F5, F6, F7, F8 | Copy, rename or move, create directory, delete |
-| Ctrl+Enter, Ctrl+E/X, Ctrl+Y | Insert name, command history, clear line |
-| Ctrl+O, Ctrl+R, Ctrl+H | User screen, refresh, toggle hidden and system files |
-| Ctrl+F3 through Ctrl+F6 | Sort by name, extension, date or size |
-| Alt+F1/F2, Alt+letter | Choose drive for left/right panel, jump to a name |
+| Tab or Ctrl+I, arrows, PgUp/PgDn, Home/End | Change panel or selection |
+| Enter | Open directory, run a program, project or script, do what FDC.EXT says, otherwise view |
+| Ctrl+PgUp, Ctrl+PgDn, Ctrl+\ | One directory up, into the directory, to the root |
+| Alt+letters | Search a name |
+| Ins, gray +, - and *, Ctrl+M | Select, select or unselect by masks, invert, select again what the last operation used |
+| F1, F2, Shift+F2 | Help, user menu, main user menu |
+| F9 or Alt alone, Shift+F10 | Menus, the last one of them |
+| F3, Alt+F3, Shift+F3 | Open media or view up to the first 4 MiB of a file, view it as text, ask for the name. F4 toggles hex, F7 searches UTF-8 bytes, F8 cycles encodings |
+| F4, Shift+F4 | Open the built-in IDE on the selection, or a new window on a directory; ask for the name |
+| F5, F6, F7, F8 | Copy, rename or move, create directory, delete. F10 in the first two is the tree |
+| Ctrl+F5, Ctrl+F6, Ctrl+F8 | The same for the file under the cursor only |
+| Ctrl+Enter, Ctrl+[, Ctrl+] | Insert the name, the left or the right path |
+| Ctrl+E/X, Alt+F8, Ctrl+Y | Commands typed before, their list (Ctrl+Enter there: to the command line), clear line |
+| Ctrl+F1, Ctrl+F2, Ctrl+P | Left, right, other panel on or off |
+| Ctrl+O, Esc | Both panels on or off |
+| Ctrl+L, Ctrl+U, Ctrl+R | Information, swap panels, refresh |
+| Ctrl+A, Ctrl+C, Ctrl+F, Ctrl+H | Attributes, compare directories, filter, hidden and system files |
+| Ctrl+B, Alt+F9 | Key bar, 25 or 50 lines |
+| Alt+F1/F2 | Choose drive for left/right panel |
+| Alt+F5, Alt+F6, Alt+F7, Alt+F10 | Memory, sizes of directories, find files by name and text, tree |
+| Shift+F9 | Save the setup |
 | F10 | Confirm exit |
+
+The mouse: a click moves the cursor, a double one is Enter, the right button
+selects. The top line opens the menus, the key bar is the keys.
+
+## Files of the setup
+
+They are in `C:\FDC` of the disk that DOS came from, or in its root if there is
+no such directory.
+
+* `FDC.INI`: the views, sorting and directories of the panels and the options.
+  Shift+F9 writes it; nothing is written without it.
+* `FDC.MNU`: the user menu. One in the current directory goes first, and
+  `VC.MNU` is read, too. Commands are after a blank:
+
+      F1: Show the file
+         type !.!
+      D:  Directory of the disk
+         !:
+         dir \
+
+* `FDC.EXT`: what Enter does, one line for an extension: `txt: edit !.!`
+
+`!.!` is the file under the cursor, `!` the same without the extension, `!:` its
+drive, `!\` its directory, `!!` is a `!`. Each line runs in a shell of its own, so
+SET has no effect on the next one.
 
 ## IDE and command line
 

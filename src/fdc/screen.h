@@ -16,6 +16,7 @@ void scr_putsn(int x, int y, const char *s, int width, uint8_t attr, bool pad);
 int scr_puts(int x, int y, const char *s, uint8_t attr);
 void screen_capture(void);
 void screen_user(bool full);
+void screen_lines(void);
 void sys_poll(void);
 bool sys_key(kbd_key_t *key, int ms);
 bool dos_encode(const char *utf, char *dest, size_t cap);

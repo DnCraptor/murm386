@@ -22,6 +22,7 @@ enum {
     KEY_UP = 0x110000, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN,
     KEY_INS, KEY_DEL, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8,
     KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_BREAK, KEY_PRTSC,
+    KEY_CLICK, KEY_DOUBLE, KEY_RCLICK,      /* the mouse, at x, y */
 };
 /* a character key (not a function or cursor key, not a control code) */
 #define KEY_IS_CHAR(c) ((c) >= 0x20 && (c) < 0x110000)
@@ -35,6 +36,8 @@ typedef struct {
     uint32_t code;
     uint8_t mods;
     uint8_t hid;     /* the HID usage, 0 for a key typed from the console */
+    uint8_t x, y;    /* of the mouse */
 } kbd_key_t;
 
 bool kbd_get(kbd_key_t *k);
+int kbd_mods(void);             /* KMOD_... that are held now */

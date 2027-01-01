@@ -23,6 +23,9 @@ int fs_shell(const char *line);
 bool fsx_join(const char *base, const char *rel, char *out);
 const char *fsx_name(const char *path);
 bool fsx_is_dir(const char *path);
+int fsx_attr(const char *path, int set);        /* set < 0: what it has, or -1 */
+bool fsx_space(int drive, uint32_t *total_kb, uint32_t *free_kb);
+bool fsx_label(int drive, char *name);          /* of the disk, 12 bytes */
 int fsx_mkdir(const char *path);
 static inline int fsx_drive(const char *path) { return path[0]-'A'; }
 static inline bool fsx_is_root(const char *path) { return path[0] && !path[3]; }
@@ -35,7 +38,8 @@ typedef struct {
     uint32_t size;    /* bytes (files over 4 GB show as 4 GB) */
     uint16_t date, time;   /* FatFs's packed date and time */
     uint8_t attr;      /* AM_DIR, AM_RDO, AM_HID, AM_SYS, AM_ARC */
-    uint8_t mark;
+    uint8_t mark, was;  /* selected; before the last operation */
+    uint8_t sized;      /* a directory with the size of its files */
 } fsx_entry_t;
 
 typedef enum { FSX_BY_NAME, FSX_BY_EXT, FSX_BY_TIME, FSX_BY_SIZE, FSX_UNSORTED } fsx_sort_t;

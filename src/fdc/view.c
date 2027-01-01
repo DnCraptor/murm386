@@ -168,6 +168,7 @@ void cmdr_view(const char *path) {
 
         kbd_key_t k;
         sys_key(&k, -1);
+        ui_keybar_key(H - 1, &k);
         uint32_t *t = hex ? &htop : &top;
         const uint32_t max = hex ? hlines : doc.nlines;
         const uint32_t last = max > (uint32_t)h ? max - (uint32_t)h : 0;

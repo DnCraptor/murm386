@@ -55,8 +55,8 @@ bool ui_file_dialog(const char *title, char *path, int cap, bool save) {
         scr_puts(x0, list_y - 1, "Files", focus == 1 ? UI_DIALOG.hot : UI_DIALOG.text);
         for (int r = 0; r < list_h; r++) {
             const int k = top + r;
-            /* black on cyan; the bar white on blue in the list, black on grey out of it */
-            const uint8_t a = k == cur ? (focus == 1 ? 0x1F : 0x70) : 0x30;
+            /* black on cyan; the bar white on black in the list, black on grey out of it */
+            const uint8_t a = k == cur ? (focus == 1 ? 0x0F : 0x70) : 0x30;
             scr_fill(x0, list_y + r, iw, 1, ' ', 0x30);
             if (k >= l.n) continue;
             const fsx_entry_t *e = &l.e[k];

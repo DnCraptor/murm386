@@ -5,6 +5,7 @@
 
 enum build_mode { RUN, COMPILE, MAKE };
 void dev_init(void);
+const char *dev_dir(void);      /* C:\FDC */
 void dev_view(const char *path);
 bool dev_file(const char *path);
 bool dev_dispatch(const char *native, const char *dir);

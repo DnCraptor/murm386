@@ -111,6 +111,8 @@ void dev_init(void) {
     snprintf(bindir,sizeof bindir,"%c:\\FDC",drive && drive<=FSX_DRIVES ? 'A'+(int)drive-1 : 'C');
 }
 
+const char *dev_dir(void) { return bindir; }
+
 static bool find_tool(const char *name,char *out) {
     return (*bindir && beside(out,bindir,name)) || !dos_find_program(name,out);
 }

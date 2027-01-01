@@ -141,6 +141,58 @@ bool fsx_is_dir(const char *path) {
 }
 int fsx_mkdir(const char *path) { return path_call(0x3900,path,NULL,NULL); }
 
+int fsx_attr(const char *path, int set) {
+    int a = -1;
+    if (set < 0) return path_call(0x4300,path,NULL,&a) ? -1 : a;
+    low_t *low = low_block();
+    if (!dos_encode(path,low->path,sizeof low->path)) return FR_INVALID_NAME;
+    regs_t r = {.ax = 0x4301, .cx = (uint16_t)set, .dx = LOW(path)};
+    return dos_call(&r);
+}
+
+bool fsx_space(int drive, uint32_t *total_kb, uint32_t *free_kb) {
+    /* The call for FAT32, and the old one, which stops at 2 GB */
+    low_t *low = low_block();
+    memset(low->dta,0,sizeof low->dta);
+    snprintf(low->path,sizeof low->path,"%c:\\",'A'+drive);
+    regs_t r = {.ax = 0x7303, .cx = sizeof low->dta, .dx = LOW(path), .di = LOW(dta)};
+    if (!dos_call(&r)) {
+        uint32_t v[5];          /* its size, sectors, bytes, free and all clusters */
+        memcpy(v,low->dta,sizeof v);
+        if (v[1] && v[2] && v[4]) {
+            const uint64_t cluster = (uint64_t)v[1]*v[2];
+            *free_kb = (uint32_t)(v[3]*cluster/1024);
+            *total_kb = (uint32_t)(v[4]*cluster/1024);
+            return true;
+        }
+    }
+    r = (regs_t){.ax = 0x3600, .dx = (uint16_t)(drive+1)};
+    fdc_int(0x21,&r);
+    if (r.ax == 0xffff) return false;
+    const uint64_t cluster = (uint32_t)r.ax*r.cx;
+    *free_kb = (uint32_t)(r.bx*cluster/1024);
+    *total_kb = (uint32_t)(r.dx*cluster/1024);
+    return true;
+}
+
+bool fsx_label(int drive, char *name) {
+    low_t *low = low_block();
+    regs_t r = {.ax = 0x2f00};
+    fdc_int(0x21,&r);
+    regs_t before = {.ax = 0x1a00, .dx = r.bx, .ds = r.es};
+    r = (regs_t){.ax = 0x1a00, .dx = LOW(dta)};
+    dos_call(&r);
+    snprintf(low->path,sizeof low->path,"%c:\\*.*",'A'+drive);
+    r = (regs_t){.ax = 0x4e00, .cx = 8, .dx = LOW(path)};
+    bool ok = !dos_call(&r) && (low->dta[21] & 8);
+    int n = 0;
+    if (ok)
+        for (const uint8_t *s = low->dta+30; *s && n < 11; s++) if (*s != '.') name[n++] = (char)*s;
+    name[n] = 0;
+    fdc_int(0x21,&before);
+    return ok;
+}
+
 static int add(fsx_list_t *l, const char *name, int attr, uint8_t *dta) {
     if (l->n == l->cap) {
         int cap = l->cap ? 2*l->cap : 32;

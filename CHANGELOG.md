@@ -2,6 +2,12 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.60
+
+- `FDC` looks and works as Volkov Commander 4.05 does, by its sources (BSD license, `src/fdc/COPYING.VC`): its colours, pull-down menus (F9 or Alt), brief and full views, names in small letters with the extension in a column, the information panel, a key bar that changes with Shift, Ctrl and Alt, and its dialogs.
+- New in `FDC`: search of a name by Alt and letters, find files by name and text, tree, sizes of directories, history, filter, attributes, compare directories, swap panels, each panel on or off, 25 or 50 lines, the mouse.
+- `FDC.MNU` is the user menu of `FDC` (`VC.MNU` is read, too), `FDC.EXT` has programs for extensions, Shift+F9 saves the setup in `FDC.INI`. They are in `C:\FDC`, or in the root of the disk.
+
 ## v1.59
 
 - Frank DEV Commander is in the firmware: the command `FDC` of the shell, as `WEB` and `WGET` are. It needs no file on the disk, and starts when there is neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`. Lua (`FDLUA.COM`) and the viewer of pictures and sound (`FDMEDIA.COM`) stay programs, in `PATH` or in `C:\FDC`. `C:\FDC\FDC.COM` can go.

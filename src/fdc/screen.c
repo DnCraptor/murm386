@@ -9,6 +9,11 @@ struct screen_state {
     uint32_t page, cells[COLS * MAX_ROWS];
     uint16_t user[COLS * MAX_ROWS], last[COLS * MAX_ROWS];
     uint16_t pos, shape, user_pos, user_shape, old_pos, old_shape;
+    bool mouse, pointer;            /* there is one; its cursor is shown */
+    bool moved;                     /* since the last key: only then it is */
+    uint16_t mouse_x, mouse_y;
+    uint32_t mouse_at, click_at;    /* when it was asked, and clicked */
+    uint8_t click_x, click_y;
 };
 #define S ((struct screen_state *)fdc_block[FDC_SCREEN])
 #define rows (S->rows)
@@ -22,7 +27,16 @@ struct screen_state {
 #define user_shape (S->user_shape)
 #define old_pos (S->old_pos)
 #define old_shape (S->old_shape)
+#define mouse (S->mouse)
+#define pointer (S->pointer)
 FDC_STATE(struct screen_state, FDC_SCREEN);
+
+static void show_pointer(bool on) {
+    if (!mouse || pointer == on) return;
+    regs_t r = {.ax = on ? 1 : 2};
+    fdc_int(0x33,&r);
+    pointer = on;
+}
 
 int vid_cols(void) { return COLS; }
 int vid_rows(void) { return rows; }
@@ -37,6 +51,10 @@ static int glyph(uint32_t c) {
     if (c == 0x2551) return 0xba;
     if (c == 0x25ba) return 16;
     if (c == 0x25c4) return 17;
+    if (c == 0x25b2) return 30;
+    if (c == 0x25bc) return 31;
+    if (c == 0x2191) return 24;
+    if (c == 0x2195) return 18;
     for (int i = 176; i < 256; i++) if (cp866_to_uni(i) == c) return i;
     return -1;
 }
@@ -86,8 +104,9 @@ void vid_cursor(int x, int y, bool visible) {
 
 static void flush(void) {
     for (int i = 0; i < COLS*rows; i++) {
-        if (last[i] != cells[i])
-            phys_write16(page+2*i, last[i] = (uint16_t)cells[i]);
+        if (last[i] == (uint16_t)cells[i]) continue;
+        show_pointer(false);        /* it is drawn in the same memory */
+        phys_write16(page+2*i, last[i] = (uint16_t)cells[i]);
     }
     if (old_shape != shape) {
         regs_t r = {.ax = 0x0100, .cx = old_shape = shape};
@@ -113,6 +132,12 @@ void screen_capture(void) {
     fdc_int(0x10,&r);
     old_pos = user_pos = pos = r.dx;
     old_shape = user_shape = shape = r.cx;
+    /* a program may have changed the state of the mouse */
+    r = (regs_t){0};
+    fdc_int(0x33,&r);
+    mouse = r.ax == 0xffff;
+    pointer = S->moved = false;
+    S->mouse_x = 0xffff;
     for (int i = 0; i < rows*COLS; i++)
         cells[i] = user[i] = last[i] = phys_read16(page+2*i);
 }
@@ -126,6 +151,7 @@ void screen_user(bool full) {
         pos = user_pos;
         shape = user_shape;
         flush();
+        show_pointer(false);
     }
 }
 
@@ -140,6 +166,16 @@ static bool decode_key(uint16_t ax, uint8_t flags, kbd_key_t *k) {
             k->mods = mods[i];
             return true;
         }
+    static const struct { uint8_t scan; int code; } ctrl[] = {
+        {0x73,KEY_LEFT},{0x74,KEY_RIGHT},{0x75,KEY_END},{0x76,KEY_PGDN},
+        {0x77,KEY_HOME},{0x84,KEY_PGUP},{0x8d,KEY_UP},{0x91,KEY_DOWN}};
+    if (!ch || ch == 0xe0)
+        for (unsigned i = 0; i < sizeof ctrl/sizeof *ctrl; i++)
+            if (sc == ctrl[i].scan) {
+                k->code = ctrl[i].code;
+                k->mods = KMOD_CTRL;
+                return true;
+            }
     if (sc>=2 && sc<=11 && (flags & 8)) {
         k->code="1234567890"[sc-2];
         k->mods=KMOD_ALT;
@@ -161,6 +197,16 @@ static bool decode_key(uint16_t ax, uint8_t flags, kbd_key_t *k) {
         if (!ch && k->code) { k->mods = KMOD_ALT; return true; }
         if (!ch && sc == 15) { k->mods = KMOD_SHIFT; k->code = KEY_TAB; return true; }
         if (!ch) return false;
+    }
+    if ((sc == 0x1a && ch == 27) || (ch >= 28 && ch <= 29)) {
+        k->code = '['+ch-27;            /* Ctrl with [, \ and ] */
+        k->mods = KMOD_CTRL;
+        return true;
+    }
+    if ((flags & 12) == 4 && ch >= '[' && ch <= ']') {      /* from a BIOS that leaves the character */
+        k->code = ch;
+        k->mods = KMOD_CTRL;
+        return true;
     }
     if (sc == 0xe0 && ch == KEY_ENTER) k->code = KEY_ENTER;
     else if (sc == 0x1c && ch == 10) k->code = KEY_ENTER, k->mods = KMOD_CTRL;
@@ -185,6 +231,48 @@ bool kbd_get(kbd_key_t *k) {
     return false;
 }
 
+int kbd_mods(void) {
+    const uint8_t flags = phys_read8(0x417);
+    return (flags & 3 ? KMOD_SHIFT : 0) | (flags & 4 ? KMOD_CTRL : 0) | (flags & 8 ? KMOD_ALT : 0);
+}
+
+/* Has a button been pressed since the last time? */
+static bool mouse_get(kbd_key_t *k, uint32_t now) {
+    if (!mouse || now-S->mouse_at < 10000u) return false;
+    S->mouse_at = now;
+    regs_t at = {.ax = 3};
+    fdc_int(0x33,&at);
+    if (S->mouse_x != 0xffff && (at.cx != S->mouse_x || at.dx != S->mouse_y)) S->moved = true;
+    S->mouse_x = at.cx;
+    S->mouse_y = at.dx;
+    show_pointer(S->moved);
+    for (uint16_t button = 0; button < 2; button++) {
+        regs_t r = {.ax = 5, .bx = button};
+        fdc_int(0x33,&r);
+        if (!r.bx) continue;
+        const uint8_t x = r.cx >> 3, y = r.dx >> 3;
+        *k = (kbd_key_t){.code = button ? KEY_RCLICK : KEY_CLICK, .x = x, .y = y, .mods = (uint8_t)kbd_mods()};
+        if (!button) {
+            if (r.bx > 1 || (S->click_at && now-S->click_at < 500000u && S->click_x == x && S->click_y == y)) {
+                k->code = KEY_DOUBLE;
+                S->click_at = 0;
+            } else S->click_at = now | 1;
+            S->click_x = x;
+            S->click_y = y;
+        }
+        return true;
+    }
+    return false;
+}
+
+/* 25 lines or 50. The user screen is what is there. */
+void screen_lines(void) {
+    screen_user(true);
+    regs_t r = {.ax = rows > 25 ? 0x1114 : 0x1112};
+    fdc_int(0x10,&r);
+    screen_capture();
+}
+
 void sys_poll(void) {
     flush();
     dos_yield();
@@ -193,10 +281,15 @@ void sys_poll(void) {
 bool sys_key(kbd_key_t *k, int ms) {
     uint32_t now;
     flush();
+    show_pointer(S->moved);
     const uint32_t start = dos_yield();
     do {
-        if (kbd_get(k)) return true;
+        if (kbd_get(k)) {
+            S->moved = false;
+            return true;
+        }
         now = dos_yield();
+        if (mouse_get(k,now)) return true;
     } while (ms < 0 || now-start < (uint32_t)ms*1000u);
     return false;
 }

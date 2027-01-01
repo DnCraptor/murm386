@@ -27,6 +27,7 @@ int fdc_main(void);
 /* ---- memory */
 void *fdc_realloc(void *p, size_t size);
 void *fdc_calloc(size_t count, size_t size);
+uint32_t fdc_memory(void);                      /* the largest free block of XMS */
 #define malloc(size)        fdc_realloc(NULL, size)
 #define calloc(count, size) fdc_calloc(count, size)
 #define realloc(p, size)    fdc_realloc(p, size)
