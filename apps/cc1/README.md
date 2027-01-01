@@ -23,8 +23,8 @@ License: GPL-2.0-or-later, `gcc-2.95.3/COPYING`.
 
 ## Checked
 
-In an emulator of the board (picoem, firmware v1.53, M2 without paging): `GCC -O1` and `GCC -O2` compile, assemble and link a small program with a loop, a function and `printf`, and both programs print the right sum.
+In an emulator of the board (picoem, firmware v1.55, M2 without paging): `GCC -O1` and `GCC -O2` compile, assemble and link a small program with a loop, a function and `printf`, and both programs print the right sum.
 
 Not checked: a board, larger programs, and `-O2` on the file where it hangs (`docs/FRANK-TODO.md`).
 
-Until v1.53 `CC1.EXE` was frank-dev's own `sdcard/frankdev/gcc/cc1.elf`, converted with `elf2ez` (the same file byte for byte), 1 074 575 bytes. The one built here has 1 072 310: another compiler made it. It takes `system` from the firmware besides the 53 functions of the other one (`toplev.c` calls it where a pass crashes); the firmware has it.
+Until v1.54 `CC1.EXE` was frank-dev's own `sdcard/frankdev/gcc/cc1.elf`, converted with `elf2ez` (the same file byte for byte), 1 074 575 bytes. The one built here has 1 072 310: another compiler made it. It takes `system` from the firmware besides the 53 functions of the other one (`toplev.c` calls it where a pass crashes); the firmware has it.

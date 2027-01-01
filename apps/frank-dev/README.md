@@ -39,7 +39,7 @@ Calls for hardware that murm386 does not have (GPIO, I2C, SPI, PWM, Wi-Fi and so
 
 ## What runs
 
-Tried in an emulator of the board (picoem, firmware v1.53, M2 without paging), each from the prompt with a program of one line that prints 6*7. Not tried: a board, Frank DEV Commander with them, larger programs, graphics and sound.
+Tried in an emulator of the board (picoem, firmware v1.55, M2 without paging), each from the prompt with a program of one line that prints 6*7. Not tried: a board, Frank DEV Commander with them, larger programs, graphics and sound.
 
 | Language | File | Result |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
-## v1.53
+## v1.55
 
 - Programs packed with PKLITE 1.00 or 1.03 start above 64 KB, as those packed with EXEPACK do: started from the command line they hung, or stopped with `Divide overflow`. PKLITE 1.05 and later never needed it.
 - Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
@@ -16,6 +16,14 @@ Versions with a release have their date and a link. The numbers between them wer
 - They have threads, `fk_thread_start` and the others: the threads take turns where one of them waits. Java (miniJVM) starts with them.
 - The loader takes a pointer to before the start or behind the end of a section; s7 Scheme was refused with "relocation failed, DOS error -11".
 - The archive of programs (`tools/programs_zip`) has the languages, `FRANKDEV\LANG`, their licenses in `LICENSES\LANG`, and a part about them in `MURM386.TXT`.
+
+## v1.54
+
+- The list of files in the disk manager (Win+F12) has a scroll bar, too. Its mark for more files below was never to be seen.
+
+## v1.53
+
+- The settings (Win+F11) have a scroll bar: it shows which part of the list is in the window.
 
 ## v1.52 (2026-12-31)
 

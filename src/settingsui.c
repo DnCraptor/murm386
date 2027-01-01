@@ -955,6 +955,8 @@ static void draw_settings_menu(void) {
         osd_print(MENU_X + MENU_W - 4 - val_len, y, value, attr);
     }
 
+    osd_draw_scrollbar(MENU_X + MENU_W - 1, MENU_Y + 2, VISIBLE_ITEMS, scroll_offset, settings_item_count(), OSD_ATTR_BORDER);
+
     // Show if changes pending
     if (settingsui_has_changes()) {
         osd_print_center(MENU_Y + MENU_H - 4, config_safe_setup ? "* Changes pending - reboot required" : "* Changes pending - Enter to apply", OSD_ATTR_HIGHLIGHT);

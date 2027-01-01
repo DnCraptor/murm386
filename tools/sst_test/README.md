@@ -15,7 +15,7 @@ tools/sst_test/run.sh -v /path/to/80386/v1_ex_real_mode D2    # the files D2*, w
 
 It prints the files with failures and a total for XRIP, then the total for the fast interpreters. Flags that Intel leaves undefined are not compared (`80386.csv`), nor are the tests of `revocation_list.txt`.
 
-Result on v1.53 with the shifts and `IDIV` below put right, the same for XRIP and for the fast interpreters:
+Result on v1.55 with the shifts and `IDIV` below put right, the same for XRIP and for the fast interpreters:
 
 | | Tests |
 |---|---:|
@@ -44,4 +44,4 @@ Found with these tests and put right, in XRIP, in the fast interpreters and in t
 tools/sst_test/run.sh --rom /path/to/test386.bin
 ```
 
-Result on v1.53: tests 00h to 11h pass, XRIP and the fast interpreters stop in test 12h, "Other memory access faults", at F000:A33C: a write that must fault does not.
+Result on v1.55: tests 00h to 11h pass, XRIP and the fast interpreters stop in test 12h, "Other memory access faults", at F000:A33C: a write that must fault does not.
