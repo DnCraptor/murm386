@@ -36,7 +36,7 @@ unsigned long phys_mem_size = RAM_SIZE;
 static uint64_t pc_block[0x20000 / 8];
 void *g_pc = pc_block;
 static uint8_t *ram;
-static unsigned now, past_begun, past_inside;
+static unsigned now, past_begun, past_inside, near_given;
 void panic(const char *format, ...) { fprintf(stderr, "panic: %s (program %u)\n", format, now); exit(2); }
 void *nf_memset(void *p, int v, size_t n) { return memset(p, v, n); }
 #if FAST16_JIT
@@ -300,6 +300,19 @@ static void copy_to_screen(void)
     if (!below(3)) put(0x66);
     put(below(4) ? 0xA5 : 0xA4);
 }
+/* A block within memory, most often within a page each; sometimes over itself, sometimes nothing */
+static void block_in_memory(void)
+{
+    const uint32_t from = 0x101000u + below(0x30000u), to = below(4) ? 0x101000u + below(0x30000u) : from + below(80u) - 40u;
+    put(0xBE); put32(from);
+    put(0xBF); put32(to);
+    put(0xB9); put32(below(8) ? below(70u) : below(2) ? 0 : below(1500u));
+    if (below(20)) put(0xFC); else put(0xFD);
+    put(0xF3);
+    if (!below(8)) put(0x66);
+    put(ANY(0xA4, 0xA5, 0xA5, 0xAA, 0xAB, 0xAB));
+    put(0xFC);
+}
 /* What only f32_step() runs, but for what instruction() has of that */
 static void rare_instruction(void)
 {
@@ -419,6 +432,10 @@ static void instruction(void)
 {
     if (with_fpu && (calm_fpu ? below(4) != 0 : !below(3))) { x87(); return; }
     if (!below(100)) { copy_to_screen(); return; }
+#ifdef TEST_BLOCKS                                  /* (many of them) */
+    if (!below(3)) { block_in_memory(); return; }
+#endif
+    if (!below(60)) { block_in_memory(); return; }
     if (!below(40)) { rare_instruction(); return; }
     if (!below(40)) { port(); return; }
     if (!below(40)) { division(); return; }
@@ -1090,6 +1107,22 @@ static int program(uint32_t seed)
                 past_range[k].hi = (from + other + many) << 12;
             }
             if (past_touched) past_settle();
+            past_end();
+            if (below(2)) near_leaves();
+            else {                                  /* and a run is in SRAM, where none of them is */
+                near_leaves();
+                for (unsigned i = 8u; i; --i) {
+                    const uint32_t many = 1u + below(16), lo = below(3) ? 1u + below(0x9Fu - many) : 0x100u + below(0x40u - many), hi = lo + many;
+                    bool may = true;
+                    for (unsigned k = 0; k < n; ++k) may = may && (hi < past_range[k].lo >> 12 || lo > past_range[k].hi >> 12);
+                    if (!may) continue;
+                    near_run.lo = lo << 12;
+                    near_run.hi = hi << 12;
+                    near_run.by = 0x20040000u - ((uint32_t)(uintptr_t)fast_memory + near_run.lo);
+                    near_given++;
+                    break;
+                }
+            }
             past_begun += past_begin(n);
         }
 #endif
@@ -1277,8 +1310,10 @@ int main(int argc, char **argv)
     }
     printf("fast32: %u programs, %u compared, %u differ; %lu instructions in the loop, %lu left to XRIP\n",
            n, ran, failed, fast_ran, slow_ran);
+    printf("from the shelf: %lu, evicted %lu, made %lu\n", (unsigned long)jit32_stats.shelved, (unsigned long)jit32_stats.evicted, (unsigned long)jit32_stats.traces);
 #if F32_PAST_PAGES
     printf("exceptions of traces: %lu\n", past_stand_traps);
+    printf("in SRAM: %u by the test, %u in all, %u left, %u touched within fast32p\n", near_given, near_stats.begun, near_stats.left, near_stats.inside);
     printf("past the cache: %u sets of pages by the test, %u by fast32p; %u touched, %u of them within fast32p; %u pieces moved; %u accesses timed; %u blocks\n",
            past_begun, past_stats.begun - past_begun, past_stats.touched, past_inside, past_stats.moved, past_stats.timed, past_stand_blocks / 2u);
 #endif

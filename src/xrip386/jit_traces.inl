@@ -61,7 +61,7 @@ static uint32_t home_size, arena_size;          /* that of all banks */
  * the next: start[k], and bank.from to bank.to. A trace is in one of them,
  * by number: what is left of a bank behind its last trace (used) is a hole,
  * and looks like the end of that trace. */
-#define BANKS 2u
+#define BANKS 3u
 #define NO_WORD UINT32_MAX
 static struct bank { uint32_t host, from, to, used; } bank[BANKS]      /* host: of word 0, if it were there */
 #if !defined(XLAT_HOST_TEST) && !FAST32
@@ -231,13 +231,16 @@ static uint32_t of_density(unsigned d, uint32_t words)      /* the least heat */
  * others together, each as far down as it fits in a bank: never up. Every
  * branch out of a trace is a BL or B.W: to a helper, to its new distance; to a
  * trace, too, or back to what it was if it goes. */
+#ifndef SHELVE
+#define SHELVE(k) ((void)0)
+#endif
 static void compact(void)
 {
     uint16_t *const to = J->to;
     uint32_t end = 0, used[BANKS] = { 0 };
     unsigned left = 0;
     for (unsigned k = 0; k < n_traces; ++k) {
-        if (number[k] & GOES) continue;
+        if (number[k] & GOES) { SHELVE(k); continue; }
         const uint32_t words = words_of(k), at = fit(end, words);
         to[k] = (uint16_t)at;
         used[bank_of(at) - bank] = end = at + words;
@@ -336,9 +339,11 @@ static bool wins_room(uint32_t words)
         while (d < own && (free < BATCH || numbers < BATCH / 32u)) { free += in[d]; numbers += many[d++]; }
         free = arena_size / 4u - start[n_traces];
         numbers = MAX_TRACES - n_traces;
+        for (unsigned k = 0; k < n_traces; ++k)         /* the dead go in any case */
+            if (!TRACE_AT(k)->live) { number[k] |= GOES; free += start[k + 1u] - start[k]; ++numbers; }
         for (unsigned k = 0; k < n_traces && (free < BATCH || free < want || numbers < BATCH / 32u); ++k) {
             const uint32_t w = start[k + 1u] - start[k];
-            if (density(HEATS[number[k]], w) < d) { number[k] |= GOES; free += w; ++numbers; }
+            if (!(number[k] & GOES) && density(HEATS[number[k]], w) < d) { number[k] |= GOES; free += w; ++numbers; }
         }
         compact();
     }
@@ -403,8 +408,16 @@ static void add_bank(uint8_t *where, uint32_t size)
 /* The first bank is there; much room (lent display memory): with larger
  * tables, in what the small ones have otherwise and in home, and what is left
  * of that is a bank, too. */
+static uint8_t *banks_at;
+static uint32_t banks_size, near_room;   /* what use_room() had last; bytes that memory of the guest has at the end of home */
+static uint8_t *near_at;
+static uint32_t near_most;              /* pages: so many could be there */
 static void use_room(uint8_t *where, uint32_t size)
 {
+    banks_at = where;
+    banks_size = size;
+    near_at = NULL;
+    near_most = 0;
     span_t span[SPANS] = { [LENT] = { where, size } };
     if (where != home && size >= JIT32_BIG) {
         span[SMALL] = (span_t){ (uint8_t *)jit16_tables.slot, sizeof(jit16_tables.slot) };
@@ -425,7 +438,17 @@ static void use_room(uint8_t *where, uint32_t size)
     n_traces = n_banks = 0;
     arena_size = 0;
     add_bank(span[LENT].at, span[LENT].left);
-    add_bank(span[REST].at, span[REST].left);
+    if (where != home) {
+        span_t *const s = span + REST;
+        uint8_t *const at = (uint8_t *)(((uintptr_t)s->at + s->left - near_room) & ~(uintptr_t)4095u);
+        const uintptr_t last = ((uintptr_t)s->at + s->left) & ~(uintptr_t)4095u;
+        near_most = last > (uintptr_t)s->at ? (last - (uintptr_t)s->at) >> 12 : 0u;
+        if (near_room && near_room >> 12 <= near_most) {
+            near_at = at;
+            add_bank(s->at, (uint32_t)(at - s->at));
+            add_bank(at + near_room, (uint32_t)(s->at + s->left - (at + near_room)));
+        } else add_bank(s->at, s->left);
+    } else add_bank(span[REST].at, span[REST].left);
 #if defined(XLAT_HOST_TEST)
     for (const struct bank *b = bank; b != bank + n_banks; ++b) {       /* nothing but what is theirs */
         const uintptr_t at = b->host + 4u * b->from, end = b->host + 4u * b->to;
