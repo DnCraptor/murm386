@@ -9,6 +9,7 @@
 #include "misc.h"
 #include "core0_periodic.h"
 #include "netdrv.h"
+#include "cdaudio.h"
 #include "profile_subsys.h"
 #include "codeprofile.h"
 #include "gameport.h"
@@ -1380,6 +1381,8 @@ static void __not_in_flash_func(pc_service_impl)(PC *pc, bool full, bool poll)
     }
     if (netdrv_active)
         netdrv_service();
+    if (cdaudio_active)
+        cdaudio_service();
     if (sdcard_reading)
         sdcard_idle();
     if (full)
@@ -1885,6 +1888,19 @@ int pc_ata_is_cd_device(int ata_slot)
     return ide_is_cd_drive(ide, ata_slot & 1);
 }
 
+uint32_t pc_cd_sectors(int ata_slot, unsigned *changes, int *raw)
+{
+    if (!pc_ata_is_cd_device(ata_slot)) return 0;
+    return ide_cd_sectors(ata_slot < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2, ata_slot & 1, changes, raw);
+}
+
+int pc_cd_read(int ata_slot, uint32_t lba, int off, void *buf, int len, int raw)
+{
+    return pc_ata_is_cd_device(ata_slot) &&
+           ide_cd_read(ata_slot < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2, ata_slot & 1,
+                       lba, off, buf, len, raw);
+}
+
 static void cdrom_change_notify(int drivenum, const char *filename, int was_present) {
     if (!_pc_for_cdrom) return;
     IDEIFState *ide = drivenum < 2 ? _pc_for_cdrom->ide : _pc_for_cdrom->ide2;
@@ -1898,6 +1914,7 @@ static void cdrom_change_notify(int drivenum, const char *filename, int was_pres
     }
     FIL *f = filename ? ata_get_file(drivenum) : NULL;
     ide_change_cd(ide, ide_drive, f, was_present);
+    cdaudio_insert(drivenum, f ? filename : NULL);
 }
 
 SB16State *pc_get_sb16(PC *pc)

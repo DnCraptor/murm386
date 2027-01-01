@@ -21,6 +21,7 @@
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+#include "../../src/cdaudio.h"
 #include "pc.h"
 #include "audio.h"
 #include "dss.h"
@@ -558,6 +559,8 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
     if (pc->sb16_enabled) {
         sb16_getsample(pc->sb16, &r_v, &l_v);
     }
+    if (cdaudio_active)
+        cdaudio_mix(&l_v, &r_v);
     r_v += dss_v;
     l_v += dss_v;
 #if defined(PICO_RP2350) && PICO_RP2350

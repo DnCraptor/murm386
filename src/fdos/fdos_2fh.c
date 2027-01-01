@@ -3,6 +3,7 @@
 #include "kernel_guest_proxy.h"
 #include "bios/bios.h"
 #include "fdos.h"
+#include "drivers.h"
 #include "sdcard.h"
 #include "psram_layout.h"
 #include "psram_alloc.h"
@@ -1394,6 +1395,10 @@ bool fdos_2fh(CPU* cpu) {
         .owner = "INT 2fH"
     };
 
+    /* The CD-ROM: MSCDEX, and the redirector if there is a drive */
+    if ((CPU_AH == 0x11 || CPU_AH == 0x15) && cdrom_2fh(cpu))
+        return true;
+
     /*
      * Windows enhanced-mode installation check.
      * No Windows/386 or Windows 3.x enhanced mode is running.
@@ -1413,8 +1418,8 @@ bool fdos_2fh(CPU* cpu) {
         /*
          * Network redirector (INT 2Fh AH=11h).
          *
-         * There is no redirector in the native DOS build, and no network
-         * hardware to hang one off.  AL=00h on the AX=1100h installation
+         * Without a CD-ROM drive (cdrom.c) there is no redirector, and no
+         * network hardware to hang one off.  AL=00h on the AX=1100h installation
          * check is how DOS programs tell this normal condition from a broken
          * INT 2Fh service; every other 11xxh subfunction is answered as an
          * unhandled multiplex call (CF set, registers untouched) - which is

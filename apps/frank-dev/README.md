@@ -39,7 +39,7 @@ Calls for hardware that murm386 does not have (GPIO, I2C, SPI, PWM, Wi-Fi and so
 
 ## What runs
 
-Tried in an emulator of the board (picoem, firmware v1.55, M2 without paging) with a program of one line that prints 6*7: each from the prompt, and each from Frank DEV Commander (`run C:\T\T.PL` in its command line, Wren by `wren C:\T\T.WRN`), on a card unpacked from the archive of `tools/programs_zip`. Not tried: a board, larger programs, graphics and sound, Enter on a file in a panel.
+Tried in an emulator of the board (picoem, firmware v1.58, M2 without paging) with a program of one line that prints 6*7: each from the prompt, and each from Frank DEV Commander (`run C:\T\T.PL` in its command line, Wren by `wren C:\T\T.WRN`), on a card unpacked from the archive of `tools/programs_zip`. Not tried: a board, larger programs, graphics and sound, Enter on a file in a panel.
 
 | Language | File | Result |
 |---|---|---|

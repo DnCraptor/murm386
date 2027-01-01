@@ -2,7 +2,7 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
-## v1.55
+## v1.58
 
 - Programs packed with PKLITE 1.00 or 1.03 start above 64 KB, as those packed with EXEPACK do: started from the command line they hung, or stopped with `Divide overflow`. PKLITE 1.05 and later never needed it.
 - Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
@@ -17,6 +17,21 @@ Versions with a release have their date and a link. The numbers between them wer
 - The loader takes a pointer to before the start or behind the end of a section; s7 Scheme was refused with "relocation failed, DOS error -11".
 - Java takes the name of a class from its file: Frank DEV Commander starts `Hello.class` by its DOS name, `HELLO~1.CLA`.
 - The archive of programs (`tools/programs_zip`) has the languages, `FRANKDEV\LANG`, their licenses in `LICENSES\LANG`, and a part about them in `MURM386.TXT`.
+
+## v1.57
+
+- Without `FDAUTO.BAT` and `AUTOEXEC.BAT`, DOS starts Frank DEV Commander if it is on the disk: `C:\FDC\FDC.COM`, or else `C:\FDC.COM`.
+
+## v1.56
+
+- Music from CD: the audio tracks of a CD-ROM image play through MSCDEX if a `.cue` or `.toc` with the same name lies beside it. Files `NAME01.iso`, `NAME02.cdr` and so on (from `bchunk`) play without one. Only with PSRAM.
+- The mixer of the Sound Blaster has its volume for the CD.
+
+## v1.55
+
+- CD-ROM without drivers: if there is a CD-ROM in the disk manager (Win+F12), DOS gives it a letter and reads its discs by itself. `SSCDROM.SYS` (or another driver) in `CONFIG.SYS` and `SHSUCDX` or `MSCDEX` in `AUTOEXEC.BAT` can go; that also frees the memory they took. Without a CD-ROM there it takes no letter.
+- The files with `-emm` have the manager of the expanded memory in the firmware: EMS 4.0, 2 MB, page frame D000. `LTEMM.EXE` in `CONFIG.SYS` can go.
+- `DEL`, `REN` and changes of attributes on a CD-ROM drive are refused with `Access denied`, also with `SHSUCDX`.
 
 ## v1.54
 

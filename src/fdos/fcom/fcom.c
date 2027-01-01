@@ -9026,6 +9026,27 @@ static int execute_default_autoexec(CPU *cpu, UWORD command_psp)
 }
 
 
+/* Without AUTOEXEC.BAT: Frank DEV Commander, if it is on the disk, where the
+ * archive of the programs puts it or in the root. Leaving it gives the prompt. */
+static int execute_default_commander(CPU *cpu, UWORD command_psp)
+{
+  static const char *const places[] = { "\\FDC\\FDC.COM", "\\FDC.COM" };
+
+  for (const char *place : places) {
+    fcom_guest_ref g = fcom_state(command_psp);
+    const int handle = dos_open_read(cpu, command_psp, g, place);
+
+    if (handle < 0)
+      continue;
+    fcom_close(cpu, command_psp, (UWORD)handle);
+    g = fcom_state(command_psp);
+    strcpy(g.input()->kb_buf, place);
+    return execute_command_line(cpu, command_psp, g, g.input()->kb_buf);
+  }
+  return 0;
+}
+
+
 enum fcom_start_action {
   FCOM_START_NONE = 0,
   FCOM_START_KEEP,
@@ -10760,10 +10781,11 @@ UBYTE fcom_process_session(CPU *cpu, UWORD command_psp,
         (UWORD)offsetof(struct fcom_guest_layout, autoexec_path);
     uint32_t autoexec = fcom_guest_linear(command_psp, autoexec_off);
 
-    if (fcom_guest_read8(autoexec) != 0)
-      (void)execute_batch_guest_path(cpu, command_psp, autoexec_off);
-    else
-      (void)execute_default_autoexec(cpu, command_psp);
+    const int rc = fcom_guest_read8(autoexec) != 0
+        ? execute_batch_guest_path(cpu, command_psp, autoexec_off)
+        : execute_default_autoexec(cpu, command_psp);
+    if (rc == -2 || rc == -3)
+      (void)execute_default_commander(cpu, command_psp);
   }
 
   if (start_command_offset != 0xffffu &&
