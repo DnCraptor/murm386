@@ -81,6 +81,8 @@ void jit16_flush(void);                 /* the same, from anywhere */
 void jit16_release(void);               /* its memory goes */
 uint8_t *jit16_arena(uint32_t *size);   /* xlat_cache.c: SRAM for the traces */
 void *jit16_memory(uint32_t size);      /* PSRAM */
+uint8_t *jit_facts(uint32_t *size);     /* and more of it, not behind that: at least JIT_FACTS_LEAST, for the facts of either */
+#define JIT_FACTS_LEAST 98304u
 extern const uint32_t jit16_memory_size;
 void jit16_tick(uint32_t count);        /* so many instructions are to run: the counters start again, now and then */
 void jit16_code_written(void);          /* xlat_write_lo .. xlat_write_hi */
@@ -96,7 +98,7 @@ bool jit16_full(void);                  /* they could use more */
 
 /* ---- the traces of fast32 (fast32_jit.c), while it is loaded ---- */
 #ifndef JIT32_MEMORY
-#define JIT32_MEMORY 212992u            /* PSRAM: the same as jit16_memory(), for both, and the shelf of fast32_jit.c; behind it is what the lent display memory had */
+#define JIT32_MEMORY 57344u             /* PSRAM: the same as jit16_memory(), for both; behind it is what the lent display memory had */
 #endif
 /* With so much room in SRAM (jit32_move()) the tables are larger ones. */
 #ifndef JIT32_BIG

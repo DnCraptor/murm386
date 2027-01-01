@@ -59,6 +59,8 @@
 
 #define to_physical_offset(offset) (((uint16_t)(((offset) >> 16) & 0xFFFF) << 4) + (uint16_t)((offset) & 0xFFFF))
 
+uint32_t fdos_under_video_size;
+
 static inline uint16_t xms_memory_kb(void) {
     /* CMOS 17h/18h is initialized by BIOS POST as extended memory above 1 MiB. */
     return (uint16_t)cmos_read(cpu, 0x17) | ((uint16_t)cmos_read(cpu, 0x18) << 8);

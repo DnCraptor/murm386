@@ -2,10 +2,14 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.63
+
+- Quake 1.07 found too little memory with the USB modem or a CD-ROM ("Only 5.1 megs of memory available"). XMS has 160 KB more than in v1.62 (64 KB more than in v1.61), with the modem 192 KB, and with a CD-ROM another 16 KB: tables of the traces and the modem's buffers are in the PSRAM under the addresses of display memory, which was not used.
+- With paging, an access to an address from 64 MB on could go to another page with the same low bits of its number.
+
 ## v1.62
 
 - Quake is about 3% faster with paging ([pull request 1](https://github.com/DnCraptor/murm386/pull/1) by rh1tech, measured there on an M2): x87 instructions that the FPU cannot do go from the traces to C directly, `REP MOVS` and `REP STOS` within a page run from them, traces without room in SRAM wait in PSRAM, and the run of pages that waits longest is in SRAM.
-- XMS has 96 KB less: the traces have them.
 
 ## v1.61
 

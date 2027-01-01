@@ -1566,6 +1566,7 @@ fast32p_sync:
     ubfx    r3, r0, #0, #12
     adds    r3, r3, #3
     subs    r1, r1, #3
+    orr     r1, r1, r0, lsr #26 /* (the word has 14 bits of the page's number) */
     orrs    r1, r1, r3, lsr #12
     lsr     r12, r12, #16
     ldr     r3, [r7, #X_MEMORY]

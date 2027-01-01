@@ -1501,13 +1501,22 @@ bool xlat_platform_callbacks_safe(const PC *p)
 static void configure_guest_ram(void) {
     // Guest RAM follows the usable PSRAM. The optional
     // Lo-tech EMS board reserves its fixed 2 MiB backing store at the top.
-    // The modem's receive ring and the network driver are above both; what
-    // they take must not cost a 4 MiB board its EMS.
+    // What the modem's receive ring, the network driver and the CD-ROM take
+    // above both must not cost a 4 MiB board its EMS.
     size_t modem_memory = 0;
+    fdos_under_video_size = psram_usable_size() >= (1u << 20) &&
+        PC_RAM == (uint8_t *)PSRAM_BASE_ADDR ? FDOS_UNDER_VIDEO_SIZE : 0;
     if (config.enable_serial && psram_usable_size() >= (1u << 20)) {
-        modem_memory = USBSERIAL_RX_BUFFER_SIZE + NETDRV_MEMORY_SIZE;
-        psram_reserve_top(modem_memory);
-        uint8_t *const place = (uint8_t *)((uintptr_t)PSRAM_BASE_ADDR + psram_usable_size());
+        const size_t bytes = USBSERIAL_RX_BUFFER_SIZE + NETDRV_MEMORY_SIZE;
+        uint8_t *place = (uint8_t *)PSRAM_BASE_ADDR;
+        if (fdos_under_video_size) {    /* (nobody else has it) */
+            fdos_under_video_size -= bytes;
+            place += FDOS_UNDER_VIDEO_PHYS + fdos_under_video_size;
+        } else {
+            modem_memory = bytes;
+            psram_reserve_top(bytes);
+            place += psram_usable_size();
+        }
         usbserial_set_rx_buffer(place, USBSERIAL_RX_BUFFER_SIZE);
         netdrv_set_memory(place + USBSERIAL_RX_BUFFER_SIZE);
     }

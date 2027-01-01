@@ -309,7 +309,6 @@ struct code { uint32_t lo, hi, where, selector; };
 static struct jit16_memory {
     struct rec path;
     struct translation t;
-    uint8_t facts[FACTS(JIT16_ROOM / 4u) + 4u] __attribute__((aligned(4)));
     /* by address, in this period: attempts, and how many jumps would do */
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
@@ -322,6 +321,7 @@ static struct jit16_memory {
     unsigned n_contexts;
 #endif
 } *J;
+static uint8_t *all_facts;              /* jit_facts() */
 const uint32_t jit16_memory_size = sizeof(struct jit16_memory);
 #if VGA_LENDS                   /* behind it is what the lent memory had */
 _Static_assert(sizeof(struct jit16_memory) <= JIT32_MEMORY, "");
@@ -339,12 +339,12 @@ static uint32_t selector_of(unsigned i)
 }
 #define T (J->t)
 #define ROOM JIT16_ROOM
-#define TRACE_AT(k) ((trace_t *)(void *)(J->facts + (FACTS((uint32_t)start[k]) + 3u & ~3u)))
+#define TRACE_AT(k) ((trace_t *)(void *)(all_facts + (FACTS((uint32_t)start[k]) + 3u & ~3u)))
 #define RANGE(t, r) ((t)->range[r])
 #define SITES(t) ((site_t *)(void *)((t)->range + (t)->n_ranges))
 #define SITE(t, i) (SITES(t)[i])
 #define FACTS_SIZE(ranges, sites) (sizeof(trace_t) + (ranges) * sizeof(range_t) + (sites) * sizeof(site_t))
-#define MOVE_FACTS(k, to) memmove(J->facts + (FACTS((uint32_t)(to)) + 3u & ~3u), t, FACTS_SIZE(t->n_ranges, t->n_sites))
+#define MOVE_FACTS(k, to) memmove(all_facts + (FACTS((uint32_t)(to)) + 3u & ~3u), t, FACTS_SIZE(t->n_ranges, t->n_sites))
 #define HOT (max_traces > JIT16_TRACES ? JIT16_BIG_HOT : JIT16_HOT)
 #define PERIOD (max_traces > JIT16_TRACES ? JIT16_BIG_PERIOD : JIT16_PERIOD)
 #define BATCH (max_traces > JIT16_TRACES ? JIT32_BATCH : JIT16_BATCH)
@@ -2769,6 +2769,9 @@ void jit16_move(uint8_t *where, uint32_t size)
 {
     if (!J) return;
     if (n_traces) jit16_stats.flushes++;
+    uint32_t bytes;
+    all_facts = jit_facts(&bytes);
+    if (FACTS(size / 4u) + 4u > bytes) size = (bytes - 4u) * 2u & ~63u;
     use_room(where, size);
     jit16_reset();
 }

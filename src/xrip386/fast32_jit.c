@@ -350,7 +350,6 @@ struct translation {
 static struct jit32_memory {
     struct rec path;
     struct translation t;
-    uint8_t facts[FACTS(JIT32_ROOM / 4u)];
     uint8_t tries[1u << JIT16_COUNT_BITS];
     uint16_t need[1u << JIT16_COUNT_BITS];
     uint16_t to[MOST(JIT16_TRACES, JIT32_TRACES)];
@@ -375,18 +374,20 @@ static struct jit32_memory {
     struct { uint32_t base, mask; } stack[STACKS];      /* the segments that are not flat, from 1 */
     unsigned n_stacks;
 } *J;
-_Static_assert(sizeof(struct jit32_memory) + (48u << 10) <= JIT32_MEMORY, "");       /* (the shelf) */
+static uint8_t *all_facts;              /* jit_facts(): FACTS_BYTES; behind them is the shelf */
+#define FACTS_BYTES ((FACTS(JIT32_ROOM / 4u) + 7u) & ~7u)
+_Static_assert(FACTS_BYTES + (8u << 10) <= JIT_FACTS_LEAST, "");
 #define rec (J->path)
 #define CS_OF(i) 0u
 #define T (J->t)
 #define ROOM JIT32_ROOM
-#define TRACE_AT(k) ((trace_t *)(void *)(J->facts + FACTS((uint32_t)start[k])))
+#define TRACE_AT(k) ((trace_t *)(void *)(all_facts + FACTS((uint32_t)start[k])))
 #define RANGE(t, r) ((t)->range[r])
 #define SITES(t) ((site_t *)(void *)((t)->range + (t)->n_ranges))
 #define SITE(t, i) (SITES(t)[i])
 #define OUTS(t) ((x87_out_t *)(void *)(SITES(t) + (t)->n_sites))
 #define FACTS_SIZE(ranges, sites, outs) (sizeof(trace_t) + (ranges) * sizeof(range_t) + (sites) * sizeof(site_t) + (outs) * sizeof(x87_out_t))
-#define MOVE_FACTS(k, to) memmove(J->facts + FACTS((uint32_t)(to)), t, FACTS_SIZE(t->n_ranges, t->n_sites, t->n_outs))
+#define MOVE_FACTS(k, to) memmove(all_facts + FACTS((uint32_t)(to)), t, FACTS_SIZE(t->n_ranges, t->n_sites, t->n_outs))
 
 #define HOT (max_traces > JIT16_TRACES ? JIT32_HOT : JIT16_HOT)
 #define BATCH (max_traces > JIT16_TRACES ? JIT32_BATCH : JIT16_BATCH)
@@ -438,9 +439,10 @@ struct shelved {
 #define SHELF_SLOTS 1024u                       /* a power of 2 */
 #endif
 #define NOWHERE_AT 0x20100000u                  /* (a BL can reach all of the SRAM from there) */
-static uint32_t *shelf;                         /* where in the ring, and 1; 0: none. Behind it the ring, */
-static uint32_t shelf_size, shelf_top;          /* its bytes; and all that ever were put there */
-#define SHELF_RING ((uint8_t *)(shelf + SHELF_SLOTS))
+static uint32_t *shelf;                         /* where in the ring, and 1; 0: none */
+static uint32_t shelf_size, shelf_top;          /* the ring's bytes; and all that ever were put there */
+#define SHELF_RING (all_facts + FACTS_BYTES)
+_Static_assert(((sizeof(struct jit32_memory) + 7u) & ~7u) + SHELF_SLOTS * 4u <= JIT32_MEMORY, "");
 static uint32_t *shelf_slot(uint32_t base, uint32_t ip) { return &shelf[(ip ^ ip >> 10 ^ base >> 20) & (SHELF_SLOTS - 1u)]; }
 static struct shelved *shelf_find(uint32_t base, uint32_t ip)
 {
@@ -3939,7 +3941,8 @@ void jit32_start(uint8_t *where, uint32_t size, bool with_paging)
     stack_narrow = false;
     if (!J) return;
     memset(J, 0, sizeof(*J));
-    shelf_size = (JIT32_MEMORY - sizeof(*J) - SHELF_SLOTS * 4u - 8u) & ~7u;
+    all_facts = jit_facts(&shelf_size);
+    shelf_size = (shelf_size - FACTS_BYTES) & ~7u;
     shelf = (uint32_t *)(void *)(((uintptr_t)(J + 1) + 7u) & ~(uintptr_t)7u);
     home = where;
     home_size = size;

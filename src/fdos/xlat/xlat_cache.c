@@ -876,6 +876,20 @@ _Static_assert(TRACES_FAST32 + 4096u + FDOS_NATIVE_SPAN_TABLE_SIZE <= ARM_ELF_NA
 #endif
 /* What a native program that runs guest programs (WINN) must have left */
 #define NATIVE_SPARE (1024u << 10)
+uint8_t *jit_facts(uint32_t *size)
+{
+#if defined(XLAT_HOST_TEST)
+    static uint8_t *place;
+#ifndef JIT_FACTS_TEST
+#define JIT_FACTS_TEST JIT_FACTS_LEAST
+#endif
+    *size = JIT_FACTS_TEST;
+    return place ? place : (place = xlat_test_calloc(JIT_FACTS_TEST));
+#else
+    *size = fdos_under_video_size;
+    return *size >= JIT_FACTS_LEAST ? (uint8_t *)PSRAM_BASE_ADDR + FDOS_UNDER_VIDEO_PHYS : NULL;
+#endif
+}
 void *jit16_memory(uint32_t size)
 {
     (void)size;
@@ -888,6 +902,8 @@ void *jit16_memory(uint32_t size)
         return NULL;
     }
 #endif
+    uint32_t bytes;
+    if (!jit_facts(&bytes)) return NULL;
     traces_block = fdos_native_stack_arena_idle(TRACES_BLOCK);
     traces_in_stacks = traces_block != NULL;
     if (!traces_block) traces_block = XLAT_ALLOC(TRACES_BLOCK);

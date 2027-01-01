@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CDAUDIO_MEMORY_SIZE (128u * 1024u)
+#define CDAUDIO_MEMORY_SIZE (112u * 1024u)
 
 /* At the start, if there is a CD-ROM drive and PSRAM. Without it every disc
  * has its one track of data, and nothing plays. */
