@@ -158,8 +158,8 @@ compiles its dictionary to FORTH\PFORTH.DIC. Java runs classes compiled on a
 PC (javac --release 8). P2C.ELF translates Pascal to C, which Frank DEV
 Commander gives to TinyCC.
 
-Each was tried in an emulator of the board with a program of one line, not
-more, and not yet on a board.
+Each was tried in an emulator of the board with a program of one line, from
+the prompt and from Frank DEV Commander, not more, and not yet on a board.
 
 
 7. Games

@@ -15,6 +15,7 @@ Versions with a release have their date and a link. The numbers between them wer
 - `printf` of such programs prints a double as C does: `%g` without the zeros at the end, and up to 17 digits, where it had nine decimals. `tools/format_test` compares it with the C library.
 - They have threads, `fk_thread_start` and the others: the threads take turns where one of them waits. Java (miniJVM) starts with them.
 - The loader takes a pointer to before the start or behind the end of a section; s7 Scheme was refused with "relocation failed, DOS error -11".
+- Java takes the name of a class from its file: Frank DEV Commander starts `Hello.class` by its DOS name, `HELLO~1.CLA`.
 - The archive of programs (`tools/programs_zip`) has the languages, `FRANKDEV\LANG`, their licenses in `LICENSES\LANG`, and a part about them in `MURM386.TXT`.
 
 ## v1.54

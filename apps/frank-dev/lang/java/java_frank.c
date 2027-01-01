@@ -13,7 +13,8 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Altered for murm386: a DOS path for the class or jar (see main).
+ * Altered for murm386: a DOS path for the class or jar, and the name of the
+ * class from its file (see main).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,57 @@ void frank_jvm_error(const char *cls, int line, const char *what) {
     for (char *p = msg; *p && *p != ':'; p++)   /* the class's name: dots */
         if (*p == '/') *p = '.';
     fk_error_at(path, line, msg);
+}
+
+/* murm386: the name a class file gives its class ("pkg/Main"), 0 if it is
+ * none. The constant pool is walked in the file, three times at most. */
+static unsigned class_u(FILE *f, int bytes) {
+    unsigned v = 0;
+    while (bytes-- > 0) v = v << 8 | (unsigned) (fgetc(f) & 0xff);
+    return v;
+}
+/* at the entry `index` of the pool (1..count-1), behind its tag: the tag, 0 if
+ * there is none; with index == count -1, at the end of the pool */
+static int class_entry(FILE *f, unsigned index) {
+    if (fseek(f, 8, SEEK_SET)) return 0;
+    const unsigned count = class_u(f, 2);
+    if (!index || index > count) return 0;
+    for (unsigned i = 1; i < count; i++) {
+        const int tag = fgetc(f);
+        if (i == index) return tag;
+        long skip;
+        switch (tag) {
+            case 1: skip = (long) class_u(f, 2); break;
+            case 3: case 4: case 9: case 10: case 11: case 12: case 17: case 18: skip = 4; break;
+            case 5: case 6: skip = 8; i++; break;
+            case 7: case 8: case 16: case 19: case 20: skip = 2; break;
+            case 15: skip = 3; break;
+            default: return 0;
+        }
+        if (fseek(f, skip, SEEK_CUR)) return 0;
+    }
+    return -1;
+}
+static int class_name(const char *file, char *out, size_t room) {
+    FILE *f = fopen(file, "rb");
+    if (!f) return 0;
+    int ok = 0;
+    if (class_u(f, 4) == 0xCAFEBABEu && fseek(f, 8, SEEK_SET) == 0) {
+        const unsigned count = class_u(f, 2);
+        /* behind the pool: the access flags, then this class */
+        if (class_entry(f, count) == -1 && fseek(f, 2, SEEK_CUR) == 0) {
+            const unsigned this_class = class_u(f, 2);
+            if (class_entry(f, this_class) == 7) {
+                const unsigned name = class_u(f, 2);
+                if (class_entry(f, name) == 1) {
+                    const unsigned n = class_u(f, 2);
+                    if (n && n < room && fread(out, 1, n, f) == n) { out[n] = 0; ok = 1; }
+                }
+            }
+        }
+    }
+    fclose(f);
+    return ok;
 }
 
 int main(int argc, char **argv) {
@@ -128,6 +180,20 @@ int main(int argc, char **argv) {
             fclose(t);
         }
         if (d && (!strcmp(d, ".class") || !strcmp(d, ".java"))) *d = 0;
+        /* murm386: the class's name is in its file. DOS, and so Frank DEV
+           Commander, gives Hello.class as HELLO~1.CLA, which says nothing. */
+        char named[128];
+        if (dot && (!strcmp(dot, ".class") || !strcmp(dot, ".cla")) && class_name(argv[1], named, sizeof named)) {
+            size_t end = dl;                    /* a class of a package: the classpath is above it */
+            for (char *c = named; *c; c++)
+                if (*c == '/') {
+                    *c = '.';
+                    if (end) end--;
+                    while (end && dir[end - 1] != '/') end--;
+                }
+            snprintf(cp, sizeof cp, "%.*s", (int) (end ? end : 2), end ? dir : "./");
+            snprintf(cls, sizeof cls, "%s", named);
+        }
     }
     v[n++] = "-cp";
     v[n++] = cp;
