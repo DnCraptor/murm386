@@ -2,7 +2,9 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
-## v1.60
+## v1.60 (2027-01-01)
+
+[Release](https://github.com/DnCraptor/murm386/releases/tag/v.1.60)
 
 - `FDC` looks and works as Volkov Commander 4.05 does, by its sources (BSD license, `src/fdc/COPYING.VC`): its colours, pull-down menus (F9 or Alt), brief and full views, names in small letters with the extension in a column, the information panel, a key bar that changes with Shift, Ctrl and Alt, and its dialogs.
 - New in `FDC`: search of a name by Alt and letters, find files by name and text, tree, sizes of directories, history, filter, attributes, compare directories, swap panels, each panel on or off, 25 or 50 lines, the mouse.
