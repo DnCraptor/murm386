@@ -7,8 +7,8 @@ TCC_SDK is the directory TCC of a build of apps/tcc (cmake --build ... --target
 tcc_sdk). Names of 8.3 characters are in capital letters, so that DOS has them
 as they are; text files get CR LF. The groups in WINN\\PROGMAN.INI have only
 programs that are here; PROGMAN3.INI has those of Windows 3.1, too, for OVERWIN.
-The languages of FRANKDEV\\LANG stay byte for byte as they were built and
-tried: their text files are data of the interpreters.
+The files of FRANKDEV\\LANG stay byte for byte as they were built and tried:
+their text files are data of the interpreters.
 Left out: programs for tests (AUSTAT, DHRY16, TEST), TINY (its package names no
 license) and the user's own FDAUTO.BAT and fdconfig.sys.
 """
@@ -90,7 +90,7 @@ def main():
                 files.append((place + "/" + rel, os.path.join(d, n)))
     done = {}
     for name, path in files:
-        if not name.startswith(("TCC/", "FRANKDEV/")):   # TinyCC looks its files up by these names
+        if not name.startswith("TCC/"):      # TinyCC looks its files up by these names
             name = "/".join(p.upper() if SHORT.fullmatch(p) else p for p in name.split("/"))
         with open(path, "rb") as f:
             data = f.read()
