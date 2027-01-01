@@ -2,6 +2,10 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.57
+
+- Without `FDAUTO.BAT` and `AUTOEXEC.BAT`, DOS starts Frank DEV Commander if it is on the disk: `C:\FDC\FDC.COM`, or else `C:\FDC.COM`.
+
 ## v1.56
 
 - Music from CD: the audio tracks of a CD-ROM image play through MSCDEX if a `.cue` or `.toc` with the same name lies beside it. Files `NAME01.iso`, `NAME02.cdr` and so on (from `bchunk`) play without one. Only with PSRAM.

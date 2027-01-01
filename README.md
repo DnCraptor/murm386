@@ -59,7 +59,7 @@ GCC, TinyCC, WINN (the native Windows), Frank DEV Commander and native Doom, Duk
 
 1. Unpack it to the root of the SD card, which is the disk C: of the PC. That gives `C:\WINN`, `C:\GCC`, `C:\TCC`, `C:\FDC` and `C:\NATIVE`; nothing else on the card changes.
 2. Add three lines to `AUTOEXEC.BAT` (`FDAUTO.BAT`, if there is one) and `FILES=60` to `CONFIG.SYS`, as `MURM386.TXT` in the archive says.
-3. `CD \WINN` and `WIN` start Windows; `GCC -O2 HELLO.C -o HELLO.ELF` compiles; `FDC` is the commander.
+3. `CD \WINN` and `WIN` start Windows; `GCC -O2 HELLO.C -o HELLO.ELF` compiles; `FDC` is the commander. It starts by itself if the disk has neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`.
 
 `MURM386.TXT` (in Russian `MURM386R.TXT`) and the [wiki](https://github.com/DnCraptor/murm386/wiki/Installing-Programs) have all of it: WINN beside or over an installed Windows 3.x, what the games need, licenses. The archive is made of [apps/compiled](apps/compiled) by [tools/programs_zip](tools/programs_zip).
 
