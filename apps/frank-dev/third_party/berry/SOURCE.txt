@@ -1,0 +1,1 @@
+berry 9f6fbc9 (https://github.com/berry-lang/berry): src/, default/ (the port: its berry_conf.h, be_modtab.c, be_port.c) and tools/coc (its table generator, run at the build); changes marked "Altered for frank-dev"

@@ -1739,7 +1739,14 @@ static int flags_test(unsigned n, unsigned seed)
             if (below(2)) { put(0x81); put(0x46); put(0xF0); put16(rnd()); }    /* ADD [BP-16], x */
             if (below(3)) {                             /* by one, or by n (RCL, RCR and O: only by one is defined) */
                 put(wide ? 0xD1 : 0xD0); operand(what, wide);
-            } else if (what >= 4 || what < 2) { put(wide ? 0xC1 : 0xC0); operand(what, wide); put(1 + below(what < 2 ? 16 : 7)); }
+            } else if (what >= 4 && !below(3)) {        /* by CL, the count of the loop: up to 25 */
+                put(wide ? 0xD3 : 0xD2);
+                if (!wide && below(2)) put(0xC0 | what << 3 | 2 * below(4));    /* AL DL AH DH */
+                else operand(what, wide);
+            } else if (what >= 4 || what < 2) {         /* now and then by the size and more: a byte by 16 or 24 has its own C */
+                put(wide ? 0xC1 : 0xC0); operand(what, wide);
+                put(what >= 4 && !below(4) ? (uint8_t[]){ 8, 9, 15, 16, 17, 24, 31 }[below(7)] : 1 + below(what < 2 ? 16 : 7));
+            }
             if (!below(3)) { put(0xD1); operand(what == 4 ? 2 : 3, true); }     /* the other half of a long */
             for (unsigned looks = below(6); looks--;) {
                 static const uint8_t tests[] = { 0x72, 0x73, 0x74, 0x75, 0x78, 0x79, 0x7A, 0x7B, 0x70, 0x71 };
@@ -1754,7 +1761,7 @@ static int flags_test(unsigned n, unsigned seed)
         for (int j = 0; j < 6; ++j) { t.seg[j] = 0x1000; t.base[j] = 0x10000; }
         t.seg[regss] = 0x2000; t.base[regss] = 0x20000; t.seg[regds] = 0x3000; t.base[regds] = 0x30000;
         for (int j = 0; j < 8; ++j) t.gpr[j] = value16();
-        t.gpr[regcx] = 3 + below(12); t.gpr[regsp] = 0x8000; t.gpr[regbp] = 0x7000; t.gpr[regbx] = 0x4000; t.gpr[regsi] = 0x4002;
+        t.gpr[regcx] = below(4) ? 3 + below(12) : 14 + below(12); t.gpr[regsp] = 0x8000; t.gpr[regbp] = 0x7000; t.gpr[regbx] = 0x4000; t.gpr[regsi] = 0x4002;
         t.ip = 0x100; t.flags = 0x202 | (rnd() & 0x8D5u);
         uint8_t data[64];
         for (unsigned j = 0; j < sizeof(data); ++j) data[j] = below(3) ? rnd() : below(2) ? 0 : 0xFF;

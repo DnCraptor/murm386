@@ -2681,6 +2681,7 @@ static bool init_emulator(void) {
     pc->covox_enabled = config_get_covox();
     pc->mpu401_enabled = config_get_mpu401();
     pc->dss_enabled = config_get_dss();
+    pc->cms_base = gameblaster_base(config_get_gameblaster());
     pc->mouse_enabled = config_get_mouse() || config_get_nes_mouse() ||
                         config_get_numpad_mouse();
     pc->joystick_enabled = config_get_nes_joystick() || config_get_usb_joystick() || config_get_mouse_joystick();

@@ -1,0 +1,4 @@
+perl 5.40.2 (https://www.cpan.org/src/5.0/perl-5.40.2.tar.gz): the core sources (for miniperl) and,
+in lib/, a choice of its modules written in Perl, from its lib/, dist/, cpan/ and ext/ (lang/perl/build.sh
+puts them on the card with lang/perl/lib's). lib/Config.pm and Config_heavy.pl are made by its configpm
+from lang/perl/config.sh. Changes are marked "Altered for frank-dev" (locale.c).

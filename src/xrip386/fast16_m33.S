@@ -2209,7 +2209,12 @@ fast16_run:
     ldr     r0, [sp]
     add     lr, r7, #T_EA
     b       95f
-84: lsls    r3, r3, #(32 - \bits)       /* SHL: V = C ^ N */
+84: .if \bits == 8              /* by 16 or 24 a 386 leaves a bit of the byte in C: XRIP's */
+    and     r1, r12, #0x17
+    cmp     r1, #0x10
+    beq     70f
+    .endif
+    lsls    r3, r3, #(32 - \bits)       /* SHL: V = C ^ N */
     lsls    r1, r3, r12
     mrs     r2, apsr
     eor     r3, r2, r2, lsl #2
@@ -2223,7 +2228,12 @@ fast16_run:
     strd    r1, r2, [RS, #S_RES]
     lsrs    r2, r1, #(32 - \bits)
     b       95f
-85: lsrs    r2, r3, r12         /* SHR: V = the sign, by one */
+85: .if \bits == 8
+    and     r1, r12, #0x17
+    cmp     r1, #0x10
+    beq     71f
+    .endif
+    lsrs    r2, r3, r12         /* SHR: V = the sign, by one */
     mrs     r1, apsr
     cmp     r12, #1
     ite     eq
@@ -2247,6 +2257,10 @@ fast16_run:
     lsls    r3, r2, #(32 - \bits)
     strd    r3, r1, [RS, #S_RES]
     b       95f
+70: movs    r1, #4
+    b       99b
+71: movs    r1, #5
+    b       99b
 96: mov     r2, r3
 95: \store
     NEXT
@@ -4757,6 +4771,17 @@ f16p_datas:
     cmp     r12, #0
     it      eq
     bxeq    lr
+    .if \bits == 8              /* by 16 or 24 a 386 leaves bit 0 in C: as 80h by one */
+    push    {r1}
+    and     r1, r12, #0x17
+    cmp     r1, #0x10
+    bne     3f
+    tst     r0, #1
+    itt     ne
+    movne   r0, #0x80
+    movne   r12, #1
+3:  pop     {r1}
+    .endif
     lsl     r0, r0, #(32 - \bits)
     lsls    r0, r0, r12
     mrs     r12, apsr
@@ -4780,6 +4805,14 @@ f16p_datas:
     movne   r1, #0
     .if \bits == 8
     uxtb    r0, r0
+    and     r2, r12, #0x17      /* by 16 or 24 bit 7 is in C: as 1 by one */
+    cmp     r2, #0x10
+    bne     3f
+    tst     r0, #0x80
+    itt     ne
+    movne   r0, #1
+    movne   r12, #1
+3:
     .else
     uxth    r0, r0
     .endif

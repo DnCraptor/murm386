@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""fkcc: build a frank-dev program on a PC with arm-none-eabi-gcc.
+(murm386: exports() reads murm386's firmware; the rest is frank-dev's.)
+
+  tools/fkcc [-c] [-o OUT.elf] [-O2|-Os|...] [-Idir] [-Dname[=v]] [-g] FILE.c|FILE.cpp|FILE.S|FILE.o ... [-- extra gcc flags]
+
+Each C file is compiled for the board's ABI (Cortex-M33, Thumb-2, soft-float
+calls with FPU code, as the firmware is built) against the headers the board
+compiles with (src/cc/include), then everything is merged into one
+relocatable object (ld -r) that the board links when it runs it: `run OUT.elf`.
+With -c it is a library (no main): objects a program links with on the board.
+Every symbol the program needs and does not define is checked against the
+firmware's export list (src/api/*.c, src/net/*.c, src/media/*.c): a missing one is
+an error here, not on the board.
+
+Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+INCLUDE = os.path.join(ROOT, "src", "cc", "include")
+CFLAGS = ["-mcpu=cortex-m33", "-mthumb", "-mfloat-abi=softfp", "-mfpu=fpv5-sp-d16",
+          "-ffreestanding", "-nostdinc", "-isystem", INCLUDE, "-fno-common", "-fno-pic",
+          "-fno-short-enums", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+          "-fno-exceptions", "-D__FRANKDEV__", "-D__RP2350__", "-Wall"]
+
+
+def exports():
+    """The names the firmware gives programs. murm386: read from the tables of
+    src/compat/frank/*.c (frank-dev reads its own src/api and others here):
+    "name" strings and the first argument of the table macros, X(name), F(name),
+    U(name, ...); OPT(name) of optional.h is fk_name."""
+    names = set()
+    dd = os.path.join(ROOT, "..", "..", "src", "compat", "frank")
+    for f in sorted(os.listdir(dd)):
+        if f.endswith((".c", ".h")):
+            text = open(os.path.join(dd, f), encoding="utf8", errors="replace").read()
+            names |= set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"', text))
+            names |= set(re.findall(r"\b[A-Z][A-Z0-9_]{0,5}\(([A-Za-z_][A-Za-z0-9_]*)[,)]", text))
+            names |= {"fk_" + n for n in re.findall(r"\bOPT\(([a-z0-9_]+)\)", text)}
+    return names
+
+
+def run(cmd):
+    r = subprocess.run(cmd)
+    if r.returncode:
+        sys.exit(r.returncode)
+
+
+def main():
+    args = sys.argv[1:]
+    out, opt, flags, inputs, extra = None, "-O2", [], [], []
+    lib = False             # -c: a library for programs to link (no main of its own)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            extra = args[i + 1:]
+            break
+        if a == "-o":
+            out = args[i + 1]
+            i += 2
+            continue
+        if a == "-c":
+            lib = True
+        elif re.fullmatch(r"-O[0-3sgz]?", a):
+            opt = a
+        elif a.startswith(("-I", "-D", "-U")) or a in ("-g", "-w") or a.startswith("-W"):
+            flags.append(a)
+        elif a.startswith("-"):
+            sys.exit(f"fkcc: unknown option {a}")
+        else:
+            inputs.append(a)
+        i += 1
+    if not inputs:
+        sys.exit(__doc__.split("\n\n")[0])
+    if not out:
+        out = os.path.splitext(os.path.basename(inputs[0]))[0] + ".elf"
+    with tempfile.TemporaryDirectory() as tmp:
+        objs = []
+        for n, f in enumerate(inputs):
+            if f.endswith((".c", ".S", ".s")):
+                o = os.path.join(tmp, f"{n}_{os.path.splitext(os.path.basename(f))[0]}.o")
+                run(["arm-none-eabi-gcc", *CFLAGS, opt, *flags, *extra, "-c", f, "-o", o])
+                objs.append(o)
+            elif f.endswith((".cpp", ".cc")):
+                # C++ without its run time: no exceptions, no RTTI, and no static
+                # constructors (the board's loader runs none: fkcc refuses them below)
+                o = os.path.join(tmp, f"{n}_{os.path.splitext(os.path.basename(f))[0]}.o")
+                run(["arm-none-eabi-g++", *CFLAGS, opt, *flags, *extra, "-fno-rtti", "-fno-exceptions",
+                     "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-c", f, "-o", o])
+                objs.append(o)
+            else:
+                objs.append(f)
+        merged = os.path.join(tmp, "merged.o")
+        # one section of each kind: the board's loader (TinyCC) grows a section
+        # at a time, and -ffunction-sections' thousands took seconds to load
+        script = os.path.join(tmp, "merge.ld")
+        with open(script, "w") as f:
+            f.write("SECTIONS {\n"
+                    "  .text : { *(.text .text.* .gnu.linkonce.t.*) }\n"
+                    "  .rodata : { *(.rodata .rodata.* .gnu.linkonce.r.*) }\n"
+                    "  .data : { *(.data .data.* .gnu.linkonce.d.*) }\n"
+                    "  .bss : { *(.bss .bss.* .gnu.linkonce.b.* COMMON) }\n"
+                    "}\n")
+        run(["arm-none-eabi-ld", "-r", "-T", script, "-o", merged, *objs])
+        # what the board's linker does not need
+        run(["arm-none-eabi-objcopy", "-R", ".ARM.attributes", "-R", ".comment", "-R", ".note.GNU-stack",
+             "-R", ".ARM.exidx", "-R", ".ARM.extab", merged, out])
+    sections = subprocess.run(["arm-none-eabi-objdump", "-h", out], capture_output=True, text=True).stdout
+    if ".init_array" in sections or ".ctors" in sections:
+        print(f"fkcc: {out}: has static constructors, which the board does not run", file=sys.stderr)
+        sys.exit(1)
+    nm = subprocess.run(["arm-none-eabi-nm", out], capture_output=True, text=True).stdout
+    undefined = sorted({l.split()[-1] for l in nm.splitlines() if l.split()[0] == "U"})
+    defined = {l.split()[-1] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[1] in "TtDdBbRr"}
+    if "main" not in defined and not lib:
+        print(f"fkcc: {out}: no main()", file=sys.stderr)
+        sys.exit(1)
+    known = exports()
+    missing = [s for s in undefined if s not in known]
+    if missing:
+        print(f"fkcc: {out}: the firmware does not have: {', '.join(missing)}", file=sys.stderr)
+        sys.exit(1)
+    size = os.path.getsize(out)
+    print(f"fkcc: {out}: {size} bytes, uses {len(undefined)} of the firmware's {len(known)} functions")
+
+
+if __name__ == "__main__":
+    main()

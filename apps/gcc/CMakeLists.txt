@@ -33,7 +33,7 @@ pico_sdk_init()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(GCC_FRANK_DEV_DIR "" CACHE PATH "Optional local checkout of pinned frank-dev v1.00")
+set(GCC_FRANK_DEV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../frank-dev" CACHE PATH "frank-dev v1.00 sources")
 # The SDK is published alongside the existing native tools, COMPILED_GCC
 include("${CMAKE_CURRENT_SOURCE_DIR}/../api/ez-publish.cmake")
 add_executable(gcc_driver main.c ../api/dos_spawn.c)

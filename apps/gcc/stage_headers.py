@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Stage the original Frank header ABI, not the FDOS C runtime headers."""
+"""Stage the original Frank header ABI, not the FDOS C runtime headers:
+from apps/frank-dev/src/cc/include to apps/compiled/fdos/gcc/INCLUDE."""
 import argparse
 import hashlib
 from pathlib import Path
-from urllib.request import urlopen
 
-REV = "ab53dbd596049701e0a99f84ee65feaacbfca550"
-BASE = f"https://raw.githubusercontent.com/rh1tech/frank-dev/{REV}/"
+# frank-dev v1.00, ab53dbd596049701e0a99f84ee65feaacbfca550
+SOURCES = Path(__file__).resolve().parent.parent / "frank-dev"
 # Git blob IDs from the pinned tree, checked over canonical LF bytes.
 HEADERS = {
     "alloca.h": "77da536e2ff5eb2a1644da7b6b88022a21e63d91",
@@ -48,11 +48,7 @@ def blob_id(data):
 def stage(relative, dest, expected, local=None):
     if dest.is_file() and blob_id(dest.read_bytes()) == expected:
         return
-    if local:
-        data = (local / relative).read_bytes().replace(b"\r\n", b"\n")
-    else:
-        with urlopen(BASE + relative, timeout=30) as response:
-            data = response.read()
+    data = ((local or SOURCES) / relative).read_bytes().replace(b"\r\n", b"\n")
     if blob_id(data) != expected:
         raise ValueError(f"Unexpected content: {relative}")
     dest.parent.mkdir(parents=True, exist_ok=True)

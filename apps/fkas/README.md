@@ -3,15 +3,14 @@
 This is a separate GPL-3.0-or-later command-line application around the
 original FRANK Dev Thumb-1 assembler. It is not linked into the MIT firmware.
 The assembler is pinned to FRANK Dev v1.00, commit
-`ab53dbd596049701e0a99f84ee65feaacbfca550`. CMake downloads only `fkas.c` and `fkas.h` into the build directory and checks
-their SHA-256 digests. The upstream GPL license is included here. The equivalent offline build accepts a checkout of that exact
-revision via `-DFKAS_FRANK_DEV_DIR=<path>` (LF line endings). Keep these upstream
+`ab53dbd596049701e0a99f84ee65feaacbfca550`: `fkas.c` and `fkas.h` are in
+`apps/frank-dev/src/cc`, unchanged. The upstream GPL license is included here. Keep these upstream
 sources, the license and this wrapper available when distributing the binary.
 
 Native DOS build, with the same Pico SDK/toolchain as elf2ez:
 
 ```
-cmake -S apps/fkas -B build-fkas -DCMAKE_BUILD_TYPE=Release
+cmake -S apps/fkas -B build-fkas -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build build-fkas
 ```
 

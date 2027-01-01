@@ -12,7 +12,7 @@
 
 ## Deferred
 
-- GCC 2.95 `-O2`: hangs in `game.c:draw_world()`. `-O0` and `-O1` pass; `-O1 -fexpensive-optimizations` and `-O1` with the four other O2 flags both hang. A 1 MiB CC1 stack did not resolve it. Upstream documents ZOPA with TinyCC only, not GCC 2.95. Do not change default optimization or allocator on this evidence. Resume with documented upstream GCC workloads (DOOM, Prince), comparison on original FRANK Dev and pass-level diagnostics if necessary.
+- GCC 2.95 `-O2`: hangs in `game.c:draw_world()`. `-O0` and `-O1` pass; `-O1 -fexpensive-optimizations` and `-O1` with the four other O2 flags both hang. A 1 MiB CC1 stack did not resolve it. Upstream documents ZOPA with TinyCC only, not GCC 2.95. Do not change default optimization or allocator on this evidence. Resume with documented upstream GCC workloads (DOOM, Prince), comparison on original FRANK Dev and pass-level diagnostics if necessary. `CC1.EXE` is built from `apps/cc1` now, so diagnostics can go into the compiler itself.
 - Ctrl+C: implement cooperative cancellation of native FRANK applications, including GCC waiting on console input. Preserve FDOS INT 23h semantics for ordinary DOS programs and unwind native runtime contexts safely. Upstream GCC signal handlers are stubs.
 
 ## Next

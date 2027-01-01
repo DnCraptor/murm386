@@ -2,10 +2,26 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
-## v1.58
+## v1.59
 
 - Frank DEV Commander is in the firmware: the command `FDC` of the shell, as `WEB` and `WGET` are. It needs no file on the disk, and starts when there is neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`. Lua (`FDLUA.COM`) and the viewer of pictures and sound (`FDMEDIA.COM`) stay programs, in `PATH` or in `C:\FDC`. `C:\FDC\FDC.COM` can go.
 - `FDC` needs PSRAM. Its memory is from XMS and is free again when it ends. A program that it starts has about 20 KB of DOS memory less than one from the prompt: a second shell starts it.
+
+## v1.58
+
+- Programs packed with PKLITE 1.00 or 1.03 start above 64 KB, as those packed with EXEPACK do: started from the command line they hung, or stopped with `Divide overflow`. PKLITE 1.05 and later never needed it.
+- Game Blaster (Creative Music System, two SAA1099): **Game Blaster (CMS)** in Win+F11, `Disabled` by default, at 220h or 240h; `gameblaster=` in `config.ini`.
+- `tools/sst_test`: XRIP and the fast interpreters against a real 386, with the tests of SingleStepTests/80386 and the ROM of test386.asm. Its `README.md` has what differs.
+- The CPU as a 386 has it, found with these tests: CF and OF after `SHL` and `SHR` of a byte by 16 or 24, and `IDIV` by a byte in the one case where a 386 raises no exception though the quotient does not fit.
+- `CC1.EXE` of GCC is built from sources that are in this repository now, `apps/cc1`; it was frank-dev's file, converted. `apps/cc1/build.sh` makes it.
+- The sources of frank-dev that `fkas.com`, `fdlua.com`, `fdmedia.com` and the headers of GCC are built from are in the repository, too: `apps/frank-dev`. Their builds took them from the network.
+- The languages of frank-dev with their sources, `apps/frank-dev`, built into `apps/compiled/frankdev/lang` (`\FRANKDEV\LANG` of the disk): BBC BASIC, MicroPython, QuickJS, uLisp, Pascal (p2c), Perl, Jim Tcl and Berry run a small program in the emulator; Wren, pForth, s7 Scheme and Java do not yet, see the TODO in `README.md`. `fkas.com` and `gcc.com` are built anew from the sources here.
+- Programs of frank-dev (`src/compat/frank`): comparisons of doubles were exported in the wrong order, so `a < b` was `a > b` for a program built with `fkcc`; Wren printed `-infinity` for 42.
+- `printf` of such programs prints a double as C does: `%g` without the zeros at the end, and up to 17 digits, where it had nine decimals. `tools/format_test` compares it with the C library.
+- They have threads, `fk_thread_start` and the others: the threads take turns where one of them waits. Java (miniJVM) starts with them.
+- The loader takes a pointer to before the start or behind the end of a section; s7 Scheme was refused with "relocation failed, DOS error -11".
+- Java takes the name of a class from its file: Frank DEV Commander starts `Hello.class` by its DOS name, `HELLO~1.CLA`.
+- The archive of programs (`tools/programs_zip`) has the languages, `FRANKDEV\LANG`, their licenses in `LICENSES\LANG`, and a part about them in `MURM386.TXT`.
 
 ## v1.57
 

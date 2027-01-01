@@ -49,6 +49,7 @@ typedef enum {
     SETTING_TANDY,
     SETTING_COVOX,
     SETTING_DSS,
+    SETTING_GAMEBLASTER,
     SETTING_MOUSE,
     SETTING_MOUSE_SENSITIVITY,
     SETTING_NES_MOUSE,
@@ -577,6 +578,10 @@ static void cycle_option(int direction) {
             config_set_dss(config_get_dss() ? 0 : 1);
             break;
 
+        case SETTING_GAMEBLASTER:
+            config_set_gameblaster((config_get_gameblaster() + direction + 3) % 3);
+            break;
+
         case SETTING_MOUSE:
             config_set_mouse(config_get_mouse() ? 0 : 1);
             if (config_get_mouse()) config_set_nes_mouse(0);
@@ -739,6 +744,7 @@ static void draw_settings_menu(void) {
         "Tandy Sound:",
         "Covox:",
         "Disney Sound Source (LPT1):",
+        "Game Blaster (CMS):",
 #ifdef MURM_EXT_HOST
         "USB Mouse:",
 #else
@@ -845,6 +851,11 @@ static void draw_settings_menu(void) {
             }
             case SETTING_DSS:
                 snprintf(value, sizeof(value), "< %s >", config_get_dss() ? "Enabled" : "Disabled");
+                break;
+            case SETTING_GAMEBLASTER:
+                snprintf(value, sizeof(value), "< %s >",
+                         config_get_gameblaster() == GAMEBLASTER_220 ? "220h" :
+                         config_get_gameblaster() == GAMEBLASTER_240 ? "240h" : "Disabled");
                 break;
             case SETTING_MOUSE:
                 snprintf(value, sizeof(value), "< %s >", config_get_mouse() ? "Enabled" : "Disabled");

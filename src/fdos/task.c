@@ -1754,6 +1754,42 @@ static int arm_elf_section_runtime_addr(UWORD base_seg,
   return DE_INVLDFMT;
 }
 
+/* S + A of a relocation against a section symbol. A is what the compiler
+ * left in place, and it may point outside the section: p = array - 1 has
+ * A = -1 (s7 Scheme has that for .bss), a pointer past the end has
+ * A = size + n. A section that is loaded in one piece takes any A, as a
+ * linker does; one that is split takes only what lies in it. */
+static int arm_elf_section_symbol_addr(UWORD base_seg, arm_elf_load_meta *meta,
+                                       UWORD sec_num, ULONG value,
+                                       ULONG addend, ULONG *addr)
+{
+  const ULONG off = value + addend;       /* (modulo 2^32: A is signed) */
+  arm_elf_sec_state *state;
+  int rc;
+
+  if (value <= UINT32_MAX - addend) {
+    rc = arm_elf_section_runtime_addr(base_seg, meta, sec_num, off, 0, addr);
+    if (rc == SUCCESS)
+      return rc;
+  }
+  if (sec_num >= meta->shnum || addr == NULL)
+    return DE_INVLDFMT;
+  state = &arm_elf_states(meta)[sec_num];
+  if (state->extra_chunks != 0) {         /* one piece in the heap: a Frank section */
+    const arm_elf_sec_chunk *chunk =
+        (const arm_elf_sec_chunk *)(uintptr_t)state->extra_chunks;
+    if (state->primary_size != 0 || chunk->next_addr != 0 ||
+        chunk->logical_start != 0 || chunk->logical_end != state->size)
+      return DE_INVLDFMT;
+  } else if (state->primary_size != state->size) {
+    return DE_INVLDFMT;
+  }
+  rc = arm_elf_section_runtime_addr(base_seg, meta, sec_num, 0, 0, addr);
+  if (rc == SUCCESS)
+    *addr += off;
+  return rc;
+}
+
 static ULONG arm_elf_symbol_section_offset(const arm_elf32_sym *sym)
 {
   /*
@@ -2594,11 +2630,9 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
             ULONG addend = *(ULONG *)place;
             /* Partial linking can retain a section symbol at a nonzero
              * offset in the merged section. Map S+A, not just A. */
-            if (rel_sym.value > UINT32_MAX - addend)
-              return DE_INVLDFMT;
-            addend += rel_sym.value;
-            rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
-                                              addend, 0, &target_addr);
+            rc = arm_elf_section_symbol_addr(base_seg, meta, rel_sym.shndx,
+                                             rel_sym.value, addend,
+                                             &target_addr);
             if (rc != SUCCESS) {
               arm_elf_report_relocation_failure(fd, meta, rc, sec_num, i, j,
                                                 rel.offset, type, sym_index);
@@ -2615,11 +2649,9 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
             ULONG addend = *(ULONG *)place;
             /* Partial linking can retain a section symbol at a nonzero
              * offset in the merged section. Map S+A, not just A. */
-            if (rel_sym.value > UINT32_MAX - addend)
-              return DE_INVLDFMT;
-            addend += rel_sym.value;
-            rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
-                                              addend, 0, &target_addr);
+            rc = arm_elf_section_symbol_addr(base_seg, meta, rel_sym.shndx,
+                                             rel_sym.value, addend,
+                                             &target_addr);
             if (rc != SUCCESS) {
               arm_elf_report_relocation_failure(fd, meta, rc, sec_num, i, j,
                                                 rel.offset, type, sym_index);
@@ -6967,6 +6999,20 @@ static int exe_is_exepack(COUNT fd)
       task_sec_read16(TASK_RELOC_OFF) == 0x4252;
 }
 
+/* PKLITE 1.00 and 1.03 write "PK" and their version behind the header, at
+   1Ch: minor version, then major version in the low four bits. Their code
+   takes 1000h off a segment next to the program's start and copies at FFFEh
+   from there: below 64 KB that is an address above 1 MB, which they expect
+   to wrap, as EXEPACK does. From 1.05 on the code is another. */
+static int exe_is_old_pklite(COUNT fd)
+{
+  return SftSeek(fd, 0x1c, SEEK_SET) == SUCCESS &&
+      DosRWSft(fd, 2 * sizeof(UWORD), task_sec_path_far(TASK_RELOC_OFF),
+               XFR_READ) == 2 * sizeof(UWORD) &&
+      task_sec_read16(TASK_RELOC_OFF + sizeof(UWORD)) == 0x4b50 &&
+      (task_sec_read16(TASK_RELOC_OFF) & 0x0fff) < 0x0105;
+}
+
 COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
 {
   UWORD mem, env = 0, start_seg, asize = 0;
@@ -6999,7 +7045,8 @@ COUNT DosExeLoader(dos_far_ptr namep, exec_blk * exp, COUNT mode, COUNT fd)
     rc = ChildEnvGuest(exp, &env, namep);
 
     /* Above 64 KB if there is room */
-    UWORD held = rc == SUCCESS && exe_is_exepack(fd) ? DosMemHoldLow() : 0;
+    UWORD held = rc == SUCCESS && (exe_is_exepack(fd) || exe_is_old_pklite(fd))
+        ? DosMemHoldLow() : 0;
 
     if (rc == SUCCESS)
       rc = ExecMemLargest(&asize, exe_size);

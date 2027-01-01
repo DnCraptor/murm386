@@ -12,6 +12,9 @@ same release.
   TCC\             TinyCC with its libraries, headers, examples and sources
   FDC\             Lua and the viewer of pictures and sound for Frank DEV
                    Commander, the command FDC of the firmware
+  FRANKDEV\LANG\   Languages of frank-dev: BBC BASIC, MicroPython, QuickJS
+                   (JavaScript), uLisp, Pascal, Forth, Wren, Java, Perl, Tcl,
+                   Berry, Scheme
   NATIVE\DOOM\     Doom           (you need a WAD of the game)
   NATIVE\DUKE3D\   Duke Nukem 3D  (you need DUKE3D.GRP of the game)
   NATIVE\UFO\      GEOSCAPE and TACTICAL for UFO: Enemy Unknown
@@ -138,7 +141,32 @@ AUTOEXEC.BAT. F1 shows the keys, F10 quits. C:\FDC has FDLUA.COM for programs
 in Lua and FDMEDIA.COM for pictures and sound. An old C:\FDC\FDC.COM can go.
 
 
-6. Games
+6. Languages
+------------
+
+Interpreters from frank-dev, in C:\FRANKDEV\LANG. Keep the directory at this
+place and with all that is in it: they look for their files there, on the
+current disk. From the prompt, with the program as a full path:
+
+    SET FRANK_SCRIPT_KB=512
+    C:\FRANKDEV\LANG\PERL.ELF C:\WORK\HELLO.PL
+
+    BBCBASIC.ELF  .bas          PFORTH.ELF  .fth        TCL.ELF     .tcl
+    MICROP~1.ELF  .py           WREN.ELF    .wren       BERRY.ELF   .be
+    QUICKJS.ELF   .js           JAVA.ELF    .class      SCHEME.ELF  .scm
+    ULISP.ELF     .lsp          PERL.ELF    .pl
+
+Frank DEV Commander starts a program in one of them by Enter on its file;
+"lang" there lists what it found. The first start of Forth takes a while: it
+compiles its dictionary to FORTH\PFORTH.DIC. Java runs classes compiled on a
+PC (javac --release 8). P2C.ELF translates Pascal to C, which Frank DEV
+Commander gives to TinyCC.
+
+Each was tried in an emulator of the board with a program of one line, from
+the prompt and from Frank DEV Commander, not more, and not yet on a board.
+
+
+7. Games
 --------
 
 Doom: copy DOOM1.WAD, DOOM.WAD or DOOM2.WAD to C:\NATIVE\DOOM, then

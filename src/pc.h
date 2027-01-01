@@ -91,6 +91,7 @@ typedef struct PC {
 	const char *vga_bios;
 
 	u8 port92;
+	uint16_t cms_base;	/* Game Blaster: 0, 220h or 240h (in the padding: the layout is an ABI) */
 	int shutdown_state;
 	int reset_request;
 	int paused;  // Emulation paused (e.g., for disk UI)

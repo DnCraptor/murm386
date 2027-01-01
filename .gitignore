@@ -20,3 +20,6 @@ initnet
 release
 .vscode/
 apps/elf2ez/build-host/
+tools/elf2ez
+apps/frank-dev/build-lang/
+!apps/compiled/frankdev/**

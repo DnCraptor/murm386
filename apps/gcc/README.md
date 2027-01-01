@@ -4,9 +4,9 @@ Build this CMake project with the Pico SDK, as for `apps/fkas`. The build
 stages the SDK directly in `apps/compiled/fdos/gcc`: `gcc.com`, `INCLUDE/` (original
 Frank headers). The existing `tcc.com`, `fkas.com`,
 `elf2ez.com` and `CC1.EXE` remain in that same directory; their builds or
-updates are independent of this driver. Copy the required files and INCLUDE
-to the SD card. `GCC_FRANK_DEV_DIR` can point to a local checkout of the
-pinned upstream revision for offline header staging.
+updates are independent of this driver (`CC1.EXE`: `apps/cc1/build.sh`). Copy the required files and INCLUDE
+to the SD card. The headers are those of `apps/frank-dev/src/cc/include`;
+`GCC_FRANK_DEV_DIR` can point to another tree of frank-dev.
 
 Add the SDK tools directory to PATH (for example `SET PATH=C:\GCC;%PATH%`).
 From any DOS directory invoke `GCC -O2 TETRIS.C -o TETRIS.ELF`.
@@ -67,7 +67,7 @@ gcc @build.rsp
 
 Automatic EZ conversion is not included; existing `elf2ez` remains separate.
 
-The headers are fetched from FRANK Dev v1.00, verified against its pinned
+The headers are those of FRANK Dev v1.00 (`apps/frank-dev`), verified against its
 Git blob IDs. They are for Frank ABI
 programs, not the ordinary native FDOS SDK. Not all Frank API functions or
 GCC 2.95 runtime helpers are implemented in firmware yet.
@@ -83,11 +83,10 @@ no firmware API slots are added. Batch commands require a command shell.
 - Frank headers in `apps/compiled/fdos/gcc/INCLUDE` and `fkas.com`: GPL-3.0-or-later
   under the upstream Frank project license. The identical GPLv3 text is
   already tracked in [apps/fkas/LICENSE](../fkas/LICENSE). Sources:
-  [Frank Dev v1.00 headers](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/src/cc/include)
+  [Frank Dev v1.00 headers](../frank-dev/src/cc/include)
   and [fkas](../fkas/README.md).
-- `CC1.EXE` (or `CC1.ELF`): GPL-2.0-or-later; the pinned upstream
-  [GCC 2.95.3 source and COPYING](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/third_party/gcc-2.95.3)
-  and [port/build tools](https://github.com/rh1tech/frank-dev/tree/ab53dbd596049701e0a99f84ee65feaacbfca550/tools/gcc295).
+- `CC1.EXE`: GPL-2.0-or-later; built from the sources in
+  [apps/cc1](../cc1/README.md): GCC 2.95.3 with frank-dev's port, `COPYING` there.
 - `tcc.com`: LGPL-2.1-or-later; see [apps/tcc/COPYING](../tcc/COPYING)
   and the sources in that directory.
 

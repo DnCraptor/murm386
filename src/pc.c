@@ -4,6 +4,7 @@
 #include "mem.h"
 #include "ide.h"
 #include "dss.h"
+#include "cms.h"
 #include "csm.h"
 #include "misc.h"
 #include "core0_periodic.h"
@@ -238,12 +239,25 @@ void debug_write(const char *fmt, ...) {
 #define debug_write(...) (void)0
 #endif
 
+/* Game Blaster: sixteen ports from its base. At the base of the Sound
+ * Blaster it has only its two chips, +0 to +3, as on a Sound Blaster 1.x
+ * with the CMS chips in it: the rest are the DSP's. */
+static inline bool pc_cms_port(const PC *pc, int addr)
+{
+	if (!pc->cms_base || (addr & ~15) != pc->cms_base) return false;
+	return (addr & 15) < 4 || !(pc->sb16_enabled && pc->cms_base == 0x220);
+}
+
 static __always_inline u8 _pc_io_read(void *o, int addr)
 {
 	cp_io_read();
 	PC *pc = o;
 	u8 val;
 
+	if (pc_cms_port(pc, addr)) {
+		const int v = cms_read((unsigned)addr);
+		if (v >= 0) return (u8)v;
+	}
     if (COVOX_IS_SOUND_MASTER(pc->covox_enabled) &&
         (addr & 0xffe0) == csm_get_io_base())
         return csm_read((uint16_t)addr);
@@ -498,6 +512,12 @@ static __always_inline u16 _pc_io_read16(void *o, int addr)
 {
 	PC *pc = o;
 	u16 val;
+
+	if (pc_cms_port(pc, addr)) {
+		u16 lo = _pc_io_read(o, addr);
+		u16 hi = _pc_io_read(o, addr + 1);
+		return lo | (hi << 8);
+	}
 
 	switch(addr) {
 	/* Indexed CRTC ports are adjacent byte registers. */
@@ -850,6 +870,13 @@ static void pc_io_write_dev(void *o, int addr, u8 val)
 #if AUDIO_TRACE
 	if (pc->sb16_enabled) sb16_trace_io(pc->sb16, addr, val, true);
 #endif
+	if (pc_cms_port(pc, addr)) {
+		const unsigned port = (unsigned)addr & 15;
+		if (port < 4 || port == 6 || port == 7) {
+			cms_write(port, val);
+			return;
+		}
+	}
     if (COVOX_IS_SOUND_MASTER(pc->covox_enabled) &&
         (addr & 0xffe0) == csm_get_io_base()) {
         /* Keep the pre-existing Sound Master PSG path alive in parallel
@@ -1138,6 +1165,11 @@ static void pc_io_write16(void *o, int addr, u16 val)
 {
 	debug_write("W16: %ph -> %04Xh\n", addr, val);
 	PC *pc = o;
+	if (pc_cms_port(pc, addr)) {
+		pc_io_write(o, addr, (uint8_t)val);
+		pc_io_write(o, addr + 1, (uint8_t)(val >> 8));
+		return;
+	}
 	switch(addr) {
 	/* IDE ports */
 	case 0x1f0:
@@ -2101,6 +2133,8 @@ PC *pc_new(SimpleFBDrawFunc *redraw, void (*poll)(void *), void *redraw_data,
 	pc->covox_sample  = 128;
 	csm_psg_reset();
 	pc->dss_enabled = 0;
+	pc->cms_base = 0;
+	cms_reset();
 	pc->mouse_enabled = 1;
 
 	/* LPT: защёлки data/control. control=0x04 (nInit=1) — то же значение,

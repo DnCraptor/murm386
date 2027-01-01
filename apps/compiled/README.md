@@ -16,6 +16,7 @@ said below.
 | `win31x/SYSTEM/` | its `SYSTEM` | the native DLLs and display drivers |
 | `fdos/` | a directory of PATH | DOS programs: `AUSTAT`, `DHRY16`, `fdlua` and `fdmedia` for the command `FDC` of the firmware; `FDAUTO.BAT` and `fdconfig.sys` are samples for the root directory |
 | `fdos/gcc/` | `C:\GCC` | compilers: `gcc.com`, `CC1.EXE`, `tcc.com`, `fkas.com`, `elf2ez.com`, `INCLUDE/` (GCC_INCLUDE) |
+| `frankdev/lang/` | `\FRANKDEV\LANG` | the languages that run as programs: BBC BASIC, MicroPython, QuickJS, uLisp, Pascal (p2c), pForth, Wren, Java (miniJVM), Perl, Jim Tcl, Berry, s7 Scheme; `languages.ini` for Frank DEV Commander. Built by `apps/frank-dev/tools/langs.sh` |
 | `fdos/tiny/` | any | TINY and its data, `TINY.BIN` |
 | `fdos/test/` | any | test programs |
 | `games/doom/`, `games/duke3d/` | the game's directory | native Doom and Duke Nukem 3D |

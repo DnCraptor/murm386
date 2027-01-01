@@ -73,6 +73,15 @@ void config_set_tandy(int enabled);
 
 int config_get_dss(void);
 void config_set_dss(int enabled);
+/* Game Blaster: 0 off, 1 at 220h, 2 at 240h */
+#define GAMEBLASTER_OFF 0
+#define GAMEBLASTER_220 1
+#define GAMEBLASTER_240 2
+int config_get_gameblaster(void);
+void config_set_gameblaster(int mode);
+static inline int gameblaster_base(int mode) {
+    return mode == GAMEBLASTER_220 ? 0x220 : mode == GAMEBLASTER_240 ? 0x240 : 0;
+}
 
 #define COVOX_DISABLED          0
 #define COVOX_ENABLED           1

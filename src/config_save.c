@@ -44,6 +44,7 @@ static int cfg_tandy = 0;
 static int cfg_covox = 1;
 static int cfg_mpu401 = 1;
 static int cfg_dss = 0;
+static int cfg_gameblaster = GAMEBLASTER_OFF;
 static int cfg_mouse = 1;
 static int cfg_nes_mouse = 0;
 static int cfg_numpad_mouse = 0;
@@ -332,6 +333,16 @@ void config_set_dss(int enabled) {
     if (pc) pc->dss_enabled = enabled;
     if (cfg_dss != enabled) {
         cfg_dss = enabled;
+        cfg_changed = true;
+    }
+}
+
+int config_get_gameblaster(void) { return cfg_gameblaster; }
+void config_set_gameblaster(int mode) {
+    if (mode < GAMEBLASTER_OFF || mode > GAMEBLASTER_240) mode = GAMEBLASTER_OFF;
+    if (pc) pc->cms_base = gameblaster_base(mode);
+    if (cfg_gameblaster != mode) {
+        cfg_gameblaster = mode;
         cfg_changed = true;
     }
 }
@@ -651,6 +662,7 @@ static bool safe_write_values(FIL *fp) {
     SAVE_NUM("covox", cfg_covox);
     SAVE_NUM("mpu401", cfg_mpu401);
     SAVE_NUM("dss", cfg_dss);
+    SAVE_NUM("gameblaster", cfg_gameblaster);
     SAVE_NUM("mouse", cfg_mouse);
     SAVE_NUM("nes_mouse", cfg_nes_mouse);
     SAVE_NUM("numpad_mouse", cfg_numpad_mouse);
@@ -872,6 +884,8 @@ bool config_save_all(void) {
     write_line(&fp, line);
     snprintf(line, sizeof(line), "dss=%d\r\n", cfg_dss);
     write_line(&fp, line);
+    snprintf(line, sizeof(line), "gameblaster=%d\r\n", cfg_gameblaster);
+    write_line(&fp, line);
     snprintf(line, sizeof(line), "mouse=%d\r\n", cfg_mouse);
     write_line(&fp, line);
     snprintf(line, sizeof(line), "nes_mouse=%d\r\n", cfg_nes_mouse);
@@ -976,6 +990,10 @@ int parse_frank_386_ini(void* user, const char* section,
         cfg_mpu401 = atoi(value);
     } else if (strcmp(name, "dss") == 0) {
         cfg_dss = atoi(value);
+    } else if (strcmp(name, "gameblaster") == 0) {
+        cfg_gameblaster = atoi(value);
+        if (cfg_gameblaster < GAMEBLASTER_OFF || cfg_gameblaster > GAMEBLASTER_240)
+            cfg_gameblaster = GAMEBLASTER_OFF;
     } else if (strcmp(name, "mouse") == 0) {
         cfg_mouse = atoi(value);
     } else if (strcmp(name, "usb_joystick") == 0) {

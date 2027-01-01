@@ -25,6 +25,7 @@
 #include "pc.h"
 #include "audio.h"
 #include "dss.h"
+#include "cms.h"
 #include "adlib.h"
 #include "board_config.h"
 #include "config_save.h"
@@ -532,6 +533,8 @@ bool __not_in_flash_func(timer_callback)(repeating_timer_t *rt) {
         r_v += sample;
         l_v += sample;
     }
+    if (pc->cms_base)
+        cms_sample(&l_v, &r_v);
     if (pc->mpu401_enabled) {
 #if defined(MIDI_GM_DLS)
         if (!gm_midi_mix(&l_v, &r_v))

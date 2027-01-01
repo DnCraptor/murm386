@@ -132,6 +132,8 @@ REM DEVICEHIGH=C:\LTEMM.EXE /P:D000
 
 The sound goes out by I2S (a TDA1387), PWM or, in the files with `HSTX`, by the HDMI cable; an AY-3-8910 or AY8930 on the audio pins can play the AY music. The emulated PC audio devices include PC speaker, AdLib/OPL, Sound Blaster-compatible paths, Tandy, Covox and Disney Sound Source support.
 
+**Game Blaster (CMS)** in Win+F11 is the Creative Music System, two SAA1099 chips with twelve voices in stereo: `Disabled` (the default), `220h` or `240h`; `gameblaster=0`, `1` or `2` in `config.ini`. At 220h together with the Sound Blaster it has the ports 220h to 223h, as the CMS chips of a Sound Blaster 1.x have; programs that play the FM of the Sound Blaster there, and not at 388h, are silent then. At 240h it takes the ports of a Sound Master at 240h. `tools/cms_test/run.sh` tests it on the host.
+
 The board decides what there is to choose from: PWM and I2S on M1, M2 and Z2, PWM on PC, I2S on C2. The codec of the Olimex RP2350pc has no driver: its sound is on HDMI only, to be selected in the settings.
 
 ### General MIDI wavetable
@@ -229,6 +231,14 @@ This version was made and tried on M2, mostly without paging. For M1, PC, Z2 and
 
 - [ ] A picture in the files without `HSTX`: the PIO driver writes six data pins in a row (`drivers/hdmi/hdmi.c:1662`), and here the clock is between them (GPIO14 and 15).
 - [ ] Sound without HDMI: the board has a codec at GPIO23 and GPIO28 to 31, and no driver for it (`drivers/audio/audio.c:322`).
+
+### Languages from frank-dev
+
+`apps/frank-dev/README.md` has what was tried and how.
+
+- [ ] Threads of Frank programs (`src/compat/frank/threads.h`, miniJVM uses them) were tried with one program only, Java printing 6*7; a program that ends from a thread, or by Ctrl+C in one, was not.
+- [ ] Pascal: a program with the Graph unit.
+- [ ] All of them on a board. From Frank DEV Commander they were started by its command line only, not by Enter on a file.
 
 ### Guest-RAM paging speed
 

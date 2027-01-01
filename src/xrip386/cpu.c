@@ -838,7 +838,8 @@ static XRIP_LOOP_FN uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
 
         case 4:
         case 6: /* SHL r/m8 */
-            cf = cnt <= 8 ? (s >> (8 - cnt)) & 1 : 0;
+            /* a 386 at a count of 16 or 24 leaves bit 0 in CF, as at 8 */
+            cf = cnt <= 8 ? (s >> (8 - cnt)) & 1 : (cnt & 7) ? 0 : s & 1;
             s = ((uint32_t)s << cnt) & 0xFF;
 
             of = cf ^ (s >> 7);
@@ -849,7 +850,8 @@ static XRIP_LOOP_FN uint8_t op_grp2_8(uint8_t cnt, uint8_t oper1b) {
         case 5: /* SHR r/m8 */
             of = cnt == 1 && (s & 0x80);
 
-            cf = cnt <= 8 ? (s >> (cnt - 1)) & 1 : 0;
+            /* and bit 7 here */
+            cf = cnt <= 8 ? (s >> (cnt - 1)) & 1 : (cnt & 7) ? 0 : (s >> 7) & 1;
             s >>= cnt;
 
             flag_szp8((uint8_t) s);
@@ -991,6 +993,17 @@ static __time_critical_func() inline void op_idiv8(uint16_t valdiv, int8_t divis
     int16_t quotient  = dividend / divisor;
     int16_t remainder = dividend % divisor;
     if (quotient < -128 || quotient > 127) {
+        /* A 386 does not see bit 14 of the dividend's size when the rest of
+           it gives -128: no exception, AL is 80h and AH the remainder of that
+           rest (SingleStepTests/80386, F6.7). */
+        const uint32_t size = dividend < 0 ? -(int32_t)dividend : dividend;
+        const uint32_t by = divisor < 0 ? -(int32_t)divisor : divisor;
+        if ((dividend < 0) != (divisor < 0) && (size >> 7 & 0x7Fu) == by) {
+            const uint32_t rest = (size & 0x3FFFu) - 128u * by;
+            XRIP_AL = 0x80;
+            XRIP_AH = (uint8_t)(dividend < 0 ? -(int32_t)rest : (int32_t)rest);
+            return;
+        }
         printf("[op_idiv8] %d / %d overflow\n", dividend, divisor);
         cpu_fault(0);
         return;
