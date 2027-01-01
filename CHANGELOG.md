@@ -4,7 +4,7 @@ Versions with a release have their date and a link. The numbers between them wer
 
 ## v1.63
 
-- Quake 1.07 found too little memory with the USB modem or a CD-ROM ("Only 5.1 megs of memory available"). XMS has 160 KB more than in v1.62 (64 KB more than in v1.61), with the modem 192 KB, and with a CD-ROM another 16 KB: tables of the traces and the modem's buffers are in the PSRAM under the addresses of display memory, which was not used.
+- With `VGA512` and the USB modem or a CD-ROM Quake found too little memory ("Only 5.1 megs of memory available"). XMS has 160 KB more than in v1.62 (64 KB more than in v1.61), with the modem 192 KB, and with a CD-ROM another 16 KB: tables of the traces and the modem's buffers are in the PSRAM under the addresses of display memory, which was not used.
 - With paging, an access to an address from 64 MB on could go to another page with the same low bits of its number.
 
 ## v1.62
