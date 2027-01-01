@@ -10,9 +10,7 @@
  * cells are cheap.
  */
 /* DOS port. Native children compile and run projects in their source folder. */
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
+#include "rt.h"
 #include "ide.h"
 #include "doc.h"
 #include "fs.h"
@@ -47,20 +45,6 @@ typedef struct {
     bool zoomed;
 } edwin_t;
 
-static edwin_t *wins[MAXWIN];
-static int nwin, act = -1;
-/* the editor's options are the settings' (sys/settings.h) */
-static int tabsize = 4;
-static bool use_tabs, autoindent = true;
-static bool overwrite;
-static char *clip;
-static int clip_n;
-static char find_text[128], repl_text[128];
-static bool find_case;
-static char run_args[128];
-static char project[FSX_PATH];     /* the primary file: a .rsp, or empty */
-static char start_dir[FSX_PATH], message_dir[FSX_PATH];
-static int noname;
 
 #define MAXMSG 40
 typedef struct {
@@ -68,13 +52,62 @@ typedef struct {
     int line;               /* 1-based, 0: none */
     char text[100];
 } msg_t;
-static msg_t msgs[MAXMSG];
-static int nmsg, cur_msg;
-static bool show_msgs;
 #define MSG_H 7
 
-static int W, H;
-static bool quit;
+struct ide_state {
+    edwin_t *wins[MAXWIN];
+    int nwin, act;
+    int tabsize;                /* the editor's options */
+    bool use_tabs, autoindent;
+    bool overwrite;
+    char *clip;
+    int clip_n;
+    char find_text[128], repl_text[128];
+    bool find_case;
+    char run_args[128];
+    char project[FSX_PATH];     /* the primary file: a .rsp, or empty */
+    char start_dir[FSX_PATH], message_dir[FSX_PATH];
+    int noname;
+    msg_t msgs[MAXMSG];
+    int nmsg, cur_msg;
+    bool show_msgs;
+    uint8_t *cls_buf;           /* the colours of a line */
+    int cls_cap;
+    int menu_x[8];
+    char capbuf[4096];          /* what the compiler says */
+    int W, H;
+    bool quit;
+};
+#define S ((struct ide_state *)fdc_block[FDC_IDE])
+#define wins (S->wins)
+#define nwin (S->nwin)
+#define act (S->act)
+#define tabsize (S->tabsize)
+#define use_tabs (S->use_tabs)
+#define autoindent (S->autoindent)
+#define overwrite (S->overwrite)
+#define clip (S->clip)
+#define clip_n (S->clip_n)
+#define find_text (S->find_text)
+#define repl_text (S->repl_text)
+#define find_case (S->find_case)
+#define run_args (S->run_args)
+#define project (S->project)
+#define start_dir (S->start_dir)
+#define message_dir (S->message_dir)
+#define noname (S->noname)
+#define msgs (S->msgs)
+#define nmsg (S->nmsg)
+#define cur_msg (S->cur_msg)
+#define show_msgs (S->show_msgs)
+#define cls_buf (S->cls_buf)
+#define cls_cap (S->cls_cap)
+#define menu_x (S->menu_x)
+#define capbuf (S->capbuf)
+#define W (S->W)
+#define H (S->H)
+#define quit (S->quit)
+FDC_STATE(struct ide_state, FDC_IDE);
 
 /* ---- geometry ---- */
 static int desk_y0(void) { return 1; }
@@ -117,9 +150,6 @@ static void sel_range(const edwin_t *w, pos_t *a, pos_t *b) {
 static bool has_sel(const edwin_t *w) { return w->sel && pos_cmp(w->anchor, w->cur); }
 
 /* ---- drawing ---- */
-static uint8_t *cls_buf;
-static int cls_cap;
-
 static void draw_line(edwin_t *w, int row, bool active) {
     const int tw = text_w(w), sx = w->x + 1, sy = w->y + 1 + row;
     const int li = w->top + row;
@@ -190,7 +220,6 @@ static void draw_win(int idx) {
 
 static const char *const menus[] = {"~File", "~Edit", "~Search", "~Run", "~Compile", "~Options", "~Window", "~Help"};
 #define NMENU 8
-static int menu_x[NMENU];
 
 static void draw_menubar(void) {
     scr_fill(0, 0, W, 1, ' ', A_MENU);
@@ -575,7 +604,6 @@ static void cmd_replace(edwin_t *w) {
 }
 
 /* ---- compile and run ---- */
-static char capbuf[4096];
 
 static void parse_messages(void) {
     nmsg = 0, cur_msg = 0;
@@ -989,6 +1017,7 @@ static void key(const kbd_key_t *k) {
 
 /* ---- the loop ---- */
 void ide_edit(const char *path, const char *dir) {
+    if (!tabsize) tabsize = 4, autoindent = true;       /* the first time */
     if (dir) strncpy(start_dir, dir, sizeof start_dir - 1);
     W = vid_cols(), H = vid_rows();
     /* every time from the start: no windows, messages, primary file or arguments

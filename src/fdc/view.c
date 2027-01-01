@@ -7,16 +7,19 @@
  * Up to 4 MB is read into the heap (PSRAM). Text is UTF-8 unless the file is
  * not valid UTF-8, then CP866; F8 cycles UTF-8, CP866, CP1251 for old files.
  */
+#include "rt.h"
 #include "screen.h"
 #include "fs.h"
 #include "ui.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <fcntl.h>
-#include <io.h>
 
 #define VIEW_MAX (4u << 20)
+struct view_state {
+    char what[128];             /* to search for */
+};
+#define S ((struct view_state *)fdc_block[FDC_VIEW])
+#define what (S->what)
+FDC_STATE(struct view_state, FDC_VIEW);
+
 #define A_TEXT 0x1B
 #define A_BAR 0x30
 
@@ -105,15 +108,15 @@ static void draw_hex(const doc_t *doc, uint32_t top, int y0, int h) {
 
 void cmdr_view(const char *path) {
     char native[128];
-    int f = dos_encode(path, native, sizeof native) ? open(native, O_RDONLY | O_BINARY) : -1;
+    int f = dos_encode(path, native, sizeof native) ? fdc_open(native) : -1;
     if (f < 0) {
         ui_msg(&UI_ERROR, "View", "Cannot open the file", "OK");
         return;
     }
     doc_t doc = {0};
-    int32_t len = filelength(f);
+    int32_t len = fdc_length(f);
     if (len < 0) {
-        close(f);
+        fdc_close(f);
         ui_msg(&UI_ERROR,"View","Cannot determine file size","OK");
         return;
     }
@@ -122,12 +125,12 @@ void cmdr_view(const char *path) {
     doc.d = malloc(doc.n + 1);
     uint32_t got = 0;
     while (doc.d && got < doc.n) {
-        int nr = read(f, doc.d + got, doc.n - got > 16384 ? 16384 : doc.n - got);
+        int nr = fdc_read(f, doc.d + got, doc.n - got > 16384 ? 16384 : doc.n - got);
         if (nr <= 0) break;
         got += nr;
         sys_poll();
     }
-    close(f);
+    fdc_close(f);
     if (!doc.d || got != doc.n) {
         ui_msg(&UI_ERROR, "View", doc.d ? "Read failed" : "Not enough memory", "OK");
         free(doc.d);
@@ -190,7 +193,6 @@ void cmdr_view(const char *path) {
             case KEY_LEFT: if (left) left -= 8; break;
             case KEY_RIGHT: left += 8; break;
             case KEY_F7: {
-                static char what[128];
                 if (!ui_input("Search", "Text to find (exact bytes, UTF-8):", what, sizeof what) || !what[0]) break;
                 const size_t wl = strlen(what);
                 const uint32_t from = (hex ? htop * (uint32_t)per : (top < doc.nlines ? doc.lines[top] : 0)) + 1;

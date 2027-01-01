@@ -10,8 +10,8 @@ murm386 @VERSION@: программы для диска
                    программы Windows.
   GCC\             компиляторы Си: GCC 2.95 и TinyCC, ассемблер, конвертер
   TCC\             TinyCC с библиотеками, заголовками, примерами и исходниками
-  FDC\             Frank DEV Commander: файловый менеджер, редактор, оболочка
-                   компилятора
+  FDC\             Lua и просмотр картинок и звука для Frank DEV Commander,
+                   команды FDC прошивки
   NATIVE\DOOM\     Doom           (нужен WAD от игры)
   NATIVE\DUKE3D\   Duke Nukem 3D  (нужен DUKE3D.GRP от игры)
   NATIVE\UFO\      GEOSCAPE и TACTICAL для UFO: Enemy Unknown
@@ -132,7 +132,10 @@ TinyCC со своими библиотеками лежит в C:\TCC, наст
 
     FDC
 
-F1 показывает клавиши, F10 - выход. Три файла из C:\FDC держите вместе.
+Файловый менеджер, редактор и оболочка компилятора. Он в прошивке, как WEB и
+WGET, и запускается сам, если на диске нет ни FDAUTO.BAT, ни AUTOEXEC.BAT.
+F1 показывает клавиши, F10 - выход. В C:\FDC лежат FDLUA.COM для программ на
+Lua и FDMEDIA.COM для картинок и звука. Старый C:\FDC\FDC.COM можно удалить.
 
 
 6. Игры

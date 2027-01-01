@@ -66,6 +66,12 @@ This project incorporates code from the following projects:
    game logic as a reference
    License: GNU GPL v3 or later
 
+8. frank-dev v1.00 (https://github.com/rh1tech/frank-dev)
+   Copyright (c) 2026 Mikhail Matveev
+   Frank DEV Commander, the command FDC of the firmware (src/fdc)
+   License: GNU GPL v3 or later (src/fdc/COPYING). A firmware file with it is
+   distributed under these terms; the sources are this repository.
+
 ---
 
 BSD 3-Clause License (for Tiny386):

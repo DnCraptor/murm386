@@ -10,7 +10,8 @@ same release.
                    ones of Windows.
   GCC\             C compilers: GCC 2.95 and TinyCC, assembler, converter
   TCC\             TinyCC with its libraries, headers, examples and sources
-  FDC\             Frank DEV Commander: file manager, editor, compiler shell
+  FDC\             Lua and the viewer of pictures and sound for Frank DEV
+                   Commander, the command FDC of the firmware
   NATIVE\DOOM\     Doom           (you need a WAD of the game)
   NATIVE\DUKE3D\   Duke Nukem 3D  (you need DUKE3D.GRP of the game)
   NATIVE\UFO\      GEOSCAPE and TACTICAL for UFO: Enemy Unknown
@@ -131,7 +132,10 @@ C:\TCC\README.TXT has the rest.
 
     FDC
 
-F1 shows the keys, F10 quits. The three files of C:\FDC belong together.
+File manager, editor and compiler shell. It is in the firmware, as WEB and
+WGET are, and starts by itself if the disk has neither FDAUTO.BAT nor
+AUTOEXEC.BAT. F1 shows the keys, F10 quits. C:\FDC has FDLUA.COM for programs
+in Lua and FDMEDIA.COM for pictures and sound. An old C:\FDC\FDC.COM can go.
 
 
 6. Games

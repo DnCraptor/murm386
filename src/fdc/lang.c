@@ -26,20 +26,23 @@
  * A line starting with ; or # is a comment (not after a value: "comment = ;"
  * is Lisp's). The file is kept in PSRAM, cut into the strings lang_t points at.
  */
+#include "rt.h"
 #include "lang.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include "fs.h"
-#include "dos_spawn.h"
-#include <io.h>
-#include <fcntl.h>
 
-static lang_t *langs;               /* LANG_MAX of them, in PSRAM (the keywords are many) */
-static int nlang;
-static char *text;                  /* the file, cut up */
-static char folder[128];
+struct lang_state {
+    lang_t *langs;              /* LANG_MAX of them (the keywords are many) */
+    int nlang;
+    char *text;                 /* the file, cut up */
+    char folder[128];
+};
+#define S ((struct lang_state *)fdc_block[FDC_LANG])
+#define langs (S->langs)
+#define nlang (S->nlang)
+#define text (S->text)
+#define folder (S->folder)
+FDC_STATE(struct lang_state, FDC_LANG);
 static char *trim(char *s) {
     while (*s == ' ' || *s == '\t') s++;
     char *e = s + strlen(s);
@@ -134,12 +137,12 @@ static bool read_ini(const char *dir) {
     for (int i=0; i<3; i++) {
         char path[128];
         if (snprintf(path,sizeof path,"%s\\%s",dir,names[i]) >= (int)sizeof path) continue;
-        int fd = open(path,O_RDONLY|O_BINARY);
+        int fd = fdc_open(path);
         if (fd < 0) continue;
-        int len = filelength(fd);
+        int len = fdc_length(fd);
         char *p = len > 0 && len <= 65536 ? malloc(len+1) : NULL;
-        bool ok = p && read(fd,p,len) == len;
-        close(fd);
+        bool ok = p && fdc_read(fd,p,len) == len;
+        fdc_close(fd);
         if (!ok) { free(p); continue; }
         p[len] = 0;
         text = p;

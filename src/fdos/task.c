@@ -27,6 +27,7 @@
 #include "ez_flash.h"
 #endif
 #include "fcom/fcom.h"
+#include "native_tool.h"
 #include "../diag.h"
 #include "../core0_stack.h"
 #include "../../apps/api/ez.h"
@@ -6248,6 +6249,62 @@ arm_native_call_on_stack(void *context, uintptr_t stack_top,
       "mov  sp, r4\n"
       "msr  primask, r5\n"
       "pop  {r4-r6, pc}\n");
+}
+
+/* ---- native_tool.h */
+void *fdos_tool_realloc(uint16_t owner, void *ptr, size_t size)
+{
+  const UWORD saved = arm_app_heap_owner;
+  void *to = NULL;
+
+  if (!arm_native_runtime_available())
+    return NULL;
+  arm_app_heap_owner = owner;
+  fdos_psram_span *span = ptr ? arm_app_psram_span(ptr) : NULL;
+  if (!ptr) {
+    if (size)
+      to = arm_app_psram_malloc_for(owner, size);
+  } else if (span && !size) {
+    arm_app_psram_free(span, ptr);
+  } else if (span) {
+    arm_app_heap_block *block = (arm_app_heap_block *)ptr - 1;
+    const size_t old = arm_app_block_size(block) - sizeof(*block);
+    to = arm_app_psram_realloc(span, block, size);
+    if (!to && (to = arm_app_psram_malloc_for(owner, size)) != NULL) {
+      dos_api_memcpy(to, ptr, old < size ? old : size);
+      arm_app_psram_free(span, ptr);
+    }
+  }
+  arm_app_heap_owner = saved;
+  return to;
+}
+
+void fdos_tool_end(uint16_t owner) { fdos_native_span_release_owner(owner); }
+
+uint32_t fdos_tool_memory(void)
+{
+  return arm_native_runtime_available() ? fdos_native_span_largest() : 0;
+}
+
+int __attribute__((noinline))
+fdos_tool_run(void *stack, size_t size, fdos_tool_stack *outside,
+              int (*body)(void *), void *opaque)
+{
+  uintptr_t sp, limit;
+
+  __asm volatile ("mov %0, sp" : "=r"(sp));
+  __asm volatile ("mrs %0, msplim" : "=r"(limit));
+  /* arm_native_call_on_stack() pushes four words below this frame, and adds
+     32 to the limit that it gets */
+  outside->top = (sp - 32u) & ~(uintptr_t)7u;
+  outside->bottom = limit - 32u;
+  return arm_native_call_on_stack(opaque, (uintptr_t)stack + size,
+                                  (uintptr_t)stack, body);
+}
+
+int fdos_tool_outside(const fdos_tool_stack *outside, int (*body)(void *), void *opaque)
+{
+  return arm_native_call_on_stack(opaque, outside->top, outside->bottom, body);
 }
 
 static int arm_ez_entry_body(void *opaque)

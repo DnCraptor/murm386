@@ -4,10 +4,9 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "rt.h"
 #include "ui.h"
 
-#include <stdlib.h>
-#include <string.h>
 
 #include "screen.h"
 
@@ -275,7 +274,7 @@ bool ui_input(const char *title, const char *prompt, char *buf, int cap) {
     ui_win_t win;
     ui_win_center(&win, w, h, UI_DIALOG.frame, title, true);
     scr_putsn(win.x + 3, win.y + 2, prompt, w - 6, UI_DIALOG.text, false);
-    static ui_line_t l;
+    ui_line_t l;
     ui_line_init(&l, buf, UI_LINE_MAX);
     l.fresh = true;
     bool ok = false;

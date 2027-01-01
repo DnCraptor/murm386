@@ -27,7 +27,6 @@ TREES = [   # on the disk, in the repository
 FILES = [
     ("MURM386.TXT", HERE + "/MURM386.TXT"),
     ("MURM386R.TXT", HERE + "/MURM386R.TXT"),
-    ("FDC/FDC.COM", "apps/compiled/fdos/fdc.com"),
     ("FDC/FDLUA.COM", "apps/compiled/fdos/fdlua.com"),
     ("FDC/FDMEDIA.COM", "apps/compiled/fdos/fdmedia.com"),
     ("WINN/OVERWIN.BAT", HERE + "/OVERWIN.BAT"),

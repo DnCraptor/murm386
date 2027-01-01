@@ -2,6 +2,11 @@
 
 Versions with a release have their date and a link. The numbers between them were given to builds for tests.
 
+## v1.58
+
+- Frank DEV Commander is in the firmware: the command `FDC` of the shell, as `WEB` and `WGET` are. It needs no file on the disk, and starts when there is neither `FDAUTO.BAT` nor `AUTOEXEC.BAT`. Lua (`FDLUA.COM`) and the viewer of pictures and sound (`FDMEDIA.COM`) stay programs, in `PATH` or in `C:\FDC`. `C:\FDC\FDC.COM` can go.
+- `FDC` needs PSRAM. Its memory is from XMS and is free again when it ends. A program that it starts has about 20 KB of DOS memory less than one from the prompt: a second shell starts it.
+
 ## v1.57
 
 - Without `FDAUTO.BAT` and `AUTOEXEC.BAT`, DOS starts Frank DEV Commander if it is on the disk: `C:\FDC\FDC.COM`, or else `C:\FDC.COM`.

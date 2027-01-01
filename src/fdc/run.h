@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 enum build_mode { RUN, COMPILE, MAKE };
-void dev_init(const char *program);
+void dev_init(void);
 void dev_view(const char *path);
 bool dev_file(const char *path);
 bool dev_dispatch(const char *native, const char *dir);

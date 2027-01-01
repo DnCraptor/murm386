@@ -123,6 +123,10 @@ SECTIONS
         *net_api.c.obj(.text* .rodata*)
         *net_api.c.o(.text* .rodata*)
 
+        /* Frank DEV Commander */
+        *src/fdc/*.c.obj(.text* .rodata*)
+        *src/fdc/*.c.o(.text* .rodata*)
+
         /* The JavaScript engine, for programs */
         *js_api.c.obj(.text* .rodata*)
         *js_api.c.o(.text* .rodata*)

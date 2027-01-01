@@ -63,16 +63,6 @@ function(fc_publish name)
         DEPENDS "${image}" VERBATIM)
 endfunction()
 
-add_executable(fdc_elf cmdr.c ui.c text.c view.c fs.c screen.c
-    doc.c ide.c hl.c filedlg.c lang.c run.c ../api/dos_spawn.c
-    ../api/crt0.c ../api/crt0.S)
-include("${API}/native-dos-runtime.cmake")
-native_dos_runtime_attach(fdc_elf)
-target_compile_options(fdc_elf PRIVATE -Os -fno-builtin -fno-jump-tables
-    -ffunction-sections -fdata-sections -mfloat-abi=soft)
-target_link_options(fdc_elf PRIVATE -mfloat-abi=soft)
-fc_publish(fdc)
-
 # FRANK applications use named imports. elf2ez creates their entry
 # trampolines and their stack requirements, without the DOS CRT.
 function(fc_frank_app name)
@@ -98,5 +88,4 @@ target_compile_options(fdlua_elf PRIVATE -include "${CMAKE_CURRENT_SOURCE_DIR}/h
 fc_frank_app(fdmedia helpers/media.c "${THIRD}/media/hxcmod.c")
 target_include_directories(fdmedia_elf PRIVATE "${THIRD}/media")
 
-add_custom_target(fdhelpers DEPENDS fdlua fdmedia)
-add_custom_target(fc ALL DEPENDS fdc fdhelpers)
+add_custom_target(fc ALL DEPENDS fdlua fdmedia)

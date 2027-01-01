@@ -32,6 +32,7 @@ extern "C" {
 #include "fdos/mcb_proxy.h"
 #include "fdos/guest_ref.hpp"
 #include "netdrv.h"
+#include "fdc/fdc.h"
 #include "web.h"
 #include "fdos/fcom/jit_shell.h"
 #include "fcom_help.inc"
@@ -6773,7 +6774,7 @@ static void builtin_question(CPU *cpu, UWORD command_psp,
     "PROMPT", "PUSHD", "POPD", "RD", "REM", "REN", "RENAME", "RMDIR",
     "SET", "SHIFT", "TIME", "TITLE", "TRUENAME", "TYPE", "VER", "VERIFY",
     "VOL", "?", "FDDEBUG", "WHICH", "WIFI", "PING", "WGET", "WEB",
-    "JITMODE", "JITMEM"
+    "FDC", "JITMODE", "JITMEM"
   };
   unsigned i;
 
@@ -7135,6 +7136,57 @@ static int __hfa_func(builtin_net)(CPU *cpu, UWORD command_psp,
   return 1;
 }
 
+/* An interrupt for FDC: src/fdc */
+static void __hfa_func(fcom_fdc_interrupt)(void *context, int number,
+                                           struct fdc_regs *r)
+{
+  const fcom_net_context *c = (const fcom_net_context *)context;
+  CPU *cpu = c->cpu;
+  const bool program = number == 0x21 && (r->ax >> 8) == 0x4b;
+  const dos_far_ptr isv24 = getvec(0x24);
+
+  CPU_AX = r->ax;
+  CPU_BX = r->bx;
+  CPU_CX = r->cx;
+  CPU_DX = r->dx;
+  CPU_SI = r->si;
+  CPU_DI = r->di;
+  SET_DS(r->ds);
+  SET_ES(r->es);
+  if (number == 0x28)
+    ifl = 1; /* allow IRQs while waiting */
+  fcom_intcall(cpu, c->command_psp, (UBYTE)number, "FCOM FDC");
+  r->ax = CPU_AX;
+  r->bx = CPU_BX;
+  r->cx = CPU_CX;
+  r->dx = CPU_DX;
+  r->si = CPU_SI;
+  r->di = CPU_DI;
+  r->ds = CPU_DS;
+  r->es = CPU_ES;
+  r->carry = int21_failed(cpu) != 0;
+  if (program) { /* as in exec_once() */
+    setvec(0x23, MK_FP(c->command_psp, FCOM_CBREAK_STUB_OFFSET));
+    setvec(0x24, isv24);
+    fcom_net_recover(cpu, c->command_psp, *c->g);
+  }
+}
+
+/* FDC: the two panels and the editor */
+static int __hfa_func(builtin_fdc)(CPU *cpu, UWORD command_psp,
+                                   const fcom_guest_ref &g)
+{
+  if (!command_is(g.filename(), "FDC"))
+    return 0;
+
+  fcom_net_context context = { cpu, command_psp, &g };
+  const fdc_shell shell = { &context, command_psp, fcom_net_print,
+                            fcom_fdc_interrupt };
+
+  g.errorlevel() = (UBYTE)fdc_command(&shell);
+  return 1;
+}
+
 /* JITMODE and JITMEM: see fcom/jit_shell.c */
 static int __hfa_func(builtin_jit)(CPU *cpu, UWORD command_psp,
                                    const fcom_guest_ref &g, char *args)
@@ -7365,6 +7417,7 @@ static int __hfa_func(run_builtin)(CPU *cpu, UWORD command_psp,
   }
 
   if (builtin_net(cpu, command_psp, g, args) ||
+      builtin_fdc(cpu, command_psp, g) ||
       builtin_jit(cpu, command_psp, g, args))
     return 1;
 
@@ -9026,24 +9079,15 @@ static int execute_default_autoexec(CPU *cpu, UWORD command_psp)
 }
 
 
-/* Without AUTOEXEC.BAT: Frank DEV Commander, if it is on the disk, where the
- * archive of the programs puts it or in the root. Leaving it gives the prompt. */
+/* Without AUTOEXEC.BAT: Frank DEV Commander. Leaving it gives the prompt. */
 static int execute_default_commander(CPU *cpu, UWORD command_psp)
 {
-  static const char *const places[] = { "\\FDC\\FDC.COM", "\\FDC.COM" };
+  fcom_guest_ref g = fcom_state(command_psp);
 
-  for (const char *place : places) {
-    fcom_guest_ref g = fcom_state(command_psp);
-    const int handle = dos_open_read(cpu, command_psp, g, place);
-
-    if (handle < 0)
-      continue;
-    fcom_close(cpu, command_psp, (UWORD)handle);
-    g = fcom_state(command_psp);
-    strcpy(g.input()->kb_buf, place);
-    return execute_command_line(cpu, command_psp, g, g.input()->kb_buf);
-  }
-  return 0;
+  if (!fdc_possible())
+    return 0;
+  strcpy(g.input()->kb_buf, "FDC");
+  return execute_command_line(cpu, command_psp, g, g.input()->kb_buf);
 }
 
 

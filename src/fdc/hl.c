@@ -4,9 +4,9 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "rt.h"
 #include "hl.h"
 
-#include <string.h>
 #include "fs.h"
 
 #include "lang.h"

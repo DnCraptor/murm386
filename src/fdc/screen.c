@@ -1,19 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Frank DEV Commander on the guest's color text page. Avoid raw VGA aliases. */
+#include "rt.h"
 #include "screen.h"
-#include <string.h>
-#include <dos.h>
-#include <conio.h>
-#include <dos_phys.h>
-#include <dos_yield.h>
-#include <dos_process.h>
-#include <stdlib.h>
 
 enum { COLS = 80, MAX_ROWS = 50 };
-static int rows;
-static uint32_t page, cells[COLS * MAX_ROWS];
-static uint16_t user[COLS * MAX_ROWS], last[COLS * MAX_ROWS];
-static uint16_t pos, shape, user_pos, user_shape, old_pos, old_shape;
+struct screen_state {
+    int rows;
+    uint32_t page, cells[COLS * MAX_ROWS];
+    uint16_t user[COLS * MAX_ROWS], last[COLS * MAX_ROWS];
+    uint16_t pos, shape, user_pos, user_shape, old_pos, old_shape;
+};
+#define S ((struct screen_state *)fdc_block[FDC_SCREEN])
+#define rows (S->rows)
+#define page (S->page)
+#define cells (S->cells)
+#define user (S->user)
+#define last (S->last)
+#define pos (S->pos)
+#define shape (S->shape)
+#define user_pos (S->user_pos)
+#define user_shape (S->user_shape)
+#define old_pos (S->old_pos)
+#define old_shape (S->old_shape)
+FDC_STATE(struct screen_state, FDC_SCREEN);
 
 int vid_cols(void) { return COLS; }
 int vid_rows(void) { return rows; }
@@ -78,40 +87,34 @@ void vid_cursor(int x, int y, bool visible) {
 static void flush(void) {
     for (int i = 0; i < COLS*rows; i++) {
         if (last[i] != cells[i])
-            dos_phys_write16(page+2*i, last[i] = (uint16_t)cells[i]);
+            phys_write16(page+2*i, last[i] = (uint16_t)cells[i]);
     }
-    union REGS r = {0};
     if (old_shape != shape) {
-        r.h.ah = 1;
-        r.w.cx = old_shape = shape;
-        int386(0x10,&r,&r);
+        regs_t r = {.ax = 0x0100, .cx = old_shape = shape};
+        fdc_int(0x10,&r);
     }
     if (old_pos != pos) {
-        r.h.ah = 2;
-        r.h.bh = dos_phys_read8(0x462);
-        r.w.dx = old_pos = pos;
-        int386(0x10,&r,&r);
+        regs_t r = {.ax = 0x0200, .bx = (uint16_t)(phys_read8(0x462)<<8), .dx = old_pos = pos};
+        fdc_int(0x10,&r);
     }
 }
 
 /* Re-sample mode, page and cursor after each child, including graphical ELFs. */
 void screen_capture(void) {
-    union REGS r = {0};
-    rows = dos_phys_read8(0x484)+1;
-    unsigned mode = dos_phys_read8(0x449) & 127;
-    if ((mode != 2 && mode != 3) || dos_phys_read16(0x44a) != COLS || rows < 25 || rows > MAX_ROWS) {
-        r.w.ax = 3;
-        int386(0x10,&r,&r);
+    regs_t r = {.ax = 3};
+    rows = phys_read8(0x484)+1;
+    unsigned mode = phys_read8(0x449) & 127;
+    if ((mode != 2 && mode != 3) || phys_read16(0x44a) != COLS || rows < 25 || rows > MAX_ROWS) {
+        fdc_int(0x10,&r);
         rows = 25;
     }
-    page = 0xb8000u + dos_phys_read16(0x44e);
-    r.h.ah = 3;
-    r.h.bh = dos_phys_read8(0x462);
-    int386(0x10,&r,&r);
-    old_pos = user_pos = pos = r.w.dx;
-    old_shape = user_shape = shape = r.w.cx;
+    page = 0xb8000u + phys_read16(0x44e);
+    r = (regs_t){.ax = 0x0300, .bx = (uint16_t)(phys_read8(0x462)<<8)};
+    fdc_int(0x10,&r);
+    old_pos = user_pos = pos = r.dx;
+    old_shape = user_shape = shape = r.cx;
     for (int i = 0; i < rows*COLS; i++)
-        cells[i] = user[i] = last[i] = dos_phys_read16(page+2*i);
+        cells[i] = user[i] = last[i] = phys_read16(page+2*i);
 }
 
 void screen_user(bool full) {
@@ -174,11 +177,10 @@ static bool decode_key(uint16_t ax, uint8_t flags, kbd_key_t *k) {
 }
 
 bool kbd_get(kbd_key_t *k) {
-    while (kbhit()) {
-        union REGS r = {0};
-        r.h.ah = 0x10;
-        int386(0x16,&r,&r);
-        if (decode_key(r.w.ax,dos_phys_read8(0x417),k)) return true;
+    while (phys_read16(0x41a) != phys_read16(0x41c)) {
+        regs_t r = {.ax = 0x1000};
+        fdc_int(0x16,&r);
+        if (decode_key(r.ax,phys_read8(0x417),k)) return true;
     }
     return false;
 }
@@ -189,14 +191,12 @@ void sys_poll(void) {
 }
 
 bool sys_key(kbd_key_t *k, int ms) {
-    sys_poll();
-    uint32_t start = dos_yield();
+    uint32_t now;
+    flush();
+    const uint32_t start = dos_yield();
     do {
-        if (dos_termination_requested()) {
-            screen_user(true);
-            exit(0);
-        }
         if (kbd_get(k)) return true;
-    } while (ms < 0 || dos_yield()-start < (uint32_t)ms*1000u);
+        now = dos_yield();
+    } while (ms < 0 || now-start < (uint32_t)ms*1000u);
     return false;
 }

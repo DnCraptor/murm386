@@ -4,9 +4,9 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "rt.h"
 #include "text.h"
 
-#include <string.h>
 
 uint32_t utf8_next_n(const uint8_t *s, uint32_t n, uint32_t *i) {
     if (*i >= n) return 0;

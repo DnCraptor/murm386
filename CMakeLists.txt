@@ -478,6 +478,9 @@ set_source_files_properties(src/xrip386/cpu.c PROPERTIES COMPILE_OPTIONS "-O2;-f
 set_source_files_properties(src/xrip386/fast32_jit.c PROPERTIES COMPILE_OPTIONS "-Os")
 # The same, and the JavaScript engine is large
 set_source_files_properties(src/js_api.c PROPERTIES COMPILE_OPTIONS "-Os")
+foreach(f cmdr doc filedlg fs hl ide lang rt run screen text ui view)
+    set_source_files_properties(src/fdc/${f}.c PROPERTIES COMPILE_OPTIONS "-Os")
+endforeach()
 # It is copied to where the display lends memory (src/xrip386/lent_code.h): no
 # relative calls out of there, and no tables with addresses in it
 set_source_files_properties(src/fpu.c PROPERTIES COMPILE_OPTIONS "-mlong-calls;-fno-jump-tables")
@@ -576,6 +579,19 @@ set(EMU_CORE_SOURCES
     src/web.c        # The text browser WEB
     src/inflate.c    # gzip for it
     src/html.c       # Tags and character sets for it
+    src/fdc/rt.c     # Frank DEV Commander, the command FDC (GPL-3.0-or-later):
+    src/fdc/cmdr.c   # the panels,
+    src/fdc/ide.c    # the editor
+    src/fdc/doc.c
+    src/fdc/filedlg.c
+    src/fdc/fs.c
+    src/fdc/hl.c
+    src/fdc/lang.c
+    src/fdc/run.c
+    src/fdc/screen.c
+    src/fdc/text.c
+    src/fdc/ui.c
+    src/fdc/view.c
     src/net_api.c    # The same for programs: slot 126 of the API table
     src/js_api.c     # QuickJS for programs: slot 127
     src/timezone.c   # The variable TZ, for WIFI /T

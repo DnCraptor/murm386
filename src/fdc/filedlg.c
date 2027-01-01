@@ -5,9 +5,8 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
-#include <stdio.h>
-#include <string.h>
 
+#include "rt.h"
 #include "fs.h"
 #include "screen.h"
 #include "ui.h"
@@ -26,7 +25,7 @@ bool ui_file_dialog(const char *title, char *path, int cap, bool save) {
     ui_win_center(&win, w, h, UI_DIALOG.frame, title, true);
     const int x0 = win.x + 3, iw = w - 6;
     const int list_y = win.y + 5, list_h = h - 8;
-    static ui_line_t line;
+    ui_line_t line;
     ui_line_init(&line, name, UI_LINE_MAX);
     line.fresh = true;                          /* the first key typed replaces the suggested name */
     fsx_list_t l = {0};

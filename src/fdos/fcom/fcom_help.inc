@@ -542,6 +542,15 @@ static const char fcom_text_cmdhelp_ping[] =
   "starts the program of that name.\n";
 
 /* In the upper flash block, as WEB is (memmap.ld.in) */
+__attribute__((section(".hfa.fcom_text_cmdhelp_fdc")))
+static const char fcom_text_cmdhelp_fdc[] =
+  "Frank DEV Commander: two panels with files, a viewer and an editor.\n"
+  "\n"
+  "FDC\n"
+  "\n"
+  "F1 in FDC shows the keys, F10 leaves it. FDC also starts when there is no\n"
+  "FDAUTO.BAT and no AUTOEXEC.BAT. It needs PSRAM. Compilers, Lua and the viewer\n"
+  "of pictures and sound are programs on the disk, in PATH or in C:\\FDC.\n";
 __attribute__((section(".hfa.fcom_text_cmdhelp_web")))
 static const char fcom_text_cmdhelp_web[] =
   "Shows web pages as text. WIFI has to be connected.\n"
@@ -674,6 +683,7 @@ static const struct fcom_help_entry fcom_help_table[] = {
   {"PING", fcom_text_cmdhelp_ping},
   {"WGET", fcom_text_cmdhelp_wget},
   {"WEB", fcom_text_cmdhelp_web},
+  {"FDC", fcom_text_cmdhelp_fdc},
   {"JITMODE", fcom_text_cmdhelp_jitmode},
   {"JITMEM", fcom_text_cmdhelp_jitmem},
   {"COMMAND", fcom_text_cmdhelp_command},

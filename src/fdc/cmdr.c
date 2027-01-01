@@ -11,24 +11,13 @@
  * columns (name, size, date, time), a separator and an information row.
  */
 /* Murm386 port. Panels operate on DOS paths. Commands go to FCOM. */
+#include "rt.h"
 #include "fs.h"
 #include "lang.h"
 #include "run.h"
 #include "ide.h"
 #include "screen.h"
 #include "ui.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <dos.h>
-#include <dos_yield.h>
-#include <ez.h>
-#include <dos_api_version.h>
-#include <io.h>
-
-const native_ez_process_requirements __native_ez_process_requirements = {
-    32u * 1024u, 0, DOS_API_VERSION
-};
 
 /* colours (Volkov Commander's) */
 #define A_PANEL   0x1B      /* cyan on blue: frame, files */
@@ -48,18 +37,31 @@ typedef struct {
     fsx_sort_t sort;
 } panel_t;
 
-static panel_t P[2];
-static int act;                     /* the active panel */
-static bool panels_on = true;
-static bool show_hidden;
-static ui_line_t cmd;
-
 #define HIST 16
-static char hist[HIST][384];
-static int hist_n, hist_pos;
+struct cmdr_state {
+    panel_t P[2];
+    int act;                    /* the active panel */
+    bool panels_on, show_hidden;
+    ui_line_t cmd;
+    char hist[HIST][384];
+    int hist_n, hist_pos;
+    int W, H;
+};
+#define S ((struct cmdr_state *)fdc_block[FDC_CMDR])
+#define P (S->P)
+#define act (S->act)
+#define panels_on (S->panels_on)
+#define show_hidden (S->show_hidden)
+#define cmd (S->cmd)
+#define hist (S->hist)
+#define hist_n (S->hist_n)
+#define hist_pos (S->hist_pos)
+#define W (S->W)
+#define H (S->H)
+FDC_STATE(struct cmdr_state, FDC_CMDR);
+
 
 /* ---- geometry ---- */
-static int W, H;
 static int px(int i) { return i ? W / 2 : 0; }
 static int pw(int i) { return i ? W - W / 2 : W / 2; }
 static int ph(void) { return H - 2; }
@@ -217,11 +219,10 @@ static const char *const keys_main[10] = {"Help", "Menu", "View", "Edit", "Copy"
 
 static void draw_clock(void) {
     if (!panels_on) return;
-    union REGS r = {0};
-    r.h.ah = 0x2c;
-    int386(0x21,&r,&r);
+    regs_t r = {.ax = 0x2c00};
+    fdc_int(0x21,&r);
     char s[8];
-    snprintf(s,sizeof s,"%02u:%02u",r.h.ch,r.h.cl);
+    snprintf(s,sizeof s,"%02u:%02u",hi(r.cx),lo(r.cx));
     scr_puts(W - 6,0,s,A_BAR);
 }
 
@@ -564,8 +565,7 @@ static void run_command(const char *line) {
     }
     hist_pos = hist_n;
     screen_user(true);
-    printf("%s>%s\n",cwd,native);
-    fflush(stdout);
+    fdc_printf("%s>%s\n",cwd,native);
     screen_capture();
     int err = 0;
     if (!dev_dispatch(native,p->path)) {
@@ -606,23 +606,17 @@ static void open_current(void) {
     } else view_current();
 }
 
-int main(int argc,char **argv) {
-    dos_malloc_set_policy(DOS_MALLOC_POLICY_RETURN_NULL);
-    if (!fs_init()) {
-        puts("FDC: not enough conventional memory");
-        return 1;
-    }
+int fdc_main(void) {
+    panels_on = true;
     if (!fs_cwd(-1,P[0].path)) {
-        fs_close();
-        puts("FDC: cannot access DOS current directory");
+        fdc_puts("FDC: cannot access DOS current directory");
         return 1;
     }
-    dos_lock_term(true);
     screen_capture();
     W = vid_cols();
     H = vid_rows();
     strcpy(P[1].path,P[0].path);
-    dev_init(argc ? argv[0] : NULL);
+    dev_init();
     lang_init(P[0].path[0]);
     ui_line_init(&cmd,"",122);
     reread_both();
@@ -758,7 +752,5 @@ int main(int argc,char **argv) {
         for (int d=0; d<FSX_DRIVES; d++) free(P[j].last[d]);
     }
     lang_done();
-    fs_close();
-    dos_lock_term(false);
     return 0;
 }

@@ -3,111 +3,66 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "rt.h"
 #include "fs.h"
 #include "screen.h"
-#include <stdlib.h>
-#include <string.h>
-#include <stdio.h>
-#include <dos.h>
-#include <dos_mem.h>
-#include <dos_yield.h>
-#include <fcntl.h>
-#include <io.h>
 
-/* Guest addresses passed to DOS must be in conventional memory.
- * A search is completed and its DTA restored before descending into a child. */
-struct transfer {
-    char path[128], other[128];
-    uint8_t dta[64], tail[128];
-    uint16_t params[11];
-    uint8_t fcb[2][37];
-};
-static struct transfer *buf;
-static uint16_t seg;
-#define OFF(x) offsetof(struct transfer,x)
-
-bool fs_init(void) {
-    buf = dos_alloc_low(sizeof *buf);
-    if (!buf) return false;
-    seg = dos_ptr_segment(buf);
-    if (!seg) dos_free_low(buf);
-    return seg != 0;
-}
-void fs_close(void) { dos_free_low(buf); }
-
-static int call(union REGS *r) {
-    struct SREGS s;
-    segread(&s);
-    s.ds = s.es = seg;
-    int386x(0x21,r,r,&s);
-    return r->x.cflag ? (r->w.ax ? r->w.ax : 1) : 0;
-}
-
+/* A search is completed and its DTA restored before descending into a child. */
 static int path_call(int ax, const char *path, const char *dest, int *value) {
-    union REGS r = {0};
-    if (!dos_encode(path,buf->path,sizeof buf->path) ||
-        (dest && !dos_encode(dest,buf->other,sizeof buf->other))) return FR_INVALID_NAME;
-    r.w.ax = ax;
-    r.w.dx = OFF(path);
-    r.w.di = OFF(other);
-    int err = call(&r);
-    if (!err && value) *value = ax == 0x4300 ? r.w.cx : r.w.ax;
+    low_t *low = low_block();
+    if (!dos_encode(path,low->path,sizeof low->path) ||
+        (dest && !dos_encode(dest,low->other,sizeof low->other))) return FR_INVALID_NAME;
+    regs_t r = {.ax = (uint16_t)ax, .dx = LOW(path), .di = LOW(other)};
+    int err = dos_call(&r);
+    if (!err && value) *value = ax == 0x4300 ? r.cx : r.ax;
     return err;
 }
 
+static int this_drive(void) {
+    regs_t r = {.ax = 0x1900};
+    fdc_int(0x21,&r);
+    return lo(r.ax);
+}
+
 bool fs_cwd(int drive, char *path) {
-    union REGS r = {0};
-    if (drive < 0) {
-        r.h.ah = 0x19;
-        int386(0x21,&r,&r);
-        drive = r.h.al;
-    }
+    low_t *low = low_block();
+    if (drive < 0) drive = this_drive();
     if (drive < 0 || drive >= FSX_DRIVES) return false;
-    r.h.ah = 0x47;
-    r.h.dl = drive+1;
-    r.w.si = OFF(path);
-    memset(buf->path,0,sizeof buf->path);
-    if (call(&r) || !memchr(buf->path,0,sizeof buf->path)) return false;
+    regs_t r = {.ax = 0x4700, .dx = (uint16_t)(drive+1), .si = LOW(path)};
+    memset(low->path,0,sizeof low->path);
+    if (dos_call(&r) || !memchr(low->path,0,sizeof low->path)) return false;
     path[0] = 'A'+drive;
     path[1] = ':';
     path[2] = '\\';
-    dos_decode(buf->path,path+3);
+    dos_decode(low->path,path+3);
     return true;
 }
 
 bool fs_chdir(const char *path) {
     if (path_call(0x3b00,path,NULL,NULL)) return false;
-    union REGS r = {0};
-    r.h.ah = 0x0e;
-    r.h.dl = fsx_drive(path);
-    int386(0x21,&r,&r);
-    r.h.ah = 0x19;
-    int386(0x21,&r,&r);
-    return r.h.al == fsx_drive(path);
+    regs_t r = {.ax = 0x0e00, .dx = (uint16_t)fsx_drive(path)};
+    fdc_int(0x21,&r);
+    return this_drive() == fsx_drive(path);
 }
 
 /* FCOM consumes the original /C command tail (quoting, pipes, redirection).
  * Never pass it through an argv re-quoting routine. */
 int fs_shell(const char *line) {
-    memset(buf,0,sizeof *buf);
-    strcpy(buf->path,"COMMAND.COM");
-    memcpy(buf->tail+1," /C ",4);
-    if (!dos_encode(line,(char *)buf->tail+5,123)) return FR_INVALID_NAME;
-    size_t n = strlen((char *)buf->tail+1);
-    buf->tail[0] = n;
-    buf->tail[n+1] = '\r';
-    buf->params[1] = OFF(tail);
-    buf->params[3] = OFF(fcb[0]);
-    buf->params[5] = OFF(fcb[1]);
-    buf->params[2] = buf->params[4] = buf->params[6] = seg;
-    union REGS r = {0};
-    r.w.ax = 0x4b00;
-    r.w.dx = OFF(path);
-    r.w.bx = OFF(params);
-    int error = call(&r);
+    low_t *low = low_block();
+    char native[123];
+    if (!dos_encode(line,native,sizeof native)) return FR_INVALID_NAME;
+    memset(low,0,sizeof *low);
+    strcpy(low->path,"COMMAND.COM");
+    const int n = snprintf((char *)low->tail+1,sizeof low->tail-1," /C %s\r",native) - 1;
+    low->tail[0] = (uint8_t)n;
+    const uint16_t seg = low_seg();
+    const uint16_t params[7] = {0,LOW(tail),seg,LOW(fcb[0]),seg,LOW(fcb[1]),seg};
+    memcpy(low->params,params,sizeof params);
+    regs_t r = {.ax = 0x4b00, .dx = LOW(path), .bx = LOW(params)};
+    int error = dos_call(&r);
     if (error) return error;
-    r.w.ax = 0x4d00;
-    int386(0x21,&r,&r);
+    r = (regs_t){.ax = 0x4d00};
+    fdc_int(0x21,&r);
     return 0;
 }
 
@@ -208,47 +163,38 @@ static int add(fsx_list_t *l, const char *name, int attr, uint8_t *dta) {
 }
 
 int fsx_list_read(fsx_list_t *l, const char *path, bool hidden) {
+    low_t *low = low_block();
     fsx_list_free(l);
-    if (!dos_encode(path,buf->path,sizeof buf->path-4)) return FR_INVALID_NAME;
+    if (!dos_encode(path,low->path,sizeof low->path-4)) return FR_INVALID_NAME;
     if (!fsx_is_root(path)) {
         if (add(l,"..",AM_DIR,NULL)) return FR_MEMORY;
-        strcat(buf->path,"\\");
+        strcat(low->path,"\\");
     }
-    strcat(buf->path,"*.*");
-    struct SREGS s;
-    segread(&s);
-    union REGS r = {0};
-    r.h.ah = 0x2f;
-    int386x(0x21,&r,&r,&s);
-    uint16_t old_ds = s.es, old_dx = r.w.bx;
-    r.h.ah = 0x1a;
-    r.w.dx = OFF(dta);
-    call(&r);
-    r.w.ax = 0x4e00;
-    r.w.cx = 0x37;
-    r.w.dx = OFF(path);
+    strcat(low->path,"*.*");
+    regs_t r = {.ax = 0x2f00};
+    fdc_int(0x21,&r);
+    regs_t before = {.ax = 0x1a00, .dx = r.bx, .ds = r.es};
+    r = (regs_t){.ax = 0x1a00, .dx = LOW(dta)};
+    dos_call(&r);
+    r = (regs_t){.ax = 0x4e00, .cx = 0x37, .dx = LOW(path)};
     int err;
     for (;;) {
-        err = call(&r);
+        err = dos_call(&r);
         if (err) {
             if (err == 18 || err == 2) err = 0;
             break;
         }
-        uint8_t attr = buf->dta[21];
-        char *name = (char *)buf->dta+30;
+        uint8_t attr = low->dta[21];
+        char *name = (char *)low->dta+30;
         name[12] = 0;
         if (*name && !(attr & 8) && (hidden || !(attr & 6)) && strcmp(name,".") && strcmp(name,"..")) {
-            err = add(l,name,attr,buf->dta);
+            err = add(l,name,attr,low->dta);
             if (err) break;
         }
         dos_yield();
-        r.w.ax = 0x4f00;
+        r.ax = 0x4f00;
     }
-    segread(&s);
-    s.ds = old_ds;
-    r.h.ah = 0x1a;
-    r.w.dx = old_dx;
-    int386x(0x21,&r,&r,&s);
+    fdc_int(0x21,&before);
     if (err) fsx_list_free(l);
     return err;
 }
@@ -372,10 +318,10 @@ static int copy_file(fsx_op_t *op, const char *src, const char *dst, bool replac
     char tmp[FSX_PATH];
     int in, out, err = path_call(0x3d00,src,NULL,&in);
     if (err) return err;
-    int32_t size = filelength(in);
-    if (size < 0) { close(in); return 1; }
+    int32_t size = fdc_length(in);
+    if (size < 0) { fdc_close(in); return 1; }
     err = sibling(dst,tmp,"TMP",&out);
-    if (err) { close(in); return err; }
+    if (err) { fdc_close(in); return err; }
     uint8_t *data = malloc(16384);
     if (!data) err = FR_MEMORY;
     int32_t done = 0;
@@ -383,21 +329,19 @@ static int copy_file(fsx_op_t *op, const char *src, const char *dst, bool replac
         if (!op->progress(op->ctx,src,done,size)) { err = CANCELLED; break; }
         if (done == size) break;
         int chunk = size-done > 16384 ? 16384 : size-done;
-        if (read(in,data,chunk) != chunk) { err = 1; break; }
-        if (write(out,data,chunk) != chunk) { err = 112; break; }
+        if (fdc_read(in,data,chunk) != chunk) { err = 1; break; }
+        if (fdc_write(out,data,chunk) != chunk) { err = 112; break; }
         done += chunk;
     }
     free(data);
-    union REGS r = {0};
-    r.w.ax = 0x5700;
-    r.w.bx = in;
-    if (!err && !call(&r)) {
-        r.w.ax = 0x5701;
-        r.w.bx = out;
-        call(&r);
+    regs_t r = {.ax = 0x5700, .bx = (uint16_t)in};
+    if (!err && !dos_call(&r)) {
+        r.ax = 0x5701;
+        r.bx = (uint16_t)out;
+        dos_call(&r);
     }
-    close(in);
-    if (close(out) && !err) err = 112;
+    fdc_close(in);
+    if (fdc_close(out) && !err) err = 112;
     if (!err) err = install(tmp,dst,replace);
     if (err) unlink_file(tmp);
     return err;

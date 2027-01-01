@@ -4,16 +4,12 @@
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "rt.h"
 #include "doc.h"
 
-#include <stdlib.h>
-#include <string.h>
 
 #include "screen.h"
 #include "fs.h"
-#include <io.h>
-#include <fcntl.h>
-#include <stdio.h>
 
 struct undo_s {
     undo_t *next;
@@ -123,16 +119,16 @@ void doc_free(doc_t *d) {
 bool doc_load(doc_t *d, const char *path) {
     char file[128];
     if (!dos_encode(path,file,sizeof file)) return false;
-    int f = open(file,O_RDONLY|O_BINARY);
+    int f = fdc_open(file);
     if (f < 0) return false;
     remove_lines(d, 0, d->n);
-    if (!insert_lines(d, 0, 1)) { close(f); return false; }
+    if (!insert_lines(d, 0, 1)) { fdc_close(f); return false; }
     d->crlf = false;
-    static char buf[4096];
+    char buf[4096];
     int n = 0;
     int cur = 0;                    /* the line being filled */
     bool ok = true;
-    while (ok && (n = read(f,buf,sizeof buf)) > 0) {
+    while (ok && (n = fdc_read(f,buf,sizeof buf)) > 0) {
         int i = 0;
         while (i < n && ok) {
             /* a run up to the next end of line goes in at once */
@@ -154,7 +150,7 @@ bool doc_load(doc_t *d, const char *path) {
         sys_poll();
     }
     line_fit(&d->l[cur]);
-    close(f);
+    fdc_close(f);
     if (n < 0) ok = false;
     strncpy(d->path, path, sizeof d->path - 1);
     d->modified = false;
@@ -172,14 +168,14 @@ bool doc_save(doc_t *d, const char *path) {
     bool ok = true;
     for (int i=0; i<d->n && ok; ++i) {
         int len = d->l[i].len;
-        if (len) ok = write(fd,d->l[i].s,len) == len;
+        if (len) ok = fdc_write(fd,d->l[i].s,len) == len;
         if (ok && i+1 < d->n) {
             int bytes = d->crlf ? 2 : 1;
-            ok = write(fd,d->crlf ? "\r\n" : "\n",bytes) == bytes;
+            ok = fdc_write(fd,d->crlf ? "\r\n" : "\n",bytes) == bytes;
         }
         if ((i & 255) == 0) sys_poll();
     }
-    if (close(fd)) ok = false;
+    if (fdc_close(fd)) ok = false;
     if (!ok || fs_publish(tmp,path)) {
         fs_unlink(tmp);
         return false;
