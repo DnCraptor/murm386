@@ -22,6 +22,12 @@ GCC\TCC.COM, TCC\             LGPL-21.TXT    murm386: apps/tcc
                               or later
 FDC\                          GPL-3.TXT      murm386: apps/fc, apps/frank-dev
                               or later
+FRANKDEV\LANG\                LANG\LANG.TXT  murm386: apps/frank-dev (lang,
+                              names each     third_party); LANG\ has the
+                              language's     texts. Pascal's translator is
+                              license        under GPL-2.TXT or later, Perl
+                                             under LANG\ARTISTIC.TXT or
+                                             LANG\GPL-1.TXT or later
 NATIVE\DOOM\                  GPL-2.TXT,     murm386: apps/doom
                               DOOM.TXT
 NATIVE\DUKE3D\                GPL-2.TXT,     https://github.com/DnCraptor/dukenukem3d

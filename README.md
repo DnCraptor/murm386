@@ -235,7 +235,7 @@ This version was made and tried on M2, mostly without paging. For M1, PC, Z2 and
 
 - [ ] Threads of Frank programs (`src/compat/frank/threads.h`, miniJVM uses them) were tried with one program only, Java printing 6*7; a program that ends from a thread, or by Ctrl+C in one, was not.
 - [ ] Pascal: the second step, TinyCC with `pascalrt.o`, and a program with the Graph unit.
-- [ ] All of them on a board, and from Frank DEV Commander; in the archive of programs (`tools/programs_zip`) they are not yet.
+- [ ] All of them on a board, and from Frank DEV Commander.
 
 ### Guest-RAM paging speed
 

@@ -7,6 +7,8 @@ TCC_SDK is the directory TCC of a build of apps/tcc (cmake --build ... --target
 tcc_sdk). Names of 8.3 characters are in capital letters, so that DOS has them
 as they are; text files get CR LF. The groups in WINN\\PROGMAN.INI have only
 programs that are here; PROGMAN3.INI has those of Windows 3.1, too, for OVERWIN.
+The languages of FRANKDEV\\LANG stay byte for byte as they were built and
+tried: their text files are data of the interpreters.
 Left out: programs for tests (AUSTAT, DHRY16, TEST), TINY (its package names no
 license) and the user's own FDAUTO.BAT and fdconfig.sys.
 """
@@ -20,6 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 TREES = [   # on the disk, in the repository
     ("WINN", "apps/compiled/win31x"),
     ("GCC", "apps/compiled/fdos/gcc"),
+    ("FRANKDEV/LANG", "apps/compiled/frankdev/lang"),
     ("NATIVE/DOOM", "apps/compiled/games/doom"),
     ("NATIVE/DUKE3D", "apps/compiled/games/duke3d"),
     ("NATIVE/UFO", "apps/compiled/games/ufo"),
@@ -38,6 +41,23 @@ FILES = [
     ("LICENSES/GPL-3.TXT", "apps/fkas/LICENSE"),
     ("LICENSES/LGPL-21.TXT", "apps/tcc/COPYING"),
     ("LICENSES/DOOM.TXT", "apps/doom/DOOMLIC.TXT"),
+    # the languages: apps/frank-dev/THIRD-PARTY.md has who wrote what
+    ("LICENSES/LANG/LANG.TXT", "apps/frank-dev/THIRD-PARTY.md"),
+    ("LICENSES/LANG/BBCSDL.TXT", "apps/frank-dev/third_party/bbcbasic/licence-BBCSDL.txt"),
+    ("LICENSES/LANG/PICOBB.TXT", "apps/frank-dev/third_party/bbcbasic/licence-PicoBB.txt"),
+    ("LICENSES/LANG/MICROPY.TXT", "apps/frank-dev/third_party/micropython/LICENSE"),
+    ("LICENSES/LANG/QUICKJS.TXT", "apps/frank-dev/third_party/quickjs/LICENSE"),
+    ("LICENSES/LANG/ULISP.TXT", "apps/frank-dev/third_party/ulisp/LICENSE"),
+    ("LICENSES/LANG/PFORTH.TXT", "apps/frank-dev/third_party/pforth/license.txt"),
+    ("LICENSES/LANG/WREN.TXT", "apps/frank-dev/third_party/wren/LICENSE"),
+    ("LICENSES/LANG/MINIJVM.TXT", "apps/frank-dev/third_party/minijvm/LICENSE"),
+    ("LICENSES/LANG/ARTISTIC.TXT", "apps/frank-dev/third_party/perl/Artistic"),
+    ("LICENSES/LANG/GPL-1.TXT", "apps/frank-dev/third_party/perl/Copying"),
+    ("LICENSES/LANG/JIMTCL.TXT", "apps/frank-dev/third_party/jimtcl/LICENSE"),
+    ("LICENSES/LANG/BERRY.TXT", "apps/frank-dev/third_party/berry/LICENSE"),
+    ("LICENSES/LANG/S7.TXT", "apps/frank-dev/third_party/s7/LICENSE"),
+    ("LICENSES/LANG/BGIFONTS.TXT", "apps/frank-dev/third_party/bgifonts/LICENSE"),
+    ("LICENSES/LANG/PCFONTS.TXT", "apps/frank-dev/third_party/oldschool-pc-fonts/LICENSE.TXT"),
 ]
 SHORT = re.compile(r"[A-Za-z0-9_\-~]{1,8}(\.[A-Za-z0-9_\-~]{1,3})?")
 TEXT = (".TXT", ".BAT", ".INI", ".H", ".C", ".S", ".RSP")
@@ -70,11 +90,11 @@ def main():
                 files.append((place + "/" + rel, os.path.join(d, n)))
     done = {}
     for name, path in files:
-        if not name.startswith("TCC/"):      # TinyCC looks its files up by these names
+        if not name.startswith(("TCC/", "FRANKDEV/")):   # TinyCC looks its files up by these names
             name = "/".join(p.upper() if SHORT.fullmatch(p) else p for p in name.split("/"))
         with open(path, "rb") as f:
             data = f.read()
-        if name.upper().endswith(TEXT) and b"\0" not in data:
+        if name.upper().endswith(TEXT) and b"\0" not in data and not name.startswith("FRANKDEV/"):
             data = data.replace(b"\r\n", b"\n")
             if path.startswith(HERE):
                 data = data.replace(b"@VERSION@", version.encode()).replace(b"@TAG@", tag.encode())

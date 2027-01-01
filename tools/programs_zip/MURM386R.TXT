@@ -12,6 +12,9 @@ murm386 @VERSION@: программы для диска
   TCC\             TinyCC с библиотеками, заголовками, примерами и исходниками
   FDC\             Frank DEV Commander: файловый менеджер, редактор, оболочка
                    компилятора
+  FRANKDEV\LANG\   Языки из frank-dev: BBC BASIC, MicroPython, QuickJS
+                   (JavaScript), uLisp, Pascal, Forth, Wren, Java, Perl, Tcl,
+                   Berry, Scheme
   NATIVE\DOOM\     Doom           (нужен WAD от игры)
   NATIVE\DUKE3D\   Duke Nukem 3D  (нужен DUKE3D.GRP от игры)
   NATIVE\UFO\      GEOSCAPE и TACTICAL для UFO: Enemy Unknown
@@ -135,7 +138,32 @@ TinyCC со своими библиотеками лежит в C:\TCC, наст
 F1 показывает клавиши, F10 - выход. Три файла из C:\FDC держите вместе.
 
 
-6. Игры
+6. Языки
+--------
+
+Интерпретаторы из frank-dev, в C:\FRANKDEV\LANG. Каталог должен лежать именно
+там и целиком: свои файлы они ищут в нём, на текущем диске. Из командной
+строки, программа с полным путём:
+
+    SET FRANK_SCRIPT_KB=512
+    C:\FRANKDEV\LANG\PERL.ELF C:\WORK\HELLO.PL
+
+    BBCBASIC.ELF  .bas          PFORTH.ELF  .fth        TCL.ELF     .tcl
+    MICROP~1.ELF  .py           WREN.ELF    .wren       BERRY.ELF   .be
+    QUICKJS.ELF   .js           JAVA.ELF    .class      SCHEME.ELF  .scm
+    ULISP.ELF     .lsp          PERL.ELF    .pl
+
+Frank DEV Commander запускает программу на одном из них по Enter на её файле;
+команда "lang" там показывает, что он нашёл. Первый запуск Forth долгий: он
+компилирует свой словарь в FORTH\PFORTH.DIC. Java исполняет классы,
+скомпилированные на PC (javac --release 8). P2C.ELF переводит Pascal в C,
+который Frank DEV Commander отдаёт TinyCC.
+
+Каждый проверен в эмуляторе платы на программе в одну строку, не больше, и
+на плате пока не проверен.
+
+
+7. Игры
 -------
 
 Doom: скопируйте DOOM1.WAD, DOOM.WAD или DOOM2.WAD в C:\NATIVE\DOOM, затем
