@@ -144,7 +144,14 @@ static inline __attribute__((always_inline)) uint8_t *f32p_edge(uint32_t offset,
 static inline bool f32p_follows(const uint8_t *page, const uint8_t *at)
 {
 #if F32_PAST_PAGES
-    return page && PHYSICAL(page) == PHYSICAL(at);
+    if (!page) return false;
+    const uint8_t *const before = at - 0x1000u;         /* (that is a page of theirs) */
+    if (IS_NEAR(before) || IS_NEAR(page)) return page == at && IS_NEAR(before) && IS_NEAR(page);
+    if (past_hard) {
+        const uint32_t lo = past_range[1].lo, size = past_range[1].hi - lo;
+        if ((PHYSICAL(before) - lo < size) != (PHYSICAL(page) - lo < size)) return false;
+    }
+    return PHYSICAL(page) == PHYSICAL(at);
 #else
     return page == at;
 #endif
@@ -287,7 +294,7 @@ static LENT_CODE bool f32p_compare(void)
         if (!*e) continue;
         t.bits = *e & 2u ? 0x61u | user | user >> 1 : 0x21u | user;
         t.at = UINT32_MAX;                              /* (its table may have been left for the other bits) */
-        if (!f32p_leads(&t, first + (*e >> 2 & 0x3FFFu), *e >> 16 << 12 & 0xFFFFFFu)) *e = 0;
+        if (!f32p_leads(&t, first + (*e >> 2 & 0x3FFFu), PHYSICAL(memory + (*e >> 16 << 12)))) *e = 0;
     }
     return true;
 }
@@ -521,6 +528,7 @@ static inline __attribute__((always_inline)) uint32_t f32p_block_body(CPU *c, ui
     n = n / size < left ? n / size : left;
     if (!n) return 0;
     const uint32_t bytes = n * size;
+    F32_PAST(if (f32p_watching) { AWAY(f32p_noted)(di, bytes, true); if (from) AWAY(f32p_noted)(si, bytes, false); })
     uint8_t *const s = from ? f32p_direct(si, false) : NULL;
     uint8_t *const d = f32p_direct(di, true);
     if (d && !from) {
@@ -552,6 +560,36 @@ static uint32_t F32_CODE(f32p_block)(CPU *c, uint32_t kind, uint32_t size, uint3
 static uint32_t F32_PAGED(f32p_block_near)(CPU *c, uint32_t kind, uint32_t size, uint32_t left, uint32_t si, uint32_t di)
 {
     return f32p_block_body(c, kind, size, left, si, di, true);
+}
+
+/* REP MOVS or STOS (how: 4) of all count elements of 1 << (how & 3) bytes for
+ * a trace, when it is within a page of the table each: no access faults then,
+ * and there is no translated code (f32p_protect()). The bytes, with bit 31 for
+ * MOVS; 0: not here, and nothing has happened. */
+uint32_t F32_PAGED(f32p_moves)(uint32_t how, uint32_t value, uint32_t count, uint32_t si, uint32_t di)
+{
+    const bool from = !(how & 4u);
+    const uint32_t bytes = count << (how & 3u);
+    if (count > 0x1000u || (di & 0xFFFu) + bytes > 0x1000u || di >> 12 >= F32P_PAGES || !f32p_running) return 0;
+    if (f32p_pages[di >> 12] == F32P_UNKNOWN) f32p_fill(di);    /* (without a fault) */
+    const uint32_t to = f32p_pages[di >> 12];
+    CPU *const c = active_cpu;
+#define active_cpu c
+    if (to >= F32P_BAD || df || ES_BASE != f32p_base) return 0;
+    uint8_t *const d = (uint8_t *)(uintptr_t)(to + di);
+    if (!from) {
+        f32_fill(d, how & 2u ? value : (value & 0xFFu) * 0x01010101u, bytes);
+        return bytes;
+    }
+    if ((si & 0xFFFu) + bytes > 0x1000u || si >> 12 >= F32P_PAGES || DS_BASE != f32p_base) return 0;
+    if (f32p_pages[si >> 12] == F32P_UNKNOWN) f32p_fill(si);
+    const uint32_t at = f32p_pages[si >> 12];
+    if (at >= F32P_BAD) return 0;
+    const uint8_t *const s = (const uint8_t *)(uintptr_t)(at + si);
+    if (d > s && d < s + bytes) return 0;
+    f32_copy(d, s, bytes, true);
+    return bytes | 1u << 31;
+#undef active_cpu
 }
 
 /* As f32_string(). The registers are those of the elements that are done,
