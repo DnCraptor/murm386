@@ -1,0 +1,1 @@
+bgi-stroked-fonts 0668f51 2026-04-03 (https://github.com/sunsided/bgi-stroked-fonts): c/*.h, Borland's BGI stroked fonts decoded by SDL_bgi (Guido Gonzato, zlib); lang/pascal/mkfonts.py packs them for the Graph unit

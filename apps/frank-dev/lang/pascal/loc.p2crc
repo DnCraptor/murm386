@@ -1,0 +1,3 @@
+# frank-dev: local p2c settings
+StaticLinks 0       # procedure pointers as plain C function pointers (Turbo's own default; ExitProc := @Proc)
+MainType int        # "int main" (TinyCC and gcc warn about, or refuse, an implicit int)

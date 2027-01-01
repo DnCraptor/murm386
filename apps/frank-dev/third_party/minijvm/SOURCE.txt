@@ -1,0 +1,1 @@
+digitalgust/miniJVM 3183380, pruned (no JIT's sljit, mimalloc, https)

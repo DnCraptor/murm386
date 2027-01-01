@@ -10,6 +10,7 @@ Versions with a release have their date and a link. The numbers between them wer
 - The CPU as a 386 has it, found with these tests: CF and OF after `SHL` and `SHR` of a byte by 16 or 24, and `IDIV` by a byte in the one case where a 386 raises no exception though the quotient does not fit.
 - `CC1.EXE` of GCC is built from sources that are in this repository now, `apps/cc1`; it was frank-dev's file, converted. `apps/cc1/build.sh` makes it.
 - The sources of frank-dev that `fkas.com`, `fdlua.com`, `fdmedia.com` and the headers of GCC are built from are in the repository, too: `apps/frank-dev`. Their builds took them from the network.
+- The languages of frank-dev with their sources, `apps/frank-dev`, built into `apps/compiled/frankdev/lang` (`\FRANKDEV\LANG` of the disk): BBC BASIC, MicroPython, QuickJS, uLisp, Pascal (p2c), Perl, Jim Tcl and Berry run a small program in the emulator; Wren, pForth, s7 Scheme and Java do not yet, see the TODO in `README.md`. `fkas.com` and `gcc.com` are built anew from the sources here.
 
 ## v1.52 (2026-12-31)
 

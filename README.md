@@ -229,6 +229,17 @@ This version was made and tried on M2, mostly without paging. For M1, PC, Z2 and
 - [ ] A picture in the files without `HSTX`: the PIO driver writes six data pins in a row (`drivers/hdmi/hdmi.c:1662`), and here the clock is between them (GPIO14 and 15).
 - [ ] Sound without HDMI: the board has a codec at GPIO23 and GPIO28 to 31, and no driver for it (`drivers/audio/audio.c:322`).
 
+### Languages from frank-dev
+
+`apps/frank-dev/README.md` has what was tried and how.
+
+- [ ] Wren prints `-infinity` for 6*7: numbers are doubles there, so look at what it takes from the firmware for them (`src/compat/frank`).
+- [ ] pForth: "the dictionary could not be built (0)" after it has compiled it; it wants to save `pforth.dic`.
+- [ ] s7 Scheme is not loaded: "dependency loading/relocation failed, DOS error -11" (1.6 MB, the largest but Perl).
+- [ ] Java: miniJVM starts a thread for its garbage collector, and `fk_thread_start` is "not supported" here; after the error it does not return to the prompt.
+- [ ] Pascal: the second step, TinyCC with `pascalrt.o`, and a program with the Graph unit.
+- [ ] All of them on a board, and from Frank DEV Commander; in the archive of programs (`tools/programs_zip`) they are not yet.
+
 ### Guest-RAM paging speed
 
 - [x] Table of cached pages for the CPU, `REP MOVS` and `REP STOS` by blocks.

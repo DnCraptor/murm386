@@ -1,0 +1,1 @@
+s7 0d59cb7 2026-12-11 (https://cm-gitlab.stanford.edu/bil/s7, Bill Schottstaedt): s7.c and s7.h; changes marked "Altered for frank-dev"

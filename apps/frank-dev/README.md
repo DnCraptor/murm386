@@ -1,16 +1,65 @@
 # Sources from frank-dev
 
-Files of [frank-dev](https://github.com/rh1tech/frank-dev) v1.00, commit `ab53dbd596049701e0a99f84ee65feaacbfca550`, that programs in `apps/compiled` are built from. They are copied unchanged, at the paths they have there; the builds took them from the network before.
+Files of [frank-dev](https://github.com/rh1tech/frank-dev) that programs in `apps/compiled` are built from, at the paths they have there. The builds took the first group from the network before; the languages were not here at all.
+
+From v1.00, `ab53dbd`, unchanged (they are the same at 1.01):
 
 | Here | Used by | Becomes |
 |---|---|---|
-| `src/cc/include` | `apps/gcc` (`stage_headers.py`), `apps/cc1`, `apps/fc` | `fdos/gcc/INCLUDE`; headers for `CC1.EXE`, `fdlua.com`, `fdmedia.com` |
+| `src/cc/include` | `apps/gcc` (`stage_headers.py`), `apps/cc1`, `apps/fc`, the languages | `fdos/gcc/INCLUDE`; headers for the others |
 | `src/cc/fkas.c`, `fkas.h` | `apps/fkas` | `fdos/gcc/fkas.com` |
 | `src/lua`, `src/util`, `third_party/lua`, `third_party/cjson` | `apps/fc` | `fdos/fdlua.com` |
 | `third_party/media` | `apps/fc` | `fdos/fdmedia.com` |
 
-`CC1.EXE` has its own sources in `apps/cc1`, from a later commit of frank-dev.
+From 1.01, `2d2c4c8`, the languages that run as programs from the disk:
 
-Licenses: frank-dev's own files are GPL-3.0-or-later (`LICENSE`); Lua, cJSON and the media libraries have theirs, listed in `THIRD-PARTY.md` with where each text is (of that list only these parts are here).
+| Here | |
+|---|---|
+| `lang` | what joins each interpreter to the board, its `build.sh`, and `languages.ini` |
+| `third_party/bbcbasic`, `micropython`, `quickjs`, `ulisp`, `p2c`, `pforth`, `wren`, `minijvm`, `perl`, `jimtcl`, `berry`, `s7` | the interpreters: BBC BASIC, MicroPython 1.30, QuickJS, uLisp 4.9c, p2c (Turbo Pascal to C), pForth, Wren 0.4, miniJVM (Java 8), Perl 5.40.2, Jim Tcl 0.84, Berry, s7 Scheme |
+| `third_party/bgifonts`, `oldschool-pc-fonts` | fonts of Pascal's Graph unit |
+| `frank-sdk/platform/dlmalloc.c` | Doug Lea's malloc, public domain, from [frank-sdk](https://github.com/rh1tech/frank-sdk) `df9a331`: the heap of the JVM |
+| `tools/fkcc`, `tools/langs.sh` | the build; see below |
+| `docs/languages.md` | frank-dev's guide to the languages |
 
-To take a newer frank-dev, copy the same paths over these and build the programs anew.
+Two files are changed, and say so at their top: `tools/fkcc` checks what a program takes from the firmware against murm386's tables (`src/compat/frank`), not frank-dev's; `tools/langs.sh` lays the result out in `apps/compiled/frankdev/lang`.
+
+`CC1.EXE` has its own sources in `apps/cc1`.
+
+## Building the languages
+
+```sh
+apps/frank-dev/tools/langs.sh              # all twelve, four minutes
+apps/frank-dev/tools/langs.sh forth tcl    # some
+```
+
+It needs `arm-none-eabi-gcc` (14.2.Rel1 was used), `python3`, a C compiler for the host (Perl makes a table with it) and, for the class library of Java, `javac` and `jar` (JDK 21 was used). The output is `apps/compiled/frankdev/lang`: the interpreters as `.elf` files that the loader of the firmware links, `languages.ini`, and what some of them read at run time (Pascal's units and fonts, Forth's and Perl's libraries, Java's `minijvm_rt.jar`). Copy it to `\FRANKDEV\LANG` of the disk: Frank DEV Commander (`apps/fc`) finds the interpreters there by `languages.ini`. From the prompt: `SET FRANK_SCRIPT_KB=512`, then `C:\FRANKDEV\LANG\TCL.ELF PROGRAM.TCL`.
+
+Calls for hardware that murm386 does not have (GPIO, I2C, SPI, PWM, Wi-Fi and sockets, music and sound files, pictures, tape) are answered by the firmware with "not supported" (`src/compat/frank/optional.h`).
+
+## What runs
+
+Tried in an emulator of the board (picoem, firmware v1.53, M2 without paging), each from the prompt with a program of one line that prints 6*7. Not tried: a board, Frank DEV Commander with them, larger programs, graphics and sound.
+
+| Language | File | Result |
+|---|---|---|
+| BBC BASIC | `bbcbasic.elf` | 42 |
+| MicroPython | `micropython.elf` | 42 |
+| QuickJS | `quickjs.elf` | 42 |
+| uLisp | `ulisp.elf` | 42 |
+| Pascal | `p2c.elf` | translates to the right C; the step with TinyCC and `pascalrt.o` was not tried |
+| Perl | `perl.elf` | 42 |
+| Jim Tcl | `tcl.elf` | 42 |
+| Berry | `berry.elf` | 42 |
+| Wren | `wren.elf` | runs, prints `-infinity` for 6*7 |
+| pForth | `pforth.elf` | compiles its dictionary, then "the dictionary could not be built (0)" |
+| s7 Scheme | `scheme.elf` | is not loaded: "ARM ELF: dependency loading/relocation failed, DOS error -11" |
+| Java | `java.elf` | "garbage thread can't create": miniJVM needs threads, which murm386 answers with "not supported"; it does not come back to the prompt |
+
+The four at the end are open in the TODO of the main `README.md`. They are built from the same sources as the others; what fails is on the side of the firmware.
+
+## Licenses
+
+frank-dev's own files are GPL-3.0-or-later (`LICENSE`). Each interpreter is its authors' work under its own license; `THIRD-PARTY.md` lists them with where each text is.
+
+To take a newer frank-dev, copy the same paths over these, put the two changes back and build the programs anew.
