@@ -35,6 +35,8 @@ extern bool terminate_requested(void);
 
 extern void arm_elf_process_exit(int status) __attribute__((noreturn));
 
+#include "threads.h"
+
 /* Use the native child's recovery frame, never firmware libc abort().
  * Console output must go through Frank's DOS-aware stdio adapter. */
 static void frank_abort(void)
@@ -42,6 +44,7 @@ static void frank_abort(void)
     typedef int (*print_fn)(const char *, ...);
     print_fn print = (print_fn)frank_stdio_lookup("printf");
     if (print) print("\nabort()\n");
+    frank_thread_leave();
     arm_elf_process_exit(-2);
 }
 static void frank_assert_fail(const char *expr, const char *file, int line)
@@ -49,6 +52,7 @@ static void frank_assert_fail(const char *expr, const char *file, int line)
     typedef int (*print_fn)(const char *, ...);
     print_fn print = (print_fn)frank_stdio_lookup("printf");
     if (print) print("\n%s:%d: assertion failed: %s\n", file, line, expr);
+    frank_thread_leave();
     arm_elf_process_exit(-3);
 }
 
@@ -60,7 +64,25 @@ static void frank_gccmain(void) {}
 #include "gcc295_fp.h"
 #include "gcc295_via.h"
 
-static void frank_yield(void) { (void)arm_elf_yield(); }
+/* Where a program waits, its other threads have their turn (threads.h). */
+static void frank_yield(void) { (void)arm_elf_yield(); frank_thread_next(); }
+static void frank_thread_join(int thread)
+{
+    while (frank_thread_alive(thread) && thread != frank_thread_self() && !terminate_requested())
+        frank_yield();
+}
+/* The main program's exit is the program's. */
+static void frank_thread_exit(void)
+{
+    if (frank_thread_self() == 0) arm_elf_process_exit(0);
+    frank_thread_over();
+}
+/* exit() from a thread: back to the main program's stack (threads.h). */
+static void frank_exit(int status)
+{
+    frank_thread_leave();
+    ((void (*)(int))dos_api_table_ptrs[11])(status);
+}
 static unsigned long long frank_time_us(void) { return time_us_64(); }
 static void frank_sleep_ms(unsigned ms)
 {
@@ -487,7 +509,6 @@ static char *frank_strerror(int e)
 /* Keep existing compiler-runtime entry points and their exact calling
  * convention (particularly the multi-register divmod helpers). */
 static const struct { const char *name; unsigned slot; } dos_exports[] = {
-    {"vsnprintf", 10}, {"exit", 11},
     {"__aeabi_fadd", 41}, {"__aeabi_fsub", 42},
     {"__aeabi_fmul", 43}, {"__aeabi_fdiv", 44},
     {"__aeabi_fcmpeq", 46}, {"__aeabi_fcmpge", 47},
@@ -500,8 +521,9 @@ static const struct { const char *name; unsigned slot; } dos_exports[] = {
     {"__aeabi_dadd", 60}, {"__aeabi_dsub", 61},
     {"__aeabi_dmul", 62}, {"__aeabi_ddiv", 63},
     {"__aeabi_dcmpeq", 65}, {"__aeabi_dcmpge", 66},
-    {"__aeabi_dcmpgt", 67}, {"__aeabi_dcmple", 68},
-    {"__aeabi_dcmplt", 69}, {"__aeabi_dcmpun", 70},
+    /* (the table has lt, gt, le here: src/dos_api.c) */
+    {"__aeabi_dcmplt", 67}, {"__aeabi_dcmpgt", 68},
+    {"__aeabi_dcmple", 69}, {"__aeabi_dcmpun", 70},
     {"__aeabi_f2d", 71}, {"__aeabi_d2f", 72},
     {"__aeabi_i2d", 73}, {"__aeabi_ui2d", 74},
     {"__aeabi_d2iz", 75}, {"__aeabi_d2uiz", 76},
@@ -527,7 +549,8 @@ static const struct { const char *name; void *addr; } exports[] = {
     X("fk_sleep_ms", frank_sleep_ms), X("fk_sym", frank_sym),
     X("fk_thread_yield", frank_yield), X("fk_thread_self", frank_thread_self),
     X("fk_thread_alive", frank_thread_alive), X("fk_thread_join", frank_thread_join),
-    X("fk_thread_exit", frank_thread_exit),
+    X("fk_thread_exit", frank_thread_exit), X("fk_thread_start", frank_thread_start),
+    X("exit", frank_exit),
     X("sleep", frank_sleep), X("usleep", frank_usleep), X("clock", frank_clock),
     X("time", frank_time), X("gettimeofday", frank_gettimeofday),
     X("fk_rtc_get", cmos_rtc_get_date), X("fk_rtc_set", cmos_rtc_set_date),
@@ -567,14 +590,13 @@ static const struct { const char *name; void *addr; } exports[] = {
     F(qsort), F(bsearch),
     F(rand), F(srand), F(rand_r),
     F(strcoll), F(strxfrm),
-    F(sprintf), F(vsprintf),
     X("isalnum", fk_c_alnum), X("isalpha", fk_c_alpha),
     X("iscntrl", fk_c_cntrl), X("isdigit", fk_c_digit),
     X("isgraph", fk_c_graph), X("islower", fk_c_lower),
     X("isprint", fk_c_print), X("ispunct", fk_c_punct),
     X("isspace", fk_c_space), X("isupper", fk_c_upper),
     X("isxdigit", fk_c_xdigit), X("tolower", fk_c_tolower),
-    F(snprintf), F(sscanf),
+    F(sscanf),
     /* Already linked in the RP2350 HSTX build. Preserve the SDK's
      * --wrap selection by taking the normal C function address. */
     F(strcasecmp), F(strncasecmp), F(strnlen), F(toupper),

@@ -20,6 +20,7 @@ extern void *arm_native_app_malloc(size_t size);
 extern void arm_native_app_free(void *ptr);
 extern uint32_t arm_elf_yield(void);
 extern bool terminate_requested(void);
+extern void *frank_threads_swap(void *next);     /* exports.c, threads.h */
 
 /* Frank's errno values are an ABI, not the host newlib errno namespace. */
 enum { FK_ENOENT=2, FK_EIO=5, FK_EBADF=9, FK_ENOMEM=12, FK_EACCES=13,
@@ -466,17 +467,22 @@ static char *p_strdup(const char *str)
     if(!d){fail(FK_ENOMEM);return NULL;}
     return memcpy(d,str,n);
 }
+#include "format.h"     /* frank_vsnprintf(): %e, %f, %g as C has them */
+static int p_vsnprintf(char *out,size_t n,const char *fmt,va_list ap) { return frank_vsnprintf(out,n,fmt,ap); }
+static int p_snprintf(char *out,size_t n,const char *fmt,...) { va_list ap; va_start(ap,fmt); int r=frank_vsnprintf(out,n,fmt,ap); va_end(ap); return r; }
+static int p_vsprintf(char *out,const char *fmt,va_list ap) { return frank_vsnprintf(out,(size_t)INT_MAX,fmt,ap); }
+static int p_sprintf(char *out,const char *fmt,...) { va_list ap; va_start(ap,fmt); int r=frank_vsnprintf(out,(size_t)INT_MAX,fmt,ap); va_end(ap); return r; }
 static int p_vfprintf(PFILE *f,const char *fmt,va_list ap)
 {
     char local[256];
     va_list copy;
-    va_copy(copy,ap); int n=vsnprintf(local,sizeof local,fmt,copy); va_end(copy);
+    va_copy(copy,ap); int n=frank_vsnprintf(local,sizeof local,fmt,copy); va_end(copy);
     if (n<0) return n;
     char *b=local;
     if ((size_t)n>=sizeof local) {
         b=arm_native_app_malloc((size_t)n+1u);
         if(!b)return fail(FK_ENOMEM);
-        va_copy(copy,ap); int rc=vsnprintf(b,(size_t)n+1u,fmt,copy); va_end(copy);
+        va_copy(copy,ap); int rc=frank_vsnprintf(b,(size_t)n+1u,fmt,copy); va_end(copy);
         if(rc!=n){arm_native_app_free(b);return fail(FK_EIO);}
     }
     size_t wrote=p_fwrite(b,1,(size_t)n,f);
@@ -506,6 +512,7 @@ int frank_stdio_run(int (*body)(void *),void *opaque,const char *program)
         if(prefix<sizeof ctx.app_dir) memcpy(ctx.app_dir,program,prefix);
     }
     FrankStdio *saved=active;
+    void *threads=frank_threads_swap(NULL);     /* (exports.c: the program's own) */
     PFILE *in=fk_stdin,*out=fk_stdout,*err=fk_stderr;
     int saved_errno=fk_errno;
     for(unsigned i=0;i<3;++i) ctx.streams[i]=(PFILE){.handle=(int)i,.ungot=-1,.used=true,.readable=i==0,.writable=i!=0,.standard=true};
@@ -517,12 +524,14 @@ int frank_stdio_run(int (*body)(void *),void *opaque,const char *program)
         for(unsigned i=0;i<8;++i) if(ctx.files[i].used) (void)p_fclose(&ctx.files[i]);
     }
     if(ctx.scratch) arm_native_dos_free_low(ctx.scratch);
+    (void)frank_threads_swap(threads);
     active=saved; fk_stdin=in; fk_stdout=out; fk_stderr=err; fk_errno=saved_errno;
     return rc;
 }
 #define X(n,f) {n,(void *)(f)}
 static const struct { const char *name; void *addr; } exports[]={
     X("printf",p_printf),X("vprintf",p_vprintf),X("fprintf",p_fprintf),X("vfprintf",p_vfprintf),
+    X("sprintf",p_sprintf),X("snprintf",p_snprintf),X("vsprintf",p_vsprintf),X("vsnprintf",p_vsnprintf),
     X("fk_error_at",p_error_at),
     X("puts",p_puts),X("putchar",p_putchar),X("getchar",p_getchar),
     X("fopen",p_fopen),X("fclose",p_fclose),X("fread",p_fread),X("fwrite",p_fwrite),

@@ -111,13 +111,6 @@ static void opt_sound_change(int voice, int vol, int pan, unsigned speed)
 static void opt_sound_stop(int voice) { (void)voice; }
 static int opt_sound_playing(int voice) { (void)voice; return 0; }
 
-/* Main is thread zero; no worker stacks or scheduler are allocated. */
-static int opt_thread_start(void (*fn)(void *), void *arg, unsigned stack)
-{ (void)fn; (void)arg; (void)stack; return frank_unavailable(); }
-static int frank_thread_self(void) { return 0; }
-static int frank_thread_alive(int thread) { return thread == 0; }
-static void frank_thread_join(int thread) { (void)thread; }
-static void frank_thread_exit(void) { arm_elf_process_exit(0); }
 
 /* The ELF resolver may use these entries. fk_sym() intentionally does not
  * advertise them: a dynamic capability probe must still report absence.
@@ -136,7 +129,7 @@ static const struct { const char *name; void *addr; } optional_exports[] = {
     OPT(music_play), OPT(music_stop), OPT(music_pause), OPT(music_seek),
     OPT(music_volume), OPT(music_info),
     OPT(sound_load), OPT(sound_free), OPT(sound_play), OPT(sound_change),
-    OPT(sound_stop), OPT(sound_playing), OPT(thread_start),
+    OPT(sound_stop), OPT(sound_playing),
 };
 #undef OPT
 static uintptr_t frank_optional_lookup(const char *name)

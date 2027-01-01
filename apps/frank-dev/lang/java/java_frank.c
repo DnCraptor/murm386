@@ -12,6 +12,8 @@
  *
  * Copyright (c) 2026 Mikhail Matveev <xtreme@rh1.tech>
  * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Altered for murm386: a DOS path for the class or jar (see main).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,7 +76,21 @@ int main(int argc, char **argv) {
         return 1;
     }
     static char cls[128], cp[300];
-    const char *path = argv[1];
+    /* murm386: the path may be DOS's, C:\DIR\NAME.CLASS. The classpath has
+       ':' between its parts and '/' in them, so: no drive (the current one
+       is meant), '/' for '\\', and the extension in small letters. */
+    static char unix_path[300];
+    {
+        const char *from = argv[1];
+        if (from[0] && from[1] == ':') from += 2;
+        size_t n = 0;
+        for (; from[n] && n + 1 < sizeof unix_path; n++) unix_path[n] = from[n] == '\\' ? '/' : from[n];
+        unix_path[n] = 0;
+        char *ext = strrchr(unix_path, '.');
+        if (ext && !strchr(ext, '/'))
+            for (char *c = ext; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A';
+    }
+    const char *path = unix_path;
     const char *slash = strrchr(path, '/');
     const size_t dl = slash ? (size_t)(slash - path + 1) : 0;
     memcpy(dir, path, dl);

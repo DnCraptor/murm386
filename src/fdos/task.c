@@ -1753,6 +1753,42 @@ static int arm_elf_section_runtime_addr(UWORD base_seg,
   return DE_INVLDFMT;
 }
 
+/* S + A of a relocation against a section symbol. A is what the compiler
+ * left in place, and it may point outside the section: p = array - 1 has
+ * A = -1 (s7 Scheme has that for .bss), a pointer past the end has
+ * A = size + n. A section that is loaded in one piece takes any A, as a
+ * linker does; one that is split takes only what lies in it. */
+static int arm_elf_section_symbol_addr(UWORD base_seg, arm_elf_load_meta *meta,
+                                       UWORD sec_num, ULONG value,
+                                       ULONG addend, ULONG *addr)
+{
+  const ULONG off = value + addend;       /* (modulo 2^32: A is signed) */
+  arm_elf_sec_state *state;
+  int rc;
+
+  if (value <= UINT32_MAX - addend) {
+    rc = arm_elf_section_runtime_addr(base_seg, meta, sec_num, off, 0, addr);
+    if (rc == SUCCESS)
+      return rc;
+  }
+  if (sec_num >= meta->shnum || addr == NULL)
+    return DE_INVLDFMT;
+  state = &arm_elf_states(meta)[sec_num];
+  if (state->extra_chunks != 0) {         /* one piece in the heap: a Frank section */
+    const arm_elf_sec_chunk *chunk =
+        (const arm_elf_sec_chunk *)(uintptr_t)state->extra_chunks;
+    if (state->primary_size != 0 || chunk->next_addr != 0 ||
+        chunk->logical_start != 0 || chunk->logical_end != state->size)
+      return DE_INVLDFMT;
+  } else if (state->primary_size != state->size) {
+    return DE_INVLDFMT;
+  }
+  rc = arm_elf_section_runtime_addr(base_seg, meta, sec_num, 0, 0, addr);
+  if (rc == SUCCESS)
+    *addr += off;
+  return rc;
+}
+
 static ULONG arm_elf_symbol_section_offset(const arm_elf32_sym *sym)
 {
   /*
@@ -2593,11 +2629,9 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
             ULONG addend = *(ULONG *)place;
             /* Partial linking can retain a section symbol at a nonzero
              * offset in the merged section. Map S+A, not just A. */
-            if (rel_sym.value > UINT32_MAX - addend)
-              return DE_INVLDFMT;
-            addend += rel_sym.value;
-            rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
-                                              addend, 0, &target_addr);
+            rc = arm_elf_section_symbol_addr(base_seg, meta, rel_sym.shndx,
+                                             rel_sym.value, addend,
+                                             &target_addr);
             if (rc != SUCCESS) {
               arm_elf_report_relocation_failure(fd, meta, rc, sec_num, i, j,
                                                 rel.offset, type, sym_index);
@@ -2614,11 +2648,9 @@ static int arm_elf_apply_section_relocations(COUNT fd, UWORD base_seg,
             ULONG addend = *(ULONG *)place;
             /* Partial linking can retain a section symbol at a nonzero
              * offset in the merged section. Map S+A, not just A. */
-            if (rel_sym.value > UINT32_MAX - addend)
-              return DE_INVLDFMT;
-            addend += rel_sym.value;
-            rc = arm_elf_section_runtime_addr(base_seg, meta, rel_sym.shndx,
-                                              addend, 0, &target_addr);
+            rc = arm_elf_section_symbol_addr(base_seg, meta, rel_sym.shndx,
+                                             rel_sym.value, addend,
+                                             &target_addr);
             if (rc != SUCCESS) {
               arm_elf_report_relocation_failure(fd, meta, rc, sec_num, i, j,
                                                 rel.offset, type, sym_index);

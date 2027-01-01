@@ -11,6 +11,10 @@ Versions with a release have their date and a link. The numbers between them wer
 - `CC1.EXE` of GCC is built from sources that are in this repository now, `apps/cc1`; it was frank-dev's file, converted. `apps/cc1/build.sh` makes it.
 - The sources of frank-dev that `fkas.com`, `fdlua.com`, `fdmedia.com` and the headers of GCC are built from are in the repository, too: `apps/frank-dev`. Their builds took them from the network.
 - The languages of frank-dev with their sources, `apps/frank-dev`, built into `apps/compiled/frankdev/lang` (`\FRANKDEV\LANG` of the disk): BBC BASIC, MicroPython, QuickJS, uLisp, Pascal (p2c), Perl, Jim Tcl and Berry run a small program in the emulator; Wren, pForth, s7 Scheme and Java do not yet, see the TODO in `README.md`. `fkas.com` and `gcc.com` are built anew from the sources here.
+- Programs of frank-dev (`src/compat/frank`): comparisons of doubles were exported in the wrong order, so `a < b` was `a > b` for a program built with `fkcc`; Wren printed `-infinity` for 42.
+- `printf` of such programs prints a double as C does: `%g` without the zeros at the end, and up to 17 digits, where it had nine decimals. `tools/format_test` compares it with the C library.
+- They have threads, `fk_thread_start` and the others: the threads take turns where one of them waits. Java (miniJVM) starts with them.
+- The loader takes a pointer to before the start or behind the end of a section; s7 Scheme was refused with "relocation failed, DOS error -11".
 
 ## v1.52 (2026-12-31)
 

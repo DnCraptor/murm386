@@ -51,12 +51,14 @@ Tried in an emulator of the board (picoem, firmware v1.53, M2 without paging), e
 | Perl | `perl.elf` | 42 |
 | Jim Tcl | `tcl.elf` | 42 |
 | Berry | `berry.elf` | 42 |
-| Wren | `wren.elf` | runs, prints `-infinity` for 6*7 |
-| pForth | `pforth.elf` | compiles its dictionary, then "the dictionary could not be built (0)" |
-| s7 Scheme | `scheme.elf` | is not loaded: "ARM ELF: dependency loading/relocation failed, DOS error -11" |
-| Java | `java.elf` | "garbage thread can't create": miniJVM needs threads, which murm386 answers with "not supported"; it does not come back to the prompt |
+| Wren | `wren.elf` | 42 |
+| pForth | `pforth.elf` | 42; the first start compiles its dictionary, `forth\pforth.dic` |
+| s7 Scheme | `scheme.elf` | 42 |
+| Java | `java.elf` | 42 (`java.elf C:\T\T.CLASS`) |
 
-The four at the end are open in the TODO of the main `README.md`. They are built from the same sources as the others; what fails is on the side of the firmware.
+The last four did not run with the firmware as it was. Three causes were in the firmware, `src/compat/frank` and the loader: the comparisons of doubles were given to programs in the wrong order (Wren), a pointer to just before a section was refused by the loader (Scheme), and there were no threads (miniJVM). pForth failed on the card of the test only, whose files had names in small letters. `java_frank.c` is altered here: it takes a DOS path.
+
+A `bye` in a file given to pForth ends it with the lines "INCLUDE error on line": that is pForth's own.
 
 ## Licenses
 
